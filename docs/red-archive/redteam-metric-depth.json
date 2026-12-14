@@ -1,0 +1,9 @@
+{
+  "id": "redteam-metric-depth",
+  "pre_fix_commit": "5f00536cf39905f985ac5e8cb746eea1e808d799",
+  "command": "bash -c CARGO_INCREMENTAL=0 cargo test -j 2 -q -p aikoql-kernel --test redteam_metric_depth",
+  "captured_at": "2026-12-12T15:23:01Z",
+  "captured_head": "5f00536cf39905f985ac5e8cb746eea1e808d799",
+  "exit_code": 101,
+  "note": "GREEN at eeeba893: a 1000-deep derived chain is refused (ONT-GRAPH-003 at validation; the planner refuses it before recursing, so no stack overflow on a 2 MiB thread; the query is a typed unanswerable). Test expectation changed after RED, recorded truthfully: the red team asserted the chain validates (true at 06367e7f); the fix makes validation refuse it, so the test now asserts the ONT-GRAPH-003 diagnostic and the typed refusal. The 50-deep control still answers 51 (the bound is 64). Mutation: the planner's pre-check removed aborts this file again (F4c, killed); evidence/pr11/mutation-redteam-f3f4.log."
+}

@@ -1,0 +1,22 @@
+
+running 1 test
+every_failure_has_a_stable_code --- FAILED
+
+failures:
+
+---- every_failure_has_a_stable_code stdout ----
+
+thread 'every_failure_has_a_stable_code' (42844631) panicked at crates/kernel/tests/metric_exec.rs:2046:9:
+assertion `left == right` failed: Refused([])
+  left: "internal"
+ right: "unanswerable"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    every_failure_has_a_stable_code
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 58 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test metric_exec`
+EXIT=101

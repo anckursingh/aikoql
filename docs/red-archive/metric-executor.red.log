@@ -1,0 +1,77 @@
+
+running 10 tests
+. 1/10
+an_empty_container_gives_on_empty_for_an_ungrouped_question --- FAILED
+revenue_by_region_keeps_a_row_with_no_edge_under_a_null_region --- FAILED
+a_question_filter_keeps_only_matching_rows --- FAILED
+each_tenant_sees_only_its_rows_and_nothing_of_the_other --- FAILED
+a_row_with_two_edges_for_one_join_is_an_error_never_a_double_count --- FAILED
+the_rows_read_budget_refuses_past_its_limit_and_passes_at_it --- FAILED
+a_time_grain_groups_by_the_bucket_s_start_and_a_window_is_half_open --- FAILED
+a_column_hidden_from_the_caller_refuses_before_any_read --- FAILED
+joins_reach_two_hops_and_an_aggregate_filter_reads_the_joined_class --- FAILED
+
+failures:
+
+---- an_empty_container_gives_on_empty_for_an_ungrouped_question stdout ----
+
+thread 'an_empty_container_gives_on_empty_for_an_ungrouped_question' (41668985) panicked at crates/kernel/tests/metric_exec.rs:234:44:
+called `Result::unwrap()` on an `Err` value: Unsupported("not run yet")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- revenue_by_region_keeps_a_row_with_no_edge_under_a_null_region stdout ----
+
+thread 'revenue_by_region_keeps_a_row_with_no_edge_under_a_null_region' (41668988) panicked at crates/kernel/tests/metric_exec.rs:162:52:
+called `Result::unwrap()` on an `Err` value: Unsupported("not run yet")
+
+---- a_question_filter_keeps_only_matching_rows stdout ----
+
+thread 'a_question_filter_keeps_only_matching_rows' (41668982) panicked at crates/kernel/tests/metric_exec.rs:225:36:
+called `Result::unwrap()` on an `Err` value: Unsupported("not run yet")
+
+---- each_tenant_sees_only_its_rows_and_nothing_of_the_other stdout ----
+
+thread 'each_tenant_sees_only_its_rows_and_nothing_of_the_other' (41668986) panicked at crates/kernel/tests/metric_exec.rs:298:10:
+called `Result::unwrap()` on an `Err` value: Unsupported("not run yet")
+
+---- a_row_with_two_edges_for_one_join_is_an_error_never_a_double_count stdout ----
+
+thread 'a_row_with_two_edges_for_one_join_is_an_error_never_a_double_count' (41668983) panicked at crates/kernel/tests/metric_exec.rs:268:18:
+Err(Unsupported("not run yet"))
+
+---- the_rows_read_budget_refuses_past_its_limit_and_passes_at_it stdout ----
+
+thread 'the_rows_read_budget_refuses_past_its_limit_and_passes_at_it' (41668989) panicked at crates/kernel/tests/metric_exec.rs:355:5:
+assertion failed: at(4).is_ok()
+
+---- a_time_grain_groups_by_the_bucket_s_start_and_a_window_is_half_open stdout ----
+
+thread 'a_time_grain_groups_by_the_bucket_s_start_and_a_window_is_half_open' (41668984) panicked at crates/kernel/tests/metric_exec.rs:194:26:
+called `Result::unwrap()` on an `Err` value: Unsupported("not run yet")
+
+---- a_column_hidden_from_the_caller_refuses_before_any_read stdout ----
+
+thread 'a_column_hidden_from_the_caller_refuses_before_any_read' (41668980) panicked at crates/kernel/tests/metric_exec.rs:335:18:
+Err(Unsupported("not run yet"))
+
+---- joins_reach_two_hops_and_an_aggregate_filter_reads_the_joined_class stdout ----
+
+thread 'joins_reach_two_hops_and_an_aggregate_filter_reads_the_joined_class' (41668987) panicked at crates/kernel/tests/metric_exec.rs:179:54:
+called `Result::unwrap()` on an `Err` value: Unsupported("not run yet")
+
+
+failures:
+    a_column_hidden_from_the_caller_refuses_before_any_read
+    a_question_filter_keeps_only_matching_rows
+    a_row_with_two_edges_for_one_join_is_an_error_never_a_double_count
+    a_time_grain_groups_by_the_bucket_s_start_and_a_window_is_half_open
+    an_empty_container_gives_on_empty_for_an_ungrouped_question
+    each_tenant_sees_only_its_rows_and_nothing_of_the_other
+    joins_reach_two_hops_and_an_aggregate_filter_reads_the_joined_class
+    revenue_by_region_keeps_a_row_with_no_edge_under_a_null_region
+    the_rows_read_budget_refuses_past_its_limit_and_passes_at_it
+
+test result: FAILED. 1 passed; 9 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test metric_exec`
+EXIT=101

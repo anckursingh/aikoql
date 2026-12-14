@@ -25,11 +25,14 @@ pub const DEKS_NEXT_KEY: &[u8] = b"__encryption__/deks.next";
 /// with [`DEKS_NEXT_KEY`] during a KEK rotation so both generations
 /// rewrapped under the new KEK commit at the KMS install point.
 pub const DEKS_PREV_NEXT_KEY: &[u8] = b"__encryption__/deks.prev.next";
-/// AG-31 — the previous generation's wrapped DEKs at rest. A DEK roll
-/// keeps one previous generation (shortcut: a second roll retires the
-/// first fallback — historical versions from before the last roll lose
-/// their field plaintext; upgrade when history needs more generations).
+/// AG-31 — every retired generation's wrapped DEKs at rest, newest first (several entries per
+/// tenant): each roll retires the current generation onto this list, so the historical versions
+/// any earlier generation encrypted keep their field plaintext.
 pub const DEKS_PREV_KEY: &[u8] = b"__encryption__/deks.prev";
+/// AG-31 — present while a DEK roll's walk is unfinished: a re-run resumes that roll (same
+/// generation) instead of starting the next one. Written in the batch that swaps generations,
+/// removed when the walk completes.
+pub const DEKS_ROLL_PENDING_KEY: &[u8] = b"__encryption__/deks.roll-pending";
 
 /// Storage key under which the crypto-version metadata record lives. Written
 /// on first open and verified on every later open — an unknown record fails
@@ -63,9 +66,9 @@ pub struct Envelope {
     kek_id: RwLock<u64>,
     /// Per-tenant DEKs, cached unwrapped.
     deks: RwLock<HashMap<String, [u8; 32]>>,
-    /// AG-31 — the previous generation's DEKs (decrypt-only fallback after
-    /// a DEK roll; historical versions keep their ciphertext).
-    prev_deks: RwLock<HashMap<String, [u8; 32]>>,
+    /// AG-31 — every retired generation's DEKs per tenant, newest first (decrypt-only fallback
+    /// after DEK rolls; historical versions keep their ciphertext).
+    prev_deks: RwLock<HashMap<String, Vec<[u8; 32]>>>,
     /// Wrapped DEKs for persistence.
     wrapped_deks: RwLock<HashMap<String, WrappedDek>>,
     /// Optional audit log for key lifecycle events (MRFC-0020 Phase 4).
@@ -202,26 +205,58 @@ impl Envelope {
         Ok(out)
     }
 
-    /// AG-31 — the previous generation's DEK for `tenant`, if any.
-    pub fn prev_key(&self, tenant: &str) -> Option<[u8; 32]> {
+    /// The tenant's current DEK if it has one: never mints (a lookup over tenant-supplied names
+    /// must not create keys the next roll would persist).
+    pub fn existing_key(&self, tenant: &str) -> Option<[u8; 32]> {
         // justified: RwLock poison is unrecoverable
-        self.prev_deks.read().unwrap().get(tenant).copied()
+        self.deks.read().unwrap().get(tenant).copied()
     }
 
-    /// AG-31 — load a wrapped previous-generation DEK (decrypt-only
-    /// fallback for the historical versions a roll left behind).
+    /// AG-31 — how many retired generations are kept (the most any tenant holds). A generation is
+    /// never retired: the journal keeps every version, so history may reference any of them.
+    pub fn retired_generations(&self) -> usize {
+        // justified: RwLock poison is unrecoverable
+        self.prev_deks
+            .read()
+            .unwrap()
+            .values()
+            .map(Vec::len)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// AG-31 — the most recently retired generation's DEK for `tenant`, if any.
+    pub fn prev_key(&self, tenant: &str) -> Option<[u8; 32]> {
+        self.prev_keys(tenant).first().copied()
+    }
+
+    /// AG-31 — every retired generation's DEK for `tenant`, newest first.
+    pub fn prev_keys(&self, tenant: &str) -> Vec<[u8; 32]> {
+        // justified: RwLock poison is unrecoverable
+        self.prev_deks
+            .read()
+            .unwrap()
+            .get(tenant)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// AG-31 — load a wrapped retired-generation DEK (decrypt-only fallback for the historical
+    /// versions a roll left behind), after the ones already loaded: load them newest first.
     pub fn load_prev_dek(&self, wrapped: &WrappedDek) -> Result<[u8; 32], String> {
         let dek = self.unwrap_dek(wrapped)?;
         // justified: RwLock poison is unrecoverable
         self.prev_deks
             .write()
             .unwrap()
-            .insert(wrapped.tenant.clone(), dek);
+            .entry(wrapped.tenant.clone())
+            .or_default()
+            .push(dek);
         Ok(dek)
     }
 
     /// AG-31 — roll every tenant DEK to a fresh key: new encrypts use the
-    /// new generation and the previous one stays for decrypt fallback.
+    /// new generation and the retired one joins the decrypt fallbacks (newest first).
     /// Returns the new generation's wraps (the caller persists them, with
     /// the previous set, before re-encrypting anything).
     /// The caller holds `creation_guard()`, like `rewrapped`: the swap and
@@ -262,7 +297,9 @@ impl Envelope {
                     .write()
                     // justified: RwLock poison is unrecoverable
                     .unwrap()
-                    .insert(tenant, old);
+                    .entry(tenant)
+                    .or_default()
+                    .insert(0, old);
             }
         }
         *self.wrapped_deks.write().unwrap() =
@@ -278,9 +315,9 @@ impl Envelope {
         Ok(out)
     }
 
-    /// AG-31 — the previous generation's wraps under `new_kek` (a KEK
-    /// rotation must rewrap them too, or the historical versions a roll
-    /// left behind lose their fields under the new KEK).
+    /// AG-31 — every retired generation's wraps under `new_kek`, newest first per tenant (a KEK
+    /// rotation must rewrap them too, or the historical versions a roll left behind lose their
+    /// fields under the new KEK).
     pub fn rewrapped_prev(&self, new_kek: &[u8; 32]) -> Result<Vec<WrappedDek>, String> {
         let wrap_key = hkdf::domain_sep(new_kek, DOMAIN_DEK_WRAP);
         // justified: RwLock poison is unrecoverable
@@ -288,12 +325,14 @@ impl Envelope {
         // justified: RwLock poison is unrecoverable
         let deks = self.prev_deks.read().unwrap();
         let mut out = Vec::with_capacity(deks.len());
-        for (tenant, dek) in deks.iter() {
-            out.push(WrappedDek {
-                tenant: tenant.clone(),
-                kek_id: next_id,
-                wrapped_key: self.crypto.encrypt(&wrap_key, dek, tenant.as_bytes())?,
-            });
+        for (tenant, generations) in deks.iter() {
+            for dek in generations {
+                out.push(WrappedDek {
+                    tenant: tenant.clone(),
+                    kek_id: next_id,
+                    wrapped_key: self.crypto.encrypt(&wrap_key, dek, tenant.as_bytes())?,
+                });
+            }
         }
         Ok(out)
     }

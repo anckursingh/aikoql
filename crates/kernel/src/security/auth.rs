@@ -476,7 +476,7 @@ impl AuthManager {
         let principals = self.effective_principals(subject);
         // admin is a role, held directly or inherited, never a name: a subject called "admin"
         // without the role is no admin (principals hold the name too)
-        let is_admin = subject.is_admin() || self.effective_roles(subject).contains("admin");
+        let is_admin = self.holds_admin(subject);
         // POLICY-ENF: an explicit deployed Deny overrides ownership and admin.
         self.check_denies(subject, &principals, tenant, koid, type_name, action)?;
         // T-55 (POC-3 P3-009 MEDIUM): a tenant-less READ is confined to
@@ -590,6 +590,11 @@ impl AuthManager {
         type_name: &str,
         action: Action,
     ) -> KResult<()> {
+        // the process's own services are held to no deployed policy, as the masker holds
+        // them to no property rule: a tenant deny cannot reach the operator's migration
+        if subject.is_internal() {
+            return Ok(());
+        }
         // roles and policies themselves are exempt: a `* * *` deny must not
         // lock the admin out of forgetting it
         if type_name == POLICY_TYPE || type_name == ROLE_TYPE {
@@ -612,6 +617,11 @@ impl AuthManager {
         principals.insert(subject.name.clone());
         principals.extend(self.effective_roles(subject));
         principals
+    }
+
+    /// Whether `subject` holds the admin role, directly or inherited (a role, never a name).
+    pub fn holds_admin(&self, subject: &Subject) -> bool {
+        subject.is_admin() || self.effective_roles(subject).contains("admin")
     }
 
     fn effective_roles(&self, subject: &Subject) -> HashSet<String> {

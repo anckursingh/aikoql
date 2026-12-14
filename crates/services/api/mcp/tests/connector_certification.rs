@@ -875,7 +875,7 @@ fn con004_pgvector_embedding_associated() {
 // ---------------------------------------------------------------------------
 
 /// MVP-CON-005: a source that stalls past `--timeout-ms` must fail the run
-/// non-zero, leave prior KOs intact, and leave a `connector_run` marker KO
+/// non-zero, leave prior KOs intact, and leave an `aikoql:connector_run` marker KO
 /// with status "incomplete"; a retry of the same `--run-id` against a healed
 /// source succeeds. Red today: `--timeout-ms` is no CLI flag — the parser
 /// swallows it and its value becomes a positional db path, no timeout
@@ -931,7 +931,7 @@ fn con005_pg_timeout_marks_incomplete_keeps_existing() {
         "prior KOs must survive the timed-out run"
     );
     // The failed run is explicitly marked, not silently rolled back.
-    let markers = connectors::scan_type(&k, "pg-importer", "connector_run");
+    let markers = connectors::scan_type(&k, "pg-importer", "aikoql:connector_run");
     assert_eq!(
         markers.len(),
         1,
@@ -1101,7 +1101,7 @@ fn con007_unreachable_source_never_prunes() {
             LifecycleState::Draft,
             "outage must not tombstone the KO"
         );
-        let markers = connectors::scan_type(&k, "mongo-importer", "connector_run");
+        let markers = connectors::scan_type(&k, "mongo-importer", "aikoql:connector_run");
         assert_eq!(markers.len(), 1, "the failed run must be marked incomplete");
         drop(k);
     }
@@ -1157,7 +1157,7 @@ fn con007_unreachable_source_never_prunes() {
                 "outage must not tombstone the KO"
             );
         }
-        let markers = connectors::scan_type(&k, "neo4j-importer", "connector_run");
+        let markers = connectors::scan_type(&k, "neo4j-importer", "aikoql:connector_run");
         assert_eq!(markers.len(), 1, "the failed run must be marked incomplete");
     }
 }

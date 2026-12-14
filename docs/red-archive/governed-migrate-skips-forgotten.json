@@ -1,0 +1,9 @@
+{
+  "id": "governed-migrate-skips-forgotten",
+  "pre_fix_commit": "9141e1867d32acee7eca9488beeb7ba80b23bc60",
+  "command": "bash -c cargo test -j 2 -p aikoql --bin aikoql engine::tests::kr014",
+  "captured_at": "2026-12-12T15:00:42Z",
+  "captured_head": "9141e1867d32acee7eca9488beeb7ba80b23bc60",
+  "exit_code": 101,
+  "note": "key migrate-governed republished a legacy ontology the old release had forgotten (a Deleted head still carrying v0.5.2 field ciphertext): it got a new version, an impact report, a decision and an active-version record. Reproduced against data written by the real v0.5.2 binary (evidence upgrade-e2e). Fix: governed_ciphertext leaves Deleted heads out, so the migration never publishes a forgotten ontology and the roll is not blocked by it; its ciphertext stays readable under the generation the roll keeps. Test edit after RED: the tombstone's head is read from scan_heads (history does not list the tombstone version). The RED failure (migrated 2, not 1) precedes that assertion."
+}

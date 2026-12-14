@@ -1,0 +1,9 @@
+{
+  "id": "governed-dek-roll",
+  "pre_fix_commit": "30bafca14d25b6eb41b5837626bc29656d93235d",
+  "command": "cargo test -p aikoql --bin aikoql kr008_dek_roll_never_versions_a_governed_record",
+  "captured_at": "2026-12-12T10:35:40Z",
+  "captured_head": "30bafca14d25b6eb41b5837626bc29656d93235d",
+  "exit_code": 101,
+  "note": "key roll-deks re-encrypted an ontology stored before writes were governed (remember had encrypted its policy field) and committed a new version of it: 3 objects rolled where only the 2 ordinary ones may. Fixed: roll_field_deks skips governed types, as a second guard for databases from before the config-load refusal; ordinary objects still roll one version each."
+}

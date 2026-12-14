@@ -1,0 +1,59 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.41s
+     Running unittests src/main.rs (target/debug/deps/aikoql-dbcfa0722a2eb9f2)
+
+running 6 tests
+test sources::reserved::tests::admit_reserved_parses_and_its_names_are_checked ... FAILED
+test sources::reserved::tests::bb16_sources_ontology_leaves_out_loader_columns_and_reports_them ... FAILED
+test sources::reserved::tests::bb16_discover_ontology_over_imported_objects_leaves_out_loader_columns ... FAILED
+test sources::reserved::tests::bb16_profile_link_checks_never_join_through_a_loader_column ... FAILED
+test sources::reserved::tests::bb16_operator_readmits_a_reserved_column_and_the_audit_says_so ... FAILED
+test sources::reserved::tests::bb16_record_discovery_run_proposes_no_loader_column ... FAILED
+
+failures:
+
+---- sources::reserved::tests::admit_reserved_parses_and_its_names_are_checked stdout ----
+
+thread 'sources::reserved::tests::admit_reserved_parses_and_its_names_are_checked' (42079120) panicked at crates/services/api/mcp/src/sources/reserved.rs:254:13:
+""
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- sources::reserved::tests::bb16_sources_ontology_leaves_out_loader_columns_and_reports_them stdout ----
+
+thread 'sources::reserved::tests::bb16_sources_ontology_leaves_out_loader_columns_and_reports_them' (42079125) panicked at crates/services/api/mcp/src/sources/reserved.rs:54:32:
+no excluded: {"published":{"identities":{},"links":[],"assertions":[]},"links":[],"rejected_links":[],"composite_links":[],"junctions":[],"identities":[{"container":"fab.raw_lgd_district","columns":[],"confidence":0.0,"evidence":["no column looks like a key; declare one if rows must update in place"],"declared":false,"published":false},{"container":"fab.raw_udyam_unit","columns":["unit_id"],"confidence":0.800000011920929,"evidence":["unit_id is named for this container"],"declared":false,"published":false}],"classes":[{"name":"RawLgdDistrict","sources":["fab.raw_lgd_district"],"status":"new"},{"name":"RawUdyamUnit","sources":["fab.raw_udyam_unit"],"status":"new"}],"adds":["RawLgdDistrict","RawUdyamUnit"],"refreshed":[],"untouched":[],"mappings":[{"physical_type":"fab:raw_lgd_district","class":"RawLgdDistrict","property_map":{"district_code":"district_code","district_name":"district_name"},"source":"fab"},{"physical_type":"fab:raw_udyam_unit","class":"RawUdyamUnit","property_map":{"unit_id":"unit_id","district_code":"district_code"},"source":"fab"}],"warnings":[],"fingerprints":{"fab":"21a896c6d2961fb34dd02d4e7e6ac408e8a03b3c2d76398fd905a17590e9cbba"},"active_version":null,"base":"none","suggestions":[],"preview":true}
+
+---- sources::reserved::tests::bb16_discover_ontology_over_imported_objects_leaves_out_loader_columns stdout ----
+
+thread 'sources::reserved::tests::bb16_discover_ontology_over_imported_objects_leaves_out_loader_columns' (42079121) panicked at crates/services/api/mcp/src/sources/reserved.rs:205:36:
+{"saved":true,"preview":false,"changed":true,"koid":"0000000027100000000500000000beef","version":1,"tenant":null,"namespace":"discovered","classes":2,"relationships":0,"mappings":2,"types_discovered":["fab:raw_lgd_district","fab:raw_udyam_unit"],"sections_dropped":false,"semantic_version":"1.0.0","impact":"0000000027100000000600000000beef","decision":"0000000027100000000700000000beef","warnings":["ONT-MAP-001 (error) ontology mappings item 0: a mapping names a container its source's recorded schema does not have; map a container the source has, or discover the source again if it was added since","ONT-MAP-001 (error) ontology mappings item 1: a mapping names a container its source's recorded schema does not have; map a container the source has, or discover the source again if it was added since"]}
+
+---- sources::reserved::tests::bb16_profile_link_checks_never_join_through_a_loader_column stdout ----
+
+thread 'sources::reserved::tests::bb16_profile_link_checks_never_join_through_a_loader_column' (42079123) panicked at crates/services/api/mcp/src/sources/reserved.rs:150:13:
+assertion `left == right` failed: {"source":"fab","changed":true,"fingerprint":"21a896c6d2961fb34dd02d4e7e6ac408e8a03b3c2d76398fd905a17590e9cbba","previous_fingerprint":null,"run_koid":"0000000027100000000400000000beef","diff":{"added_containers":["raw_lgd_district","raw_udyam_unit"],"removed_containers":[],"changed":[],"metadata_changes":[["kind","","sqlite"]]},"containers":2,"references":0,"truncated":false,"version":null,"warnings":[],"drift":{"proposals":0,"written":0,"already_recorded":false,"warnings":[]},"profiled":2,"profiles_written":2,"unmatched_exclude":[],"rows_read":4,"bytes_read":34,"links":{"verified":0,"unverified":2,"rejected":0,"junctions":0,"candidates_cut":0,"kept_cut":0,"probes":0,"probes_cut":0,"written":true},"duration_ms":3}
+  left: (Some(0), Some(2))
+ right: (Some(0), Some(0))
+
+---- sources::reserved::tests::bb16_operator_readmits_a_reserved_column_and_the_audit_says_so stdout ----
+
+thread 'sources::reserved::tests::bb16_operator_readmits_a_reserved_column_and_the_audit_says_so' (42079122) panicked at crates/services/api/mcp/src/sources/reserved.rs:54:32:
+no readmitted: {"published":{"identities":{},"links":[],"assertions":[]},"links":[],"rejected_links":[],"composite_links":[],"junctions":[],"identities":[{"container":"fab.raw_lgd_district","columns":[],"confidence":0.0,"evidence":["no column looks like a key; declare one if rows must update in place"],"declared":false,"published":false},{"container":"fab.raw_udyam_unit","columns":["unit_id"],"confidence":0.800000011920929,"evidence":["unit_id is named for this container"],"declared":false,"published":false}],"classes":[{"name":"RawLgdDistrict","sources":["fab.raw_lgd_district"],"status":"new"},{"name":"RawUdyamUnit","sources":["fab.raw_udyam_unit"],"status":"new"}],"adds":["RawLgdDistrict","RawUdyamUnit"],"refreshed":[],"untouched":[],"mappings":[{"physical_type":"fab:raw_lgd_district","class":"RawLgdDistrict","property_map":{"district_code":"district_code","district_name":"district_name"},"source":"fab"},{"physical_type":"fab:raw_udyam_unit","class":"RawUdyamUnit","property_map":{"unit_id":"unit_id","district_code":"district_code"},"source":"fab"}],"warnings":[],"fingerprints":{"fab":"21a896c6d2961fb34dd02d4e7e6ac408e8a03b3c2d76398fd905a17590e9cbba"},"active_version":null,"base":"none","suggestions":[],"preview":true}
+
+---- sources::reserved::tests::bb16_record_discovery_run_proposes_no_loader_column stdout ----
+
+thread 'sources::reserved::tests::bb16_record_discovery_run_proposes_no_loader_column' (42079124) panicked at crates/services/api/mcp/src/sources/reserved.rs:54:32:
+no excluded: {"run":"b0e973bd41b6a56a2a4aaf7fd1486ebf","proposals":9,"evidence":9,"written":19,"already_recorded":false,"fingerprints":{"fab":"21a896c6d2961fb34dd02d4e7e6ac408e8a03b3c2d76398fd905a17590e9cbba"},"warnings":[]}
+
+
+failures:
+    sources::reserved::tests::admit_reserved_parses_and_its_names_are_checked
+    sources::reserved::tests::bb16_discover_ontology_over_imported_objects_leaves_out_loader_columns
+    sources::reserved::tests::bb16_operator_readmits_a_reserved_column_and_the_audit_says_so
+    sources::reserved::tests::bb16_profile_link_checks_never_join_through_a_loader_column
+    sources::reserved::tests::bb16_record_discovery_run_proposes_no_loader_column
+    sources::reserved::tests::bb16_sources_ontology_leaves_out_loader_columns_and_reports_them
+
+test result: FAILED. 0 passed; 6 failed; 0 ignored; 0 measured; 848 filtered out; finished in 0.02s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

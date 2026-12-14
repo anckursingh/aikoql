@@ -38,7 +38,7 @@ use crate::security::auth::{AuthManager, Masker, PropertyMask, POLICY_TYPE, ROLE
 use crate::security::crypto::Crypto;
 use crate::security::envelope::{
     Envelope, WrappedDek, CRYPTO_META_KEY, CRYPTO_META_V1, DEKS_NEXT_KEY, DEKS_PREV_KEY,
-    DEKS_PREV_NEXT_KEY, DEKS_STORAGE_KEY,
+    DEKS_PREV_NEXT_KEY, DEKS_ROLL_PENDING_KEY, DEKS_STORAGE_KEY,
 };
 use crate::security::field_crypto::{ComplianceSummary, EncryptionPolicy, FieldCrypto};
 use crate::security::tenant::{
@@ -49,7 +49,7 @@ use crate::statistics::Statistics;
 pub use crate::storage::repository::DerivedIndexRebuild;
 use crate::storage::repository::KnowledgeRepository;
 use crate::storage::store::{ConstraintCapabilities, StorageEngine, WriteBatch};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, RwLock};
 
@@ -156,6 +156,24 @@ fn idem_scope(tenant: Option<&str>, key: &str) -> String {
         Some(t) => format!("{}\u{0}{}", t, key),
         None => key.to_string(),
     }
+}
+
+/// What a remember retry must repeat to be answered from its idempotency row: the caller, the
+/// path (importer or not), the tenant, type, tags as sent and the target. Properties are left
+/// out: callers rebuild them on a retry.
+fn idem_fingerprint(req: &RememberRequest, importer: bool) -> [u8; 32] {
+    let mut e = Enc::new();
+    e.str(&req.context.subject.name);
+    e.opt_str(req.context.subject.tenant.as_deref());
+    e.opt_str(req.metadata.tenant.as_deref());
+    e.str(&req.metadata.type_name);
+    e.u32(req.metadata.tags.len() as u32);
+    for t in &req.metadata.tags {
+        e.str(t);
+    }
+    e.raw(req.koid.unwrap_or(KOID::ZERO).as_bytes());
+    e.u8(u8::from(req.koid.is_some()) | (u8::from(importer) << 1));
+    sha256(&e.buf)
 }
 
 // ---------------------------------------------------------------------------
@@ -467,6 +485,21 @@ enum Writer {
 pub struct TransactionOp {
     pub context: KnowledgeContext,
     pub request: RememberRequest,
+}
+
+/// The capability to write provenance tags, passed to [`Kernel::remember_imported`]. Holding one
+/// is the trust signal: no request field (origin, tags, subject) is.
+#[derive(Debug)]
+pub struct ImportGrant {
+    _private: (),
+}
+
+impl ImportGrant {
+    /// For the connector importers only. `scripts/check-governance-bypass.sh` fails any call
+    /// outside the allow-listed importer modules.
+    pub fn for_importer() -> Self {
+        ImportGrant { _private: () }
+    }
 }
 
 impl TransactionOp {
@@ -782,6 +815,9 @@ pub struct Kernel {
     access_counts: Arc<Mutex<HashMap<KOID, u64>>>,
     /// Per-type encryption policies: type_name → which fields to encrypt.
     encryption_policies: Arc<RwLock<HashMap<String, EncryptionPolicy>>>,
+    /// Decrypt-only policies for governed types, whose records written before governed writes
+    /// may hold ciphertext: applied on reads, never on a write.
+    legacy_decrypt: Arc<RwLock<HashMap<String, EncryptionPolicy>>>,
     /// Optional embedding provider for query-time ANN search (USING EMBEDDING).
     embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
     /// P3-M7 — the Class-B job scheduler (MRFC-0011 §6.10–6.13): persisted
@@ -877,7 +913,12 @@ impl Kernel {
                     continue;
                 }
                 if let Some(ko) = repo.get_object_version(&koid, ts)? {
-                    repo.write_type_index(&mut batch, &ko.metadata.type_name, &koid);
+                    repo.write_type_index(
+                        &mut batch,
+                        ko.metadata.tenant.as_deref(),
+                        &ko.metadata.type_name,
+                        &koid,
+                    );
                     indexed += 1;
                 }
             }
@@ -885,6 +926,14 @@ impl Kernel {
             repo.write_batch(&batch)?;
             if indexed > 0 {
                 eprintln!("type index: backfilled {indexed} objects");
+            }
+        }
+        // the tenant-scoped type index, once, for stores from before it; a standby cannot write,
+        // so its tenant-index reads refuse until the primary's backfill replicates
+        if !standby {
+            let indexed = repo.backfill_tenant_type_index()?;
+            if indexed > 0 {
+                eprintln!("tenant type index: backfilled {indexed} objects");
             }
         }
         // AG-32: per-tenant usage comes from the store. AG-32b: a clean
@@ -1001,6 +1050,7 @@ impl Kernel {
             tenants,
             field_crypto: None,
             encryption_policies: Arc::new(RwLock::new(HashMap::new())),
+            legacy_decrypt: Arc::new(RwLock::new(HashMap::new())),
             embedding_provider: None,
             jobs,
             txn_metrics: Arc::new(txn::TxnMetrics::default()),
@@ -1278,17 +1328,43 @@ impl Kernel {
             .map_err(|e| KError::Store(format!("DEK persist: {e}")))
     }
 
-    /// AG-31 — re-encrypt every encrypted field under fresh data keys, one
-    /// committed version per object (the journal hashes the ciphertext, so
-    /// re-encryption is a commit, not a rewrite). Offline: stop the server
-    /// first. Idempotent: a re-run after a crash migrates nothing that was
-    /// already done. Returns the number of objects re-encrypted.
+    /// AG-31 — mint a new generation of data keys and re-encrypt every encrypted field under it,
+    /// one committed version per object (the journal hashes the ciphertext, so re-encryption is a
+    /// commit, not a rewrite). Offline: stop the server first. Every completed roll is a real
+    /// rotation: the next one mints another generation. A roll whose walk did not finish (a
+    /// crash) is resumed by the next run under the same generation, migrating only what is left.
+    /// Every retired generation stays for the history it encrypted. Returns the number of objects
+    /// re-encrypted.
     pub fn roll_field_deks(&self) -> KResult<usize> {
+        self.roll_field_deks_with(|_| Ok(()))
+    }
+
+    /// [`Self::roll_field_deks`] with `after(n)` called after the walk's n-th re-encrypted
+    /// object is committed: an error stops the roll there, as a crash would (tests drive the
+    /// resume through it).
+    pub fn roll_field_deks_with(
+        &self,
+        mut after: impl FnMut(usize) -> KResult<()>,
+    ) -> KResult<usize> {
         let fc = self
             .field_crypto
             .clone()
             .ok_or_else(|| KError::Store("DEK roll needs field encryption enabled".into()))?;
         let e = fc.envelope();
+        // A roll re-encrypts by committing a version, and only publication versions a governed
+        // record: a legacy ontology goes through the migration first, its one upgrade path (no
+        // generation is ever retired, so the roll could not strand it; the order keeps the
+        // upgrade one-way). Only ciphertext a retained key opens counts.
+        let legacy = self.governed_ciphertext()?;
+        if !legacy.is_empty() {
+            return Err(KError::Store(format!(
+                "DEK roll refused: {} governed record(s) still hold field ciphertext from before \
+                 governed writes (first: {}); run `aikoql key migrate-governed` with \
+                 [encryption.legacy_decrypt] configured, then roll",
+                legacy.len(),
+                legacy[0].to_hex()
+            )));
+        }
         // The guard covers the snapshot + swap + persist only: a tenant
         // minted after the batch already encrypts under the new generation
         // (nothing of theirs to walk), and the walk takes `pipe` — holding
@@ -1300,28 +1376,34 @@ impl Kernel {
             if old_wraps.is_empty() {
                 return Ok(0); // no tenant has an encrypted field yet
             }
-            // A DEKS_PREV_KEY row means a roll already committed: this is a
-            // crash re-run (or a later invocation) — walk with the loaded
-            // generations instead of swapping again, or fields still under
-            // the retired generation lose their fallback. shortcut: a roll
-            // can be re-run but not repeated; forcing a fresh roll needs a
-            // manual reset of the DEK rows, which nothing offers yet.
-            if self.store.get(DEKS_PREV_KEY)?.is_none() {
+            // The pending row marks a roll whose walk did not finish: resume it with the loaded
+            // generations. Without it the last roll completed (or none ran), and this run is a
+            // new rotation.
+            if self.store.get(DEKS_ROLL_PENDING_KEY)?.is_none() {
+                // the retired list, newest first: the generation retiring now, then the older ones
+                let mut retired = old_wraps;
+                if let Some(raw) = self.store.get(DEKS_PREV_KEY)? {
+                    retired.extend(
+                        Envelope::decode_wrapped_deks(&raw)
+                            .map_err(|x| KError::Store(format!("DEK load: {x}")))?,
+                    );
+                }
                 let new_wraps = e
                     .roll_deks()
                     .map_err(|x| KError::Store(format!("DEK roll: {x}")))?;
-                // Both generations durable BEFORE the walk: a crash anywhere
-                // leaves readers with current=new, previous=old (fallback
-                // decrypt), and the walk resumes by re-running this command.
+                // Every generation durable BEFORE the walk, with the pending mark: a crash
+                // anywhere leaves readers with current=new and the retired ones as fallbacks, and
+                // the next run resumes this walk instead of minting again.
                 let mut b = WriteBatch::new();
                 b.put(
                     DEKS_PREV_KEY.to_vec(),
-                    Envelope::encode_wrapped_deks(&old_wraps),
+                    Envelope::encode_wrapped_deks(&retired),
                 );
                 b.put(
                     DEKS_STORAGE_KEY.to_vec(),
                     Envelope::encode_wrapped_deks(&new_wraps),
                 );
+                b.put(DEKS_ROLL_PENDING_KEY.to_vec(), Vec::new());
                 self.store
                     .write_batch(&b)
                     .map_err(|x| KError::Store(format!("DEK persist: {x}")))?;
@@ -1330,10 +1412,18 @@ impl Kernel {
 
         let mut migrated = 0usize;
         let policies = self.encryption_policies.read().unwrap().clone();
-        for (koid, _version, ts, _state) in self.scan_heads()? {
+        for (koid, _version, ts, state) in self.scan_heads()? {
+            // a tombstone is never versioned again; its ciphertext stays under a kept generation
+            if state == LifecycleState::Deleted {
+                continue;
+            }
             let Some(mut ko) = self.repo.get_object_version(&koid, ts)? else {
                 continue;
             };
+            // only publication versions a governed record, whatever policy a caller installed
+            if crate::knowledge::governance::is_governed_type(&ko.metadata.type_name) {
+                continue;
+            }
             let Some(policy) = policies.get(&ko.metadata.type_name) else {
                 continue;
             };
@@ -1363,18 +1453,223 @@ impl Kernel {
                 Some(&rels),
                 None,
             )?;
+            drop(pipe);
             migrated += 1;
+            after(migrated)?;
         }
+        // the walk is complete: the next run is a new rotation
+        let mut b = WriteBatch::new();
+        b.del(DEKS_ROLL_PENDING_KEY.to_vec());
+        self.store
+            .write_batch(&b)
+            .map_err(|x| KError::Store(format!("DEK persist: {x}")))?;
         Ok(migrated)
     }
 
     /// Register an encryption policy for a schema type. Fields listed in the
-    /// policy are encrypted on `remember` and decrypted on `get`.
-    pub fn set_encryption_policy(&self, type_name: &str, policy: EncryptionPolicy) {
+    /// policy are encrypted on `remember` and decrypted on `get`. A governed type is refused:
+    /// only publication writes it, and publication never encrypts.
+    pub fn set_encryption_policy(&self, type_name: &str, policy: EncryptionPolicy) -> KResult<()> {
+        if crate::knowledge::governance::is_governed_type(type_name) {
+            return Err(KError::Store(format!(
+                "an encryption policy is refused for the governed type {type_name:?}: only \
+                 publication writes it, and publication never encrypts"
+            )));
+        }
         self.encryption_policies
             .write()
             .unwrap()
             .insert(type_name.to_string(), policy);
+        Ok(())
+    }
+
+    /// A field policy on any type, governed ones included: the shape a release before governed
+    /// writes allowed. Tests use it, with [`Self::with_ungoverned_ontology_writes`], to build the
+    /// data such a release left; the server never calls it.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn set_pre_governance_policy(&self, type_name: &str, policy: EncryptionPolicy) {
+        self.encryption_policies
+            .write()
+            .unwrap()
+            .insert(type_name.to_string(), policy);
+    }
+
+    /// Register a decrypt-only policy for a governed type: its fields decrypt on `get` (records
+    /// stored before governed writes went through `remember`, which encrypted them) and are never
+    /// encrypted, since governed records are written only by publication.
+    pub fn set_legacy_decrypt_policy(
+        &self,
+        type_name: &str,
+        policy: EncryptionPolicy,
+    ) -> KResult<()> {
+        if !crate::knowledge::governance::is_governed_type(type_name) {
+            return Err(KError::Store(format!(
+                "a decrypt-only policy is for governed types; {type_name:?} is not one"
+            )));
+        }
+        self.legacy_decrypt
+            .write()
+            .unwrap()
+            .insert(type_name.to_string(), policy);
+        Ok(())
+    }
+
+    /// Live legacy ontologies: governed heads of the ontology type holding field ciphertext a
+    /// retained key really opens. The migration clears exactly these and the DEK roll waits for
+    /// them. See [`Self::legacy_ciphertext`] for what else is reported.
+    pub fn governed_ciphertext(&self) -> KResult<Vec<KOID>> {
+        Ok(self.legacy_ciphertext()?.ontologies)
+    }
+
+    /// What field ciphertext from before governed writes is left in live governed heads.
+    /// Detection opens each top-level `Bytes` value with an existing key (the record's tenant,
+    /// then the default one a tenant-less caller used; current and every retired generation):
+    /// a value that only starts like ciphertext is plaintext, so no tenant's value can block
+    /// anything. A forgotten record is left out: it gets no publication, and every generation is
+    /// kept, so its ciphertext stays readable.
+    pub fn legacy_ciphertext(&self) -> KResult<LegacyCiphertext> {
+        let mut out = LegacyCiphertext::default();
+        let Some(fc) = self.field_crypto.clone() else {
+            return Ok(out);
+        };
+        for (koid, _version, ts, state) in self.scan_heads()? {
+            if state == LifecycleState::Deleted {
+                continue;
+            }
+            let Some(ko) = self.repo.get_object_version(&koid, ts)? else {
+                continue;
+            };
+            if !crate::knowledge::governance::is_governed_type(&ko.metadata.type_name) {
+                continue;
+            }
+            let (opened, unopened) = legacy_fields(&fc, &ko);
+            if unopened {
+                out.unopened.push(koid);
+            }
+            if opened.is_empty() {
+                continue;
+            }
+            if ko.metadata.type_name == crate::knowledge::ontology::ONTOLOGY_TYPE {
+                out.ontologies.push(koid);
+            } else {
+                out.other.push(koid);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The one writer other than a person's publication that versions a governed record: each
+    /// governed head still holding legacy field ciphertext is decrypted with the decrypt-only
+    /// policies and republished as plaintext through `publish_ontology` (a new version, its
+    /// impact report and decision, the active record moved), never bumped in place. Offline.
+    /// Every record is decoded before anything is written; one that does not decode refuses the
+    /// whole run. Idempotent per version: a re-run after a crash republishes what is left.
+    /// Returns the number republished.
+    pub fn migrate_governed_ciphertext(&self) -> KResult<usize> {
+        use crate::knowledge::governance::Publication;
+        let ids = self.governed_ciphertext()?;
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let fc = self.field_crypto.clone().ok_or_else(|| {
+            KError::Store("the governed migration needs field encryption enabled".into())
+        })?;
+        let refuse = |koid: &KOID, why: &str| {
+            KError::Store(format!(
+                "governed migration refused, nothing written: {} {why}; name its encrypted \
+                 fields under [encryption.legacy_decrypt]",
+                koid.to_hex()
+            ))
+        };
+        let legacy = self.legacy_decrypt.read().unwrap().clone();
+        let mut plain = Vec::with_capacity(ids.len());
+        for koid in &ids {
+            let Some(mut ko) = self.head_object(koid)? else {
+                continue;
+            };
+            if !legacy.contains_key(&ko.metadata.type_name) {
+                return Err(refuse(koid, "has no decrypt-only policy"));
+            }
+            // exactly what detection opened, so a counted record is never stranded
+            let (opened, _) = legacy_fields(&fc, &ko);
+            for (field, value) in opened {
+                ko.properties.insert(field, value);
+            }
+            plain.push(ko);
+        }
+        for ko in &plain {
+            // the process's own service: a tenant deny on aikoql-migrate cannot block the
+            // operator's migration (check_denies holds internal subjects to no deployed policy)
+            let mut subject = Subject::with_roles("aikoql-migrate", &["admin"]).internal();
+            if let Some(t) = &ko.metadata.tenant {
+                subject = subject.in_tenant(t);
+            }
+            let mut ctx = KnowledgeContext::new(subject);
+            ctx.tenant = ko.metadata.tenant.clone();
+            let mut p = Publication::direct(
+                ctx,
+                Some(ko.koid),
+                ko.version,
+                ko.metadata.clone(),
+                ko.properties.clone(),
+            );
+            p.security = Some(ko.security.clone());
+            p.note = Some("legacy field encryption removed".into());
+            p.decision.rationale = Some(
+                "aikoql key migrate-governed: the content is unchanged; field ciphertext written \
+                 before governed writes is replaced by its plaintext"
+                    .into(),
+            );
+            // the migration does not walk the dependents
+            p.dependents_truncated = true;
+            p.idempotency_key = Some(format!(
+                "legacy-decrypt:{}:{}",
+                ko.koid.to_hex(),
+                ko.version
+            ));
+            self.publish_ontology(p)?;
+        }
+        Ok(plain.len())
+    }
+
+    /// Field-level decryption on a read: the type's policy under the reader's tenant, then a
+    /// governed type's decrypt-only policy under the tenant the record was written in.
+    fn decrypt_read(
+        &self,
+        fc: &FieldCrypto,
+        ctx_tenant: Option<&str>,
+        ko: &mut KnowledgeObject,
+    ) -> KResult<()> {
+        let ty = ko.metadata.type_name.clone();
+        if let Some(policy) = self.encryption_policies.read().unwrap().get(&ty) {
+            fc.decrypt_fields(
+                ctx_tenant.unwrap_or("default"),
+                &ty,
+                &mut ko.properties,
+                policy,
+            )
+            .map_err(|e| KError::Store(format!("field decrypt: {}", e)))?;
+        }
+        if let Some(policy) = self.legacy_decrypt.read().unwrap().get(&ty) {
+            let tenants = legacy_tenants(ko);
+            let tenants: Vec<&str> = tenants.iter().map(String::as_str).collect();
+            for field in &policy.fields {
+                let Some(Value::Bytes(b)) = ko.properties.get(field) else {
+                    continue;
+                };
+                if b.first() != Some(&0x01) {
+                    continue; // plaintext
+                }
+                let value = fc.open_field(&tenants, field, b).ok_or_else(|| {
+                    KError::Store(format!(
+                        "field decrypt: {field} of {} opens under no retained key",
+                        ko.koid.to_hex()
+                    ))
+                })?;
+                ko.properties.insert(field.clone(), value);
+            }
+        }
+        Ok(())
     }
 
     /// Remove an encryption policy.
@@ -1471,6 +1766,7 @@ impl Kernel {
             tenants: self.tenants.clone(),
             field_crypto: self.field_crypto.clone(),
             encryption_policies: self.encryption_policies.clone(),
+            legacy_decrypt: self.legacy_decrypt.clone(),
             embedding_provider: self.embedding_provider.clone(),
             jobs: self.jobs.clone(),
             txn_metrics: self.txn_metrics.clone(),
@@ -1806,11 +2102,15 @@ impl Kernel {
         self.objects.scan_heads()
     }
 
-    /// `(koid, head_state)` for every object indexed under `type_name` (R9).
-    /// Type-scoped similarity search iterates this instead of all heads.
-    pub(crate) fn heads_of_type(&self, type_name: &str) -> KResult<Vec<(KOID, LifecycleState)>> {
+    /// `(koid, head_state)` for every object indexed under `type_name` in `subject`'s scope
+    /// (R9, `koids_for`). Type-scoped similarity search iterates this instead of all heads.
+    pub(crate) fn heads_of_type(
+        &self,
+        subject: &Subject,
+        type_name: &str,
+    ) -> KResult<Vec<(KOID, LifecycleState)>> {
         let mut out = Vec::new();
-        for koid in self.repo.scan_type(type_name)? {
+        for koid in self.koids_for(subject, type_name)? {
             let Some((_version, _ts, state)) = self.repo.get_head(&koid)? else {
                 continue; // head erased under a stale index entry
             };
@@ -2016,7 +2316,7 @@ impl Kernel {
             return Ok(out);
         };
         let mut out = Vec::new();
-        for koid in self.repo.scan_type(tn)? {
+        for koid in self.koids_for(subject, tn)? {
             let Some(mut ko) = self.head_object(&koid)? else {
                 continue;
             };
@@ -2081,7 +2381,7 @@ impl Kernel {
         origin: Origin,
         actor: &str,
         note: Option<String>,
-        idem: Option<&str>,
+        idem: Option<(&str, [u8; 32])>,
         prev_rels: Option<&[RelationshipRef]>,
         // AG-32b — a count-changing commit passes the tenant and its
         // post-change count; the row rides this batch (atomic with the
@@ -2182,8 +2482,12 @@ impl Kernel {
         );
         // R9: maintain the type-scoped secondary index. Stale entries from a
         // later type change are harmless — scan_by_type re-checks the payload.
-        self.repo
-            .write_type_index(&mut batch, &ko.metadata.type_name, &ko.koid);
+        self.repo.write_type_index(
+            &mut batch,
+            ko.metadata.tenant.as_deref(),
+            &ko.metadata.type_name,
+            &ko.koid,
+        );
         self.repo.put_event(&mut batch, seq, &ke);
         self.repo.put_journal(&mut batch, seq, audit, commit_ts);
         // AG-32b: the usage head watermark rides every commit so a clean
@@ -2194,7 +2498,7 @@ impl Kernel {
         if let Some((tenant, count)) = usage {
             batch.put(usage_row_key(tenant), count.to_le_bytes().to_vec());
         }
-        if let Some(k) = idem {
+        if let Some((k, request)) = idem {
             self.repo.put_idem(
                 &mut batch,
                 k,
@@ -2202,6 +2506,8 @@ impl Kernel {
                 ko.version,
                 commit_ts,
                 crate::storage::repository::IDEM_KIND_REMEMBER,
+                Some(&request),
+                None,
             );
         }
         self.repo.write_batch(&batch)?;
@@ -2416,6 +2722,26 @@ impl Kernel {
         self.remember_trusted(req)
     }
 
+    /// The importer's write: the one path that may set provenance tags (`imported`,
+    /// `source:<kind>`, `src:<name>`); every other write path refuses to add them
+    /// (`system_columns::provenance_checked`, applied where `remember_locked` and
+    /// `transact_inner` build the stored version, after the write check).
+    ///
+    /// Trust: the in-process embedder that opens a `Kernel` owns its storage files and could
+    /// write them directly, so it is trusted to mint an [`ImportGrant`]. Network callers reach
+    /// the kernel only through the server's REST and MCP handlers, which never hold one;
+    /// `scripts/check-governance-bypass.sh` allow-lists the modules that mint it.
+    pub fn remember_imported(
+        &self,
+        req: RememberRequest,
+        grant: &ImportGrant,
+    ) -> KResult<Remembered> {
+        Self::refuse_managed_extensions(&req)?;
+        self.refuse_hidden_request(&req)?;
+        let mut pipe = self.pipe.lock().unwrap();
+        self.remember_locked_as(&mut pipe, &req, Some(grant))
+    }
+
     /// A caller may not write a property a rule hides from them. Decided on the
     /// names alone, before any data is consulted, so the refusal says nothing
     /// about what the store holds (a uniqueness or constraint error would).
@@ -2503,7 +2829,7 @@ impl Kernel {
     /// authority × links. Recency is 0.5^(age/TTL); an access bumps the
     /// version, which resets the age — recently used memories stay alive.
     /// Returns the new value, or None when nothing changed (no write, no
-    /// version churn).
+    /// version churn). A governed record is refused with `ONT-GOV-009`.
     pub fn refresh_salience(
         &self,
         ctx: impl Into<KnowledgeContext>,
@@ -2514,10 +2840,16 @@ impl Kernel {
         let ctx = ctx.into();
         let mut pipe = self.pipe.lock().unwrap();
         let head = self.head_object(koid)?.ok_or(KError::NotFound(*koid))?;
+        // a tombstone is never versioned again: decay refreshes no salience for it
+        if head.lifecycle.state == LifecycleState::Deleted {
+            return Ok(None);
+        }
         self.auth
             .read()
             .unwrap()
             .authorize(&ctx.subject, &head, Action::Write)?;
+        // a governed record's version is its editors' compare-and-swap: only publication moves it
+        crate::knowledge::governance::check_governed_head(&head)?;
         // HLC packs epoch_ms << 16 | counter — the raw clock compares in
         // plain millis, so the age must decode the packed timestamp.
         let age_ms = self.clock_now().saturating_sub(head.commit_ts >> 16);
@@ -2558,7 +2890,8 @@ impl Kernel {
     /// wholesale there (remember() semantics), which silently destroyed the
     /// relationship graph when the semantic engine's catch-up rewrote the KB.
     /// Re-attaching the identical block is a no-op so catch-up restarts do
-    /// not churn versions.
+    /// not churn versions. A governed record (`is_governed_type`) is refused
+    /// with `ONT-GOV-009`.
     pub fn attach_semantic(
         &self,
         ctx: impl Into<KnowledgeContext>,
@@ -2573,14 +2906,14 @@ impl Kernel {
             .read()
             .unwrap()
             .authorize(&ctx.subject, &head, Action::Write)?;
+        // Enrichment never versions a governed record: its version is the compare-and-swap its
+        // editors name, and only publication moves it. Checked after authorization, so a caller
+        // out of the record's tenant gets the same NotFound as for an id nothing was stored under.
+        crate::knowledge::governance::check_governed_head(&head)?;
         let cur_v = head.version;
         let expected = expected_version.unwrap_or(cur_v);
         if expected != cur_v {
-            return Err(KError::VersionConflict {
-                koid,
-                expected,
-                found: cur_v,
-            });
+            return Err(self.stale(&ctx.subject, Some(&head), koid, expected, cur_v));
         }
         if head.semantic.as_ref() == Some(&semantic) {
             return Ok(Remembered {
@@ -2675,14 +3008,84 @@ impl Kernel {
         pipe: &mut Pipeline,
         req: &RememberRequest,
     ) -> KResult<Remembered> {
+        self.remember_locked_as(pipe, req, None)
+    }
+
+    /// `remember_locked`, with the importer's grant when the write comes through
+    /// `remember_imported`: the one place a single write may set provenance tags.
+    /// Whether `subject` may read `head` (a create has none to read). Only the yes/no is used:
+    /// the refusal's own error names the object.
+    fn may_read(&self, subject: &Subject, head: Option<&KnowledgeObject>) -> bool {
+        head.is_none_or(|h| {
+            self.auth
+                .read()
+                .unwrap()
+                .authorize(subject, h, Action::Read)
+                .is_ok()
+        })
+    }
+
+    /// The answer to a stale `expected_version`: `found` only for a caller who may read the
+    /// object (it retries with it); any other caller learns nothing about the version.
+    fn stale(
+        &self,
+        subject: &Subject,
+        head: Option<&KnowledgeObject>,
+        koid: KOID,
+        expected: u64,
+        found: u64,
+    ) -> KError {
+        if self.may_read(subject, head) {
+            KError::VersionConflict {
+                koid,
+                expected,
+                found,
+            }
+        } else {
+            KError::StaleVersion { koid, expected }
+        }
+    }
+
+    /// The version check of a write that is not yet authorized: a caller who may not read the
+    /// object is authorized first, whatever version it names, so a right guess and a wrong one
+    /// take the same path and no answer depends on the stored version.
+    fn check_version(
+        &self,
+        subject: &Subject,
+        head: Option<&KnowledgeObject>,
+        koid: KOID,
+        expected: u64,
+    ) -> KResult<()> {
+        if let Some(h) = head.filter(|h| !self.may_read(subject, Some(h))) {
+            self.auth
+                .read()
+                .unwrap()
+                .authorize(subject, h, Action::Write)?;
+        }
+        let found = head.map_or(0, |h| h.version);
+        if expected == found {
+            return Ok(());
+        }
+        Err(self.stale(subject, head, koid, expected, found))
+    }
+
+    fn remember_locked_as(
+        &self,
+        pipe: &mut Pipeline,
+        req: &RememberRequest,
+        grant: Option<&ImportGrant>,
+    ) -> KResult<Remembered> {
         // T-52 (POC P3-009): the replay key is namespaced by the write's
         // tenant — a foreign tenant must not receive this commit's koid.
         let scoped_idem: Option<String> = req
             .idempotency_key
             .as_deref()
             .map(|k| idem_scope(req.metadata.tenant.as_deref(), k));
+        let fingerprint = idem_fingerprint(req, grant.is_some());
         if let Some(scoped) = &scoped_idem {
-            if let Some((koid, version, commit_ts, kind)) = self.repo.get_idem_tagged(scoped)? {
+            if let Some((koid, version, commit_ts, kind, request, _tail)) =
+                self.repo.get_idem_request(scoped)?
+            {
                 // T-70 (POC-4): a key held by a different op kind is a
                 // caller bug — replaying the foreign cell would return a
                 // koid this remember never minted (and in a batch, poison
@@ -2695,11 +3098,27 @@ impl Kernel {
                         crate::storage::repository::idem_kind_name(kind)
                     )));
                 }
+                // a retry is answered only for the same request (rows without a fingerprint
+                // predate it), from a caller who may still write the object; any other answer
+                // is one conflict that names no object
+                let head = self.head_object(&koid)?;
+                let may_write = head.as_ref().is_some_and(|h| {
+                    self.auth
+                        .read()
+                        .unwrap()
+                        .authorize(&req.context.subject, h, Action::Write)
+                        .is_ok()
+                });
+                if !may_write || request.is_some_and(|r| r != fingerprint) {
+                    return Err(KError::IdempotencyConflict(format!(
+                        "remember reuses idempotency key '{}' for a different request",
+                        req.idempotency_key.as_deref().unwrap_or_default()
+                    )));
+                }
                 // P3-008: replay returns the ORIGINAL mint seq — each commit
                 // pushed exactly one event ref, ordered by version, so the
                 // stored row recovers it without a storage-format change.
-                let journal_seq = self
-                    .head_object(&koid)?
+                let journal_seq = head
                     .and_then(|h| h.event_refs.get(version as usize - 1).map(|r| r.seq))
                     .unwrap_or(pipe.seq);
                 return Ok(Remembered {
@@ -2719,15 +3138,20 @@ impl Kernel {
             // explicit target without an insert guard => update on missing object
             return Err(KError::NotFound(koid));
         }
+        // the importer is trusted: it learns that an id holds an object it may not write over
+        // before any version check (import ids are computed, so another writer may hold one)
+        if let (Some(_), Some(h)) = (grant, &head) {
+            if !self.may_read(&req.context.subject, Some(h))
+                || !h.metadata.tags.iter().any(|t| t == "imported")
+            {
+                return Err(KError::InvalidObject(
+                    crate::knowledge::system_columns::IMPORT_TARGET_REFUSED.into(),
+                ));
+            }
+        }
         let cur_v = head.as_ref().map(|h| h.version).unwrap_or(0);
         let expected = req.expected_version.unwrap_or(cur_v);
-        if expected != cur_v {
-            return Err(KError::VersionConflict {
-                koid,
-                expected,
-                found: cur_v,
-            });
-        }
+        self.check_version(&req.context.subject, head.as_ref(), koid, expected)?;
         let creating = head.is_none();
         // What a rule hides from the writer, they never saw: an update that
         // leaves it out keeps it (and the derived block built from it), so a
@@ -2803,6 +3227,13 @@ impl Kernel {
                 .authorize(&req.context.subject, h, Action::Write)?;
             req.security.clone().unwrap_or_else(|| h.security.clone())
         };
+        // after the write check: a refusal tells a caller who may not write nothing
+        let tags = crate::knowledge::system_columns::provenance_checked(
+            &req.metadata.tags,
+            head.as_ref(),
+            grant.is_some(),
+            self.may_read(&req.context.subject, head.as_ref()),
+        )?;
         if req.referential_policy == ReferentialPolicy::Strict {
             for rel in &req.relationships {
                 if self.head_object(&rel.target)?.is_none() {
@@ -2823,7 +3254,10 @@ impl Kernel {
             koid,
             version: cur_v + 1,
             commit_ts: 0,
-            metadata: req.metadata.clone(),
+            metadata: Metadata {
+                tags,
+                ..req.metadata.clone()
+            },
             properties,
             semantic,
             relationships: if creating {
@@ -2977,6 +3411,7 @@ impl Kernel {
                     }
                     let is_one_to_one = rel_def.cardinality == Some(Cardinality::OneToOne);
                     let is_one_to_many = rel_def.cardinality == Some(Cardinality::OneToMany);
+                    let is_many_to_one = rel_def.cardinality == Some(Cardinality::ManyToOne);
 
                     // 1:1 and 1:N: each target can only be referenced once for
                     // this relationship type (inbound exclusivity).
@@ -2998,11 +3433,13 @@ impl Kernel {
                     // Outbound-side checks: run once per unique rel_type.
                     if checked_outbound.insert(rel.rel_type.clone()) {
                         let req_count = *req_rel_counts.get(&rel.rel_type).unwrap_or(&0);
-                        // 1:1: source can only emit one relationship of this type.
-                        if is_one_to_one && req_count > 1 {
+                        // 1:1 and N:1: source can only emit one relationship of this type.
+                        if (is_one_to_one || is_many_to_one) && req_count > 1 {
                             return Err(KError::InvalidObject(format!(
-                                "1:1 cardinality violated: {} '{}' relationships in request (max 1)",
-                                req_count, rel.rel_type
+                                "{} cardinality violated: {} '{}' relationships in request (max 1)",
+                                if is_one_to_one { "1:1" } else { "N:1" },
+                                req_count,
+                                rel.rel_type
                             )));
                         }
                         // User-defined max_count on outbound relationships.
@@ -3082,7 +3519,7 @@ impl Kernel {
             req.origin.clone(),
             &req.context.subject.name,
             req.note.clone(),
-            scoped_idem.as_deref(),
+            scoped_idem.as_deref().map(|k| (k, fingerprint)),
             head.as_ref().map(|h| h.relationships.as_slice()),
             usage_row.as_ref().map(|(t, n)| (t.as_str(), *n)),
         )?;
@@ -4068,13 +4505,7 @@ impl Kernel {
             }
             let cur_v = head.as_ref().map(|h| h.version).unwrap_or(0);
             let expected = op.request.expected_version.unwrap_or(cur_v);
-            if expected != cur_v {
-                return Err(KError::VersionConflict {
-                    koid,
-                    expected,
-                    found: cur_v,
-                });
-            }
+            self.check_version(&op.context.subject, head.as_ref(), koid, expected)?;
             resolved.push(Resolved {
                 koid,
                 head,
@@ -4088,10 +4519,20 @@ impl Kernel {
         let mut seen = HashSet::new();
         for r in &resolved {
             if !seen.insert(r.koid) {
+                let subject = &r.op.context.subject;
+                if !self.may_read(subject, r.head.as_ref()) {
+                    // only the number the caller sent: the stored version is not theirs to learn
+                    let sent = r.op.request.expected_version.unwrap_or(0);
+                    return Err(KError::StaleVersion {
+                        koid: r.koid,
+                        expected: sent,
+                    });
+                }
+                let next = r.cur_v + 1;
                 return Err(KError::VersionConflict {
                     koid: r.koid,
-                    expected: r.cur_v + 1,
-                    found: r.cur_v + 1,
+                    expected: next,
+                    found: next,
                 });
             }
         }
@@ -4191,6 +4632,14 @@ impl Kernel {
                     .authorize(&r.op.context.subject, h, Action::Write)?;
                 req.security.clone().unwrap_or_else(|| h.security.clone())
             };
+            // after the write check, and before anything is written: a refused op commits
+            // nothing, and no transaction may set provenance (only `remember_imported` can)
+            let tags = crate::knowledge::system_columns::provenance_checked(
+                &req.metadata.tags,
+                r.head.as_ref(),
+                false,
+                self.may_read(&r.op.context.subject, r.head.as_ref()),
+            )?;
             if req.referential_policy == ReferentialPolicy::Strict {
                 for rel in &req.relationships {
                     if !new_koids.contains(&rel.target) && self.head_object(&rel.target)?.is_none()
@@ -4210,7 +4659,10 @@ impl Kernel {
                 koid: r.koid,
                 version: r.cur_v + 1,
                 commit_ts: 0,
-                metadata: req.metadata.clone(),
+                metadata: Metadata {
+                    tags,
+                    ..req.metadata.clone()
+                },
                 properties: req.properties.clone(),
                 semantic: req.semantic.clone(),
                 relationships: req.relationships.clone(),
@@ -4401,6 +4853,7 @@ impl Kernel {
                         }
                         let is_one_to_one = rel_def.cardinality == Some(Cardinality::OneToOne);
                         let is_one_to_many = rel_def.cardinality == Some(Cardinality::OneToMany);
+                        let is_many_to_one = rel_def.cardinality == Some(Cardinality::ManyToOne);
 
                         // 1:1 and 1:N: inbound exclusivity across storage + batch.
                         if is_one_to_one || is_one_to_many {
@@ -4423,10 +4876,12 @@ impl Kernel {
                         // Outbound-side checks: run once per unique rel_type per op.
                         if checked_outbound.insert(rel.rel_type.clone()) {
                             let req_count = *req_rel_counts.get(&rel.rel_type).unwrap_or(&0);
-                            if is_one_to_one && req_count > 1 {
+                            if (is_one_to_one || is_many_to_one) && req_count > 1 {
                                 return Err(KError::InvalidObject(format!(
-                                    "1:1 cardinality violated: {} '{}' relationships in request (max 1)",
-                                    req_count, rel.rel_type
+                                    "{} cardinality violated: {} '{}' relationships in request (max 1)",
+                                    if is_one_to_one { "1:1" } else { "N:1" },
+                                    req_count,
+                                    rel.rel_type
                                 )));
                             }
                             if let Some(max) = rel_def.max_count {
@@ -4578,8 +5033,12 @@ impl Kernel {
                 self.relationships
                     .delete_index(&mut batch, &src, &rel.rel_type, &dst);
             }
-            self.repo
-                .write_type_index(&mut batch, &ko.metadata.type_name, &koid);
+            self.repo.write_type_index(
+                &mut batch,
+                ko.metadata.tenant.as_deref(),
+                &ko.metadata.type_name,
+                &koid,
+            );
             self.repo.put_event(&mut batch, seq, &ke);
             events.push(ke);
             prev_audit = audit;
@@ -4678,11 +5137,7 @@ impl Kernel {
         let cur_v = head.version;
         let expected = expected_version.unwrap_or(cur_v);
         if expected != cur_v {
-            return Err(KError::VersionConflict {
-                koid: *koid,
-                expected,
-                found: cur_v,
-            });
+            return Err(self.stale(&ctx.subject, Some(&head), *koid, expected, cur_v));
         }
         let mut ko = head.clone();
         ko.version = cur_v + 1;
@@ -4794,11 +5249,7 @@ impl Kernel {
         let cur_v = head.version;
         let expected = expected_version.unwrap_or(cur_v);
         if expected != cur_v {
-            return Err(KError::VersionConflict {
-                koid: *koid,
-                expected,
-                found: cur_v,
-            });
+            return Err(self.stale(&ctx.subject, Some(&head), *koid, expected, cur_v));
         }
         // T-47: under an atomic-pair pin the close instant is the pair's
         // instant, not the wall clock — successor and supersession share it.
@@ -4968,16 +5419,17 @@ impl Kernel {
             .read()
             .unwrap()
             .authorize(&ctx.subject, &head, Action::Delete)?;
-        // a published version, its impact and its decision are the publication record
-        crate::knowledge::governance::check_governed_head(&head)?;
+        // a published version, its impact and its decision are the publication record (a store
+        // written before governed writes could forget an ontology; only tests stand in for one)
+        if self.govern_ontology_writes
+            || head.metadata.type_name != crate::knowledge::ontology::ONTOLOGY_TYPE
+        {
+            crate::knowledge::governance::check_governed_head(&head)?;
+        }
         let cur_v = head.version;
         let expected = expected_version.unwrap_or(cur_v);
         if expected != cur_v {
-            return Err(KError::VersionConflict {
-                koid: *koid,
-                expected,
-                found: cur_v,
-            });
+            return Err(self.stale(&ctx.subject, Some(&head), *koid, expected, cur_v));
         }
         match mode {
             ForgetMode::Tombstone => {
@@ -5023,11 +5475,15 @@ impl Kernel {
                 let head_payload = codec::encode_ko(&head);
                 let head_hash = sha256(&head_payload);
                 let signature = self.signing_key.map(|key| hmac_sha256(&key, &head_payload));
+                let mut types: BTreeSet<(Option<String>, String)> = BTreeSet::new();
                 let versions: Vec<u64> = self
                     .repo
                     .scan_object_versions(koid)?
                     .into_iter()
-                    .map(|(ts, _)| ts)
+                    .map(|(ts, v)| {
+                        types.insert((v.metadata.tenant, v.metadata.type_name));
+                        ts
+                    })
                     .collect();
                 let commit_ts = self.hlc.now(self.clock.as_ref());
                 let seq = pipe.seq + 1;
@@ -5092,9 +5548,16 @@ impl Kernel {
                     self.repo.delete_note(&mut batch, r.seq);
                 }
                 self.repo.delete_head(&mut batch, koid);
-                // R9: the head is gone — drop the type-index entry with it.
-                self.repo
-                    .delete_type_index(&mut batch, &head.metadata.type_name, koid);
+                // R9: the head is gone — drop the type-index entries of every (tenant, type) it
+                // ever had (a re-type leaves the old entry behind, and AK-7 leaves no row naming it)
+                types.insert((
+                    head.metadata.tenant.clone(),
+                    head.metadata.type_name.clone(),
+                ));
+                for (tenant, ty) in &types {
+                    self.repo
+                        .delete_type_index(&mut batch, tenant.as_deref(), ty, koid);
+                }
                 for ts in versions {
                     self.repo.delete_object_version(&mut batch, koid, ts);
                 }
@@ -5170,16 +5633,7 @@ impl Kernel {
         };
         // Field-level decryption (MRFC-0020 Phase 3).
         if let Some(ref fc) = self.field_crypto {
-            if let Some(policy) = self
-                .encryption_policies
-                .read()
-                .unwrap()
-                .get(&ko.metadata.type_name)
-            {
-                let tenant = ctx.tenant.as_deref().unwrap_or("default");
-                fc.decrypt_fields(tenant, &ko.metadata.type_name, &mut ko.properties, policy)
-                    .map_err(|e| KError::Store(format!("field decrypt: {}", e)))?;
-            }
+            self.decrypt_read(fc, ctx.tenant.as_deref(), &mut ko)?;
         }
         masker.apply(&mut ko);
         Ok(ko)
@@ -5202,16 +5656,10 @@ impl Kernel {
             }
             auth.masker(&ctx.subject)
         };
-        // Field-level decryption (MRFC-0020 Phase 3), one policy lock for
-        // the batch.
+        // Field-level decryption (MRFC-0020 Phase 3).
         if let Some(ref fc) = self.field_crypto {
-            let policies = self.encryption_policies.read().unwrap();
-            let tenant = ctx.tenant.as_deref().unwrap_or("default");
             for ko in &mut kos {
-                if let Some(policy) = policies.get(&ko.metadata.type_name) {
-                    fc.decrypt_fields(tenant, &ko.metadata.type_name, &mut ko.properties, policy)
-                        .map_err(|e| KError::Store(format!("field decrypt: {}", e)))?;
-                }
+                self.decrypt_read(fc, ctx.tenant.as_deref(), ko)?;
             }
         }
         for ko in &mut kos {
@@ -5544,7 +5992,7 @@ impl Kernel {
     ) -> KResult<Vec<KnowledgeObject>> {
         let mut out = Vec::new();
         let mut masker = self.masker(subject);
-        for koid in self.repo.scan_type(type_name)? {
+        for koid in self.koids_for(subject, type_name)? {
             let Some(ko) = self.readable_object(subject, &mut masker, type_name, &koid)? else {
                 continue;
             };
@@ -5576,7 +6024,7 @@ impl Kernel {
             return Ok(true);
         }
         let mut masker = self.masker(subject);
-        for koid in self.repo.scan_type(type_name)? {
+        for koid in self.koids_for(subject, type_name)? {
             let Some(ko) = self.head_object(&koid)? else {
                 continue;
             };
@@ -5604,7 +6052,7 @@ impl Kernel {
     ) -> KResult<Vec<KnowledgeObject>> {
         let mut out = Vec::new();
         let mut masker = self.masker(subject);
-        for koid in self.repo.scan_type(type_name)? {
+        for koid in self.koids_for(subject, type_name)? {
             let Some(ko) = self.head_object(&koid)? else {
                 continue;
             };
@@ -5641,6 +6089,61 @@ impl Kernel {
     /// size, not the result cardinality.
     pub fn type_koids(&self, type_name: &str) -> KResult<Vec<KOID>> {
         self.repo.scan_type(type_name)
+    }
+
+    /// One page of the type index of `type_name`, unfiltered: at most
+    /// `limit` entries after `after` (the previous page's `last`). A reader
+    /// that must not pay for the whole index (every tenant's objects) walks
+    /// it page by page and stops on an empty page.
+    pub fn type_koids_page(
+        &self,
+        type_name: &str,
+        after: Option<&[u8]>,
+        limit: usize,
+    ) -> KResult<crate::storage::repository::TypePage> {
+        self.repo.scan_type_page(type_name, after, limit)
+    }
+
+    /// One page of `tenant`'s type index of `type_name` (`None`: untenanted objects only): what
+    /// a reader examines depends on that tenant's entries alone. Refuses while the index is not
+    /// built (a standby or an in-place restore from before it), never answering empty.
+    pub fn tenant_type_koids_page(
+        &self,
+        tenant: Option<&str>,
+        type_name: &str,
+        after: Option<&[u8]>,
+        limit: usize,
+    ) -> KResult<crate::storage::repository::TypePage> {
+        self.repo
+            .scan_tenant_type_page(tenant, type_name, after, limit)
+    }
+
+    /// Whether `tenant`'s type index holds `koid` under `type_name`: one point read, the same for
+    /// another tenant's object and for one that never existed.
+    pub fn tenant_type_contains(
+        &self,
+        tenant: Option<&str>,
+        type_name: &str,
+        koid: &KOID,
+    ) -> KResult<bool> {
+        self.repo.tenant_type_contains(tenant, type_name, koid)
+    }
+
+    /// Whether `subject` holds the admin role, directly or inherited (a role, never a name).
+    pub(crate) fn holds_admin(&self, subject: &Subject) -> bool {
+        self.auth.read().unwrap().holds_admin(subject)
+    }
+
+    /// The type-index koids `subject` could read, walked in its scope (the auth rule's): a
+    /// tenant-scoped subject walks its tenant's entries, an unscoped one the untenanted entries,
+    /// an unscoped admin the global index. Readers still re-check every object.
+    pub fn koids_for(&self, subject: &Subject, type_name: &str) -> KResult<Vec<KOID>> {
+        match subject.tenant.as_deref() {
+            None if self.auth.read().unwrap().holds_admin(subject) => {
+                self.repo.scan_type(type_name)
+            }
+            tenant => self.repo.scan_tenant_type(tenant, type_name),
+        }
     }
 
     /// Resolve a koid slice into readable KOs with the SAME per-object
@@ -6205,7 +6708,10 @@ impl Kernel {
 
     // ---- Policy-as-KO (MRFC-0030 Phase 7b) --------------------------------
 
-    /// Deploy a Policy KO. When evaluated, determines whether an action is allowed.
+    /// Deploy a Policy KO. When evaluated, determines whether an action is allowed. Deployed
+    /// policies bind every online caller — including admins — but never the process's own
+    /// services (`Subject::internal`, e.g. `aikoql key migrate-governed`), which are held to
+    /// no deployed policy, as the masker holds them to no property rule.
     pub fn deploy_policy(
         &self,
         name: &str,
@@ -7901,4 +8407,47 @@ mod tests {
             .expect_err("the policy changed under it");
         assert!(err.to_string().contains("ONT-GOV-011"), "{err}");
     }
+}
+
+/// Field ciphertext from before governed writes left in live governed heads (see
+/// [`Kernel::legacy_ciphertext`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LegacyCiphertext {
+    /// Legacy ontologies: the migration republishes them and the DEK roll waits for them.
+    pub ontologies: Vec<KOID>,
+    /// Other governed records with legacy ciphertext: readable by id under
+    /// `[encryption.legacy_decrypt]`, kept under a retained generation; nothing waits for them.
+    pub other: Vec<KOID>,
+    /// Governed records with a value that starts like field ciphertext but that no retained key
+    /// opens: left as they are, reported only.
+    pub unopened: Vec<KOID>,
+}
+
+/// The tenants whose key a write before governed writes could have used for `ko`: its own, then
+/// the default one a tenant-less caller encrypted under.
+fn legacy_tenants(ko: &KnowledgeObject) -> Vec<String> {
+    match &ko.metadata.tenant {
+        Some(t) if t != "default" => vec![t.clone(), "default".into()],
+        _ => vec!["default".into()],
+    }
+}
+
+/// A governed record's legacy fields: each top-level value a retained key opens, with its
+/// plaintext, and whether some other value starts like field ciphertext but opens under none.
+fn legacy_fields(fc: &FieldCrypto, ko: &KnowledgeObject) -> (Vec<(String, Value)>, bool) {
+    let tenants = legacy_tenants(ko);
+    let tenants: Vec<&str> = tenants.iter().map(String::as_str).collect();
+    let mut opened = Vec::new();
+    let mut unopened = false;
+    for (field, v) in &ko.properties {
+        let Value::Bytes(b) = v else { continue };
+        if b.first() != Some(&0x01) {
+            continue;
+        }
+        match fc.open_field(&tenants, field, b) {
+            Some(plain) => opened.push((field.clone(), plain)),
+            None => unopened = true,
+        }
+    }
+    (opened, unopened)
 }

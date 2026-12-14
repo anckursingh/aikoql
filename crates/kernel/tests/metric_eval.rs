@@ -695,3 +695,27 @@ fn a_sum_does_not_depend_on_the_row_order() {
         );
     }
 }
+
+/// C10 (Dataset B): a row whose argument is null passed the filters (it is counted) but gave no
+/// value (it is not a row of the sum), wherever it falls among the rows.
+#[test]
+fn a_null_argument_is_counted_but_gives_no_value_wherever_it_is_read() {
+    let d = def();
+    let null = || row(&[("amount", Value::Null), ("status", t("paid"))]);
+    let paid = |a: &str| row(&[("amount", t(a)), ("status", t("paid"))]);
+    for rows in [
+        vec![null(), paid("10.00"), null()],
+        vec![paid("10.00"), null(), null()],
+        vec![null(), null(), paid("10.00")],
+    ] {
+        let sum = evaluate(&d, "revenue", &rows, &EvalEnv::default()).unwrap();
+        assert_eq!((sum.counted, sum.contributed), (3, 1));
+        assert_eq!(sum.value.to_string(), "10.00");
+        let count = evaluate(&d, "order_count", &rows, &EvalEnv::default()).unwrap();
+        assert_eq!((count.counted, count.contributed), (3, 3));
+    }
+    // every value null: counted, no value, the sum's empty value
+    let rows = [null(), null()];
+    let sum = evaluate(&d, "revenue", &rows, &EvalEnv::default()).unwrap();
+    assert_eq!((sum.counted, sum.contributed), (2, 0));
+}

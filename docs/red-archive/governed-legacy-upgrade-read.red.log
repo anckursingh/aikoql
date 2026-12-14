@@ -1,0 +1,22 @@
+    Finished `test` profile [unoptimized] target(s) in 0.35s
+     Running unittests src/main.rs (target/debug/deps/aikoql-03769e10d266a09b)
+
+running 1 test
+test engine::tests::kr008_an_upgraded_database_reads_its_legacy_ontologies_and_refuses_the_roll ... FAILED
+
+failures:
+
+---- engine::tests::kr008_an_upgraded_database_reads_its_legacy_ontologies_and_refuses_the_roll stdout ----
+
+thread 'engine::tests::kr008_an_upgraded_database_reads_its_legacy_ontologies_and_refuses_the_roll' (45581787) panicked at crates/services/api/mcp/src/engine.rs:735:14:
+the post-upgrade config loads: "config /var/folders/hq/50v7jlgn0hj__fj_2pr9xlhr0000gn/T/aikoql_mcp_backend_kr008_32973.toml: TOML parse error at line 9, column 13\n  |\n9 | [encryption.legacy_decrypt]\n  |             ^^^^^^^^^^^^^^\nunknown field `legacy_decrypt`, expected one of `enabled`, `key_path`, `passphrase`, `policies`\n"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    engine::tests::kr008_an_upgraded_database_reads_its_legacy_ontologies_and_refuses_the_roll
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 852 filtered out; finished in 3.09s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

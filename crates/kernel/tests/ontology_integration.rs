@@ -318,102 +318,120 @@ fn e2e_full_pipeline_with_kernel() {
     });
     kernel.publish_ontology(p).unwrap();
 
+    // imported rows: written through the importer's path, the one that may set provenance
     // 2. Import PG employees (Alice)
     let alice_koid = kernel
-        .remember(RememberRequest {
-            context: subj.clone().into(),
-            koid: None,
-            expected_version: Some(0),
-            idempotency_key: Some("e2e-alice".into()),
-            metadata: Metadata {
-                type_name: "employees".into(),
-                tenant: None,
-                schema_version: 1,
-                tags: vec!["imported".into(), "postgres".into()],
+        .remember_imported(
+            RememberRequest {
+                context: subj.clone().into(),
+                koid: None,
+                expected_version: Some(0),
+                idempotency_key: Some("e2e-alice".into()),
+                metadata: Metadata {
+                    type_name: "employees".into(),
+                    tenant: None,
+                    schema_version: 1,
+                    tags: vec![
+                        "imported".into(),
+                        "source:postgres".into(),
+                        "postgres".into(),
+                    ],
+                },
+                properties: add_props(
+                    make_ko("employees", vec![], vec![]),
+                    vec![("employee_id", "Alice"), ("department", "Engineering")],
+                )
+                .properties,
+                semantic: None,
+                relationships: vec![],
+                security: Some(SecurityDescriptor {
+                    owner: "admin".into(),
+                    acl: vec![],
+                    classification: None,
+                }),
+                extensions: ExtensionMap::new(),
+                origin: Origin::Human,
+                note: None,
+                referential_policy: ReferentialPolicy::default(),
             },
-            properties: add_props(
-                make_ko("employees", vec![], vec![]),
-                vec![("employee_id", "Alice"), ("department", "Engineering")],
-            )
-            .properties,
-            semantic: None,
-            relationships: vec![],
-            security: Some(SecurityDescriptor {
-                owner: "admin".into(),
-                acl: vec![],
-                classification: None,
-            }),
-            extensions: ExtensionMap::new(),
-            origin: Origin::Human,
-            note: None,
-            referential_policy: ReferentialPolicy::default(),
-        })
+            &aikoql_kernel::ImportGrant::for_importer(),
+        )
         .unwrap()
         .koid;
 
     // 3. Import Mongo employee (Bob)
     let bob_koid = kernel
-        .remember(RememberRequest {
-            context: subj.clone().into(),
-            koid: None,
-            expected_version: Some(0),
-            idempotency_key: Some("e2e-bob".into()),
-            metadata: Metadata {
-                type_name: "employee".into(),
-                tenant: None,
-                schema_version: 1,
-                tags: vec!["imported".into(), "mongodb".into()],
+        .remember_imported(
+            RememberRequest {
+                context: subj.clone().into(),
+                koid: None,
+                expected_version: Some(0),
+                idempotency_key: Some("e2e-bob".into()),
+                metadata: Metadata {
+                    type_name: "employee".into(),
+                    tenant: None,
+                    schema_version: 1,
+                    tags: vec!["imported".into(), "source:mongodb".into(), "mongodb".into()],
+                },
+                properties: add_props(
+                    make_ko("employee", vec![], vec![]),
+                    vec![("emp_name", "Bob"), ("dept_name", "Engineering")],
+                )
+                .properties,
+                semantic: None,
+                relationships: vec![],
+                security: Some(SecurityDescriptor {
+                    owner: "admin".into(),
+                    acl: vec![],
+                    classification: None,
+                }),
+                extensions: ExtensionMap::new(),
+                origin: Origin::Human,
+                note: None,
+                referential_policy: ReferentialPolicy::default(),
             },
-            properties: add_props(
-                make_ko("employee", vec![], vec![]),
-                vec![("emp_name", "Bob"), ("dept_name", "Engineering")],
-            )
-            .properties,
-            semantic: None,
-            relationships: vec![],
-            security: Some(SecurityDescriptor {
-                owner: "admin".into(),
-                acl: vec![],
-                classification: None,
-            }),
-            extensions: ExtensionMap::new(),
-            origin: Origin::Human,
-            note: None,
-            referential_policy: ReferentialPolicy::default(),
-        })
+            &aikoql_kernel::ImportGrant::for_importer(),
+        )
         .unwrap()
         .koid;
 
     // 4. Import Department
     let dept_koid = kernel
-        .remember(RememberRequest {
-            context: subj.clone().into(),
-            koid: None,
-            expected_version: Some(0),
-            idempotency_key: Some("e2e-dept".into()),
-            metadata: Metadata {
-                type_name: "departments".into(),
-                tenant: None,
-                schema_version: 1,
-                tags: vec!["imported".into(), "postgres".into()],
+        .remember_imported(
+            RememberRequest {
+                context: subj.clone().into(),
+                koid: None,
+                expected_version: Some(0),
+                idempotency_key: Some("e2e-dept".into()),
+                metadata: Metadata {
+                    type_name: "departments".into(),
+                    tenant: None,
+                    schema_version: 1,
+                    tags: vec![
+                        "imported".into(),
+                        "source:postgres".into(),
+                        "postgres".into(),
+                    ],
+                },
+                properties: add_props(
+                    make_ko("departments", vec![], vec![]),
+                    vec![("name", "Engineering")],
+                )
+                .properties,
+                semantic: None,
+                relationships: vec![],
+                security: Some(SecurityDescriptor {
+                    owner: "admin".into(),
+                    acl: vec![],
+                    classification: None,
+                }),
+                extensions: ExtensionMap::new(),
+                origin: Origin::Human,
+                note: None,
+                referential_policy: ReferentialPolicy::default(),
             },
-            properties: add_props(
-                make_ko("departments", vec![], vec![]),
-                vec![("name", "Engineering")],
-            )
-            .properties,
-            semantic: None,
-            relationships: vec![],
-            security: Some(SecurityDescriptor {
-                owner: "admin".into(),
-                acl: vec![],
-                classification: None,
-            }),
-            extensions: ExtensionMap::new(),
-            origin: Origin::Human,
-            note: None,
-            referential_policy: ReferentialPolicy::default(),
-        })
+            &aikoql_kernel::ImportGrant::for_importer(),
+        )
         .unwrap()
         .koid;
 

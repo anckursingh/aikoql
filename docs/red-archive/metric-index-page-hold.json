@@ -1,0 +1,9 @@
+{
+  "id": "metric-index-page-hold",
+  "pre_fix_commit": "9df19c7049cad14954bf35eaf87157fcefd69170",
+  "command": "cargo test -p aikoql-kernel --test metric_exec -- in_pages_never_whole",
+  "captured_at": "2026-12-12T13:34:33Z",
+  "captured_head": "9df19c7049cad14954bf35eaf87157fcefd69170",
+  "exit_code": 101,
+  "note": "GREEN: Reader::page reserves one full page (CHUNK * KOID_LEN plus the cursor key, from the type name alone) once per walk and releases it when the walk ends, so usage.bytes and the byte budget no longer follow how many entries, of any tenant, a page holds (896 vs 253 bytes at RED for a 50-order foreign crowd)."
+}

@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 const MAX_PRECISION: u32 = 38;
 const DIV_MIN_SCALE: u32 = 6;
-const TIME_GRAINS: [&str; 6] = ["hour", "day", "week", "month", "quarter", "year"];
+pub(crate) const TIME_GRAINS: [&str; 6] = ["hour", "day", "week", "month", "quarter", "year"];
 
 /// What the checker found: codes per metric index, and the type of each metric that checked.
 pub(crate) struct Checked {
@@ -39,11 +39,46 @@ pub(crate) struct Checked {
 /// The metrics' indices in dependency order (a metric after every metric it refers to), and the
 /// indices left over because they sit on or behind a cycle.
 pub(crate) fn dependency_order(metrics: &[MetricDef]) -> (Vec<usize>, BTreeSet<usize>) {
+    order_of(&dependencies(metrics))
+}
+
+/// The most metrics one derived metric may nest, itself included.
+pub const MAX_DERIVED_DEPTH: usize = 64;
+/// The most plan nodes one metric may expand to (a part used twice counts twice).
+pub const MAX_PLAN_NODES: usize = 256;
+
+/// Per metric: how deep its references nest (1 for a metric over properties) and how many plan
+/// nodes it expands to, each saturating; `None` on or behind a cycle. One pass in dependency
+/// order, never recursion, so neither a long chain nor a wide sharing of parts costs more than
+/// the references themselves.
+pub(crate) fn derived_shape(metrics: &[MetricDef]) -> Vec<Option<(usize, usize)>> {
+    let deps = dependencies(metrics);
+    let (order, _) = order_of(&deps);
+    let mut shape: Vec<Option<(usize, usize)>> = vec![None; metrics.len()];
+    for i in order {
+        let (mut depth, mut nodes) = (0usize, 1usize);
+        for &d in &deps[i] {
+            let (dd, dn) = shape[d].unwrap_or((0, 0));
+            depth = depth.max(dd);
+            nodes = nodes.saturating_add(dn);
+        }
+        shape[i] = Some((depth.saturating_add(1), nodes));
+    }
+    shape
+}
+
+/// Whether a metric of this shape nests or expands past what a plan may hold.
+pub(crate) fn too_big(shape: Option<(usize, usize)>) -> bool {
+    shape.is_some_and(|(depth, nodes)| depth > MAX_DERIVED_DEPTH || nodes > MAX_PLAN_NODES)
+}
+
+/// Each metric's references to other metrics, as indices.
+fn dependencies(metrics: &[MetricDef]) -> Vec<BTreeSet<usize>> {
     let mut by_id: BTreeMap<&str, usize> = BTreeMap::new();
     for (i, m) in metrics.iter().enumerate() {
         by_id.entry(m.id.as_str()).or_insert(i);
     }
-    let deps: Vec<BTreeSet<usize>> = metrics
+    metrics
         .iter()
         .map(|m| {
             std::iter::once(&m.expression)
@@ -55,16 +90,20 @@ pub(crate) fn dependency_order(metrics: &[MetricDef]) -> (Vec<usize>, BTreeSet<u
                 })
                 .collect()
         })
-        .collect();
-    let mut users: Vec<Vec<usize>> = vec![Vec::new(); metrics.len()];
+        .collect()
+}
+
+fn order_of(deps: &[BTreeSet<usize>]) -> (Vec<usize>, BTreeSet<usize>) {
+    let n = deps.len();
+    let mut users: Vec<Vec<usize>> = vec![Vec::new(); n];
     let mut waiting: Vec<usize> = deps.iter().map(BTreeSet::len).collect();
     for (i, ds) in deps.iter().enumerate() {
         for &d in ds {
             users[d].push(i);
         }
     }
-    let mut ready: VecDeque<usize> = (0..metrics.len()).filter(|&i| waiting[i] == 0).collect();
-    let mut order = Vec::with_capacity(metrics.len());
+    let mut ready: VecDeque<usize> = (0..n).filter(|&i| waiting[i] == 0).collect();
+    let mut order = Vec::with_capacity(n);
     while let Some(i) = ready.pop_front() {
         order.push(i);
         for &u in &users[i] {
@@ -74,7 +113,7 @@ pub(crate) fn dependency_order(metrics: &[MetricDef]) -> (Vec<usize>, BTreeSet<u
             }
         }
     }
-    let left = (0..metrics.len()).filter(|&i| waiting[i] > 0).collect();
+    let left = (0..n).filter(|&i| waiting[i] > 0).collect();
     (order, left)
 }
 
@@ -193,7 +232,44 @@ fn plain(kind: Kind, nullable: bool) -> SemType {
         kind,
         unit: None,
         currency: None,
+        currency_property: None,
         nullable,
+    }
+}
+
+/// `(unit, currency, currency_property)` of a type.
+type Tags = (Option<String>, Option<String>, Option<(String, String)>);
+
+fn tags(t: &SemType) -> Tags {
+    (
+        t.unit.clone(),
+        t.currency.clone(),
+        t.currency_property.clone(),
+    )
+}
+
+/// What currency an amount is in, for comparing two amounts.
+#[derive(PartialEq, Eq)]
+enum Money<'a> {
+    None,
+    Fixed(&'a str),
+    PerRow(&'a str, &'a str),
+}
+
+fn money(t: &SemType) -> Money<'_> {
+    match (&t.currency, &t.currency_property) {
+        (Some(c), _) => Money::Fixed(c),
+        (None, Some((class, property))) => Money::PerRow(class, property),
+        (None, None) => Money::None,
+    }
+}
+
+/// Two amounts in different currencies met: a per-row currency needs a conversion first.
+fn money_mismatch(l: &SemType, r: &SemType) -> &'static str {
+    if l.currency_property.is_some() || r.currency_property.is_some() {
+        "ONT-TYPE-012"
+    } else {
+        "ONT-TYPE-003"
     }
 }
 
@@ -271,7 +347,10 @@ impl Cx<'_> {
             let timestamp = match &t.time {
                 SemanticRef::Property { class, property } => {
                     has_property(self.def, self.unlisted, class, property)
-                        && self.property_kind(property) == Some(Kind::Timestamp)
+                        && matches!(
+                            self.property_kind(property),
+                            Some(Kind::Timestamp | Kind::Date)
+                        )
                 }
                 _ => false,
             };
@@ -319,6 +398,7 @@ impl Cx<'_> {
             ("Text", _) => Kind::Text,
             ("Bool", _) => Kind::Bool,
             ("DateTime", _) => Kind::Timestamp,
+            ("Date", _) => Kind::Date,
             _ => return None,
         })
     }
@@ -349,6 +429,11 @@ impl Cx<'_> {
                     kind,
                     unit: pd.unit.clone().filter(|_| tags),
                     currency: pd.currency.clone().filter(|_| tags),
+                    currency_property: pd
+                        .currency_property
+                        .clone()
+                        .filter(|_| tags)
+                        .map(|code| (class.clone(), code)),
                     nullable: pd.nullable || !pd.required,
                 })
             }
@@ -391,6 +476,7 @@ impl Cx<'_> {
                     kind,
                     unit: unit.clone(),
                     currency: currency.clone(),
+                    currency_property: None,
                 })
             }
             MetricExpr::Arith { op, left, right } => {
@@ -472,20 +558,20 @@ impl Cx<'_> {
     }
 
     /// The tags of a sum or comparison: equal on both sides, or one side the null literal.
-    fn same_tags(&mut self, l: &SemType, r: &SemType) -> Option<(Option<String>, Option<String>)> {
+    fn same_tags(&mut self, l: &SemType, r: &SemType) -> Option<Tags> {
         if l.kind == Kind::Null {
-            return Some((r.unit.clone(), r.currency.clone()));
+            return Some(tags(r));
         }
         if r.kind == Kind::Null {
-            return Some((l.unit.clone(), l.currency.clone()));
+            return Some(tags(l));
         }
         if l.unit != r.unit {
-            return self.no("ONT-TYPE-002").map(|_| (None, None));
+            return self.no("ONT-TYPE-002").map(|_| (None, None, None));
         }
-        if l.currency != r.currency {
-            return self.no("ONT-TYPE-003").map(|_| (None, None));
+        if money(l) != money(r) {
+            return self.no(money_mismatch(l, r)).map(|_| (None, None, None));
         }
-        Some((l.unit.clone(), l.currency.clone()))
+        Some(tags(l))
     }
 
     fn arith(&mut self, op: ArithOp, l: SemType, r: SemType) -> Option<SemType> {
@@ -510,29 +596,37 @@ impl Cx<'_> {
         if (l.kind == Kind::Float) != (r.kind == Kind::Float) {
             return self.no("ONT-TYPE-004");
         }
-        let (unit, currency) = match op {
+        let (unit, currency, currency_property) = match op {
             ArithOp::Add | ArithOp::Sub => self.same_tags(&l, &r)?,
             ArithOp::Mul => {
                 if l.unit.is_some() && r.unit.is_some() {
                     return self.no("ONT-TYPE-002");
                 }
-                if l.currency.is_some() && r.currency.is_some() {
-                    return self.no("ONT-TYPE-003");
+                if money(&l) != Money::None && money(&r) != Money::None {
+                    return self.no(money_mismatch(&l, &r));
                 }
-                (l.unit.or(r.unit), l.currency.or(r.currency))
+                let (lm, rm) = (money(&l) != Money::None, money(&r) != Money::None);
+                let (_, lc, lp) = tags(&l);
+                let (_, rc, rp) = tags(&r);
+                let (currency, currency_property) = match (lm, rm) {
+                    (true, _) => (lc, lp),
+                    _ => (rc, rp),
+                };
+                (l.unit.or(r.unit), currency, currency_property)
             }
             ArithOp::Div => {
-                let unit = match (l.unit, r.unit) {
+                let unit = match (l.unit.clone(), r.unit.clone()) {
                     (a, None) => a,
                     (Some(a), Some(b)) if a == b => None,
                     _ => return self.no("ONT-TYPE-002"),
                 };
-                let currency = match (l.currency, r.currency) {
-                    (a, None) => a,
-                    (Some(a), Some(b)) if a == b => None,
-                    _ => return self.no("ONT-TYPE-003"),
+                // amount / plain keeps the currency; amount / amount of one currency is a ratio
+                let (currency, currency_property) = match (money(&l), money(&r)) {
+                    (_, Money::None) => (l.currency.clone(), l.currency_property.clone()),
+                    (a, b) if a == b => (None, None),
+                    _ => return self.no(money_mismatch(&l, &r)),
                 };
-                (unit, currency)
+                (unit, currency, currency_property)
             }
         };
         let kind = match op {
@@ -560,6 +654,7 @@ impl Cx<'_> {
             kind,
             unit,
             currency,
+            currency_property,
             nullable,
         })
     }
@@ -612,7 +707,7 @@ impl Cx<'_> {
             if (a.kind == Kind::Float) != (b.kind == Kind::Float) {
                 return self.no("ONT-TYPE-004");
             }
-            let (unit, currency) = self.same_tags(&a, &b)?;
+            let (unit, currency, currency_property) = self.same_tags(&a, &b)?;
             let kind = if a.kind == b.kind {
                 a.kind
             } else {
@@ -624,6 +719,7 @@ impl Cx<'_> {
                 kind,
                 unit,
                 currency,
+                currency_property,
                 nullable,
             });
         }
@@ -636,6 +732,8 @@ impl Cx<'_> {
     fn aggregate(&mut self, func: AggFunc, a: SemType) -> Option<SemType> {
         let kind = match func {
             AggFunc::Count | AggFunc::CountDistinct => return Some(plain(Kind::Int, false)),
+            // rows in several currencies never sum, average or range before a conversion
+            _ if a.currency_property.is_some() => return self.no("ONT-TYPE-012"),
             _ if a.kind == Kind::Null => Kind::Null,
             AggFunc::Sum | AggFunc::Avg if !numeric(&a.kind) => return self.no("ONT-TYPE-001"),
             AggFunc::Sum => match a.kind {
@@ -655,6 +753,7 @@ impl Cx<'_> {
             kind,
             unit: a.unit,
             currency: a.currency,
+            currency_property: None,
             nullable: true,
         })
     }
@@ -704,6 +803,7 @@ impl Cx<'_> {
                     nullable: t.nullable || t.kind == Kind::Text,
                     unit: t.unit.filter(|_| keep),
                     currency: t.currency.filter(|_| keep),
+                    currency_property: t.currency_property.filter(|_| keep),
                     kind: to,
                 })
             }
@@ -717,7 +817,10 @@ impl Cx<'_> {
                     .time
                     .as_ref()
                     .is_some_and(|t| is_timezone(&t.timezone));
-                if !TIME_GRAINS.contains(&grain) || t.kind != Kind::Timestamp || !zoned {
+                // a date buckets by day or coarser; it has no hours
+                let bucketable =
+                    t.kind == Kind::Timestamp || (t.kind == Kind::Date && grain != "hour");
+                if !TIME_GRAINS.contains(&grain) || !bucketable || !zoned {
                     return self.no("ONT-TYPE-008");
                 }
                 let kind = if grain == "hour" {
@@ -727,10 +830,42 @@ impl Cx<'_> {
                 };
                 Some(plain(kind, t.nullable))
             }
-            ("convert_currency", [amount, code, table]) => {
+            ("convert_currency", [amount, code, table, rest @ ..]) if rest.len() <= 1 => {
                 let (Some(code), Some(table)) = (literal_text(code), literal_text(table)) else {
                     return self.no("ONT-TYPE-006");
                 };
+                // a rate type is a literal text, named exactly when the table has the column
+                let rate_type = match rest {
+                    [] => None,
+                    [k] => match literal_text(k) {
+                        Some(k) if !k.trim().is_empty() => Some(k),
+                        _ => return self.no("ONT-TYPE-007"),
+                    },
+                    _ => unreachable!("guarded"),
+                };
+                let column = |p: &str| has_property(self.def, self.unlisted, table, p);
+                let typed =
+                    column("rate_type") && self.property_kind("rate_type") == Some(Kind::Text);
+                if typed != rate_type.is_some() {
+                    return self.no("ONT-TYPE-007");
+                }
+                // a dated table picks by the row's local date: it needs the metric's time
+                if column("effective_from") {
+                    let date_or_ts = |p: &str| {
+                        matches!(self.property_kind(p), Some(Kind::Date | Kind::Timestamp))
+                    };
+                    let timed = self
+                        .metric
+                        .time
+                        .as_ref()
+                        .is_some_and(|t| is_timezone(&t.timezone));
+                    if !date_or_ts("effective_from")
+                        || (column("effective_to") && !date_or_ts("effective_to"))
+                        || !timed
+                    {
+                        return self.no("ONT-TYPE-007");
+                    }
+                }
                 let t = self.ty(amount, mode)?;
                 let rate_table = ["from_currency", "to_currency"].iter().all(|p| {
                     has_property(self.def, self.unlisted, table, p)
@@ -738,7 +873,7 @@ impl Cx<'_> {
                 }) && has_property(self.def, self.unlisted, table, "rate")
                     && self.property_kind("rate").is_some_and(|k| numeric(&k));
                 if !numeric(&t.kind)
-                    || t.currency.is_none()
+                    || (t.currency.is_none() && t.currency_property.is_none())
                     || !is_currency_code(code)
                     || !rate_table
                 {
@@ -752,6 +887,7 @@ impl Cx<'_> {
                     kind,
                     unit: None,
                     currency: Some(code.to_string()),
+                    currency_property: None,
                     nullable: true,
                 })
             }

@@ -1,0 +1,132 @@
+warning: function `install` is never used
+  --> crates/services/api/mcp/src/metric_query.rs:11:15
+   |
+11 | pub(crate) fn install(_limits: Limits) {}
+   |               ^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `record_metric_query` is never used
+   --> crates/services/api/mcp/src/observability.rs:204:15
+    |
+204 | pub(crate) fn record_metric_query(_outcome: &str) {}
+    |               ^^^^^^^^^^^^^^^^^^^
+
+
+running 15 tests
+metric_query::tests::a_question_never_raises_the_server_limits --- FAILED
+config::tests::metric_query_limits_from_toml --- FAILED
+metric_query::tests::both_tools_are_registered_read_only_tools --- FAILED
+metric_query::tests::outcomes_are_counted --- FAILED
+metric_query::tests::typed_filter_values_reach_the_question --- FAILED
+metric_query::tests::malformed_arguments_are_invalid_argument --- FAILED
+metric_query::tests::a_filter_and_a_time_window_narrow_the_answer --- FAILED
+api_rest::tests::metric_routes_answer_through_the_metric_tools --- FAILED
+metric_query::tests::a_lowered_limit_refuses_as_evidence_insufficient --- FAILED
+metric_query::tests::answerable_says_yes_without_reading_a_row --- FAILED
+metric_query::tests::an_unanswerable_question_is_a_result_with_every_category --- FAILED
+metric_query::tests::a_scope_with_no_published_ontology_refuses_as_concept_absent --- FAILED
+metric_query::tests::answers_revenue_by_region_with_usage_and_provenance --- FAILED
+metric_query::tests::each_query_writes_one_audit_line_naming_no_value --- FAILED
+sources::checks::tests::a_query_naming_a_metric_is_refused_not_answered_empty --- FAILED
+
+failures:
+
+---- metric_query::tests::a_question_never_raises_the_server_limits stdout ----
+
+thread 'metric_query::tests::a_question_never_raises_the_server_limits' (42963793) panicked at crates/services/api/mcp/src/metric_query/tests.rs:154:88:
+called `Result::unwrap()` on an `Err` value: "not implemented"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- config::tests::metric_query_limits_from_toml stdout ----
+
+thread 'config::tests::metric_query_limits_from_toml' (42963790) panicked at crates/services/api/mcp/src/config.rs:1700:74:
+called `Result::unwrap()` on an `Err` value: "config /var/folders/hq/50v7jlgn0hj__fj_2pr9xlhr0000gn/T/aikoql-config-test-22616-0.toml: TOML parse error at line 1, column 2\n  |\n1 | [metric_query]\n  |  ^^^^^^^^^^^^\nunknown field `metric_query`, expected one of `storage`, `database`, `server`, `auth`, `encryption`, `rate_limit`, `embedding`, `logging`, `ingestion`, `chat`, `sources`\n"
+
+---- metric_query::tests::both_tools_are_registered_read_only_tools stdout ----
+
+thread 'metric_query::tests::both_tools_are_registered_read_only_tools' (42963798) panicked at crates/services/api/mcp/src/metric_query/tests.rs:301:14:
+metric_query: ()
+
+---- metric_query::tests::outcomes_are_counted stdout ----
+
+thread 'metric_query::tests::outcomes_are_counted' (42963801) panicked at crates/services/api/mcp/src/metric_query/tests.rs:282:32:
+answered not rendered: 
+
+---- metric_query::tests::typed_filter_values_reach_the_question stdout ----
+
+thread 'metric_query::tests::typed_filter_values_reach_the_question' (42963802) panicked at crates/services/api/mcp/src/metric_query/tests.rs:230:6:
+called `Result::unwrap()` on an `Err` value: "not implemented"
+
+---- metric_query::tests::malformed_arguments_are_invalid_argument stdout ----
+
+thread 'metric_query::tests::malformed_arguments_are_invalid_argument' (42963800) panicked at crates/services/api/mcp/src/metric_query/tests.rs:207:9:
+{}: not implemented
+
+---- metric_query::tests::a_filter_and_a_time_window_narrow_the_answer stdout ----
+
+thread 'metric_query::tests::a_filter_and_a_time_window_narrow_the_answer' (42963791) panicked at crates/services/api/mcp/src/metric_query/tests.rs:63:10:
+called `Result::unwrap()` on an `Err` value: "not implemented"
+
+---- api_rest::tests::metric_routes_answer_through_the_metric_tools stdout ----
+
+thread 'api_rest::tests::metric_routes_answer_through_the_metric_tools' (42963789) panicked at crates/services/api/mcp/src/api_rest.rs:1591:13:
+404 Not Found {"error":"Not Found"}
+
+---- metric_query::tests::a_lowered_limit_refuses_as_evidence_insufficient stdout ----
+
+thread 'metric_query::tests::a_lowered_limit_refuses_as_evidence_insufficient' (42963792) panicked at crates/services/api/mcp/src/metric_query/tests.rs:133:10:
+called `Result::unwrap()` on an `Err` value: "not implemented"
+
+---- metric_query::tests::answerable_says_yes_without_reading_a_row stdout ----
+
+thread 'metric_query::tests::answerable_says_yes_without_reading_a_row' (42963796) panicked at crates/services/api/mcp/src/metric_query/tests.rs:92:10:
+called `Result::unwrap()` on an `Err` value: "not implemented"
+
+---- metric_query::tests::an_unanswerable_question_is_a_result_with_every_category stdout ----
+
+thread 'metric_query::tests::an_unanswerable_question_is_a_result_with_every_category' (42963795) panicked at crates/services/api/mcp/src/metric_query/tests.rs:107:75:
+called `Result::unwrap()` on an `Err` value: "not implemented"
+
+---- metric_query::tests::a_scope_with_no_published_ontology_refuses_as_concept_absent stdout ----
+
+thread 'metric_query::tests::a_scope_with_no_published_ontology_refuses_as_concept_absent' (42963794) panicked at crates/services/api/mcp/src/metric_query/tests.rs:170:10:
+called `Result::unwrap()` on an `Err` value: "not implemented"
+
+---- metric_query::tests::answers_revenue_by_region_with_usage_and_provenance stdout ----
+
+thread 'metric_query::tests::answers_revenue_by_region_with_usage_and_provenance' (42963797) panicked at crates/services/api/mcp/src/metric_query/tests.rs:25:10:
+called `Result::unwrap()` on an `Err` value: "not implemented"
+
+---- metric_query::tests::each_query_writes_one_audit_line_naming_no_value stdout ----
+
+thread 'metric_query::tests::each_query_writes_one_audit_line_naming_no_value' (42963799) panicked at crates/services/api/mcp/src/metric_query/tests.rs:259:10:
+called `Result::unwrap()` on an `Err` value: "not implemented"
+
+---- sources::checks::tests::a_query_naming_a_metric_is_refused_not_answered_empty stdout ----
+
+thread 'sources::checks::tests::a_query_naming_a_metric_is_refused_not_answered_empty' (42963803) panicked at crates/services/api/mcp/src/sources/checks.rs:1621:9:
+AIKOQL1053: 'revenue' is a metric of the ontology: it is defined and checked, not computed yet; MATCH reads classes and stored types
+
+
+failures:
+    api_rest::tests::metric_routes_answer_through_the_metric_tools
+    config::tests::metric_query_limits_from_toml
+    metric_query::tests::a_filter_and_a_time_window_narrow_the_answer
+    metric_query::tests::a_lowered_limit_refuses_as_evidence_insufficient
+    metric_query::tests::a_question_never_raises_the_server_limits
+    metric_query::tests::a_scope_with_no_published_ontology_refuses_as_concept_absent
+    metric_query::tests::an_unanswerable_question_is_a_result_with_every_category
+    metric_query::tests::answerable_says_yes_without_reading_a_row
+    metric_query::tests::answers_revenue_by_region_with_usage_and_provenance
+    metric_query::tests::both_tools_are_registered_read_only_tools
+    metric_query::tests::each_query_writes_one_audit_line_naming_no_value
+    metric_query::tests::malformed_arguments_are_invalid_argument
+    metric_query::tests::outcomes_are_counted
+    metric_query::tests::typed_filter_values_reach_the_question
+    sources::checks::tests::a_query_naming_a_metric_is_refused_not_answered_empty
+
+test result: FAILED. 0 passed; 15 failed; 0 ignored; 0 measured; 846 filtered out; finished in 0.30s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

@@ -1,0 +1,33 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.52s
+     Running tests/version_leak.rs (target/debug/deps/version_leak-24f417c028dde7c2)
+
+running 2 tests
+test a_writer_who_may_not_read_never_learns_the_version_but_a_reader_does ... FAILED
+test a_create_at_a_computed_import_id_never_tells_a_foreign_tenant_its_version ... FAILED
+
+failures:
+
+---- a_writer_who_may_not_read_never_learns_the_version_but_a_reader_does stdout ----
+
+thread 'a_writer_who_may_not_read_never_learns_the_version_but_a_reader_does' (47205649) panicked at crates/kernel/tests/version_leak.rs:119:5:
+assertion `left == right` failed
+  left: "VERSION_CONFLICT: <koid> expected version 7 found 1"
+ right: "VERSION_CONFLICT: <koid> expected version 7 found 3"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- a_create_at_a_computed_import_id_never_tells_a_foreign_tenant_its_version stdout ----
+
+thread 'a_create_at_a_computed_import_id_never_tells_a_foreign_tenant_its_version' (47205648) panicked at crates/kernel/tests/version_leak.rs:101:9:
+assertion `left == right` failed: the answer depends on the stored version
+  left: "VERSION_CONFLICT: <koid> expected version 0 found 1"
+ right: "VERSION_CONFLICT: <koid> expected version 0 found 3"
+
+
+failures:
+    a_create_at_a_computed_import_id_never_tells_a_foreign_tenant_its_version
+    a_writer_who_may_not_read_never_learns_the_version_but_a_reader_does
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test version_leak`
+EXIT=101

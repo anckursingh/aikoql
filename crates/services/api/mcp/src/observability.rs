@@ -200,6 +200,39 @@ static ONTOLOGY_FINDINGS: [AtomicU64; 3] =
     [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
 static ONTOLOGY_REFUSED: AtomicU64 = AtomicU64::new(0);
 
+const METRIC_OUTCOMES: [&str; 5] = ["answered", "answerable", "refused", "unsupported", "failed"];
+static METRIC_QUERIES: [AtomicU64; 5] = [
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+];
+
+/// One metric question, by outcome; an outcome not listed counts as failed.
+pub(crate) fn record_metric_query(outcome: &str) {
+    let i = METRIC_OUTCOMES
+        .iter()
+        .position(|o| *o == outcome)
+        .unwrap_or(4);
+    METRIC_QUERIES[i].fetch_add(1, Ordering::Relaxed);
+}
+
+/// Metric questions by outcome; every outcome renders from the start, and no metric is a label.
+pub(crate) fn prometheus_metric_query_metrics() -> String {
+    let mut out = String::from(
+        "# HELP aikoql_metric_queries_total Metric questions asked, by outcome.\n\
+         # TYPE aikoql_metric_queries_total counter\n",
+    );
+    for (o, n) in METRIC_OUTCOMES.iter().zip(&METRIC_QUERIES) {
+        out.push_str(&format!(
+            "aikoql_metric_queries_total{{outcome=\"{o}\"}} {}\n",
+            n.load(Ordering::Relaxed)
+        ));
+    }
+    out
+}
+
 /// The findings one ontology check or save reported.
 pub(crate) fn record_ontology_findings(
     found: &[aikoql_kernel::knowledge::diagnostics::Diagnostic],

@@ -139,7 +139,7 @@ impl<'a> ScanOperator<'a> {
 impl PhysicalOperator for ScanOperator<'_> {
     fn open(&mut self) -> KResult<()> {
         if !self.opened {
-            self.koids = self.kernel.type_koids(&self.type_name)?;
+            self.koids = self.kernel.koids_for(&self.subject, &self.type_name)?;
             self.opened = true;
         }
         // The version-set pin: payloads resolve at this instant's HLC — the

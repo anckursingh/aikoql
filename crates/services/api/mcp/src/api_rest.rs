@@ -168,6 +168,8 @@ const REST_TOOLS: &[(&str, &str, &str)] = &[
     ("POST", "/api/v1/discover-ontology", "discover_ontology"),
     ("POST", "/api/v1/ontology/validate", "validate_ontology"),
     ("POST", "/api/v1/ontology/history", "ontology_history"),
+    ("POST", "/api/v1/metrics/query", "metric_query"),
+    ("POST", "/api/v1/metrics/answerable", "metric_answerable"),
     (
         "POST",
         "/api/v1/ontology/certification",
@@ -378,6 +380,14 @@ fn route_inner(
         ("POST", "/api/v1/ontology/history") => {
             need_auth()?;
             crate::tools::governance::tool_ontology_history(k, &args())
+        }
+        ("POST", "/api/v1/metrics/query") => {
+            need_auth()?;
+            crate::metric_query::tool_metric_query(k, &args(), db_path)
+        }
+        ("POST", "/api/v1/metrics/answerable") => {
+            need_auth()?;
+            crate::metric_query::tool_metric_answerable(k, &args(), db_path)
         }
         ("POST", "/api/v1/ontology/certification") => {
             need_auth()?;
@@ -1411,6 +1421,8 @@ fn openapi_spec() -> Result<J, String> {
             "/ontology": {"get": {"summary": "The scope's active ontology"},
                           "post": {"summary": "Save the ontology as its next version"}},
             "/ontology/validate": {"post": {"summary": "Check an ontology without saving it"}},
+            "/metrics/query": {"post": {"summary": "Answer a metric question over the published ontology"}},
+            "/metrics/answerable": {"post": {"summary": "Whether a metric question could be answered, reading no row"}},
             "/ontology/history": {"post": {"summary": "Ontology versions with their impact reports and decisions"}},
             "/ontology/certification": {"post": {"summary": "Certification status of the ontology's elements"}},
             "/ontology/certify": {"post": {"summary": "Certify, renew or revoke an element (reviewer)"}},
@@ -1507,6 +1519,131 @@ mod tests {
         let _ = std::fs::remove_dir_all(&db);
     }
 
+    /// The embedder runs on a live server: after it has caught up with a publication, the version
+    /// GET reports is the version a save must name. Enrichment never versions a governed record
+    /// (the ontology, its impact report, its decision, its active-version record, a
+    /// certification), while an ordinary object still gets its vector.
+    #[test]
+    fn an_ontology_saves_after_the_embedder_has_caught_up() {
+        use aikoql_scheduler::SchedulerJob;
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("governed-embed");
+        let engine = std::sync::Arc::new(aikoql_semantic::SemanticEngine::new(
+            std::sync::Arc::new(aikoql_semantic::EmbeddingEnricher::new(
+                std::sync::Arc::new(aikoql_semantic::MockEmbeddingProvider::with_dim(8)),
+                "mock-8",
+            )),
+        ));
+        let sched = crate::Scheduler::new();
+        sched.register(engine.clone());
+        sched.start_all(&k).expect("the embedder starts");
+        // the live loop handles events in journal order and its own write-backs are events too:
+        // once its watermark reaches the journal head, everything committed so far is handled
+        let caught_up = || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            loop {
+                let head = k.journal_head().expect("journal head").0;
+                if engine.water() >= head {
+                    return;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the embedder never caught up: water {} < head {head}",
+                    engine.water()
+                );
+                std::thread::yield_now();
+            }
+        };
+        let (status, body) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/ontology",
+            serde_json::json!({"definition": m3_def("shop", "A")}),
+        );
+        assert_eq!(status, "200 OK", "{body}");
+        let (status, body) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/ontology/certify",
+            serde_json::json!({"section": "classes", "element": "A", "kind": "certify",
+                               "level": "gold", "valid_for_days": 30}),
+        );
+        assert_eq!(status, "200 OK", "{body}");
+        let (status, body) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/remember",
+            serde_json::json!({"type_name": "Note", "properties": {"body": "an ordinary note"}}),
+        );
+        assert_eq!(status, "200 OK", "{body}");
+        let note =
+            crate::KOID::from_hex(body["data"]["koid"].as_str().expect("koid")).expect("a koid");
+        caught_up();
+
+        let (status, body) = m3_call(&k, &db, "GET", "/api/v1/ontology", serde_json::json!({}));
+        assert_eq!(status, "200 OK", "{body}");
+        let version = body["data"]["version"].as_u64().expect("a version");
+        let mut def = m3_def("shop", "A");
+        def["classes"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"name": "B"}));
+        let (status, body) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/ontology",
+            serde_json::json!({"definition": def, "expected_version": version}),
+        );
+        assert_eq!(
+            status, "200 OK",
+            "a save naming GET's version {version}: {body}"
+        );
+        caught_up();
+        let (status, body) = m3_call(&k, &db, "GET", "/api/v1/ontology", serde_json::json!({}));
+        assert_eq!(status, "200 OK", "{body}");
+        assert_eq!(
+            body["data"]["version"].as_u64(),
+            Some(version + 1),
+            "{body}"
+        );
+        let admin = crate::Subject::with_roles("admin", &["admin"]);
+        let ordinary = k.get(&admin, &note).expect("the note");
+        assert!(
+            ordinary.semantic.is_some(),
+            "an ordinary object gets its vector"
+        );
+        // only publication versions them: the ontology and its active-version record moved once
+        // per save; each save stored a new impact report and decision; one certification
+        for (ty, count, version) in [
+            (crate::ONTOLOGY_TYPE, 1, 2),
+            (
+                aikoql_kernel::knowledge::governance::ACTIVE_ONTOLOGY_TYPE,
+                1,
+                2,
+            ),
+            (aikoql_kernel::knowledge::governance::IMPACT_TYPE, 2, 1),
+            (aikoql_kernel::knowledge::governance::DECISION_TYPE, 2, 1),
+            (
+                aikoql_kernel::knowledge::governance::CERTIFICATION_TYPE,
+                1,
+                1,
+            ),
+        ] {
+            let kos = k.scan_by_type(&admin, ty).expect("scan");
+            assert_eq!(kos.len(), count, "{ty}");
+            for ko in kos {
+                assert_eq!(ko.version, version, "{ty} was re-versioned");
+                assert!(ko.semantic.is_none(), "{ty} was enriched");
+            }
+        }
+        sched.shutdown_all();
+        m3_cleanup(k, db);
+    }
+
     /// Every route that changes the ontology or records a governance decision is a write the
     /// viewer gate closes; reading history and certifications is not.
     #[test]
@@ -1590,6 +1727,69 @@ mod tests {
             status,
             serde_json::from_str(&out).unwrap_or(serde_json::json!({"raw": out})),
         )
+    }
+
+    #[test]
+    fn metric_routes_answer_through_the_metric_tools() {
+        use serde_json::json;
+        crate::sources::import::metric_over_imported_rows::with_revenue(|k| {
+            let db = crate::sources::testkit::tmp_db("metric-rest");
+            let q = |roles: &[&str], path: &str, body: serde_json::Value| {
+                m3_call_as(k, &db, roles, "POST", path, body)
+            };
+            let (status, out) = q(
+                &["admin"],
+                "/api/v1/metrics/query",
+                json!({"metric": "revenue", "group_by": ["region"]}),
+            );
+            assert!(status.starts_with("200"), "{status} {out}");
+            assert_eq!(out["data"]["outcome"], "answered", "{out}");
+            assert_eq!(out["data"]["groups"][0]["value"], "100.25", "{out}");
+            // a refusal is an answer, not an error status
+            let (status, out) = q(
+                &["admin"],
+                "/api/v1/metrics/answerable",
+                json!({"metric": "profit"}),
+            );
+            assert!(status.starts_with("200"), "{status} {out}");
+            assert_eq!(
+                out["data"]["categories"],
+                json!(["concept_absent"]),
+                "{out}"
+            );
+            // neither route writes: a viewer may ask
+            for path in ["/api/v1/metrics/query", "/api/v1/metrics/answerable"] {
+                let (status, out) = q(&["viewer"], path, json!({"metric": "revenue"}));
+                assert!(status.starts_with("200"), "{path}: {status} {out}");
+            }
+            // the body is checked against the tool's arguments
+            let (status, out) = q(
+                &["admin"],
+                "/api/v1/metrics/query",
+                json!({"metric": "revenue", "bogus": 1}),
+            );
+            assert!(status.starts_with("400"), "{status} {out}");
+            // the tenant is gated before the route: a caller given no tenant may not name one
+            let (status, out) = q(
+                &["viewer"],
+                "/api/v1/metrics/query",
+                json!({"metric": "revenue", "tenant": "acme"}),
+            );
+            assert!(status.starts_with("403"), "{status} {out}");
+            // and a scope with no ontology of its own is never answered from another's
+            let (status, out) = q(
+                &["admin"],
+                "/api/v1/metrics/query",
+                json!({"metric": "revenue", "tenant": "acme"}),
+            );
+            assert!(status.starts_with("200"), "{status} {out}");
+            assert_eq!(
+                out["data"]["categories"],
+                json!(["concept_absent"]),
+                "{out}"
+            );
+            assert!(out["data"].get("groups").is_none(), "{out}");
+        });
     }
 
     fn m3_def(ns: &str, class: &str) -> serde_json::Value {
@@ -1823,6 +2023,23 @@ mod tests {
             serde_json::json!({"definition": m3_def("acme", "AcmeClass"), "tenant": "acme"}),
         );
         assert_eq!(status, "200 OK", "{body}");
+        m3_cleanup(k, db);
+    }
+
+    /// AIKOQL-005: REST remember refuses a provenance tag (400 INVALID_ARGUMENT), never echoes
+    /// it, and writes nothing.
+    #[test]
+    fn a005_rest_remember_refuses_provenance_tags() {
+        let (k, db) = m3_kernel("a005-tags");
+        let body = serde_json::json!({"type_name": "A005Note", "properties": {"_draft": 1},
+                                      "tags": ["src:secret-crm"]});
+        let (status, out) = m3_call(&k, &db, "POST", "/api/v1/remember", body);
+        assert_eq!(status, "400 Bad Request", "{out}");
+        let text = out.to_string();
+        assert!(text.contains("INVALID_ARGUMENT"), "{text}");
+        assert!(!text.contains("secret-crm"), "{text}");
+        let admin = crate::Subject::with_roles("admin", &["admin"]);
+        assert!(k.scan_by_type(&admin, "A005Note").unwrap().is_empty());
         m3_cleanup(k, db);
     }
 

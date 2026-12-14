@@ -1173,6 +1173,7 @@ async function loadOntologyPanel(fill) {
       statusDiv.innerHTML = '<div class="empty-state">No ontology defined yet. Use the form below to create one.</div>';
       classesDiv.innerHTML = ''; relsDiv.innerHTML = ''; mapsDiv.innerHTML = ''; document.getElementById('ontology-definitions').innerHTML = '';
       fillReconcileClasses([]);
+      fillAskMetrics({});
       ontologyProps = {};
       loadGovernance();
       return;
@@ -1235,6 +1236,7 @@ async function loadOntologyPanel(fill) {
       mapsDiv.innerHTML = h;
     }
     document.getElementById('ontology-definitions').innerHTML = renderDefinitions(props);
+    fillAskMetrics(props);
     ontologyProps = props;
     loadGovernance();
   } catch(e) {
@@ -1394,6 +1396,85 @@ function renderDefinitions(props) {
     });
     h += '</tbody></table>';
   });
+  return h;
+}
+// ---- ask a metric ----
+let askProps = {};
+// The published metrics, and for the chosen one the dimensions it declares.
+function fillAskMetrics(props) {
+  askProps = props || {};
+  const metrics = (Array.isArray(askProps.metrics) ? askProps.metrics : []).filter(m => m && m.id && m.status === 'published');
+  const sel = document.getElementById('metric-ask-metric');
+  sel.innerHTML = metrics.length ? metrics.map(m => '<option value="'+esc(m.id)+'">'+esc(m.name || m.id)+'</option>').join('') : '<option value="">(no published metric)</option>';
+  askMetricChanged();
+}
+function askMetricChanged() {
+  const id = document.getElementById('metric-ask-metric').value;
+  const m = (Array.isArray(askProps.metrics) ? askProps.metrics : []).find(x => x && x.id === id) || {};
+  const dims = Array.isArray(m.dimensions) ? m.dimensions : [];
+  document.getElementById('metric-ask-group').innerHTML = dims.map(d => '<option value="'+esc(d)+'">'+esc(d)+'</option>').join('');
+}
+// One question: the answer as a table with its provenance, or why it cannot be answered.
+async function askMetric(answerableOnly) {
+  const out = document.getElementById('metric-ask-result');
+  const metric = document.getElementById('metric-ask-metric').value;
+  if (!metric) { out.innerHTML = '<div class="empty-state">Publish a metric first.</div>'; return; }
+  const body = {metric: metric, group_by: [...document.getElementById('metric-ask-group').selectedOptions].map(o => o.value)};
+  const from = document.getElementById('metric-ask-from').value, to = document.getElementById('metric-ask-to').value, grain = document.getElementById('metric-ask-grain').value;
+  if (from || to || grain) {
+    body.time = {};
+    if (from) body.time.from = from;
+    if (to) body.time.to = to;
+    if (grain) body.time.grain = grain;
+  }
+  const tenant = document.getElementById('ontology-tenant').value;
+  if (tenant) body.tenant = tenant;
+  out.innerHTML = '<div class="loading">'+esc(answerableOnly ? 'Checking...' : 'Asking...')+'</div>';
+  try {
+    const r = (await apiPost(answerableOnly ? '/api/v1/metrics/answerable' : '/api/v1/metrics/query', body)).data;
+    out.innerHTML = renderAnswer(r);
+  } catch (e) { out.innerHTML = '<span class="error-text">'+esc(e.message)+'</span>'; }
+}
+function renderAnswer(r) {
+  let h;
+  if (r.outcome === 'answerable') {
+    h = '<div style="color:var(--green);margin-top:6px;">Answerable: <span class="mono">'+esc(r.metric)+'</span> <span style="color:var(--muted);font-size:10px;">definition '+esc(String(r.digest || '').slice(0, 12))+'</span></div>';
+    return h;
+  }
+  if (r.outcome === 'refused') {
+    h = '<div style="color:var(--orange);margin-top:6px;">Not answerable <span class="mono">('+esc(r.code)+')</span></div><ul style="font-size:11px;">';
+    (r.findings || []).forEach(f => { h += '<li><span class="badge badge-orange">'+esc(f.category)+'</span> '+esc(f.message)+'</li>'; });
+    return h + '</ul>';
+  }
+  if (r.outcome !== 'answered') {
+    const what = r.outcome === 'unsupported' ? 'Not supported yet' : 'Failed';
+    h = '<div style="color:var(--red);margin-top:6px;">'+esc(what)+' <span class="mono">('+esc(r.code)+')</span>: '+esc(r.message || '')+'</div>';
+    return h;
+  }
+  const groups = r.groups || [];
+  const keys = groups.length ? Object.keys(groups[0].key || {}) : [];
+  h = '<table style="margin-top:6px;"><thead><tr>';
+  keys.forEach(k => { h += '<th>'+esc(k)+'</th>'; });
+  h += '<th>Value</th><th>Rows</th></tr></thead><tbody>';
+  groups.forEach(g => {
+    h += '<tr>';
+    keys.forEach(k => {
+      const v = (g.key || {})[k];
+      const shown = v === null || v === undefined ? '(none)' : v;
+      h += '<td>'+esc(shown)+'</td>';
+    });
+    const value = g.value === null ? '—' : g.value;
+    h += '<td class="mono">'+esc(value)+'</td><td>'+esc(g.rows)+'</td></tr>';
+  });
+  h += '</tbody></table>';
+  // what the answer was computed from, as one line of text
+  const p = r.provenance || {}, u = r.usage || {};
+  const parts = [p.ontology ? 'ontology revision ' + p.ontology.version : 'no ontology named', 'snapshot ' + p.snapshot];
+  (p.metrics || []).forEach(m => parts.push(m.id + ' ' + String(m.digest || '').slice(0, 12)));
+  if (p.tz_database) parts.push('tz ' + p.tz_database);
+  parts.push(u.rows_read + ' rows read');
+  if ((p.rate_rows || []).length) parts.push(p.rate_rows.length + ' rate rows');
+  h += '<div style="font-size:10px;color:var(--muted);margin-top:4px;">'+esc(parts.join(' · '))+'</div>';
   return h;
 }
 // Validate the active ontology without saving: every finding, with what to do about it.
@@ -2881,6 +2962,9 @@ const ACTIONS = Object.assign(Object.create(null), {
   discoverOntology: el => discoverOntology(),
   discoverOntologySave: el => discoverOntology(true),
   checkOntology: el => checkOntology(),
+  askMetric: el => askMetric(false),
+  askAnswerable: el => askMetric(true),
+  askMetricChanged: el => askMetricChanged(),
   ontologyHistoryDetail: el => ontologyHistoryDetail(el),
   rollbackOntology: el => rollbackOntology(el),
   certifyElement: el => certifyElement(),

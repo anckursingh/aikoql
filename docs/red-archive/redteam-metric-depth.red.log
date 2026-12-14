@@ -1,0 +1,10 @@
+
+running 2 tests
+
+thread '<unknown>' (46806577) has overflowed its stack
+fatal runtime error: stack overflow, aborting
+error: test failed, to rerun pass `-p aikoql-kernel --test redteam_metric_depth`
+
+Caused by:
+  process didn't exit successfully: `/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/target/debug/deps/redteam_metric_depth-8048c6d9b5faa2a2 --quiet` (signal: 6, SIGABRT: process abort signal)
+EXIT=101

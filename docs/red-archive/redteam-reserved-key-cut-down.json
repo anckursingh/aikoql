@@ -1,0 +1,9 @@
+{
+  "id": "redteam-reserved-key-cut-down",
+  "pre_fix_commit": "2a8edb18",
+  "command": "bash -c cargo test -j 2 -p aikoql-ingestion --test redteam_reserved_keys 2>&1",
+  "captured_at": "2026-12-12T15:29:43Z",
+  "captured_head": "2a8edb18dec2383b0d7d2f7ccb957e90f0c2a797",
+  "exit_code": 101,
+  "note": "GREEN (red team F10/F11): a declared primary key that held a left-out (loader) column is no key at all: business_schema clears the remaining fields' primary-key flags, and suggest_identities proposes no key from names for that container (Business::key_cut); a unique constraint declared apart from it still is. The MongoDB `_id` + `_load_batch` case follows the same rule (the owner can declare `_id`). The generator fuzz oracle applies the same rule. Mutants D1/D2 caught."
+}

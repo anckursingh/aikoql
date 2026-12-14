@@ -1,0 +1,22 @@
+   Compiling aikoql v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-ade36716cbeb4e78f/crates/services/api/mcp)
+error[E0425]: cannot find function `migrate_governed` in module `super`
+   --> crates/services/api/mcp/src/engine.rs:871:27
+    |
+871 |         assert_eq!(super::migrate_governed(&dir, &enc).unwrap(), 2);
+    |                           ^^^^^^^^^^^^^^^^ not found in `super`
+
+error[E0425]: cannot find function `migrate_governed` in module `super`
+   --> crates/services/api/mcp/src/engine.rs:946:27
+    |
+946 |         assert_eq!(super::migrate_governed(&dir, &enc).unwrap(), 0);
+    |                           ^^^^^^^^^^^^^^^^ not found in `super`
+
+error[E0425]: cannot find function `migrate_governed` in module `super`
+   --> crates/services/api/mcp/src/engine.rs:957:26
+    |
+957 |         let err = super::migrate_governed(&dir, &enc).expect_err("a migration with no key map");
+    |                          ^^^^^^^^^^^^^^^^ not found in `super`
+
+For more information about this error, try `rustc --explain E0425`.
+error: could not compile `aikoql` (bin "aikoql" test) due to 3 previous errors
+EXIT=101

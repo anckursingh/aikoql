@@ -1,0 +1,23 @@
+   Compiling aikoql-semantic v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-ade36716cbeb4e78f/crates/engines/semantic)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.73s
+     Running unittests src/lib.rs (target/debug/deps/aikoql_semantic-858a0608f08240fd)
+
+running 1 test
+test tests::semantic_engine_skips_every_governed_record ... FAILED
+
+failures:
+
+---- tests::semantic_engine_skips_every_governed_record stdout ----
+
+thread 'tests::semantic_engine_skips_every_governed_record' (43613143) panicked at crates/engines/semantic/src/lib.rs:485:9:
+the catch-up asked the provider for a governed record
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tests::semantic_engine_skips_every_governed_record
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 50 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql-semantic --lib`
+EXIT=101

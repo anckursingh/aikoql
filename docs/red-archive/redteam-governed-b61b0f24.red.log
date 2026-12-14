@@ -1,0 +1,61 @@
+test rt11_no_merge_of_governed_records ... ok
+test rt06_migrated_tenant_ontologies_stay_in_their_tenant ... ok
+test rt08_the_kernel_refuses_or_ignores_a_policy_on_a_governed_type ... FAILED
+test rt04_a_legacy_ontology_written_by_an_unscoped_admin_for_a_tenant_migrates ... FAILED
+test rt10_enrichment_is_refused_on_every_governed_record ... ok
+test rt03_a_legacy_encrypted_decision_has_an_upgrade_path ... FAILED
+test rt14_legacy_decrypt_never_encrypts_on_any_write_path ... ok
+test rt15_a_governance_policy_bytes_definition_does_not_block_the_dek_roll ... FAILED
+test rt12_decay_batch_with_hostile_counts_still_refreshes_the_ordinary_memory ... ok
+test rt07_forgotten_and_superseded_legacy_ciphertext_stays_recoverable_after_roll_restart ... ok
+test rt13_refusals_leak_no_ciphertext_or_key_ids ... ok
+test rt05_migrate_twice_roll_restart_read ... ok
+
+failures:
+
+---- rt01_a_published_bytes_value_does_not_block_the_dek_roll stdout ----
+
+thread 'rt01_a_published_bytes_value_does_not_block_the_dek_roll' (47290042) panicked at crates/services/api/mcp/tests/redteam_governed_kernel.rs:254:5:
+a plaintext publication by tenant `evil` counts as legacy governed ciphertext: [KOID(0000000027100000000200000000a9c9)] (ontology 0000000027100000000200000000a9c9)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- rt02_a_published_bytes_value_leaves_the_roll_reachable_after_migration stdout ----
+
+thread 'rt02_a_published_bytes_value_leaves_the_roll_reachable_after_migration' (47290043) panicked at crates/services/api/mcp/tests/redteam_governed_kernel.rs:283:5:
+one tenant's published value blocks the DEK roll of every tenant: migrate = Err(Store("governed migration refused, nothing written: 0000000027100000000200000000a9c9 still holds a field its policy does not name; name its encrypted fields under [encryption.legacy_decrypt]")), roll = Err(Store("DEK roll refused: 1 governed record(s) still hold field ciphertext from before governed writes (first: 0000000027100000000200000000a9c9); run `aikoql key migrate-governed` with [encryption.legacy_decrypt] configured, then roll"))
+
+---- rt08_the_kernel_refuses_or_ignores_a_policy_on_a_governed_type stdout ----
+
+thread 'rt08_the_kernel_refuses_or_ignores_a_policy_on_a_governed_type' (47290049) panicked at crates/services/api/mcp/tests/redteam_governed_kernel.rs:569:5:
+assertion `left == right` failed: the DEK roll versioned a governed record (roll = Ok(2))
+  left: 3
+ right: 2
+
+---- rt04_a_legacy_ontology_written_by_an_unscoped_admin_for_a_tenant_migrates stdout ----
+
+thread 'rt04_a_legacy_ontology_written_by_an_unscoped_admin_for_a_tenant_migrates' (47290045) panicked at crates/services/api/mcp/tests/redteam_governed_kernel.rs:373:5:
+a legacy ontology encrypted under the writer's tenant cannot migrate: Err(Store("governed migration refused, nothing written: 0000000027100000000100000000a9c9 does not decrypt (aes-gcm decrypt: aead::Error; no retired generation (0) opens it either); name its encrypted fields under [encryption.legacy_decrypt]"))
+
+---- rt03_a_legacy_encrypted_decision_has_an_upgrade_path stdout ----
+
+thread 'rt03_a_legacy_encrypted_decision_has_an_upgrade_path' (47290044) panicked at crates/services/api/mcp/tests/redteam_governed_kernel.rs:341:5:
+no upgrade path for a legacy encrypted aikoql:decision: migrate = Err(Store("governed migration refused, nothing written: 0000000027100000000100000000a9c9 is not an ontology; name its encrypted fields under [encryption.legacy_decrypt]")), roll = Err(Store("DEK roll refused: 1 governed record(s) still hold field ciphertext from before governed writes (first: 0000000027100000000100000000a9c9); run `aikoql key migrate-governed` with [encryption.legacy_decrypt] configured, then roll"))
+
+---- rt15_a_governance_policy_bytes_definition_does_not_block_the_dek_roll stdout ----
+
+thread 'rt15_a_governance_policy_bytes_definition_does_not_block_the_dek_roll' (47291182) panicked at crates/services/api/mcp/tests/redteam_governed_kernel.rs:306:5:
+a tenant admin's policy deploy blocks every tenant's DEK roll: migrate = Err(Store("governed migration refused, nothing written: 80e5f84e331a6f15e34d350303a2fa05 is not an ontology; name its encrypted fields under [encryption.legacy_decrypt]")), roll = Err(Store("DEK roll refused: 1 governed record(s) still hold field ciphertext from before governed writes (first: 80e5f84e331a6f15e34d350303a2fa05); run `aikoql key migrate-governed` with [encryption.legacy_decrypt] configured, then roll"))
+
+
+failures:
+    rt01_a_published_bytes_value_does_not_block_the_dek_roll
+    rt02_a_published_bytes_value_leaves_the_roll_reachable_after_migration
+    rt03_a_legacy_encrypted_decision_has_an_upgrade_path
+    rt04_a_legacy_ontology_written_by_an_unscoped_admin_for_a_tenant_migrates
+    rt08_the_kernel_refuses_or_ignores_a_policy_on_a_governed_type
+    rt15_a_governance_policy_bytes_definition_does_not_block_the_dek_roll
+
+test result: FAILED. 9 passed; 6 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.41s
+
+error: test failed, to rerun pass `-p aikoql --test redteam_governed_kernel`
+EXIT=101

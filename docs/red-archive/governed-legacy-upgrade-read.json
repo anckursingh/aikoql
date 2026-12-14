@@ -1,0 +1,9 @@
+{
+  "id": "governed-legacy-upgrade-read",
+  "pre_fix_commit": "b6f629a7a8be8d762781c62449bcc273f93a0662",
+  "command": "cargo test -p aikoql --bin aikoql -- kr008_an_upgraded",
+  "captured_at": "2026-12-12T12:54:12Z",
+  "captured_head": "b6f629a7a8be8d762781c62449bcc273f93a0662",
+  "exit_code": 101,
+  "note": "The post-upgrade config could not express decrypt-only, so legacy encrypted ontologies were unreadable once the governed policy was removed, and the roll skipped them, stranding their ciphertext. The kernel now applies decrypt-only policies on get/get_many (under the record's tenant) and never on a write; the roll refuses, naming `aikoql key migrate-governed`, before it swaps any key."
+}

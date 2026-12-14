@@ -18,6 +18,13 @@ A REST 403 for a tenant the user may not use, a TCP `session/init` naming a tena
 ### SDKs: a late identity reply never restores an older identity
 
 In all five SDKs a `session/init` (or `initialize`) reply whose request was sent before the latest `initialize`, or before the request the current identity came from, no longer replaces `identity()`.
+### `key roll-deks` rotates every time
+
+A second `aikoql key roll-deks` used to report `rolled: true, objects: 0` and mint nothing. Every completed roll is now a real rotation: it mints a new generation of data keys and moves every encrypted field to it, so an operator who rolls after a suspected leak gets new keys each time. A roll that stopped part-way (a crash) is still resumed by the next run under the same generation. Every retired generation is kept, newest first, so the history it encrypted stays readable, and `key rotate` rewraps them all. No generation is ever retired; the output reports `generations_kept`.
+
+### Legacy governed ciphertext: only real ciphertext counts
+
+`key migrate-governed` and `key roll-deks` counted any governed value that started like field ciphertext, so a plaintext value one tenant published or deployed through the kernel API blocked the migration and the roll for every tenant. A value now counts only when an existing key opens it (the record's tenant, then the default key). Values that open under no key are listed as `unopened` and block nothing. A legacy record of another governed type no longer stops the migration: it is listed as `legacy_kept` and stays readable by id. A record written under the default key for a tenant migrates. The kernel refuses an encryption policy on a governed type, and the roll never versions a governed record or a tombstone.
 
 ## [0.5.2] - 2026-11-18
 

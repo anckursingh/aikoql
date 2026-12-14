@@ -1,0 +1,24 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.18s
+     Running tests/mcp_http.rs (target/debug/deps/mcp_http-7879287ffc6867e5)
+
+running 1 test
+test a005_provenance_tags_are_invalid_argument_over_http ... FAILED
+
+failures:
+
+---- a005_provenance_tags_are_invalid_argument_over_http stdout ----
+
+thread 'a005_provenance_tags_are_invalid_argument_over_http' (42962069) panicked at crates/services/api/mcp/tests/mcp_http.rs:1350:5:
+assertion `left == right` failed: {"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"{\"koid\":\"01a2698084480000000000000000a9c9\",\"version\":1,\"commit_ts\":1797066359880,\"journal_seq\":2}"}],"isError":false,"structuredContent":{"koid":"01a2698084480000000000000000a9c9","version":1,"commit_ts":1797066359880,"journal_seq":2}}}
+  left: Null
+ right: -32602
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    a005_provenance_tags_are_invalid_argument_over_http
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 27 filtered out; finished in 5.42s
+
+error: test failed, to rerun pass `-p aikoql --test mcp_http`
+EXIT=101

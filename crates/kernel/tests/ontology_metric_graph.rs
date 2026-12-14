@@ -150,7 +150,10 @@ fn a_long_chain_checks_without_recursion() {
     let (clean, types, lineage) = small_stack(move || {
         let def = chain(n, false);
         (
-            def.diagnostics().is_empty(),
+            // only the nesting bound (ONT-GRAPH-003, red team F4) refuses the chain's deep end
+            def.diagnostics()
+                .iter()
+                .all(|d| d.to_string().contains("ONT-GRAPH-003")),
             def.metric_types().len(),
             def.lineage(&format!("m{}", n - 1)).map(|l| l.metrics.len()),
         )

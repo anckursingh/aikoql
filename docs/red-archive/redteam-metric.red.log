@@ -1,0 +1,79 @@
+
+running 27 tests
+....... 7/27
+rt_known_entries_written_after_the_snapshot_count_against_the_index_cap --- FAILED
+... 11/27
+rt_redteam_fail_a_date_stored_in_a_datetime_property_is_not_refused --- FAILED
+.... 16/27
+rt_redteam_fail_an_unparseable_time_on_an_additive_row_lands_in_a_null_bucket --- FAILED
+. 18/27
+rt_redteam_fail_scan_limit_flips_on_another_tenant_s_row_count --- FAILED
+rt_redteam_fail_an_unparseable_time_on_a_semi_additive_row_is_silently_dropped --- FAILED
+..... 25/27
+rt_redteam_fail_a_lowered_deadline_flips_on_another_tenant_s_row_count --- FAILED
+rt_redteam_fail_a_derived_metric_graph_plans_exponentially_before_any_limit --- FAILED
+
+failures:
+
+---- rt_known_entries_written_after_the_snapshot_count_against_the_index_cap stdout ----
+
+thread 'rt_known_entries_written_after_the_snapshot_count_against_the_index_cap' (46800801) panicked at crates/kernel/tests/redteam_metric.rs:639:5:
+assertion `left == right` failed: the index at the snapshot held 4 entries
+  left: Err("scan_limit")
+ right: Ok([("", "200.00")])
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- rt_redteam_fail_a_date_stored_in_a_datetime_property_is_not_refused stdout ----
+
+thread 'rt_redteam_fail_a_date_stored_in_a_datetime_property_is_not_refused' (46800805) panicked at crates/kernel/tests/redteam_metric.rs:830:18:
+a Date in a DateTime property was read: [("2026-02-01", "7.00")]
+
+---- rt_redteam_fail_an_unparseable_time_on_an_additive_row_lands_in_a_null_bucket stdout ----
+
+thread 'rt_redteam_fail_an_unparseable_time_on_an_additive_row_lands_in_a_null_bucket' (46800811) panicked at crates/kernel/tests/redteam_metric.rs:807:18:
+an unparseable DateTime was bucketed: [("2026-01-01", "150.00"), ("2026-02-01", "50.00"), ("null", "5.00")]
+
+---- rt_redteam_fail_scan_limit_flips_on_another_tenant_s_row_count stdout ----
+
+thread 'rt_redteam_fail_scan_limit_flips_on_another_tenant_s_row_count' (46800813) panicked at crates/kernel/tests/redteam_metric.rs:550:5:
+assertion `left == right` failed: acme's outcome moved with globex's row count alone
+  left: Ok([("", "200.00")])
+ right: Err("scan_limit")
+
+---- rt_redteam_fail_an_unparseable_time_on_a_semi_additive_row_is_silently_dropped stdout ----
+
+thread 'rt_redteam_fail_an_unparseable_time_on_a_semi_additive_row_is_silently_dropped' (46800810) panicked at crates/kernel/tests/redteam_metric.rs:784:5:
+unparseable times were not refused: [
+    "2026-01-31T23:59:60Z: Ok([(\"2026-01-01\", \"100.00\")])",
+    "2026-01-31T10:00:00.1234567890Z: Ok([(\"2026-01-01\", \"100.00\")])",
+    "2026-01-31T10:00:00+24:00: Ok([(\"2026-01-01\", \"100.00\")])",
+    "garbage: Ok([(\"2026-01-01\", \"100.00\")])",
+]
+
+---- rt_redteam_fail_a_lowered_deadline_flips_on_another_tenant_s_row_count stdout ----
+
+thread 'rt_redteam_fail_a_lowered_deadline_flips_on_another_tenant_s_row_count' (46800807) panicked at crates/kernel/tests/redteam_metric.rs:599:5:
+assertion `left == right` failed: acme's outcome moved with globex's row count alone
+  left: Ok([("", "200.00")])
+ right: Err("evidence_insufficient")
+
+---- rt_redteam_fail_a_derived_metric_graph_plans_exponentially_before_any_limit stdout ----
+fibonacci(22): 27 metrics, 57313 plan nodes, plan 2286 ms, query 20160 ms -> Err("evidence_insufficient")
+
+thread 'rt_redteam_fail_a_derived_metric_graph_plans_exponentially_before_any_limit' (46800806) panicked at crates/kernel/tests/redteam_metric.rs:1223:5:
+57313 plan nodes from 27 metrics, built before any limit
+
+
+failures:
+    rt_known_entries_written_after_the_snapshot_count_against_the_index_cap
+    rt_redteam_fail_a_date_stored_in_a_datetime_property_is_not_refused
+    rt_redteam_fail_a_derived_metric_graph_plans_exponentially_before_any_limit
+    rt_redteam_fail_a_lowered_deadline_flips_on_another_tenant_s_row_count
+    rt_redteam_fail_an_unparseable_time_on_a_semi_additive_row_is_silently_dropped
+    rt_redteam_fail_an_unparseable_time_on_an_additive_row_lands_in_a_null_bucket
+    rt_redteam_fail_scan_limit_flips_on_another_tenant_s_row_count
+
+test result: FAILED. 20 passed; 7 failed; 0 ignored; 0 measured; 0 filtered out; finished in 22.51s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test redteam_metric`
+EXIT=101

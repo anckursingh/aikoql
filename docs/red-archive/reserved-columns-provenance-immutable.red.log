@@ -1,0 +1,46 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.17s
+     Running unittests src/main.rs (target/debug/deps/aikoql-dbcfa0722a2eb9f2)
+
+running 5 tests
+test sources::reserved::tests::an_update_never_adds_provenance_to_a_native_object ... ok
+test tool_registry::aikoql_tool_help_tests::a005_provenance_tags_are_refused_on_remember_and_inside_a_batch ... FAILED
+test sources::reserved::tests::another_tenant_cannot_probe_an_objects_provenance ... FAILED
+test sources::reserved::tests::a_remember_update_keeps_an_imported_objects_provenance ... FAILED
+test sources::reserved::tests::batch_and_transaction_updates_keep_provenance ... FAILED
+
+failures:
+
+---- tool_registry::aikoql_tool_help_tests::a005_provenance_tags_are_refused_on_remember_and_inside_a_batch stdout ----
+
+thread 'tool_registry::aikoql_tool_help_tests::a005_provenance_tags_are_refused_on_remember_and_inside_a_batch' (43248690) panicked at crates/services/api/mcp/src/tool_registry.rs:801:67:
+update: INVALID_ARGUMENT: remember: argument 'tags' holds a provenance tag (imported, source:*, src:*) only an importer sets
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- sources::reserved::tests::another_tenant_cannot_probe_an_objects_provenance stdout ----
+
+thread 'sources::reserved::tests::another_tenant_cannot_probe_an_objects_provenance' (43248688) panicked at crates/services/api/mcp/src/sources/reserved.rs:761:9:
+INVALID_ARGUMENT: remember: argument 'tags' holds a provenance tag (imported, source:*, src:*) only an importer sets
+
+---- sources::reserved::tests::a_remember_update_keeps_an_imported_objects_provenance stdout ----
+
+thread 'sources::reserved::tests::a_remember_update_keeps_an_imported_objects_provenance' (43248686) panicked at crates/services/api/mcp/src/sources/reserved.rs:616:68:
+{"tags":["imported","source:sqlite","src:fab","reviewed"]}: INVALID_ARGUMENT: remember: argument 'tags' holds a provenance tag (imported, source:*, src:*) only an importer sets
+
+---- sources::reserved::tests::batch_and_transaction_updates_keep_provenance stdout ----
+
+thread 'sources::reserved::tests::batch_and_transaction_updates_keep_provenance' (43248689) panicked at crates/services/api/mcp/src/sources/reserved.rs:702:9:
+assertion `left == right` failed: batch
+  left: []
+ right: ["imported", "source:sqlite", "src:fab"]
+
+
+failures:
+    sources::reserved::tests::a_remember_update_keeps_an_imported_objects_provenance
+    sources::reserved::tests::another_tenant_cannot_probe_an_objects_provenance
+    sources::reserved::tests::batch_and_transaction_updates_keep_provenance
+    tool_registry::aikoql_tool_help_tests::a005_provenance_tags_are_refused_on_remember_and_inside_a_batch
+
+test result: FAILED. 1 passed; 4 failed; 0 ignored; 0 measured; 861 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

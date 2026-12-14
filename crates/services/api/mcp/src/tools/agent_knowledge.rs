@@ -2,7 +2,7 @@
 //! No behavior changes.
 
 use crate::{
-    discover_ontology, json, Arc, HashMap, Kernel, KnowledgeContext, KnowledgeObject,
+    discover_ontology_with, json, Arc, HashMap, Kernel, KnowledgeContext, KnowledgeObject,
     LifecycleState, Metadata, Mutex, SecurityDescriptor, Subject, Value, J, KOID, ONTOLOGY_TYPE,
 };
 use std::sync::LazyLock;
@@ -777,7 +777,9 @@ pub(crate) fn tool_discover_ontology(k: &Kernel, args: &J) -> Result<J, String> 
             }
         }
     }
-    let mut def = discover_ontology(&kos);
+    let (mut def, excluded) =
+        discover_ontology_with(&kos, &crate::sources::reserved::admitted_in_kb());
+    let (excluded, excluded_cut) = crate::sources::reserved::listed_kb(&excluded);
     def.origin = Some(aikoql_kernel::OntologyOrigin::Discovered);
     let summary = |saved: bool, koid: Option<String>, version: Option<u64>, changed: bool| {
         json!({
@@ -792,6 +794,8 @@ pub(crate) fn tool_discover_ontology(k: &Kernel, args: &J) -> Result<J, String> 
             "relationships": def.relationships.len(),
             "mappings": def.mappings.len(),
             "types_discovered": def.classes.keys().cloned().collect::<Vec<_>>(),
+            "excluded": excluded,
+            "excluded_cut": excluded_cut,
         })
     };
     if preview {

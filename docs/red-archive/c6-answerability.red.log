@@ -1,0 +1,97 @@
+
+running 43 tests
+a_malformed_question_is_invalid_not_a_category --- FAILED
+a_mapped_class_with_no_rows_answers_its_on_empty --- FAILED
+a_budget_the_question_exceeds_is_evidence_insufficient --- FAILED
+.............. 17/43
+a_semi_additive_metric_is_not_summed_before_it_is_supported --- FAILED
+answerable_refuses_a_hidden_column_without_reading_a_row --- FAILED
+answerable_and_query_agree_on_every_question --- FAILED
+answerable_applies_the_same_tenant_rule_as_run --- FAILED
+......................
+failures:
+
+---- a_malformed_question_is_invalid_not_a_category stdout ----
+
+thread 'a_malformed_question_is_invalid_not_a_category' (42420696) panicked at crates/kernel/tests/metric_exec.rs:1374:5:
+Err(Unsupported("answerable"))
+
+---- a_mapped_class_with_no_rows_answers_its_on_empty stdout ----
+
+thread 'a_mapped_class_with_no_rows_answers_its_on_empty' (42420697) panicked at crates/kernel/tests/metric_exec.rs:1439:6:
+called `Result::unwrap()` on an `Err` value: Unsupported("query")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- a_budget_the_question_exceeds_is_evidence_insufficient stdout ----
+
+thread 'a_budget_the_question_exceeds_is_evidence_insufficient' (42420690) panicked at crates/kernel/tests/metric_exec.rs:1389:5:
+Unsupported("query")
+
+---- a_semi_additive_metric_is_not_summed_before_it_is_supported stdout ----
+
+thread 'a_semi_additive_metric_is_not_summed_before_it_is_supported' (42420704) panicked at crates/kernel/tests/metric_exec.rs:1425:5:
+Ok(Answer { groups: [GroupResult { key: [("time", Text("2026-01-01"))], value: Decimal(Decimal { m: 15000, s: 2 }), rows: 2, warnings: [] }, GroupResult { key: [("time", Text("2026-02-01"))], value: Decimal(Decimal { m: 5000, s: 2 }), rows: 2, warnings: [] }], usage: Usage { rows_read: 4, bytes: 293, groups: 2, max_group_rows: 2, rate_lookups: 0 }, provenance: Provenance { ontology: None, metrics: [("revenue", "3db0bfce14abd7a81555f67c5c8ecebcdd4d3a1f874589d1a8fbe6998592de5a")], snapshot: 655360011, tz_database: None, rate_rows: [] } })
+
+---- answerable_refuses_a_hidden_column_without_reading_a_row stdout ----
+
+thread 'answerable_refuses_a_hidden_column_without_reading_a_row' (42420711) panicked at crates/kernel/tests/metric_exec.rs:1298:18:
+not refused: Err(Unsupported("answerable"))
+
+---- answerable_and_query_agree_on_every_question stdout ----
+
+thread 'answerable_and_query_agree_on_every_question' (42420709) panicked at crates/kernel/tests/metric_exec.rs:1325:22:
+Question { metric: "revenue", group_by: [], filters: [], time: None } hidden=false: answerable Err(Unsupported("answerable")) but query Err(Unsupported("query"))
+
+---- answerable_applies_the_same_tenant_rule_as_run stdout ----
+
+thread 'answerable_applies_the_same_tenant_rule_as_run' (42420710) panicked at crates/kernel/tests/metric_exec.rs:1355:5:
+assertion failed: matches!(answerable(&k, &scoped, Some("globex"), &shop_b(), &q, &ctx),
+    Err(ExecError::Invalid(_)))
+
+
+failures:
+    a_budget_the_question_exceeds_is_evidence_insufficient
+    a_malformed_question_is_invalid_not_a_category
+    a_mapped_class_with_no_rows_answers_its_on_empty
+    a_semi_additive_metric_is_not_summed_before_it_is_supported
+    answerable_and_query_agree_on_every_question
+    answerable_applies_the_same_tenant_rule_as_run
+    answerable_refuses_a_hidden_column_without_reading_a_row
+
+test result: FAILED. 36 passed; 7 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test metric_exec`
+
+running 34 tests
+.......... 10/34
+a_metric_that_does_not_resolve_still_reports_the_dimensions_it_cannot_find --- FAILED
+........ 19/34
+a_semi_additive_metric_needs_a_time_grain --- FAILED
+..............
+failures:
+
+---- a_metric_that_does_not_resolve_still_reports_the_dimensions_it_cannot_find stdout ----
+
+thread 'a_metric_that_does_not_resolve_still_reports_the_dimensions_it_cannot_find' (42420748) panicked at crates/kernel/tests/metric_plan.rs:843:5:
+assertion `left == right` failed
+  left: {Ambiguous}
+ right: {ConceptAbsent, Ambiguous}
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- a_semi_additive_metric_needs_a_time_grain stdout ----
+
+thread 'a_semi_additive_metric_needs_a_time_grain' (42420751) panicked at crates/kernel/tests/metric_plan.rs:39:18:
+not refused: Ok(MetricPlan { metric: "revenue", digest: "3db0bfce14abd7a81555f67c5c8ecebcdd4d3a1f874589d1a8fbe6998592de5a", group_by: [], filters: [], time: None, body: Base(BasePlan { grain: "Order", joins: [], containers: {"Order": ["shop:order"]}, reads: {"Order": {"amount", "placed_at"}}, rates: {}, columns: {"shop:order": {"amount": "amount", "placed_at": "placed_at"}}, link_columns: {} }) })
+
+
+failures:
+    a_metric_that_does_not_resolve_still_reports_the_dimensions_it_cannot_find
+    a_semi_additive_metric_needs_a_time_grain
+
+test result: FAILED. 32 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test metric_plan`
+error: 2 targets failed:
+    `-p aikoql-kernel --test metric_exec`
+    `-p aikoql-kernel --test metric_plan`
+EXIT=101

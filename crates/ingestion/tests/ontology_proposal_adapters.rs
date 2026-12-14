@@ -153,7 +153,12 @@ fn suggestions_become_proposals_one_to_one() {
         let inputs: Vec<SourceInput> = SOURCES
             .iter()
             .zip(&metas)
-            .map(|((name, kind), meta)| SourceInput { name, kind, meta })
+            .map(|((name, kind), meta)| SourceInput {
+                name,
+                kind,
+                meta,
+                admit: &aikoql_ingestion::NO_ADMIT,
+            })
             .collect();
 
         let keys = suggest_identities(&inputs);
@@ -251,7 +256,12 @@ fn the_source_draft_becomes_one_proposal_per_definition() {
     let inputs: Vec<SourceInput> = SOURCES
         .iter()
         .zip(&metas)
-        .map(|((name, kind), meta)| SourceInput { name, kind, meta })
+        .map(|((name, kind), meta)| SourceInput {
+            name,
+            kind,
+            meta,
+            admit: &aikoql_ingestion::NO_ADMIT,
+        })
         .collect();
     let draft = definition_from_sources(&inputs, &[]);
     let got = draft_proposals(&draft, &ctx(&snaps, &inputs)).unwrap();
@@ -374,7 +384,12 @@ fn score_without_calibration_is_labelled_score() {
     let inputs: Vec<SourceInput> = SOURCES
         .iter()
         .zip(&metas)
-        .map(|((name, kind), meta)| SourceInput { name, kind, meta })
+        .map(|((name, kind), meta)| SourceInput {
+            name,
+            kind,
+            meta,
+            admit: &aikoql_ingestion::NO_ADMIT,
+        })
         .collect();
     let keys = suggest_identities(&inputs);
     let declared = keys
