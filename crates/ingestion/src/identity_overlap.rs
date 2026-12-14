@@ -40,7 +40,6 @@ fn stop_set(v: &str) -> bool {
             | "true"
             | "false"
             | "m"
-            | "f"
             | "male"
             | "female"
     )
