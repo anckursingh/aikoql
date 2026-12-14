@@ -192,21 +192,21 @@ func TestEverySDK012CodeHasAConstantMatchingProtocolErrorsJSON(t *testing.T) {
 		t.Fatalf("protocol/errors.json: %v", err)
 	}
 	byName := map[string]string{
-		"AUTHENTICATION_FAILED":     CodeAuthenticationFailed,
-		"AUTHORIZATION_FAILED":      CodeAuthorizationFailed,
-		"NOT_FOUND":                 CodeNotFound,
-		"INVALID_ARGUMENT":          CodeInvalidArgument,
-		"INVALID_QUERY":             CodeInvalidQuery,
-		"CONFLICT":                  CodeConflict,
-		"VERSION_MISMATCH":          CodeVersionMismatch,
-		"TIMEOUT":                   CodeTimeout,
-		"CANCELLED":                 CodeCancelled,
-		"RESOURCE_EXHAUSTED":        CodeResourceExhausted,
-		"UNAVAILABLE":               CodeUnavailable,
-		"INTERNAL":                  CodeInternal,
-		"PROTOCOL_ERROR":            CodeProtocolError,
-		"DATA_CORRUPTION":           CodeDataCorruption,
-		"UNKNOWN_ONTOLOGY_CONCEPT":  CodeUnknownOntologyConcept,
+		"AUTHENTICATION_FAILED":    CodeAuthenticationFailed,
+		"AUTHORIZATION_FAILED":     CodeAuthorizationFailed,
+		"NOT_FOUND":                CodeNotFound,
+		"INVALID_ARGUMENT":         CodeInvalidArgument,
+		"INVALID_QUERY":            CodeInvalidQuery,
+		"CONFLICT":                 CodeConflict,
+		"VERSION_MISMATCH":         CodeVersionMismatch,
+		"TIMEOUT":                  CodeTimeout,
+		"CANCELLED":                CodeCancelled,
+		"RESOURCE_EXHAUSTED":       CodeResourceExhausted,
+		"UNAVAILABLE":              CodeUnavailable,
+		"INTERNAL":                 CodeInternal,
+		"PROTOCOL_ERROR":           CodeProtocolError,
+		"DATA_CORRUPTION":          CodeDataCorruption,
+		"UNKNOWN_ONTOLOGY_CONCEPT": CodeUnknownOntologyConcept,
 	}
 	if len(doc.Codes) != len(byName) {
 		t.Fatalf("protocol/errors.json has %d codes, the map %d — sync them", len(doc.Codes), len(byName))
