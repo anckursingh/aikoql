@@ -1,18 +1,17 @@
 # aikoql — Python SDK
 
-The first-party Python client for the [aikoql](https://github.com/anckursingh/aikoql) knowledge database: the canonical Database API (remember, get, query, traverse, hybrid search, context compile, prepare/execute) over the MCP transport, plus a connection pool, prepared statements, and a CrewAI memory adapter.
+The first-party Python client for the [aikoql](https://github.com/anckursingh/aikoql) knowledge database: the canonical Database API (remember, get, query, traverse, hybrid search, prepare/execute) over the MCP transport, plus a connection pool, prepared statements, and a CrewAI memory adapter.
 
 ```python
-from aikoql import McpClient, Pool
+from aikoql import McpClient, Pool, QueryParams
 
 client = McpClient("127.0.0.1", 9090, token="s3cret")
 client.connect()
 # a server started with --tls-cert/--tls-key (omit cafile= for a public CA):
 # McpClient("db.internal", 9090, token="s3cret",
 #           tls=ssl.create_default_context(cafile="ca.pem"))
-agent = client.agent()
-agent.remember("person", {"name": "ada"})
-print(agent.query("MATCH person RETURN *"))
+client.remember("person", {"name": "ada"})
+print(client.query(QueryParams(query="MATCH person RETURN *")))
 ```
 
 ```bash
@@ -36,6 +35,8 @@ pip install aikoql
 
 **Typed helpers vs `call_tool`.** The curated typed methods (remember/get/query/query_rows/discover_schema/prepare/agent …) cover the canonical Database API; every other tool is called through `call_tool` with `protocol/tools.json` (the versioned registry artifact generated from the live server).
 
+
+**Retries and idempotency.** Only `retryable` errors may be retried (with backoff); the one automatic retry the SDK performs is the NOT_LEADER redirect re-dial. Generic `call_tool` calls have no idempotency key — the server keys only `remember`, `supersede`, `split_entity`, batch per-op and transaction ids — so an unkeyed write must not be retried blindly (SDK-08 boundary).
 
 - Install from source: `pip install .` (maturin builds the Rust core; one abi3 wheel covers Python 3.9+)
 - Tests (the fuzz estate included): `python -m pytest tests/`

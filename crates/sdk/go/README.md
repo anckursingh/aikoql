@@ -1,6 +1,6 @@
 # aikoql — Go SDK
 
-The first-party Go client for the [aikoql](https://github.com/anckursingh/aikoql) knowledge database: the canonical Database API (remember, get, query, traverse, hybrid search, context compile, prepare/execute) over the MCP transport, with a pooled client and stdio dialing.
+The first-party Go client for the [aikoql](https://github.com/anckursingh/aikoql) knowledge database: the canonical Database API (remember, get, query, traverse, hybrid search, prepare/execute) over the MCP transport, with a pooled client and stdio dialing.
 
 ```go
 import "github.com/anckursingh/aikoql/crates/sdk/go"
@@ -34,8 +34,10 @@ defer client.Close()
 **Stream.** `QueryRows(QueryParams)` returns decoded `[]StreamRow{Chunk, Index, Row}` in chunk order; an empty stream completes with zero rows; malformed frames are `CodeProtocolError`, never skipped.
 
 
-**Typed helpers vs `CallTool`.** The curated typed methods (remember/get/query/QueryRows/traverse/hybrid search/context compile/prepare/DiscoverSchema/Relate/Decide/health/metrics/ListTools/Preflight/Identity …) cover the canonical Database API; every other tool is called through `CallTool` with `protocol/tools.json` (the versioned registry artifact generated from the live server — see `go run ./cmd/tool-registry -check -out ../../../protocol/tools.json`).
+**Typed helpers vs `CallTool`.** The curated typed methods (remember/get/query/QueryRows/traverse/hybrid search/prepare/DiscoverSchema/Relate/Decide/health/metrics/ListTools/Preflight/Identity …) cover the canonical Database API; every other tool is called through `CallTool` with `protocol/tools.json` (the versioned registry artifact generated from the live server — see `go run ./cmd/tool-registry -check -out ../../../protocol/tools.json`).
 
+
+**Retries and idempotency.** Only `Retryable` errors may be retried (with backoff); the one automatic retry the SDK performs is the NOT_LEADER redirect re-dial. Generic `CallTool` calls have no idempotency key — the server keys only `remember`, `supersede`, `split_entity`, batch per-op and transaction ids — so an unkeyed write must not be retried blindly (SDK-08 boundary).
 
 - Tests: `AIKOQL_MCP_BIN=$PWD/target/release/aikoql go test -v ./...`
 - Fuzz smokes (8 targets): `go test -fuzz '^Fuzz' -fuzztime 5s .` (one target at a time)

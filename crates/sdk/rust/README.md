@@ -28,6 +28,8 @@ let secure = Client::dial_tls("db.internal:9090", &tls).await?.with_token("s3cre
 **Typed helpers vs `call_tool`.** The curated typed methods (remember/get/query/query_rows/discover_schema …) cover the canonical Database API; every other tool is called through `call_tool` with `protocol/tools.json` (the versioned registry artifact generated from the live server).
 
 
+**Retries and idempotency.** Only `retryable` errors may be retried (with backoff); the one automatic retry the SDK performs is the NOT_LEADER redirect re-dial. Generic `call_tool` calls have no idempotency key — the server keys only `remember`, `supersede`, `split_entity`, batch per-op and transaction ids — so an unkeyed write must not be retried blindly (SDK-08 boundary).
+
 - Embedded: `aikoql_sdk::Kernel::open("kb")` — the same opener the server uses
 - Tests: `AIKOQL_MCP_BIN=$PWD/target/release/aikoql cargo test -p aikoql-sdk`
 - Fuzz (8 libFuzzer targets): `cd fuzz && cargo fuzz run <target>`

@@ -1,6 +1,6 @@
 # aikoql-client — Java SDK
 
-The first-party Java client for the [aikoql](https://github.com/anckursingh/aikoql) knowledge database: the canonical Database API (remember, get, query, traverse, hybrid search, context compile, prepare/execute) over the MCP transport. Zero runtime dependencies, hand-rolled JSON, JDK 17+.
+The first-party Java client for the [aikoql](https://github.com/anckursingh/aikoql) knowledge database: the canonical Database API (remember, get, query, traverse, hybrid search, prepare/execute) over the MCP transport. Zero runtime dependencies, hand-rolled JSON, JDK 17+.
 
 ```java
 import com.aikoql.client.AikoqlClient;
@@ -9,7 +9,7 @@ import com.aikoql.client.Connection;
 Connection conn = AikoqlClient.dial("127.0.0.1:9090").withToken("s3cret");
 // a server started with --tls-cert/--tls-key (SSLContext.getDefault() for a public CA):
 // AikoqlClient.dial("db.internal:9090", sslContextTrustingYourCa).withToken("s3cret");
-ResultSet rows = conn.query("MATCH person RETURN *");
+ResultSet rows = conn.query(new QueryParams("MATCH person RETURN *"), dl);
 ```
 
 ```xml
@@ -33,6 +33,8 @@ ResultSet rows = conn.query("MATCH person RETURN *");
 
 **Typed helpers vs `callTool`.** The curated typed methods (remember/get/query/queryRows/discoverSchema …) cover the canonical Database API; every other tool is called through `callTool` with `protocol/tools.json` (the versioned registry artifact generated from the live server).
 
+
+**Retries and idempotency.** Only `retryable()` errors may be retried (with backoff); the one automatic retry the SDK performs is the NOT_LEADER redirect re-dial. Generic `callTool` calls have no idempotency key — the server keys only `remember`, `supersede`, `split_entity`, batch per-op and transaction ids — so an unkeyed write must not be retried blindly (SDK-08 boundary).
 
 - Tests: `mvn test` (real-server conformance honors `AIKOQL_MCP_BIN`)
 - Fuzz smokes (7 Jazzer targets): `bash jazzer-smoke.sh` (`AIKOQL_JAZZER_SECONDS` for a bigger budget)

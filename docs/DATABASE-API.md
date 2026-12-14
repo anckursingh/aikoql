@@ -91,6 +91,16 @@ CI when the artifact drifts. SDKs ship curated typed methods for the
 canonical Database API; every other tool is called generically with the
 artifact as the reference — no blind generated wrappers.
 
+## Retries and idempotency (SDK-08 boundary)
+
+Only `retryable: true` errors may be retried, with backoff; non-retryable
+errors are terminal. The SDKs perform exactly one automatic retry: the
+NOT_LEADER redirect re-dial. Generic `tools/call` carries no idempotency
+key — the server keys only `remember`, `supersede`, `split_entity`, batch
+per-op ids and transaction ids — so an unkeyed write must not be retried
+blindly. Durable generic dedup is deferred to a server PR (the SDK
+surface documents the boundary, it cannot close it).
+
 ## Error model (SDK-012)
 
 The frozen taxonomy lives in `protocol/errors.json`: every error carries

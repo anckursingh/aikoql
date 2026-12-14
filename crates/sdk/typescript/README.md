@@ -1,6 +1,6 @@
 # @aikoql/client — TypeScript SDK
 
-The first-party TypeScript client for the [aikoql](https://github.com/anckursingh/aikoql) knowledge database: the canonical Database API (remember, get, query, traverse, hybrid search, context compile, prepare/execute) over the MCP transport, with async/await, `AsyncIterable` streaming, `AbortSignal` cancellation, and a connection pool. Zero runtime dependencies.
+The first-party TypeScript client for the [aikoql](https://github.com/anckursingh/aikoql) knowledge database: the canonical Database API (remember, get, query, traverse, hybrid search, prepare/execute) over the MCP transport, with async/await, `AsyncIterable` streaming, `AbortSignal` cancellation, and a connection pool. Zero runtime dependencies.
 
 ```ts
 import { Client } from "@aikoql/client";
@@ -8,8 +8,7 @@ import { Client } from "@aikoql/client";
 const client = (await Client.dial("127.0.0.1:9090")).withToken("s3cret");
 // a server started with --tls-cert/--tls-key ({} for a public CA):
 // await Client.dial("db.internal:9090", { tls: { ca: readFileSync("ca.pem") } })
-const agent = await client.agent();
-await agent.remember("person", { name: "ada" });
+await client.remember({ type_name: "person", properties: { name: "ada" } });
 for await (const row of client.queryStream("MATCH person RETURN *")) { /* ... */ }
 await client.close();
 ```
@@ -33,6 +32,8 @@ npm install @aikoql/client
 
 **Typed helpers vs `callTool`.** The curated typed methods (remember/get/query/queryRows/discoverSchema/agent …) cover the canonical Database API; every other tool is called through `callTool` with `protocol/tools.json` (the versioned registry artifact generated from the live server).
 
+
+**Retries and idempotency.** Only `retryable` errors may be retried (with backoff); the one automatic retry the SDK performs is the NOT_LEADER redirect re-dial. Generic `callTool` calls have no idempotency key — the server keys only `remember`, `supersede`, `split_entity`, batch per-op and transaction ids — so an unkeyed write must not be retried blindly (SDK-08 boundary).
 
 - Runs on Node ≥ 24 (native type-stripping) with a browser-compatible core
 - Tests: `AIKOQL_MCP_BIN=$PWD/target/release/aikoql node --test tests/`
