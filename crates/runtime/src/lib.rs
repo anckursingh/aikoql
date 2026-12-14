@@ -458,6 +458,14 @@ impl Interpreter {
             self.check_read_deadline()?;
             rows.extend(kernel.scan_by_type_range_at(subject, ty, batch, at)?);
         }
+        self.check_read_deadline()?;
+        let current = kernel
+            .type_koids_page_for(subject, ty, None, cap.saturating_add(1))?
+            .koids;
+        self.check_read_deadline()?;
+        if current != koids {
+            return Err(KError::Cancelled);
+        }
         Ok(rows)
     }
 
