@@ -316,7 +316,7 @@ fn a_review_rests_only_on_evidence_its_reviewer_reads() {
 /// the re-recorded proposal's own status stays `proposed` (nothing auto-approves).
 #[test]
 fn an_identity_proposal_rejection_survives_a_re_discovery() {
-    use aikoql_kernel::knowledge::proposal::{PROPOSAL_TYPE, ProposalDef};
+    use aikoql_kernel::knowledge::proposal::{ProposalDef, PROPOSAL_TYPE};
     use aikoql_kernel::{RememberRequest, TransactionOp};
     use std::collections::BTreeMap;
 
@@ -334,8 +334,14 @@ fn an_identity_proposal_rejection_survives_a_re_discovery() {
         namespace: "sources".into(),
         kind: ProposalKind::Identity,
         candidate: Value::Map(BTreeMap::from([
-            ("a".to_string(), endpoint("lgd", "lgd_district", "district_code")),
-            ("b".to_string(), endpoint("udyam", "udyam_units", "district_code")),
+            (
+                "a".to_string(),
+                endpoint("lgd", "lgd_district", "district_code"),
+            ),
+            (
+                "b".to_string(),
+                endpoint("udyam", "udyam_units", "district_code"),
+            ),
         ])),
         method: "identity_overlap".into(),
         method_version: "1".into(),
@@ -376,9 +382,15 @@ fn an_identity_proposal_rejection_survives_a_re_discovery() {
     let id = record(&k);
     assert_eq!(state(&k, &id), "proposed");
     let admin = who("admin", &["admin"], None);
-    assert_eq!(review(&k, admin.clone(), id, ReviewKind::Reject).unwrap(), "rejected");
+    assert_eq!(
+        review(&k, admin.clone(), id, ReviewKind::Reject).unwrap(),
+        "rejected"
+    );
     // the audit trail: one reject decision names the proposal
-    let decisions = |k: &Kernel| k.inbound_edges(&id, Some(aikoql_kernel::knowledge::governance::DECIDES)).unwrap();
+    let decisions = |k: &Kernel| {
+        k.inbound_edges(&id, Some(aikoql_kernel::knowledge::governance::DECIDES))
+            .unwrap()
+    };
     let before = decisions(&k);
     let rejects = |k: &Kernel, edges: &[(String, KOID)]| {
         edges
@@ -393,10 +405,18 @@ fn an_identity_proposal_rejection_survives_a_re_discovery() {
     // the same discovery records the same proposal again: same id, next version, still rejected
     let id2 = record(&k);
     assert_eq!(id2, id, "the re-record mints the same id");
-    assert_eq!(state(&k, &id), "rejected", "the rejection stays the newest review");
+    assert_eq!(
+        state(&k, &id),
+        "rejected",
+        "the rejection stays the newest review"
+    );
     let after = decisions(&k);
     assert_eq!(after, before, "the re-record adds no decision");
-    assert_eq!(rejects(&k, &after), 1, "the same rejection decision is still the newest review");
+    assert_eq!(
+        rejects(&k, &after),
+        1,
+        "the same rejection decision is still the newest review"
+    );
     // the record's own status is still `proposed`: nothing auto-approved it
     let head = k.get(admin.clone(), &id).unwrap();
     assert_eq!(
