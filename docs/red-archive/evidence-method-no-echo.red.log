@@ -1,0 +1,20 @@
+
+running 1 test
+helpers::evidence_method_echo_tests::an_unknown_evidence_method_is_refused_without_echo --- FAILED
+
+failures:
+
+---- helpers::evidence_method_echo_tests::an_unknown_evidence_method_is_refused_without_echo stdout ----
+
+thread 'helpers::evidence_method_echo_tests::an_unknown_evidence_method_is_refused_without_echo' (46126162) panicked at crates/services/api/mcp/src/helpers.rs:469:13:
+the reply echoed the method: unknown evidence method: bogus_method
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    helpers::evidence_method_echo_tests::an_unknown_evidence_method_is_refused_without_echo
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 860 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

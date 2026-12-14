@@ -73,8 +73,10 @@ type McpError struct {
 	// Leader is the leader's client address on a NOT_LEADER refusal
 	// (MRFC-0080 R4d), when the server knows it.
 	Leader string `json:"leader,omitempty"`
-	// Raw is the failed tool's answer text exactly as the server sent it (SDK-03).
-	Raw json.RawMessage `json:"-"`
+	// Raw is the failed tool's answer text exactly as the server sent it (SDK-03): the text of the
+	// result's first text block, "" when there is none, and "" for an error that is not a tool
+	// failure.
+	Raw string `json:"-"`
 }
 
 // The AIKOQL application codes. A server may send a code not listed here; it is kept as sent.
@@ -162,6 +164,9 @@ type Client struct {
 	addr string
 	// identity is the session identity the server last reported (SDK-07), under mu.
 	identity *SessionIdentity
+	// identityID is the request id identity came from (an initialize sent sets it and clears
+	// identity); a reply from an earlier request is late and never replaces it. Under mu.
+	identityID int64
 }
 
 // Dial opens a TCP connection to addr ("host:port"). The handshake is
@@ -295,7 +300,9 @@ type rpcRequest struct {
 // rpcResponse covers both responses (id, result/error) and pushes (no id,
 // method notifications/notify, params).
 type rpcResponse struct {
-	JSONRPC string          `json:"jsonrpc"`
+	// RawMessage: a jsonrpc member f64 cannot read still answers its id, never noise to time out
+	// (corpus corp-b10).
+	JSONRPC json.RawMessage `json:"jsonrpc"`
 	ID      int64           `json:"id,omitempty"`
 	Method  string          `json:"method,omitempty"`
 	Result  json.RawMessage `json:"result,omitempty"`
@@ -303,41 +310,56 @@ type rpcResponse struct {
 	Error   *rpcError       `json:"error,omitempty"`
 }
 
+// rpcError is a JSON-RPC error member. It decodes from any JSON value and never fails, so a
+// matched response is never skipped as noise: a non-object error is INTERNAL, a non-string message
+// is "", and data.code counts only as a non-empty string (the wire rule: docs/error-codes.md).
 type rpcError struct {
-	Code    json.RawMessage `json:"code"`
-	Message string          `json:"message"`
-	Data    *struct {
-		Code string `json:"code"`
-	} `json:"data,omitempty"`
+	Code    json.RawMessage
+	Message string
+	AppCode string
+}
+
+func (e *rpcError) UnmarshalJSON(b []byte) error {
+	var o map[string]json.RawMessage
+	if json.Unmarshal(b, &o) != nil {
+		return nil // not an object: no code, INTERNAL
+	}
+	e.Code = o["code"]
+	_ = json.Unmarshal(o["message"], &e.Message) // justified: a non-string message reads as ""
+	var data struct {
+		Code json.RawMessage `json:"code"`
+	}
+	if json.Unmarshal(o["data"], &data) == nil {
+		_ = json.Unmarshal(data.Code, &e.AppCode) // justified: a non-string data.code is no application code
+	}
+	return nil
 }
 
 func (e *rpcError) mcpError() *McpError {
-	out := &McpError{Code: normalizeCode(string(e.Code)), Message: e.Message}
-	if n, err := strconv.Atoi(string(e.Code)); err == nil {
+	out := &McpError{Code: CodeInternal, Message: e.Message}
+	if n, ok := protocolNumber(e.Code); ok {
 		out.RPCCode = n
+		out.Code = strconv.Itoa(n)
 	}
 	// a server that names the application code (data.code) is believed over the number
-	if e.Data != nil && e.Data.Code != "" {
-		out.Code = e.Data.Code
+	if e.AppCode != "" {
+		out.Code = e.AppCode
 	}
 	return out
 }
 
-// normalizeCode maps a raw JSON-RPC code to the string code the SDK
-// surfaces. A string-encoded code is decoded exactly as Python's
-// json.loads does (escapes included); an absent code is INTERNAL.
-// (FuzzErrorMapping.)
-func normalizeCode(code string) string {
-	if len(code) > 0 && code[0] == '"' {
-		var s string
-		if err := json.Unmarshal([]byte(code), &s); err == nil {
-			code = s
-		}
+// protocolNumber is a JSON-RPC error.code as the protocol number: only a JSON integer literal
+// (no fraction, no exponent, not a string) within ±(2^53-1), the range every SDK reads exactly.
+// Anything else is no number, and with no data.code the error is INTERNAL (FuzzErrorMapping).
+func protocolNumber(raw json.RawMessage) (int, bool) {
+	const maxSafe = 1<<53 - 1
+	// Atoi parses into the platform's int: no narrowing conversion, and a value the int cannot
+	// hold is no number on this platform (the range gate bounds the rest).
+	n, err := strconv.Atoi(string(raw))
+	if err != nil || n < -maxSafe || n > maxSafe {
+		return 0, false
 	}
-	if code == "" {
-		code = "INTERNAL"
-	}
-	return code
+	return n, true
 }
 
 // maxFrame is the §19 cap: an unterminated line past it is refused before
@@ -417,12 +439,18 @@ func classifyID(want, got int64) int {
 
 // request sends one JSON-RPC request and returns its result frame,
 // skipping pushed notifications by id correlation.
-func (c *Client) request(ctx context.Context, method string, params any) (result json.RawMessage, err error) {
+func (c *Client) request(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	raw, _, err := c.requestID(ctx, method, params)
+	return raw, err
+}
+
+// requestID is request, also returning the request's id: ids are assigned under mu in send order.
+func (c *Client) requestID(ctx context.Context, method string, params any) (result json.RawMessage, id int64, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	clear, err := c.applyDeadline(ctx)
 	if err != nil {
-		return nil, err
+		return nil, id, err
 	}
 	defer func() {
 		if cerr := clear(); cerr != nil {
@@ -430,14 +458,19 @@ func (c *Client) request(ctx context.Context, method string, params any) (result
 		}
 	}()
 	c.nextID++
-	id := c.nextID
+	id = c.nextID
+	if method == "initialize" {
+		// a handshake sent replaces the identity: until its reply there is none, and a reply to
+		// any earlier request is late
+		c.identity, c.identityID = nil, id
+	}
 	frame, err := json.Marshal(rpcRequest{JSONRPC: "2.0", ID: id, Method: method, Params: params})
 	if err != nil {
-		return nil, fmt.Errorf("aikoql: marshal %s: %w", method, err)
+		return nil, id, fmt.Errorf("aikoql: marshal %s: %w", method, err)
 	}
 	if _, err := c.tr.Write(append(frame, '\n')); err != nil {
 		c.closed = true // the transport is gone — latch
-		return nil, fmt.Errorf("aikoql: send %s: %w", method, err)
+		return nil, id, fmt.Errorf("aikoql: send %s: %w", method, err)
 	}
 	for {
 		line, err := c.readLine()
@@ -446,7 +479,7 @@ func (c *Client) request(ctx context.Context, method string, params any) (result
 			// marks DeadlineExceeded — either one is the frozen TIMEOUT.
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) ||
 				errors.Is(err, os.ErrDeadlineExceeded) {
-				return nil, &McpError{
+				return nil, id, &McpError{
 					Code:      "TIMEOUT",
 					Message:   fmt.Sprintf("no response for request %d within the deadline", id),
 					Retryable: true,
@@ -460,9 +493,9 @@ func (c *Client) request(ctx context.Context, method string, params any) (result
 			c.closed = true
 			var me *McpError
 			if errors.As(err, &me) {
-				return nil, err // keep the code (FRAME_TOO_LARGE)
+				return nil, id, err // keep the code (FRAME_TOO_LARGE)
 			}
-			return nil, fmt.Errorf("aikoql: read %s: %w", method, err)
+			return nil, id, fmt.Errorf("aikoql: read %s: %w", method, err)
 		}
 		var resp rpcResponse
 		if err := json.Unmarshal([]byte(line), &resp); err != nil {
@@ -472,16 +505,16 @@ func (c *Client) request(ctx context.Context, method string, params any) (result
 		case corrSkip:
 			continue
 		case corrProtocol:
-			return nil, &McpError{
+			return nil, id, &McpError{
 				Code:       "PROTOCOL_ERROR",
 				Message:    fmt.Sprintf("response id %d does not match request %d", resp.ID, id),
 				Suggestion: "Check SDK/server version pairing.",
 			}
 		}
 		if resp.Error != nil {
-			return nil, resp.Error.mcpError()
+			return nil, id, resp.Error.mcpError()
 		}
-		return resp.Result, nil
+		return resp.Result, id, nil
 	}
 }
 
@@ -608,7 +641,11 @@ func (c *Client) Initialize(ctx context.Context) error {
 	if c.cfg.token != "" {
 		params["token"] = c.cfg.token
 	}
-	raw, err := c.request(ctx, "initialize", params)
+	// a handshake replaces the identity: until it succeeds there is none (a failed one leaves none)
+	c.mu.Lock()
+	c.identity = nil
+	c.mu.Unlock()
+	raw, id, err := c.requestID(ctx, "initialize", params)
 	if err != nil {
 		return fmt.Errorf("aikoql: initialize: %w", err)
 	}
@@ -620,7 +657,6 @@ func (c *Client) Initialize(ctx context.Context) error {
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return fmt.Errorf("aikoql: initialize response: %w", err)
 	}
-	c.rememberIdentity(raw)
 	if versionLess(parseVersion(res.ServerInfo.Version), parseVersion(MIN_SERVER_VERSION)) {
 		return &McpError{
 			Code:       "VERSION_MISMATCH",
@@ -628,6 +664,7 @@ func (c *Client) Initialize(ctx context.Context) error {
 			Suggestion: "Upgrade the aikoql server to a supported version",
 		}
 	}
+	c.rememberIdentity(raw, id)
 	return nil
 }
 
@@ -642,26 +679,50 @@ type SessionIdentity struct {
 	Source  string   `json:"identity_source"`
 }
 
-// decodeSessionIdentity reads the identity an initialize result (_meta.session) or a
-// session/init result (session) reports; nil when it reports none. (corpus surface identity)
+// decodeSessionIdentity reads the identity an initialize result (_meta.session) or a session/init
+// result (session) reports; nil when it reports none. Each member is read on its own: a member of
+// the wrong type reads as unset, roles keeps the string members of an array, and an empty tenant
+// or run_id is unset (the server refuses an empty tenant). (corpus surface identity)
 func decodeSessionIdentity(result json.RawMessage) *SessionIdentity {
 	var r struct {
-		Meta struct {
-			Session *SessionIdentity `json:"session"`
-		} `json:"_meta"`
-		Session *SessionIdentity `json:"session"`
+		Session json.RawMessage `json:"session"`
+		Meta    json.RawMessage `json:"_meta"`
 	}
 	if json.Unmarshal(result, &r) != nil {
 		return nil
 	}
-	if r.Session != nil {
-		return r.Session
+	var s map[string]json.RawMessage
+	if json.Unmarshal(r.Session, &s) != nil || s == nil {
+		var meta struct {
+			Session json.RawMessage `json:"session"`
+		}
+		if json.Unmarshal(r.Meta, &meta) != nil || json.Unmarshal(meta.Session, &s) != nil || s == nil {
+			return nil
+		}
 	}
-	return r.Meta.Session
+	str := func(raw json.RawMessage) (v string, ok bool) {
+		return v, len(raw) > 0 && raw[0] == '"' && json.Unmarshal(raw, &v) == nil
+	}
+	field := func(k string) string {
+		v, _ := str(s[k])
+		return v
+	}
+	var items []json.RawMessage
+	_ = json.Unmarshal(s["roles"], &items) // justified: roles that are not an array are none
+	roles := []string{}
+	for _, item := range items {
+		if v, ok := str(item); ok {
+			roles = append(roles, v)
+		}
+	}
+	return &SessionIdentity{AgentID: field("agent_id"), RunID: field("run_id"), Tenant: field("tenant"),
+		Roles: roles, Source: field("identity_source")}
 }
 
 // Identity is the session identity the server last reported (Initialize, SessionInit), or nil
-// before the handshake or from a server that does not report one. It makes no request.
+// before the handshake, after a failed Initialize, or from a server that does not report one. A
+// refused SessionInit leaves it unchanged. After a NOT_LEADER redirect it is the leader's report.
+// It makes no request, and the result is a copy the caller may change.
 func (c *Client) Identity() *SessionIdentity {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -673,12 +734,16 @@ func (c *Client) Identity() *SessionIdentity {
 	return &id
 }
 
-// rememberIdentity keeps the identity a handshake result reports; a result reporting none keeps nothing.
-func (c *Client) rememberIdentity(result json.RawMessage) {
-	id := decodeSessionIdentity(result)
+// rememberIdentity keeps the identity a successful handshake result reports (a result reporting
+// none leaves none), unless the reply is late: its request (id) was sent before the one the
+// current identity came from, or before the latest initialize.
+func (c *Client) rememberIdentity(result json.RawMessage, id int64) {
+	ident := decodeSessionIdentity(result)
 	c.mu.Lock()
-	c.identity = id
-	c.mu.Unlock()
+	defer c.mu.Unlock()
+	if id >= c.identityID {
+		c.identity, c.identityID = ident, id
+	}
 }
 
 // SessionParams establishes session identity (MRFC-0040). On TCP the
@@ -693,11 +758,11 @@ type SessionParams struct {
 
 // SessionInit establishes session identity; subsequent calls inherit it.
 func (c *Client) SessionInit(ctx context.Context, p SessionParams) error {
-	raw, err := c.request(ctx, "session/init", p)
+	raw, id, err := c.requestID(ctx, "session/init", p)
 	if err != nil {
 		return fmt.Errorf("aikoql: session/init: %w", err)
 	}
-	c.rememberIdentity(raw)
+	c.rememberIdentity(raw, id)
 	return nil
 }
 
@@ -748,43 +813,92 @@ func (c *Client) callTool(ctx context.Context, name string, arguments any) (json
 }
 
 // decodeToolEnvelope decodes the MCP tools/call result (the name is only used in error text).
-// The frame's isError decides failure, never the payload's own field names (SDK-03): a success is
-// the first text block whole; a failure is the server's {ok:false, error:{...}} envelope as an
-// *McpError, or INTERNAL when the text is not that envelope, the raw text kept either way.
-// (FuzzDecodeToolEnvelope, corpus surface tool_envelope.)
+// The frame's isError decides failure, never the payload's own field names (SDK-03): true fails;
+// false, absent or null succeeds; any other value is malformed. The text is the first content
+// element that is an object with a string text member (other blocks are skipped; "" when there is
+// none); structuredContent is not read. A success is that text whole; a failure is the server's
+// {ok:false, error:{...}} envelope as an *McpError (each field read on its own), or INTERNAL when
+// the text is not that envelope, Raw keeping the text exactly either way.
+// (FuzzDecodeToolEnvelope, corpus surface tool_envelope; docs/error-codes.md.)
 func decodeToolEnvelope(name string, raw json.RawMessage) (json.RawMessage, error) {
-	var env struct {
-		Content []struct {
-			Text string `json:"text"`
-		} `json:"content"`
-		IsError bool `json:"isError"`
+	var result map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &result); err != nil || result == nil {
+		return nil, fmt.Errorf("aikoql: %s answered a result that is not an object", name)
 	}
-	if err := json.Unmarshal(raw, &env); err != nil {
-		return nil, fmt.Errorf("aikoql: %s envelope: %w", name, err)
-	}
+	var content []json.RawMessage
+	_ = json.Unmarshal(result["content"], &content) // justified: content that is not an array holds no text
 	text := ""
-	if len(env.Content) > 0 {
-		text = env.Content[0].Text
+	for _, block := range content {
+		var b struct {
+			Text *string `json:"text"`
+		}
+		if json.Unmarshal(block, &b) == nil && b.Text != nil {
+			text = *b.Text
+			break
+		}
 	}
-	if env.IsError {
-		var failed struct {
-			OK    *bool     `json:"ok"`
-			Error *McpError `json:"error"`
-		}
-		e := &McpError{Code: CodeInternal, Message: fmt.Sprintf("tool %s failed without an error envelope", name)}
-		if json.Unmarshal([]byte(text), &failed) == nil && failed.OK != nil && !*failed.OK && failed.Error != nil {
-			e = failed.Error
-			if e.Code == "" {
-				e.Code = CodeInternal
-			}
-		}
-		e.Raw = json.RawMessage(text)
-		return nil, fmt.Errorf("aikoql: %s: %w", name, e)
+	switch isError := result["isError"]; string(isError) {
+	case "", "null", "false":
+	case "true":
+		return nil, fmt.Errorf("aikoql: %s: %w", name, toolFailure(name, text))
+	default:
+		return nil, fmt.Errorf("aikoql: %s answered isError %s, not a boolean", name, isError)
 	}
 	if !json.Valid([]byte(text)) {
 		return nil, fmt.Errorf("aikoql: %s payload is not JSON", name)
 	}
+	if err := f64Numbers(text); err != nil {
+		return nil, fmt.Errorf("aikoql: %s payload %w", name, err)
+	}
 	return json.RawMessage(text), nil
+}
+
+// f64Numbers refuses a payload holding a number outside f64's range: every SDK refuses it, so
+// none hands a caller a value the others could not read (corpus corp-b03/b04).
+func f64Numbers(text string) error {
+	dec := json.NewDecoder(strings.NewReader(text))
+	dec.UseNumber()
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if n, ok := tok.(json.Number); ok {
+			if _, err := strconv.ParseFloat(string(n), 64); errors.Is(err, strconv.ErrRange) {
+				return fmt.Errorf("holds a number outside f64's range")
+			}
+		}
+	}
+}
+
+// toolFailure is a failed tool's text as an *McpError: the {ok:false, error:{...}} envelope's
+// fields, each read on its own (code only as a non-empty string, else INTERNAL), or INTERNAL when
+// the text is not that envelope. Raw is the text exactly.
+func toolFailure(name, text string) *McpError {
+	e := &McpError{Code: CodeInternal, Message: fmt.Sprintf("tool %s failed without an error envelope", name), Raw: text}
+	var env struct {
+		OK    json.RawMessage `json:"ok"`
+		Error json.RawMessage `json:"error"`
+	}
+	var o map[string]json.RawMessage
+	if json.Unmarshal([]byte(text), &env) != nil || string(env.OK) != "false" ||
+		json.Unmarshal(env.Error, &o) != nil || o == nil {
+		return e
+	}
+	str := func(k string) string {
+		var v string
+		_ = json.Unmarshal(o[k], &v) // justified: a field that is not a string reads as ""
+		return v
+	}
+	e.Code, e.Message, e.Suggestion, e.Leader = str("code"), str("message"), str("suggestion"), str("leader")
+	e.Retryable = string(o["retryable"]) == "true"
+	if e.Code == "" {
+		e.Code = CodeInternal
+	}
+	return e
 }
 
 // parseVersion mirrors the Python SDK's dotted-int tuple: non-numeric

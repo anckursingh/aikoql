@@ -389,10 +389,15 @@ fn outcomes_are_counted() {
 #[test]
 fn both_tools_are_registered_read_only_tools() {
     for tool in ["metric_query", "metric_answerable"] {
-        // a declared schema refuses an argument it does not list
+        // a declared schema refuses an argument it does not list, without repeating the name
+        // (the name is the caller's text); the reply lists the arguments the tool takes
         let e = crate::tool_registry::validate_args(tool, &json!({"metric": "m", "bogus": 1}))
             .expect_err(tool);
-        assert!(e.contains("unknown argument 'bogus'"), "{e}");
+        assert!(e.contains("an argument it does not declare"), "{e}");
+        assert!(
+            !e.contains("bogus"),
+            "the caller's argument is never echoed: {e}"
+        );
         crate::tool_registry::validate_args(
             tool,
             &json!({"metric": "m", "group_by": [], "filters": [], "time": {}, "limits": {}}),

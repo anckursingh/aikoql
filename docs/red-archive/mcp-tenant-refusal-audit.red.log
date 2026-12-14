@@ -1,0 +1,31 @@
+
+running 4 tests
+native::native_tenant_tests::every_native_tenant_refusal_is_audited_exactly_once --- FAILED
+transport::tcp_auth_tests::every_tenant_refusal_is_audited_exactly_once --- FAILED
+..
+failures:
+
+---- native::native_tenant_tests::every_native_tenant_refusal_is_audited_exactly_once stdout ----
+
+thread 'native::native_tenant_tests::every_native_tenant_refusal_is_audited_exactly_once' (42597525) panicked at crates/services/api/mcp/src/native.rs:878:13:
+assertion `left == right` failed: type 7 {"aikoql":"MATCH n RETURN *","tenant":"tenantB"}: audited 0 times
+  left: 0
+ right: 1
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- transport::tcp_auth_tests::every_tenant_refusal_is_audited_exactly_once stdout ----
+
+thread 'transport::tcp_auth_tests::every_tenant_refusal_is_audited_exactly_once' (42597527) panicked at crates/services/api/mcp/src/transport.rs:896:13:
+assertion `left == right` failed: resources/read {"uri":"aikoql://ko/01a2","tenant":"tenantB"}: audited 0 times
+  left: 0
+ right: 1
+
+
+failures:
+    native::native_tenant_tests::every_native_tenant_refusal_is_audited_exactly_once
+    transport::tcp_auth_tests::every_tenant_refusal_is_audited_exactly_once
+
+test result: FAILED. 2 passed; 2 failed; 0 ignored; 0 measured; 848 filtered out; finished in 0.30s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

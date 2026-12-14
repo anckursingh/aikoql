@@ -42,6 +42,9 @@ public final class Connection implements AutoCloseable {
     final ReentrantLock lock = new ReentrantLock();
     /** SDK-07: the session identity the server last reported (initialize, sessionInit). */
     private volatile SessionIdentity identity;
+    /** The request id {@code identity} came from, under {@code lock}: an initialize sent sets it
+     * (and clears the identity), and a reply to an earlier request is late and never replaces it. */
+    private long identityId;
     private int nextId;
     private boolean closed;
     private String token;
@@ -89,6 +92,12 @@ public final class Connection implements AutoCloseable {
             throws AikoqlException {
         if (closed) throw AikoqlException.unavailable();
         long id = ++nextId;
+        if ("initialize".equals(method)) {
+            // a handshake sent replaces the identity: until its reply there is none, and a reply
+            // to any earlier request is late
+            identity = null;
+            identityId = id;
+        }
         Map<String, Object> frame = new LinkedHashMap<>();
         frame.put("jsonrpc", "2.0");
         frame.put("id", id);
@@ -126,7 +135,7 @@ public final class Connection implements AutoCloseable {
                     case MATCH -> { }
                 }
                 Json.Value err = Json.dotGet(resp, "error");
-                if (err != null) throw rpcError(err);
+                if (isError(err)) throw rpcError(err);
                 Json.Value result = Json.dotGet(resp, "result");
                 return result == null ? Json.Null.NULL : result;
             }
@@ -154,14 +163,38 @@ public final class Connection implements AutoCloseable {
         String rpc = "";
         String message = "";
         if (e instanceof Json.Obj o) {
-            rpc = Json.jsonStr(o.fields.get("code"));
+            rpc = protocolNumber(o.fields.get("code"));
             code = rpc;
-            message = Json.jsonStr(o.fields.get("message"));
+            message = o.fields.get("message") instanceof Json.Str m ? m.v() : "";
             if (Json.dotGet(o, "data.code") instanceof Json.Str app && !app.v().isEmpty()) {
                 code = app.v();
             }
         }
         return new AikoqlException(code.isEmpty() ? "INTERNAL" : code, message).withRpcCode(rpc);
+    }
+
+    /** error.code as the protocol number, in decimal: only a JSON integer literal (no fraction,
+     * no exponent, not a string) within ±(2^53-1), the range every SDK reads exactly; otherwise ""
+     * (no number). */
+    static String protocolNumber(Json.Value code) {
+        if (!(code instanceof Json.Num n) || n.literal() == null
+                || !n.literal().matches("-?(0|[1-9][0-9]*)")) {
+            return "";
+        }
+        try {
+            long v = Long.parseLong(n.literal());
+            // a range test, not Math.abs: Math.abs(Long.MIN_VALUE) is still negative
+            long max = (1L << 53) - 1;
+            return v >= -max && v <= max ? Long.toString(v) : "";
+        } catch (NumberFormatException outOfRange) {
+            return "";
+        }
+    }
+
+    /** A response's error member makes it a failure unless it is absent or null (any other shape
+     * is a failure: a non-object error is INTERNAL, never skipped). */
+    static boolean isError(Json.Value err) {
+        return err != null && !(err instanceof Json.Null);
     }
 
     /** Mirrors the Go SDK's dotted-int tuple: non-numeric segments become
@@ -200,9 +233,12 @@ public final class Connection implements AutoCloseable {
         params.put("clientInfo", ci);
         if (token != null) params.put("token", token);
         Json.Value raw;
+        long sent;
+        identity = null; // a handshake replaces the identity: until it succeeds there is none
         lock.lock();
         try {
             raw = request("initialize", params, dl);
+            sent = nextId; // this request's id: no other request runs while the lock is held
         } finally {
             lock.unlock();
         }
@@ -210,7 +246,23 @@ public final class Connection implements AutoCloseable {
         if (versionLess(parseVersion(server), parseVersion(AikoqlClient.MIN_SERVER_VERSION))) {
             throw AikoqlException.versionMismatch(server);
         }
-        identity = decodeSessionIdentity(raw);
+        rememberIdentity(raw, sent);
+    }
+
+    /** Keeps the identity a successful handshake result reports (none leaves none), unless the
+     * reply is late: its request (id) was sent before the one the current identity came from, or
+     * before the latest initialize. */
+    void rememberIdentity(Json.Value raw, long id) {
+        SessionIdentity reported = decodeSessionIdentity(raw);
+        lock.lock();
+        try {
+            if (id >= identityId) {
+                identity = reported;
+                identityId = id;
+            }
+        } finally {
+            lock.unlock();
+        }
     }
 
     /** Every tool the server lists for this session, following nextCursor (SDK-02). A server
@@ -310,7 +362,7 @@ public final class Connection implements AutoCloseable {
         if (roles != null) args.put("roles", roles);
         lock.lock();
         try {
-            identity = decodeSessionIdentity(request("session/init", args, dl));
+            rememberIdentity(request("session/init", args, dl), nextId);
         } finally {
             lock.unlock();
         }
@@ -377,8 +429,11 @@ public final class Connection implements AutoCloseable {
                 if (r instanceof Json.Str str) roles.add(str.v());
             }
         }
+        // each member on its own: a wrong type reads as unset; an empty tenant/run_id is unset
+        String run = text(o, "run_id", "");
+        String tenant = text(o, "tenant", "");
         return new SessionIdentity(
-                text(o, "agent_id", ""), text(o, "run_id", null), text(o, "tenant", null),
+                text(o, "agent_id", ""), run.isEmpty() ? null : run, tenant.isEmpty() ? null : tenant,
                 List.copyOf(roles), text(o, "identity_source", ""));
     }
 
@@ -387,43 +442,76 @@ public final class Connection implements AutoCloseable {
     }
 
     /** The pure tools/call envelope decode. The frame's isError decides failure, never the
-     * payload's own field names (SDK-03): a success is the first text block whole; a failure is
-     * the server's {ok:false, error:{...}} envelope as the mapped error, or INTERNAL when the text
-     * is not that envelope, the raw text kept either way. */
+     * payload's own field names (SDK-03): true fails; false, absent or null succeeds; any other
+     * value is malformed (JSON). The text is the first content element that is an object with a
+     * string text (other blocks are skipped; "" when there is none); structuredContent is not read.
+     * A success is that text whole; a failure is the server's {ok:false, error:{...}} envelope as
+     * the mapped error, each field read on its own, or INTERNAL when the text is not that
+     * envelope, the raw text kept exactly either way. */
     static Json.Value decodeToolEnvelope(String toolName, Json.Value raw)
             throws AikoqlException {
-        Json.Value block = Json.dotGet(raw, "content.0.text");
-        String text = block == null ? "" : Json.jsonStr(block);
-        if (Json.dotGet(raw, "isError") instanceof Json.Bool flag && flag.v()) {
-            Json.Value err = null;
-            try {
-                Json.Value body = Json.parse(text);
-                if (Json.dotGet(body, "ok") instanceof Json.Bool ok && !ok.v()) {
-                    err = Json.dotGet(body, "error");
-                }
-            } catch (AikoqlException notJson) {
-                // not the error envelope: an INTERNAL failure below
-            }
-            if (err instanceof Json.Obj o) {
-                String code = Json.jsonStr(o.fields.get("code"));
-                if (code.isEmpty()) code = "INTERNAL";
-                String message = Json.jsonStr(o.fields.get("message"));
-                boolean retryable =
-                        o.fields.get("retryable") instanceof Json.Bool rb && rb.v();
-                String suggestion = Json.jsonStr(o.fields.get("suggestion"));
-                String leader = Json.jsonStr(o.fields.get("leader"));
-                throw new AikoqlException(code, message, retryable, suggestion, null,
-                        leader.isEmpty() ? null : leader).withRaw(text);
-            }
-            throw new AikoqlException(
-                    "INTERNAL", "tool " + toolName + " failed without an error envelope")
-                    .withRaw(text);
+        if (!(raw instanceof Json.Obj result)) {
+            throw AikoqlException.json("tool " + toolName + " answered a result that is not an object");
         }
+        String text = "";
+        if (result.fields.get("content") instanceof Json.Arr content) {
+            for (Json.Value b : content.items) {
+                if (b instanceof Json.Obj o && o.fields.get("text") instanceof Json.Str t) {
+                    text = t.v();
+                    break;
+                }
+            }
+        }
+        Json.Value flag = result.fields.get("isError");
+        if (flag instanceof Json.Bool f && f.v()) throw toolFailure(toolName, text);
+        if (flag != null && !(flag instanceof Json.Null) && !(flag instanceof Json.Bool)) {
+            throw AikoqlException.json("tool " + toolName + " answered isError "
+                    + Json.stringify(flag) + ", not a boolean");
+        }
+        Json.Value payload;
         try {
-            return Json.parse(text);
+            payload = Json.parse(text);
         } catch (AikoqlException e) {
             throw AikoqlException.json(e.getMessage());
         }
+        if (!finite(payload)) {
+            throw AikoqlException.json("tool " + toolName
+                    + " payload holds a number outside f64's range");
+        }
+        return payload;
+    }
+
+    /** Every number in the value is one f64 holds (the parser reads one it cannot as infinite). */
+    private static boolean finite(Json.Value v) {
+        if (v instanceof Json.Num n) return !Double.isInfinite(n.v());
+        if (v instanceof Json.Arr a) return a.items.stream().allMatch(Connection::finite);
+        if (v instanceof Json.Obj o) return o.fields.values().stream().allMatch(Connection::finite);
+        return true;
+    }
+
+    /** A failed tool's text as the mapped error: the {ok:false, error:{...}} envelope's fields, each
+     * read on its own (code only as a non-empty string, else INTERNAL), or INTERNAL when the text
+     * is not that envelope. The raw text is kept exactly. */
+    private static AikoqlException toolFailure(String toolName, String text) {
+        Json.Value err = null;
+        try {
+            Json.Value body = Json.parse(text);
+            if (Json.dotGet(body, "ok") instanceof Json.Bool ok && !ok.v()) {
+                err = Json.dotGet(body, "error");
+            }
+        } catch (AikoqlException notJson) {
+            // not the error envelope: an INTERNAL failure below
+        }
+        if (!(err instanceof Json.Obj o)) {
+            return new AikoqlException(
+                    "INTERNAL", "tool " + toolName + " failed without an error envelope")
+                    .withRaw(text);
+        }
+        String code = text(o, "code", "");
+        String leader = text(o, "leader", "");
+        return new AikoqlException(code.isEmpty() ? "INTERNAL" : code, text(o, "message", ""),
+                o.fields.get("retryable") instanceof Json.Bool rb && rb.v(),
+                text(o, "suggestion", ""), null, leader.isEmpty() ? null : leader).withRaw(text);
     }
 
     /** Runs a streaming query. Yields the response frame (the first data

@@ -1,0 +1,9 @@
+{
+  "id": "mcp-audit-coverage-and-echo",
+  "pre_fix_commit": "b03f9326",
+  "command": "bash -c cargo test -q -p aikoql --bin aikoql -- session_init_refusals subscription_methods_refuse audit_lines_and_refusals an_empty_run_id a_rest_tenant_refusal_is_audited",
+  "captured_at": "2026-12-12T09:47:20Z",
+  "captured_head": "5fdb37492dd7a66cf8bf640c436b8525b52e9a41",
+  "exit_code": 101,
+  "note": "GREEN: REST tenant_gate 403 audited once (denied:tenant, label rest) on /api/v1 and the legacy GET route; TCP session/init naming a tenant audited denied:tenant, roles/agent_id denied:identity; run_id \"\" refused INVALID_ARGUMENT and audited denied:run_id; resources/subscribe|unsubscribe, notifications/subscribe|unsubscribe|ack and koql/unsubscribe refuse a foreign tenant like koql/subscribe (ACCESS_DENIED, audited once); audit_log maps a tool label that is not 1-64 chars of [A-Za-z0-9_:.-] to <invalid>; refusal message and audit detail show a tenant only when plain, else <not plain>."
+}

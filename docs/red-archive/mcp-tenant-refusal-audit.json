@@ -1,0 +1,9 @@
+{
+  "id": "mcp-tenant-refusal-audit",
+  "pre_fix_commit": "501e7110",
+  "command": "bash -c cargo test -q -p aikoql --bin aikoql -- tcp_auth_tests::every_tenant_refusal_is_audited_exactly_once native_tenant_tests::every_native_tenant_refusal_is_audited_exactly_once tcp_auth_tests::tenant_values_and_a_tenantless_token tcp_auth_tests::a_batch_naming_a_foreign_tenant_writes_nothing",
+  "captured_at": "2026-12-12T08:33:07Z",
+  "captured_head": "28dd86af91a0ff6369912d0536bed1bfef46808c",
+  "exit_code": 101,
+  "note": "GREEN: both refuse_tenant helpers (dispatcher.rs for TCP and HTTP /mcp, native.rs) write the denied:tenant audit line themselves, so every refusal path is audited exactly once; the two explicit audit calls are gone. HTTP /mcp a_tenant_the_token_does_not_carry_is_refused_over_http now counts the lines (3). Mutation: outcome renamed in either helper turns its test RED. ACCESS_DENIED row in docs/error-codes.md updated."
+}

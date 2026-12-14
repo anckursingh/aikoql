@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math/rand"
 	"os"
 	"testing"
 	"time"
@@ -49,7 +50,7 @@ func TestAnApplicationFailureIsATypedErrorKeepingTheRawAnswer(t *testing.T) {
 	if !errors.As(err, &e) {
 		t.Fatalf("not an McpError: %v", err)
 	}
-	if e.Code != CodeNotFound || e.RPCCode != 0 || e.Suggestion != "check the koid" || string(e.Raw) != text {
+	if e.Code != CodeNotFound || e.RPCCode != 0 || e.Suggestion != "check the koid" || e.Raw != text {
 		t.Fatalf("got %+v raw=%s", e, e.Raw)
 	}
 }
@@ -59,7 +60,7 @@ func TestAMalformedFailureIsStillAFailure(t *testing.T) {
 	for _, text := range []string{`not json`, `{"results":[]}`, ``} {
 		out, err := decodeToolEnvelope("t", serverFrame(text, true))
 		var e *McpError
-		if !errors.As(err, &e) || e.Code != CodeInternal || string(e.Raw) != text {
+		if !errors.As(err, &e) || e.Code != CodeInternal || e.Raw != text {
 			t.Errorf("%q: got out=%s err=%v", text, out, err)
 		}
 	}
@@ -101,5 +102,69 @@ func TestRealServerEmptySuccessAndApplicationFailureDecodeDistinctly(t *testing.
 	var e *McpError
 	if !errors.As(err, &e) || e.Code != CodeUnknownOntologyConcept || e.RPCCode != 0 {
 		t.Fatalf("application failure: %v (%+v)", err, e)
+	}
+}
+
+// Raw is the failed answer's text itself (a string, as in the other four SDKs), so it prints and
+// serializes as text even when the text is not JSON.
+func TestRawIsTheFailedTextItself(t *testing.T) {
+	for _, text := range []string{` {"ok":false,"error":{"code":"NOT_FOUND","message":"café"}} `, `{"ok":false,`, ``} {
+		frame, _ := json.Marshal(map[string]any{"content": []any{map[string]any{"type": "text", "text": text}}, "isError": true})
+		_, err := decodeToolEnvelope("t", frame)
+		var e *McpError
+		if !errors.As(err, &e) {
+			t.Fatalf("%q: %v", text, err)
+		}
+		got, gerr := json.Marshal(map[string]any{"raw": e.Raw})
+		want, _ := json.Marshal(map[string]any{"raw": text})
+		if gerr != nil || string(got) != string(want) {
+			t.Fatalf("%q: Raw serialized as %s (%v), want the text %s", text, got, gerr, want)
+		}
+	}
+}
+
+// Robustness: any tools/call result decodes to data, an *McpError or a malformed error — never a
+// panic. A failure is exactly isError true; its Raw is the first text block's text; an isError
+// that is neither boolean nor null is malformed.
+func TestDecodeToolEnvelopeSeededFuzz(t *testing.T) {
+	r := rand.New(rand.NewSource(20261212))
+	keys := []string{"content", "isError", "type", "text", "structuredContent", "ok", "error", "code"}
+	for i := 0; i < 5000; i++ {
+		result := randomJSONWith(r, 3, keys)
+		if m, ok := result.(map[string]any); ok && r.Intn(2) == 0 {
+			blocks := []any{}
+			for j := r.Intn(3); j >= 0; j-- {
+				text, _ := json.Marshal(randomJSONWith(r, 2, []string{"ok", "error", "code", "message"}))
+				blocks = append(blocks, []any{randomJSONWith(r, 1, keys), map[string]any{"type": "text", "text": string(text)}}[r.Intn(2)])
+			}
+			m["content"] = blocks
+		}
+		raw, _ := json.Marshal(result)
+		want := ""
+		m, _ := result.(map[string]any)
+		blocks, _ := m["content"].([]any)
+		for _, b := range blocks {
+			if bm, ok := b.(map[string]any); ok {
+				if s, ok := bm["text"].(string); ok {
+					want = s
+					break
+				}
+			}
+		}
+		_, err := decodeToolEnvelope("t", raw)
+		var me *McpError
+		isErr, hasFlag := m["isError"]
+		switch {
+		case isErr == true:
+			if !errors.As(err, &me) || me.Code == "" || me.Raw != want {
+				t.Fatalf("%s: want a failure with raw %q, got %v", raw, want, err)
+			}
+		case hasFlag && isErr != nil && isErr != false:
+			if err == nil || errors.As(err, &me) {
+				t.Fatalf("%s: a non-boolean isError must be malformed, got %v", raw, err)
+			}
+		case errors.As(err, &me):
+			t.Fatalf("%s: a failure without isError true: %v", raw, err)
+		}
 	}
 }

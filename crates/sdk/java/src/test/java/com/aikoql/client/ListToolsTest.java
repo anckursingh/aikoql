@@ -103,8 +103,46 @@ class ListToolsTest {
         assertEquals(Connection.MAX_TOOL_PAGES, pages.get());
     }
 
+    /** SDK-02 paging edges, with the requests counted: exactly MAX_TOOL_PAGES pages end well; a
+     * repeated cursor is caught before another request; an empty nextCursor ends the listing; any
+     * other cursor (whitespace, long) is sent back verbatim. */
+    @Test
+    void listToolsPagingEdgesAndRequestCounts() throws Exception {
+        String lng = "x".repeat(10000);
+        int cap = Connection.MAX_TOOL_PAGES;
+        List<String> capSent = new ArrayList<>(List.of(""));
+        for (int p = 1; p < cap; p++) capSent.add("c" + p);
+        record Case(String name, java.util.function.IntFunction<String> next, int tools, List<String> sent) {}
+        List<Case> cases = List.of(
+                new Case("exactly the cap", p -> p < cap ? "c" + p : null, cap, capSent),
+                new Case("a repeated cursor", p -> "same", -1, List.of("", "same")),
+                new Case("an empty cursor ends", p -> "", 1, List.of("")),
+                new Case("cursors go back verbatim", p -> p == 1 ? " " : p == 2 ? lng : null, 3, List.of("", " ", lng)));
+        for (Case tc : cases) {
+            List<String> sent = Collections.synchronizedList(new ArrayList<>());
+            try (ServerSocket srv = Scripted.scripted(req -> {
+                sent.add(cursorOf(req));
+                int n = sent.size();
+                return List.of(new Scripted.Frame(page(Scripted.num(req.fields.get("id")), List.of("t" + n), tc.next().apply(n)), 0));
+            })) {
+                try (Connection c = AikoqlClient.dial("127.0.0.1:" + srv.getLocalPort())) {
+                    if (tc.tools() < 0) {
+                        assertEquals("INTERNAL", assertThrows(AikoqlException.class, () -> c.listTools(null)).getCode(), tc.name());
+                    } else {
+                        assertEquals(tc.tools(), c.listTools(null).size(), tc.name());
+                    }
+                }
+            }
+            assertEquals(tc.sent(), sent, tc.name());
+        }
+    }
+
     private static Object randomJson(Random r, int depth) {
-        String[] keys = {"tools", "nextCursor", "name", "description", "inputSchema", "x"};
+        return randomJson(r, depth, new String[] {"tools", "nextCursor", "name", "description", "inputSchema", "x"});
+    }
+
+    /** A seeded generator of arbitrary JSON, biased toward objects with the given keys. */
+    static Object randomJson(Random r, int depth, String[] keys) {
         int k = r.nextInt(8);
         if (k == 0) return null;
         if (k == 1) return r.nextBoolean();
@@ -112,12 +150,12 @@ class ListToolsTest {
         if (k == 3) return new String[] {"", "c", "health", "\u0000", "\u00e9"}[r.nextInt(5)];
         if (k <= 5 && depth > 0) {
             List<Object> arr = new ArrayList<>();
-            for (int i = r.nextInt(4); i > 0; i--) arr.add(randomJson(r, depth - 1));
+            for (int i = r.nextInt(4); i > 0; i--) arr.add(randomJson(r, depth - 1, keys));
             return arr;
         }
         if (depth > 0) {
             Map<String, Object> obj = new LinkedHashMap<>();
-            for (int i = r.nextInt(4); i > 0; i--) obj.put(keys[r.nextInt(keys.length)], randomJson(r, depth - 1));
+            for (int i = r.nextInt(4); i > 0; i--) obj.put(keys[r.nextInt(keys.length)], randomJson(r, depth - 1, keys));
             return obj;
         }
         return "s";

@@ -1,0 +1,54 @@
+
+running 5 tests
+session::tests::an_empty_run_id_is_refused_on_every_transport --- FAILED
+api_rest::tests::a_rest_tenant_refusal_is_audited_exactly_once --- FAILED
+transport::tcp_auth_tests::session_init_refusals_are_audited_exactly_once --- FAILED
+transport::tcp_auth_tests::subscription_methods_refuse_a_foreign_tenant_audited_once --- FAILED
+transport::tcp_auth_tests::audit_lines_and_refusals_never_echo_unbounded_caller_text --- FAILED
+
+failures:
+
+---- session::tests::an_empty_run_id_is_refused_on_every_transport stdout ----
+
+thread 'session::tests::an_empty_run_id_is_refused_on_every_transport' (43566318) panicked at crates/services/api/mcp/src/session.rs:759:13:
+Stdio
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- api_rest::tests::a_rest_tenant_refusal_is_audited_exactly_once stdout ----
+
+thread 'api_rest::tests::a_rest_tenant_refusal_is_audited_exactly_once' (43566317) panicked at crates/services/api/mcp/src/api_rest.rs:1618:13:
+assertion `left == right` failed: POST /api/v1/aikoql: audited 0 times
+  left: 0
+ right: 1
+
+---- transport::tcp_auth_tests::session_init_refusals_are_audited_exactly_once stdout ----
+
+thread 'transport::tcp_auth_tests::session_init_refusals_are_audited_exactly_once' (43566320) panicked at crates/services/api/mcp/src/transport.rs:1029:13:
+assertion `left == right` failed: {"tenant":"tenantB"}: denied:tenant
+  left: 0
+ right: 1
+
+---- transport::tcp_auth_tests::subscription_methods_refuse_a_foreign_tenant_audited_once stdout ----
+
+thread 'transport::tcp_auth_tests::subscription_methods_refuse_a_foreign_tenant_audited_once' (43566321) panicked at crates/services/api/mcp/src/transport.rs:1059:13:
+assertion `left == right` failed: resources/subscribe: {"jsonrpc":"2.0","id":2,"error":{"code":-32602,"message":"invalid koid: INVALID_OBJECT: koid hex must be 32 chars, got 4 (value: '01a2')","data":{"code":"INVALID_ARGUMENT"}}}
+  left: String("INVALID_ARGUMENT")
+ right: "ACCESS_DENIED"
+
+---- transport::tcp_auth_tests::audit_lines_and_refusals_never_echo_unbounded_caller_text stdout ----
+
+thread 'transport::tcp_auth_tests::audit_lines_and_refusals_never_echo_unbounded_caller_text' (43566319) panicked at crates/services/api/mcp/src/transport.rs:1084:9:
+tenant "evil\ntenant‮": a network session runs in its token's tenant; name no tenant, or the token's own
+
+
+failures:
+    api_rest::tests::a_rest_tenant_refusal_is_audited_exactly_once
+    session::tests::an_empty_run_id_is_refused_on_every_transport
+    transport::tcp_auth_tests::audit_lines_and_refusals_never_echo_unbounded_caller_text
+    transport::tcp_auth_tests::session_init_refusals_are_audited_exactly_once
+    transport::tcp_auth_tests::subscription_methods_refuse_a_foreign_tenant_audited_once
+
+test result: FAILED. 0 passed; 5 failed; 0 ignored; 0 measured; 852 filtered out; finished in 0.21s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

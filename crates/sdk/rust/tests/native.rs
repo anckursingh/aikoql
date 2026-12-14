@@ -833,11 +833,10 @@ fn an_undeclared_tool_argument_is_invalid_argument() {
     );
     let e = c.recv_expect(ERROR, 1).json();
     assert_eq!(e["code"], "INVALID_ARGUMENT", "{e}");
+    // the undeclared name is the caller's text: the server never repeats it
+    let m = e["message"].as_str().unwrap_or("");
     assert!(
-        e["message"]
-            .as_str()
-            .unwrap_or("")
-            .contains("no_such_argument"),
+        m.contains("does not declare") && !m.contains("no_such_argument"),
         "{e}"
     );
     c.send(2, PING, json!({}));

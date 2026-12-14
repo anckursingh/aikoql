@@ -16,7 +16,23 @@ public final class Json {
     public sealed interface Value {}
     enum Null implements Value { NULL }
     record Bool(boolean v) implements Value {}
-    record Num(double v) implements Value {}
+    /** A number, and the literal it was written as on the wire ({@code null} when built in code).
+     * Equal by value only: the literal is for rules that depend on how a number was written. */
+    record Num(double v, String literal) implements Value {
+        Num(double v) {
+            this(v, null);
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof Num n && Double.compare(n.v, v) == 0;
+        }
+
+        @Override
+        public int hashCode() {
+            return Double.hashCode(v);
+        }
+    }
     record Str(String v) implements Value {}
     static final class Arr implements Value {
         final List<Value> items = new ArrayList<>();
@@ -268,7 +284,8 @@ public final class Json {
                 throw err("bad number", start);
             }
             try {
-                return new Num(Double.parseDouble(s.substring(start, pos)));
+                String literal = s.substring(start, pos);
+                return new Num(Double.parseDouble(literal), literal);
             } catch (NumberFormatException e) {
                 throw err("bad number", start);
             }

@@ -100,10 +100,9 @@ test("the error-mapping property", async () => {
       }),
       (wire) => {
         const e = rpcError(wire as { code?: unknown; message?: string });
-        // The frozen mapping restated: absent codes become INTERNAL, and
-        // the message default is the empty string.
-        const c = wire.code === undefined || wire.code === null ? "" : String(wire.code);
-        const code = c === "" ? "INTERNAL" : c;
+        // The error.code rule restated: only an integer is a protocol number (its decimal form is
+        // the code); a string, a boolean or no code is INTERNAL. The message default is "".
+        const code = typeof wire.code === "number" && Number.isSafeInteger(wire.code) ? String(wire.code) : "INTERNAL";
         assert.equal(e.code, code);
         // The TS-frozen mirror: Error.message carries the [code]
         // decoration itself (the Python SDK keeps .message raw and

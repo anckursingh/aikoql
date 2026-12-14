@@ -10,6 +10,7 @@
 use crate::error::McpError;
 use aikoql_native as nat;
 use serde::Deserialize;
+use serde_json::value::RawValue;
 use serde_json::Value;
 
 /// One MCP JSON-RPC response frame (the wire shape the client reads).
@@ -28,23 +29,36 @@ pub struct RpcResponse {
 }
 
 /// An RPC-level error frame: the code is any JSON value; string-encoded
-/// codes and numbers both normalize to their string form.
-#[derive(Deserialize, Clone)]
+/// codes and numbers both normalize to their string form. It decodes from
+/// any JSON value and never fails, so a matched response is never skipped as
+/// noise: a non-object error or a missing code is INTERNAL (code ""), a
+/// non-string message is "" (the wire rule: docs/error-codes.md).
+#[derive(Clone)]
 pub struct RpcError {
     pub code: Value,
     pub message: String,
-    #[serde(default)]
     pub data: Option<Value>,
+}
+
+impl<'de> Deserialize<'de> for RpcError {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let mut v = Value::deserialize(d)?;
+        let field = |v: &mut Value, k: &str| v.as_object_mut().and_then(|o| o.remove(k));
+        Ok(RpcError {
+            code: field(&mut v, "code").unwrap_or_else(|| Value::String(String::new())),
+            message: match field(&mut v, "message") {
+                Some(Value::String(m)) => m,
+                _ => String::new(),
+            },
+            data: field(&mut v, "data"),
+        })
+    }
 }
 
 impl RpcError {
     pub(crate) fn mcp_error(self) -> McpError {
         let mut e = map_rpc_error(&self.code, &self.message);
-        // SDK-11: the protocol number is kept; a server that names the application code
-        // (data.code) is believed over the number
-        if let Some(n) = self.code.as_i64().and_then(|n| i32::try_from(n).ok()) {
-            e.rpc_code = n;
-        }
+        // SDK-11: a server that names the application code (data.code) is believed over the number
         if let Some(app) = self
             .data
             .as_ref()
@@ -68,30 +82,81 @@ struct NotifyChunk {
     done: bool,
 }
 
-/// The frozen RPC-error mapping: the code's string form (empty → INTERNAL),
-/// the message verbatim. The Rust SDK keeps `.message` raw — only `Display`
-/// decorates it with `[code]` (a §16 divergence: TS/Java decorate the
-/// message itself, Go/Python/Rust keep it raw).
+/// The RPC-error mapping: a JSON-RPC `error.code` is the protocol number only when it is a JSON
+/// integer literal within ±(2^53-1), the range every SDK reads exactly (serde_json reads a
+/// fraction or an exponent as a float);
+/// the code is then its decimal form, else INTERNAL with no number. The message is verbatim. The
+/// Rust SDK keeps `.message` raw — only `Display` decorates it with `[code]` (a §16 divergence:
+/// TS/Java decorate the message itself, Go/Python/Rust keep it raw).
 pub fn map_rpc_error(code: &Value, message: &str) -> McpError {
-    let code = match code {
-        Value::String(s) => s.clone(),
-        Value::Number(n) => n.to_string(),
-        other => other.to_string(),
-    };
-    let code = if code.is_empty() {
-        "INTERNAL".into()
-    } else {
-        code
-    };
+    const MAX_SAFE: i64 = (1 << 53) - 1;
+    // a range test, not abs(): i64::MIN.abs() overflows
+    let number = code.as_i64().filter(|n| (-MAX_SAFE..=MAX_SAFE).contains(n));
     McpError {
-        code,
+        code: number.map_or_else(|| "INTERNAL".to_string(), |n| n.to_string()),
         message: message.to_string(),
         retryable: false,
         suggestion: String::new(),
         leader: None,
         raw: None,
-        rpc_code: 0,
+        rpc_code: number.unwrap_or(0),
     }
+}
+
+/// One response line as the client reads it. serde_json refuses a whole frame over one number
+/// past f64 (an error.code of 400 digits, or a result holding one); the frame is still the answer
+/// to its id then, never noise left to time out: an error frame is read with its code skipped as
+/// the no-number it is (INTERNAL, or data.code), and a result frame becomes an immediate INTERNAL
+/// error, since its value cannot be read exactly (corpus corp-b01/b02).
+pub fn parse_response(data: &str) -> Option<RpcResponse> {
+    if let Ok(r) = serde_json::from_str(data) {
+        return Some(r);
+    }
+    #[derive(Deserialize)]
+    struct LenientError {
+        // RawValue holds the member's text without converting its numbers: a code f64 reads is
+        // still the answer (corpus corp-b07), one it cannot read is no number (INTERNAL).
+        code: Option<Box<RawValue>>,
+        message: Option<Box<RawValue>>,
+        data: Option<Box<RawValue>>,
+    }
+    #[derive(Deserialize)]
+    struct Lenient {
+        #[serde(default)]
+        id: Option<u64>,
+        #[serde(default)]
+        error: Option<LenientError>,
+        // IgnoredAny scans the result without converting its numbers
+        #[serde(default)]
+        result: Option<serde::de::IgnoredAny>,
+    }
+    let l: Lenient = serde_json::from_str(data).ok()?;
+    let error = match (l.error, l.result) {
+        (Some(e), _) => RpcError {
+            code: e
+                .code
+                .and_then(|c| serde_json::from_str(c.get()).ok())
+                .unwrap_or(Value::Null),
+            message: e
+                .message
+                .and_then(|m| serde_json::from_str::<String>(m.get()).ok())
+                .unwrap_or_default(),
+            data: e.data.and_then(|d| serde_json::from_str(d.get()).ok()),
+        },
+        (None, Some(_)) => RpcError {
+            code: Value::Null,
+            message: "the reply holds a number outside f64's range".into(),
+            data: None,
+        },
+        (None, None) => return None,
+    };
+    Some(RpcResponse {
+        id: l.id,
+        method: None,
+        result: None,
+        params: None,
+        error: Some(error),
+    })
 }
 
 /// Parses one response line into the request loop's verdict: (id, mapped
@@ -99,7 +164,7 @@ pub fn map_rpc_error(code: &Value, message: &str) -> McpError {
 /// non-numeric id — the frozen §3.3 skip: tolerated as noise, like the TS
 /// SDK) is None.
 pub fn decode_response(data: &str) -> Option<(u64, Option<McpError>, Option<Value>)> {
-    let resp: RpcResponse = serde_json::from_str(data.trim()).ok()?;
+    let resp = parse_response(data.trim())?;
     Some((
         resp.id.unwrap_or(0),
         resp.error.map(|e| e.mcp_error()),
@@ -303,15 +368,23 @@ pub fn check_error_frame(data: &[u8]) {
         (again.code, again.message),
         "mapping is not deterministic"
     );
-    // Embedded frozen truths: string codes decode as-is, the empty code is
-    // INTERNAL, and a non-string code maps to its JSON string form.
+    // Embedded truths: only an integer literal is a protocol number; a string, an empty string,
+    // null, a fraction or an exponent is INTERNAL.
     let cases: &[(&[u8], &str)] = &[
+        (br#"{"code":-32601,"message":"method not found"}"#, "-32601"),
         (
             br#"{"code":"-32601","message":"method not found"}"#,
-            "-32601",
+            "INTERNAL",
         ),
         (br#"{"code":"","message":"m"}"#, "INTERNAL"),
-        (br#"{"code":null,"message":""}"#, "null"),
+        (br#"{"code":null,"message":""}"#, "INTERNAL"),
+        (br#"{"code":-32601.0,"message":""}"#, "INTERNAL"),
+        (br#"{"code":1e3,"message":""}"#, "INTERNAL"),
+        (br#"{"code":9007199254740993,"message":""}"#, "INTERNAL"),
+        (
+            br#"{"code":9007199254740991,"message":""}"#,
+            "9007199254740991",
+        ),
     ];
     for (frame, want) in cases {
         let e: RpcError = serde_json::from_slice(frame).expect("embedded frame parses");
@@ -514,54 +587,65 @@ pub fn check_auth_frame(data: &[u8]) {
 }
 
 /// The tools/call result frame's payload (`name` is only used in error text). The frame's
-/// isError decides failure, never the payload's own field names (SDK-03): a success is the first
-/// text block whole; a failure is the server's {ok: false, error: {...}} envelope as
-/// `Error::Mcp`, or INTERNAL when the text is not that envelope, the raw text kept either way.
+/// isError decides failure, never the payload's own field names (SDK-03): true fails; false,
+/// absent or null succeeds; any other value is malformed (`Error::Json`). The text is the first
+/// content element that is an object with a string `text` (other blocks are skipped; "" when there
+/// is none); structuredContent is not read. A success is that text whole; a failure is the
+/// server's {ok: false, error: {...}} envelope as `Error::Mcp`, each field read on its own, or
+/// INTERNAL when the text is not that envelope, the raw text kept exactly either way.
 pub fn decode_tool_envelope(name: &str, raw: Value) -> Result<Value, crate::error::Error> {
     use crate::error::Error;
-    let env: ToolEnvelope = serde_json::from_value(raw).map_err(Error::Json)?;
-    let text = env
-        .content
-        .first()
-        .map(|c| c.text.clone())
+    use serde::de::Error as _;
+    let Value::Object(result) = raw else {
+        return Err(Error::Json(serde_json::Error::custom(format!(
+            "tool {name} answered a result that is not an object"
+        ))));
+    };
+    let text = result
+        .get("content")
+        .and_then(Value::as_array)
+        .and_then(|c| c.iter().find_map(|b| b.as_object()?.get("text")?.as_str()))
         .unwrap_or_default();
-    if env.is_error {
-        let mut e = serde_json::from_str::<ToolFailure>(&text)
-            .ok()
-            .filter(|f| f.ok == Some(false))
-            .and_then(|f| f.error)
-            .unwrap_or_else(|| {
-                McpError::internal(format!("tool {name} failed without an error envelope"))
-            });
-        if e.code.is_empty() {
-            e.code = "INTERNAL".into();
+    match result.get("isError") {
+        Some(Value::Bool(true)) => Err(Error::Mcp(tool_failure(name, text))),
+        None | Some(Value::Null | Value::Bool(false)) => {
+            serde_json::from_str(text).map_err(Error::Json)
         }
-        e.raw = Some(text.into());
-        return Err(Error::Mcp(e));
+        Some(other) => Err(Error::Json(serde_json::Error::custom(format!(
+            "tool {name} answered isError {other}, not a boolean"
+        )))),
     }
-    serde_json::from_str(&text).map_err(Error::Json)
 }
 
-#[derive(Deserialize)]
-struct ToolEnvelope {
-    #[serde(default)]
-    content: Vec<ToolContent>,
-    #[serde(default, rename = "isError")]
-    is_error: bool,
-}
-
-#[derive(Deserialize)]
-struct ToolContent {
-    #[serde(default)]
-    text: String,
-}
-
-#[derive(Deserialize)]
-struct ToolFailure {
-    #[serde(default)]
-    ok: Option<bool>,
-    #[serde(default)]
-    error: Option<McpError>,
+/// A failed tool's text as McpError: the {ok: false, error: {...}} envelope's fields, each read on
+/// its own (code only as a non-empty string, else INTERNAL), or INTERNAL when the text is not that
+/// envelope. `raw` is the text exactly.
+fn tool_failure(name: &str, text: &str) -> McpError {
+    let body: Option<Value> = serde_json::from_str(text).ok();
+    let err = body
+        .as_ref()
+        .filter(|b| b.get("ok") == Some(&Value::Bool(false)))
+        .and_then(|b| b.get("error")?.as_object());
+    let mut e = match err {
+        Some(o) => {
+            let s = |k: &str| o.get(k).and_then(Value::as_str).unwrap_or_default();
+            McpError {
+                code: Some(s("code"))
+                    .filter(|c| !c.is_empty())
+                    .unwrap_or("INTERNAL")
+                    .to_string(),
+                message: s("message").to_string(),
+                retryable: o.get("retryable") == Some(&Value::Bool(true)),
+                suggestion: s("suggestion").to_string(),
+                leader: Some(s("leader")).filter(|l| !l.is_empty()).map(Into::into),
+                rpc_code: 0,
+                raw: None,
+            }
+        }
+        None => McpError::internal(format!("tool {name} failed without an error envelope")),
+    };
+    e.raw = Some(text.into());
+    e
 }
 
 /// The identity the server says a session runs as (SDK-07). `identity_source` is "token" when the
@@ -585,10 +669,12 @@ pub fn decode_session_identity(result: &Value) -> Option<SessionIdentity> {
     };
     let s = s.as_object()?;
     let text = |k: &str| s.get(k).and_then(Value::as_str).map(str::to_string);
+    // each member on its own: a wrong type reads as unset; an empty tenant/run_id is unset
+    let set = |k: &str| text(k).filter(|v| !v.is_empty());
     Some(SessionIdentity {
         agent_id: text("agent_id").unwrap_or_default(),
-        run_id: text("run_id"),
-        tenant: text("tenant"),
+        run_id: set("run_id"),
+        tenant: set("tenant"),
         roles: s
             .get("roles")
             .and_then(Value::as_array)

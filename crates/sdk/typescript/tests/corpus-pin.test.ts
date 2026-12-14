@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { classifyID, decodeSessionIdentity, decodeToolEnvelope, decodeToolsPage, missingTools, parseVersion, rpcError, streamNotify } from "../src/client.ts";
+import { classifyID, decodeSessionIdentity, decodeToolEnvelope, decodeToolsPage, missingTools, parseVersion, parseWire, rpcError, streamNotify } from "../src/client.ts";
 import { McpError } from "../src/error.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -29,6 +29,9 @@ const CASE_IDS = [
   "corp-p01", "corp-p02", "corp-p03", "corp-p04", "corp-p05",
   "corp-f01", "corp-f02", "corp-f03",
   "corp-t13", "corp-p06", "corp-p07", "corp-p08", "corp-p09", "corp-p10", "corp-p11",
+  "corp-b01", "corp-b02", "corp-b03", "corp-b04", "corp-b05",
+  "corp-b06", "corp-b07", "corp-b08", "corp-b09",
+  "corp-b10",
 ];
 const SURFACES = ["version", "rpc_error", "response_id", "nonfinite", "notify", "correlation", "tool_envelope", "rpc_codes", "identity", "tools_page", "preflight"];
 
@@ -49,7 +52,7 @@ function classify(surface: string, input: unknown): unknown {
     case "version":
       return parseVersion(input as string);
     case "rpc_error": {
-      const frame = JSON.parse(input as string) as { error?: { code?: unknown; message?: string } };
+      const frame = parseWire(input as string) as { error?: { code?: unknown; message?: string } };
       // The real error renderer: rpcError + the McpError ctor decoration.
       const e = rpcError(frame.error as { code: unknown; message: string });
       return { code: e.code, message: e.message };
@@ -98,8 +101,9 @@ function classify(surface: string, input: unknown): unknown {
       // decodeSessionIdentity (client.ts) — what Client.identity() returns
       return decodeSessionIdentity(JSON.parse(input as string));
     case "rpc_codes": {
-      // rpcError (client.ts) — what the request loop throws
-      const frame = JSON.parse(input as string) as { error: { code?: unknown; message?: string } };
+      // rpcError (client.ts) — what the request loop throws; a null error is no error
+      const frame = parseWire(input as string) as { error?: unknown };
+      if (frame.error === undefined || frame.error === null) return "reject";
       const e = rpcError(frame.error);
       return { code: e.code, rpc_code: e.rpcCode };
     }
@@ -108,7 +112,8 @@ function classify(surface: string, input: unknown): unknown {
       try {
         return { verdict: "ok", data: decodeToolEnvelope("t", JSON.parse(input as string)) };
       } catch (e) {
-        if (e instanceof McpError && e.code !== "JSON") return { verdict: "error", code: e.code };
+        if (!(e instanceof McpError)) throw e; // a crash, never a verdict
+        if (e.code !== "JSON") return { verdict: "error", code: e.code, raw: e.raw };
         return { verdict: "malformed" };
       }
     }

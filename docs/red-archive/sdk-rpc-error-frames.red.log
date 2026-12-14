@@ -1,0 +1,281 @@
+--- FAIL: TestCorpusPin (0.00s)
+    corpus_test.go:290: case corp-k06 (rpc_codes): go column drift — got "reject", want {"code": "-32602", "rpc_code": -32602}
+    corpus_test.go:290: case corp-k09 (rpc_codes): go column drift — got "reject", want {"code": "-32602", "rpc_code": -32602}
+    corpus_test.go:290: case corp-k11 (rpc_codes): go column drift — got "reject", want {"code": "INTERNAL", "rpc_code": 0}
+    corpus_test.go:290: case corp-k12 (rpc_codes): go column drift — got "reject", want {"code": "INVALID_ARGUMENT", "rpc_code": -32602}
+--- FAIL: TestAMalformedErrorFrameIsStillTheAnswerNeverNoise (8.01s)
+    errors_test.go:141: {"code":-32602,"message":"bad args","data":{"code":17}}: want Code="-32602" RPCCode=-32602, got aikoql: health: [TIMEOUT] no response for request 1 within the deadline
+    errors_test.go:141: {"code":-32602,"message":"bad args","data":"unexpected"}: want Code="-32602" RPCCode=-32602, got aikoql: health: [TIMEOUT] no response for request 1 within the deadline
+    errors_test.go:141: {"code":-32602,"message":7,"data":{"code":"INVALID_ARGUMENT"}}: want Code="INVALID_ARGUMENT" RPCCode=-32602, got aikoql: health: [TIMEOUT] no response for request 1 within the deadline
+    errors_test.go:141: "boom": want Code="INTERNAL" RPCCode=0, got aikoql: health: [TIMEOUT] no response for request 1 within the deadline
+FAIL
+FAIL	github.com/anckursingh/aikoql/crates/sdk/go	8.111s
+FAIL
+
+running 1 test
+client::tests::a_malformed_error_frame_is_still_the_answer_never_noise --- FAILED
+
+failures:
+
+---- client::tests::a_malformed_error_frame_is_still_the_answer_never_noise stdout ----
+
+thread 'client::tests::a_malformed_error_frame_is_still_the_answer_never_noise' (42212308) panicked at crates/sdk/rust/src/client.rs:1453:26:
+{"code":-32602,"message":7,"data":{"code":"INVALID_ARGUMENT"}}: want Mcp(INVALID_ARGUMENT, -32602), got Err(Elapsed(()))
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    client::tests::a_malformed_error_frame_is_still_the_answer_never_noise
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 18 filtered out; finished in 2.02s
+
+error: test failed, to rerun pass `-p aikoql-sdk --lib`
+
+running 2 tests
+corpus_pin --- FAILED
+.
+failures:
+
+---- corpus_pin stdout ----
+
+thread 'corpus_pin' (42213879) panicked at crates/sdk/rust/tests/fuzz_corpus_pin.rs:201:9:
+assertion `left == right` failed: case corp-e05 (rpc_error): rust column drift — got "reject", want {"code":"INTERNAL","message":"no code"}
+  left: String("reject")
+ right: Object {"code": String("INTERNAL"), "message": String("no code")}
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    corpus_pin
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+error: test failed, to rerun pass `-p aikoql-sdk --test fuzz_corpus_pin`
+FFFFF                                                                    [100%]
+=================================== FAILURES ===================================
+____ test_a_malformed_error_member_is_still_the_answer[err0--32602--32602] _____
+
+err = {'code': -32602, 'message': 'bad args', 'data': {'code': 17}}
+code = -32602, rpc = -32602
+
+    @pytest.mark.parametrize("err,code,rpc", [
+        ({"code": -32602, "message": "bad args", "data": {"code": 17}}, -32602, -32602),
+        ({"code": -32602, "message": "bad args", "data": "unexpected"}, -32602, -32602),
+        ("boom", "INTERNAL", 0),
+    ])
+    def test_a_malformed_error_member_is_still_the_answer(err, code, rpc):
+        """data.code counts only as a non-empty string; a non-object error is INTERNAL."""
+        with ScriptedServer(respond=lambda req: [{"id": req["id"], "error": err}]) as srv:
+            c = McpClient("127.0.0.1", srv.port).connect()
+            try:
+                with pytest.raises(McpError) as e:
+                    c.call_tool("health")
+>               assert (e.value.code, e.value.rpc_code, e.value.raw) == (code, rpc, None)
+                                                        ^^^^^^^^^^^
+E               AttributeError: 'McpError' object has no attribute 'raw'
+
+tests/test_wire_contract.py:27: AttributeError
+____ test_a_malformed_error_member_is_still_the_answer[err1--32602--32602] _____
+
+err = {'code': -32602, 'message': 'bad args', 'data': 'unexpected'}
+code = -32602, rpc = -32602
+
+    @pytest.mark.parametrize("err,code,rpc", [
+        ({"code": -32602, "message": "bad args", "data": {"code": 17}}, -32602, -32602),
+        ({"code": -32602, "message": "bad args", "data": "unexpected"}, -32602, -32602),
+        ("boom", "INTERNAL", 0),
+    ])
+    def test_a_malformed_error_member_is_still_the_answer(err, code, rpc):
+        """data.code counts only as a non-empty string; a non-object error is INTERNAL."""
+        with ScriptedServer(respond=lambda req: [{"id": req["id"], "error": err}]) as srv:
+            c = McpClient("127.0.0.1", srv.port).connect()
+            try:
+                with pytest.raises(McpError) as e:
+                    c.call_tool("health")
+>               assert (e.value.code, e.value.rpc_code, e.value.raw) == (code, rpc, None)
+                                                        ^^^^^^^^^^^
+E               AttributeError: 'McpError' object has no attribute 'raw'
+
+tests/test_wire_contract.py:27: AttributeError
+______ test_a_malformed_error_member_is_still_the_answer[boom-INTERNAL-0] ______
+
+err = 'boom', code = 'INTERNAL', rpc = 0
+
+    @pytest.mark.parametrize("err,code,rpc", [
+        ({"code": -32602, "message": "bad args", "data": {"code": 17}}, -32602, -32602),
+        ({"code": -32602, "message": "bad args", "data": "unexpected"}, -32602, -32602),
+        ("boom", "INTERNAL", 0),
+    ])
+    def test_a_malformed_error_member_is_still_the_answer(err, code, rpc):
+        """data.code counts only as a non-empty string; a non-object error is INTERNAL."""
+        with ScriptedServer(respond=lambda req: [{"id": req["id"], "error": err}]) as srv:
+            c = McpClient("127.0.0.1", srv.port).connect()
+            try:
+                with pytest.raises(McpError) as e:
+>                   c.call_tool("health")
+
+tests/test_wire_contract.py:26: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+python/aikoql/mcp_client.py:502: in call_tool
+    return self._call_tool_once(name, arguments)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+python/aikoql/mcp_client.py:520: in _call_tool_once
+    return decode_tool_envelope(self._rpc("tools/call", params), name)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+python/aikoql/mcp_client.py:350: in _rpc
+    raise McpError.from_rpc_error(resp["error"])
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+cls = <class 'aikoql.mcp_client.McpError'>, err = 'boom'
+
+    @classmethod
+    def from_rpc_error(cls, err: dict) -> "McpError":
+        """A JSON-RPC error frame's ``error`` object as McpError (SDK-11): the application code is
+        ``data.code`` when the server names one, else the code as sent; ``rpc_code`` keeps the
+        protocol number (0 when the code is not a number)."""
+>       code = err.get("code", "INTERNAL")
+               ^^^^^^^
+E       AttributeError: 'str' object has no attribute 'get'
+
+python/aikoql/mcp_client.py:80: AttributeError
+_____________________ test_a_null_error_member_is_no_error _____________________
+
+    def test_a_null_error_member_is_no_error():
+        def respond(req):
+            return [{"id": req["id"], "result": tool_result({"ok": True, "data": {"up": True}}),
+                     "error": None}]
+    
+        with ScriptedServer(respond=respond) as srv:
+            c = McpClient("127.0.0.1", srv.port).connect()
+            try:
+>               assert c.call_tool("health") == {"up": True}
+                       ^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_wire_contract.py:40: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+python/aikoql/mcp_client.py:502: in call_tool
+    return self._call_tool_once(name, arguments)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+python/aikoql/mcp_client.py:520: in _call_tool_once
+    return decode_tool_envelope(self._rpc("tools/call", params), name)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+python/aikoql/mcp_client.py:350: in _rpc
+    raise McpError.from_rpc_error(resp["error"])
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+cls = <class 'aikoql.mcp_client.McpError'>, err = None
+
+    @classmethod
+    def from_rpc_error(cls, err: dict) -> "McpError":
+        """A JSON-RPC error frame's ``error`` object as McpError (SDK-11): the application code is
+        ``data.code`` when the server names one, else the code as sent; ``rpc_code`` keeps the
+        protocol number (0 when the code is not a number)."""
+>       code = err.get("code", "INTERNAL")
+               ^^^^^^^
+E       AttributeError: 'NoneType' object has no attribute 'get'
+
+python/aikoql/mcp_client.py:80: AttributeError
+_______________________________ test_corpus_pin ________________________________
+
+    def test_corpus_pin():
+        spec = _load()
+        cases = spec["cases"]
+        by_id = {c["id"]: c for c in cases}
+        for cid in CASE_IDS:
+            assert cid in by_id, f"case {cid} is gone from the §16 corpus — a removed case is a coverage loss"
+        have_surfaces = {c["surface"] for c in cases}
+        for s in SURFACES:
+            assert s in have_surfaces, f"surface {s} has no cases in the §16 corpus"
+        for c in cases:
+            assert "python" in c["expected"], f"case {c['id']} has no python column in the §16 corpus"
+>           got = _classify(c["surface"], c["input"])
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_corpus_pin.py:155: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_corpus_pin.py:93: in _classify
+    e = McpError.from_rpc_error(frame["error"])
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+cls = <class 'aikoql_mcp_client_under_test.McpError'>, err = 'boom'
+
+    @classmethod
+    def from_rpc_error(cls, err: dict) -> "McpError":
+        """A JSON-RPC error frame's ``error`` object as McpError (SDK-11): the application code is
+        ``data.code`` when the server names one, else the code as sent; ``rpc_code`` keeps the
+        protocol number (0 when the code is not a number)."""
+>       code = err.get("code", "INTERNAL")
+               ^^^^^^^
+E       AttributeError: 'str' object has no attribute 'get'
+
+python/aikoql/mcp_client.py:80: AttributeError
+=========================== short test summary info ============================
+FAILED tests/test_wire_contract.py::test_a_malformed_error_member_is_still_the_answer[err0--32602--32602]
+FAILED tests/test_wire_contract.py::test_a_malformed_error_member_is_still_the_answer[err1--32602--32602]
+FAILED tests/test_wire_contract.py::test_a_malformed_error_member_is_still_the_answer[boom-INTERNAL-0]
+FAILED tests/test_wire_contract.py::test_a_null_error_member_is_no_error - At...
+FAILED tests/test_corpus_pin.py::test_corpus_pin - AttributeError: 'str' obje...
+5 failed in 0.26s
+✔ the §16 corpus pin (1.43275ms)
+✔ initialize sends the handshake (6.550375ms)
+✔ skips stale and id-less frames (2.6905ms)
+✔ protocol error on a foreign id (2.51375ms)
+✔ rpc error envelope (1.86225ms)
+✔ noise frames are skipped (36.486041ms)
+✔ a deadline maps to the retryable TIMEOUT (211.400917ms)
+✔ a closed client is UNAVAILABLE (9.944084ms)
+✔ a too-old server fails fast with VERSION_MISMATCH (1.848125ms)
+✔ a single-chunk stream (total_chunks 1) yields the head and ends (3.03975ms)
+✔ a multi-chunk stream ends on done (6.609708ms)
+✔ an aborted stream releases the connection (2.50375ms)
+✔ a closed transaction handle refuses further use (5.527125ms)
+✔ a late response after a timeout is skipped (self-healing) (308.985959ms)
+✔ a frame that is JSON but not an object is skipped (2.05275ms)
+✖ a malformed or null error member is still the answer to its request (7.916ms)
+ℹ tests 16
+ℹ suites 0
+ℹ pass 15
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1032.767041
+
+✖ failing tests:
+
+test at tests/wire.test.ts:212:1
+✖ a malformed or null error member is still the answer to its request (7.916ms)
+  TypeError [Error]: Cannot read properties of null (reading 'code')
+      at rpcError (file:///Users/pukku/coding/aikoql/.claude/worktrees/pr75-followup/crates/sdk/typescript/src/client.ts:76:17)
+      at file:///Users/pukku/coding/aikoql/.claude/worktrees/pr75-followup/crates/sdk/typescript/src/client.ts:238:17
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+[ERROR] Tests run: 1, Failures: 0, Errors: 1, Skipped: 0, Time elapsed: 0.060 s <<< FAILURE! -- in com.aikoql.client.WireContractTest
+[ERROR] com.aikoql.client.WireContractTest.aMalformedOrNullErrorMemberIsStillTheAnswer -- Time elapsed: 0.050 s <<< ERROR!
+com.aikoql.client.AikoqlException: [INTERNAL] 
+	at com.aikoql.client.Connection.rpcError(Connection.java:164)
+	at com.aikoql.client.Connection.request(Connection.java:129)
+	at com.aikoql.client.Connection.callToolOnce(Connection.java:361)
+	at com.aikoql.client.Connection.callTool(Connection.java:329)
+	at com.aikoql.client.WireContractTest.aMalformedOrNullErrorMemberIsStillTheAnswer(WireContractTest.java:38)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:583)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1612)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1612)
+
+[ERROR] Errors: 
+[ERROR]   WireContractTest.aMalformedOrNullErrorMemberIsStillTheAnswer:38 » Aikoql [INTERNAL] 
+[ERROR] Tests run: 2, Failures: 0, Errors: 1, Skipped: 0
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.5.2:test (default-test) on project aikoql-client: 
+[ERROR] 
+[ERROR] See /Users/pukku/coding/aikoql/.claude/worktrees/pr75-followup/crates/sdk/java/target/surefire-reports for the individual test results.
+[ERROR] See dump files (if any exist) [date].dump, [date]-jvmRun[N].dump and [date].dumpstream.
+[ERROR] -> [Help 1]
+[ERROR] 
+[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.
+[ERROR] Re-run Maven using the -X switch to enable full debug logging.
+[ERROR] 
+[ERROR] For more information about the errors and possible solutions, please read the following articles:
+[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/MojoFailureException
+EXIT=1

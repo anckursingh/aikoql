@@ -1,0 +1,161 @@
+== server
+
+running 2 tests
+audit::tests::the_tool_label_is_the_name_when_plain_else_invalid_seeded --- FAILED
+transport::tcp_auth_tests::an_unknown_method_is_refused_without_echo_and_audited_once --- FAILED
+
+failures:
+
+---- audit::tests::the_tool_label_is_the_name_when_plain_else_invalid_seeded stdout ----
+
+thread 'audit::tests::the_tool_label_is_the_name_when_plain_else_invalid_seeded' (45909576) panicked at crates/services/api/mcp/src/audit.rs:214:13:
+assertion `left == right` failed: name "a.9:9-9-__:-Z:ZZ/_:9Z_aaZ/_/-"
+  left: String("<invalid>")
+ right: "a.9:9-9-__:-Z:ZZ/_:9Z_aaZ/_/-"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- transport::tcp_auth_tests::an_unknown_method_is_refused_without_echo_and_audited_once stdout ----
+
+thread 'transport::tcp_auth_tests::an_unknown_method_is_refused_without_echo_and_audited_once' (45909577) panicked at crates/services/api/mcp/src/transport.rs:1087:13:
+the reply echoed the method: {"jsonrpc":"2.0","id":2,"error":{"code":-32601,"message":"method not found: koql/no_such_method","data":{"code":"METHOD_NOT_FOUND"}}}
+
+
+failures:
+    audit::tests::the_tool_label_is_the_name_when_plain_else_invalid_seeded
+    transport::tcp_auth_tests::an_unknown_method_is_refused_without_echo_and_audited_once
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 858 filtered out; finished in 0.10s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+== go
+--- FAIL: TestCorpusPin (0.00s)
+    corpus_test.go:290: case corp-k23 (rpc_codes): go column drift — got {"code":"9007199254740993","rpc_code":9007199254740993}, want {"code": "INTERNAL", "rpc_code": 0}
+    corpus_test.go:290: case corp-k24 (rpc_codes): go column drift — got {"code":"-9007199254740993","rpc_code":-9007199254740993}, want {"code": "INTERNAL", "rpc_code": 0}
+    corpus_test.go:290: case corp-k27 (rpc_codes): go column drift — got {"code":"INVALID_ARGUMENT","rpc_code":9007199254740993}, want {"code": "INVALID_ARGUMENT", "rpc_code": 0}
+FAIL
+FAIL	github.com/anckursingh/aikoql/crates/sdk/go	0.194s
+FAIL
+== python
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_______________________________ test_corpus_pin ________________________________
+
+    def test_corpus_pin():
+        spec = _load()
+        cases = spec["cases"]
+        by_id = {c["id"]: c for c in cases}
+        for cid in CASE_IDS:
+            assert cid in by_id, f"case {cid} is gone from the §16 corpus — a removed case is a coverage loss"
+        have_surfaces = {c["surface"] for c in cases}
+        for s in SURFACES:
+            assert s in have_surfaces, f"surface {s} has no cases in the §16 corpus"
+        for c in cases:
+            assert "python" in c["expected"], f"case {c['id']} has no python column in the §16 corpus"
+            got = _classify(c["surface"], c["input"])
+            want = c["expected"]["python"]
+>           assert got == want, (
+                f"case {c['id']} ({c['surface']}): python column drift — "
+                f"got {got!r}, want {want!r}"
+            )
+E           AssertionError: case corp-k23 (rpc_codes): python column drift — got {'code': '9007199254740993', 'rpc_code': 9007199254740993}, want {'code': 'INTERNAL', 'rpc_code': 0}
+E           assert {'code': '900...7199254740993} == {'code': 'INT...'rpc_code': 0}
+E             
+E             Differing items:
+E             {'code': '9007199254740993'} != {'code': 'INTERNAL'}
+E             {'rpc_code': 9007199254740993} != {'rpc_code': 0}
+E             Use -v to get more diff
+
+tests/test_corpus_pin.py:159: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_corpus_pin.py::test_corpus_pin - AssertionError: case corp-...
+1 failed in 0.09s
+== typescript
+✖ the §16 corpus pin (2.406875ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 0
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 147.087334
+
+✖ failing tests:
+
+test at tests/corpus-pin.test.ts:121:1
+✖ the §16 corpus pin (2.406875ms)
+  AssertionError [ERR_ASSERTION]: case corp-k23 (rpc_codes): typescript column drift — got {"code":"9007199254740992","rpc_code":9007199254740992}, want {"code":"INTERNAL","rpc_code":0}
+  + actual - expected
+  
+    {
+  +   code: '9007199254740992',
+  +   rpc_code: 9007199254740992
+  -   code: 'INTERNAL',
+  -   rpc_code: 0
+    }
+  
+      at TestContext.<anonymous> (file:///Users/pukku/coding/aikoql/.claude/worktrees/pr75-followup/crates/sdk/typescript/tests/corpus-pin.test.ts:135:12)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:387:17) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: { code: '9007199254740992', rpc_code: 9007199254740992 },
+    expected: { code: 'INTERNAL', rpc_code: 0 },
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+== java
+[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.046 s <<< FAILURE! -- in com.aikoql.client.CorpusPinTest
+[ERROR] com.aikoql.client.CorpusPinTest.corpusPin -- Time elapsed: 0.036 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: case corp-k23 (rpc_codes): java column drift ==> expected: <{"code":"INTERNAL","rpc_code":0}> but was: <{"code":"9007199254740993","rpc_code":9.007199254740992E15}>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:182)
+	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:1156)
+	at com.aikoql.client.CorpusPinTest.corpusPin(CorpusPinTest.java:257)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:583)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1612)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1612)
+
+[ERROR] Failures: 
+[ERROR]   CorpusPinTest.corpusPin:257 case corp-k23 (rpc_codes): java column drift ==> expected: <{"code":"INTERNAL","rpc_code":0}> but was: <{"code":"9007199254740993","rpc_code":9.007199254740992E15}>
+[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.5.2:test (default-test) on project aikoql-client: There are test failures.
+[ERROR] 
+[ERROR] See /Users/pukku/coding/aikoql/.claude/worktrees/pr75-followup/crates/sdk/java/target/surefire-reports for the individual test results.
+[ERROR] See dump files (if any exist) [date].dump, [date]-jvmRun[N].dump and [date].dumpstream.
+[ERROR] -> [Help 1]
+[ERROR] 
+[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.
+[ERROR] Re-run Maven using the -X switch to enable full debug logging.
+[ERROR] 
+[ERROR] For more information about the errors and possible solutions, please read the following articles:
+[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/MojoFailureException
+== rust
+
+running 5 tests
+. 1/5
+corpus_pin --- FAILED
+...
+failures:
+
+---- corpus_pin stdout ----
+
+thread 'corpus_pin' (45913148) panicked at crates/sdk/rust/tests/fuzz_corpus_pin.rs:203:9:
+assertion `left == right` failed: case corp-k23 (rpc_codes): rust column drift — got {"code":"9007199254740993","rpc_code":9007199254740993}, want {"code":"INTERNAL","rpc_code":0}
+  left: Object {"code": String("9007199254740993"), "rpc_code": Number(9007199254740993)}
+ right: Object {"code": String("INTERNAL"), "rpc_code": Number(0)}
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    corpus_pin
+
+test result: FAILED. 4 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+error: test failed, to rerun pass `-p aikoql-sdk --test fuzz_corpus_pin`
+failing legs: 6 of 6
+EXIT=1

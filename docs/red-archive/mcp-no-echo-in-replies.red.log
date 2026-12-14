@@ -1,0 +1,113 @@
+
+running 5 tests
+tool_registry::aikoql_tool_help_tests::an_undeclared_argument_is_refused_without_echoing_its_name --- FAILED
+tool_registry::aikoql_tool_help_tests::a_batch_operation_is_checked_as_the_tool_it_calls --- FAILED
+api_rest::tests::aikoql003_a_rest_body_is_checked_as_the_tools_arguments_after_auth --- FAILED
+native::native_tenant_tests::every_native_tenant_refusal_is_audited_exactly_once --- FAILED
+transport::tcp_auth_tests::audit_lines_and_refusals_never_echo_unbounded_caller_text --- FAILED
+
+failures:
+
+---- tool_registry::aikoql_tool_help_tests::an_undeclared_argument_is_refused_without_echoing_its_name stdout ----
+
+thread 'tool_registry::aikoql_tool_help_tests::an_undeclared_argument_is_refused_without_echoing_its_name' (44440151) panicked at crates/services/api/mcp/src/tool_registry.rs:764:13:
+INVALID_ARGUMENT: remember: unknown argument 'zz_unknown'
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- tool_registry::aikoql_tool_help_tests::a_batch_operation_is_checked_as_the_tool_it_calls stdout ----
+
+thread 'tool_registry::aikoql_tool_help_tests::a_batch_operation_is_checked_as_the_tool_it_calls' (44440150) panicked at crates/services/api/mcp/src/tool_registry.rs:797:9:
+INVALID_ARGUMENT: batch: operation 1: remember: unknown argument 'zz_unknown'
+
+---- api_rest::tests::aikoql003_a_rest_body_is_checked_as_the_tools_arguments_after_auth stdout ----
+
+thread 'api_rest::tests::aikoql003_a_rest_body_is_checked_as_the_tools_arguments_after_auth' (44440148) panicked at crates/services/api/mcp/src/api_rest.rs:3226:9:
+POST /api/v1/discover-ontology (discover_ontology) -> 400 Bad Request {"error":"INVALID_ARGUMENT: discover_ontology: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/ontology/validate (validate_ontology) -> 400 Bad Request {"error":"INVALID_ARGUMENT: validate_ontology: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/ontology/history (ontology_history) -> 400 Bad Request {"error":"INVALID_ARGUMENT: ontology_history: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/ontology/certification (certification_status) -> 400 Bad Request {"error":"INVALID_ARGUMENT: certification_status: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/ontology/certify (certify_element) -> 400 Bad Request {"error":"INVALID_ARGUMENT: certify_element: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/ontology/review (review_proposal) -> 400 Bad Request {"error":"INVALID_ARGUMENT: review_proposal: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/ontology/adopt (adopt_term) -> 400 Bad Request {"error":"INVALID_ARGUMENT: adopt_term: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/ontology/rollback (rollback_ontology) -> 400 Bad Request {"error":"INVALID_ARGUMENT: rollback_ontology: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/remember (remember) -> 400 Bad Request {"error":"INVALID_ARGUMENT: remember: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/evolve (evolve) -> 400 Bad Request {"error":"INVALID_ARGUMENT: evolve: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/verify (verify) -> 400 Bad Request {"error":"INVALID_ARGUMENT: verify: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/find-similar (find_similar) -> 400 Bad Request {"error":"INVALID_ARGUMENT: find_similar: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/aikoql (aikoql) -> 400 Bad Request {"error":"INVALID_ARGUMENT: aikoql: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/relate (relate) -> 400 Bad Request {"error":"INVALID_ARGUMENT: relate: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/traverse (traverse) -> 400 Bad Request {"error":"INVALID_ARGUMENT: traverse: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/explain (explain) -> 400 Bad Request {"error":"INVALID_ARGUMENT: explain: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/prove (prove) -> 400 Bad Request {"error":"INVALID_ARGUMENT: prove: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/deploy-program (deploy_program) -> 400 Bad Request {"error":"INVALID_ARGUMENT: deploy_program: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/execute-program (execute_program) -> 400 Bad Request {"error":"INVALID_ARGUMENT: execute_program: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/list-programs (list_programs) -> 400 Bad Request {"error":"INVALID_ARGUMENT: list_programs: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/deploy-policy (deploy_policy) -> 400 Bad Request {"error":"INVALID_ARGUMENT: deploy_policy: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/evaluate-policies (evaluate_policies) -> 400 Bad Request {"error":"INVALID_ARGUMENT: evaluate_policies: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/deploy-workflow (deploy_workflow) -> 400 Bad Request {"error":"INVALID_ARGUMENT: deploy_workflow: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/deploy-trigger (deploy_trigger) -> 400 Bad Request {"error":"INVALID_ARGUMENT: deploy_trigger: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/add-dependency (add_dependency) -> 400 Bad Request {"error":"INVALID_ARGUMENT: add_dependency: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/deploy-agent (deploy_agent) -> 400 Bad Request {"error":"INVALID_ARGUMENT: deploy_agent: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/list-agents (list_agents) -> 400 Bad Request {"error":"INVALID_ARGUMENT: list_agents: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/execute-agent (execute_agent) -> 400 Bad Request {"error":"INVALID_ARGUMENT: execute_agent: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/deploy-connector (deploy_connector) -> 400 Bad Request {"error":"INVALID_ARGUMENT: deploy_connector: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/list-connectors (list_connectors) -> 400 Bad Request {"error":"INVALID_ARGUMENT: list_connectors: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/deploy-view (deploy_view) -> 400 Bad Request {"error":"INVALID_ARGUMENT: deploy_view: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/list-views (list_views) -> 400 Bad Request {"error":"INVALID_ARGUMENT: list_views: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/deploy-report (deploy_report) -> 400 Bad Request {"error":"INVALID_ARGUMENT: deploy_report: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/list-reports (list_reports) -> 400 Bad Request {"error":"INVALID_ARGUMENT: list_reports: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/deploy-benchmark (deploy_benchmark) -> 400 Bad Request {"error":"INVALID_ARGUMENT: deploy_benchmark: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/list-benchmarks (list_benchmarks) -> 400 Bad Request {"error":"INVALID_ARGUMENT: list_benchmarks: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/execute-workflow (execute_workflow) -> 400 Bad Request {"error":"INVALID_ARGUMENT: execute_workflow: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/reason (reason) -> 400 Bad Request {"error":"INVALID_ARGUMENT: reason: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/infer (infer) -> 400 Bad Request {"error":"INVALID_ARGUMENT: infer: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/predict (predict) -> 400 Bad Request {"error":"INVALID_ARGUMENT: predict: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/job-status (job_status) -> 400 Bad Request {"error":"INVALID_ARGUMENT: job_status: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/approve-job (approve_job) -> 400 Bad Request {"error":"INVALID_ARGUMENT: approve_job: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/documents (document_ingest) -> 400 Bad Request {"error":"INVALID_ARGUMENT: document_ingest: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/documents/compile (document_compile) -> 400 Bad Request {"error":"INVALID_ARGUMENT: document_compile: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/documents/commit (document_commit) -> 400 Bad Request {"error":"INVALID_ARGUMENT: document_commit: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/documents/uncommit (document_uncommit) -> 400 Bad Request {"error":"INVALID_ARGUMENT: document_uncommit: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/restore (restore) -> 400 Bad Request {"error":"INVALID_ARGUMENT: restore: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/verify-backup (verify_backup) -> 400 Bad Request {"error":"INVALID_ARGUMENT: verify_backup: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/eval/recall (eval_recall) -> 400 Bad Request {"error":"INVALID_ARGUMENT: eval_recall: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/eval/staleness (eval_staleness) -> 400 Bad Request {"error":"INVALID_ARGUMENT: eval_staleness: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/eval/contradictions (eval_contradictions) -> 400 Bad Request {"error":"INVALID_ARGUMENT: eval_contradictions: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/agent/compile-context (compile_context) -> 400 Bad Request {"error":"INVALID_ARGUMENT: compile_context: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/agent/reconcile (reconcile) -> 400 Bad Request {"error":"INVALID_ARGUMENT: reconcile: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/agent/connector-bridge (connector_bridge) -> 400 Bad Request {"error":"INVALID_ARGUMENT: connector_bridge: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/agent/filter-secrets (filter_secrets) -> 400 Bad Request {"error":"INVALID_ARGUMENT: filter_secrets: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/agent/explain-component (explain_component) -> 400 Bad Request {"error":"INVALID_ARGUMENT: explain_component: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/agent/explain-decision (explain_decision) -> 400 Bad Request {"error":"INVALID_ARGUMENT: explain_decision: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/agent/trace-requirement (trace_requirement) -> 400 Bad Request {"error":"INVALID_ARGUMENT: trace_requirement: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/agent/find-conflicts (find_conflicts) -> 400 Bad Request {"error":"INVALID_ARGUMENT: find_conflicts: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/agent/find-stale (find_stale) -> 400 Bad Request {"error":"INVALID_ARGUMENT: find_stale: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/agent/validate-change (validate_change) -> 400 Bad Request {"error":"INVALID_ARGUMENT: validate_change: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/agent/propose-update (propose_update) -> 400 Bad Request {"error":"INVALID_ARGUMENT: propose_update: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/agent/memory-search (memory_search) -> 400 Bad Request {"error":"INVALID_ARGUMENT: memory_search: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/agent/memory-store (memory_store) -> 400 Bad Request {"error":"INVALID_ARGUMENT: memory_store: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/agent/memory-update (memory_update) -> 400 Bad Request {"error":"INVALID_ARGUMENT: memory_update: unknown argument 'zz_not_an_argument'"}
+POST /api/v1/agent/memory-delete (memory_delete) -> 400 Bad Request {"error":"INVALID_ARGUMENT: memory_delete: unknown argument 'zz_not_an_argument'"}
+
+---- native::native_tenant_tests::every_native_tenant_refusal_is_audited_exactly_once stdout ----
+
+thread 'native::native_tenant_tests::every_native_tenant_refusal_is_audited_exactly_once' (44440149) panicked at crates/services/api/mcp/src/native.rs:922:13:
+the refusal echoed the tenant: {"code":"ACCESS_DENIED","message":"tenant tenantB: a network session runs in its token's tenant; name no tenant, or the token's own"}
+
+---- transport::tcp_auth_tests::audit_lines_and_refusals_never_echo_unbounded_caller_text stdout ----
+
+thread 'transport::tcp_auth_tests::audit_lines_and_refusals_never_echo_unbounded_caller_text' (44440152) panicked at crates/services/api/mcp/src/transport.rs:1085:9:
+tenant <not plain>: a network session runs in its token's tenant; name no tenant, or the token's own
+
+
+failures:
+    api_rest::tests::aikoql003_a_rest_body_is_checked_as_the_tools_arguments_after_auth
+    native::native_tenant_tests::every_native_tenant_refusal_is_audited_exactly_once
+    tool_registry::aikoql_tool_help_tests::a_batch_operation_is_checked_as_the_tool_it_calls
+    tool_registry::aikoql_tool_help_tests::an_undeclared_argument_is_refused_without_echoing_its_name
+    transport::tcp_auth_tests::audit_lines_and_refusals_never_echo_unbounded_caller_text
+
+test result: FAILED. 0 passed; 5 failed; 0 ignored; 0 measured; 854 filtered out; finished in 0.33s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

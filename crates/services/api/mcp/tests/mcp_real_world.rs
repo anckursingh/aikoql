@@ -1938,8 +1938,11 @@ fn aikoql003_a_batch_with_one_bad_operation_writes_nothing() {
         "{out}"
     );
     let msg = out["error"]["message"].as_str().unwrap_or("");
+    // the operation is named by its index; the undeclared argument (caller text) is not repeated
     assert!(
-        msg.contains("operation 1") && msg.contains("'zz_unknown'"),
+        msg.contains("operation 1")
+            && msg.contains("does not declare")
+            && !msg.contains("zz_unknown"),
         "{out}"
     );
     assert!(!out.to_string().contains("SECRET-VALUE-77"), "{out}");

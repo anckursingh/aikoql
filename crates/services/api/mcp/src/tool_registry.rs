@@ -466,7 +466,20 @@ pub(crate) fn validate_args(name: &str, args: &J) -> Result<(), String> {
             if open || IDENTITY_ARGS.contains(&key.as_str()) {
                 continue;
             }
-            return bad(format!("unknown argument '{key}'"));
+            // the key is the caller's text: never repeated; the reply lists what the tool takes
+            let takes: Vec<&str> = props
+                .into_iter()
+                .flat_map(|p| p.keys())
+                .map(String::as_str)
+                .collect();
+            let takes = if takes.is_empty() {
+                "none".to_string()
+            } else {
+                takes.join(", ")
+            };
+            return bad(format!(
+                "an argument it does not declare (it takes: {takes})"
+            ));
         };
         if value.is_null() {
             continue; // an explicit null is an absent optional argument
@@ -565,8 +578,13 @@ pub(crate) fn is_known_tool(name: &str) -> bool {
 }
 
 /// The refusal for a name no tool has: the caller's error, never INTERNAL.
-pub(crate) fn unknown_tool(name: &str) -> (i64, String) {
-    (-32602, format!("unknown tool: {name}"))
+/// The reply to a tool name the server does not have. The name is the caller's text and is never
+/// repeated (the audit line keeps it, bounded by `audit_log`).
+pub(crate) fn unknown_tool() -> (i64, String) {
+    (
+        -32602,
+        "unknown tool; tools/list names the tools this server offers".into(),
+    )
 }
 
 pub(crate) fn call_tool(
@@ -603,7 +621,7 @@ pub(crate) fn call_tool(
             "denied:unknown-tool",
             "no such tool",
         );
-        return Err(unknown_tool(name));
+        return Err(unknown_tool());
     }
     // A7: Check capability before dispatch. R9 (review round 3): the rate
     // limit is enforced ONCE in the dispatcher with the shared,
@@ -761,7 +779,7 @@ pub(crate) fn call_tool(
         // the same call shape as the embedded SDK's create_index.
         "index_create" => tool_index_create(k, args),
         // is_known_tool lists every arm above; a gap is still the caller's unknown tool
-        _ => return Err(unknown_tool(name)),
+        _ => return Err(unknown_tool()),
     };
     let wrapped = error_codes::wrap_result(res);
     // how many objects the answer had something hidden from; never which
@@ -794,6 +812,27 @@ pub(crate) fn call_tool(
 
 #[cfg(test)]
 mod aikoql_tool_help_tests {
+    /// An argument the tool does not declare is refused without repeating its name: the name is
+    /// the caller's text. The reply lists the arguments the tool does take (the server's own).
+    #[test]
+    fn an_undeclared_argument_is_refused_without_echoing_its_name() {
+        use serde_json::json;
+        for key in ["zz_unknown", "evil\n<script>\u{202e}", &"k".repeat(10_000)] {
+            let e = super::validate_args("remember", &json!({ key: 1 })).unwrap_err();
+            assert!(e.starts_with("INVALID_ARGUMENT: remember: "), "{e}");
+            assert!(
+                !e.contains(key) && !e.contains("evil") && e.len() < 2048,
+                "{e}"
+            );
+            assert!(
+                e.contains("type_name"),
+                "the declared arguments are listed: {e}"
+            );
+        }
+        let e = super::validate_args("health", &json!({"zz": 1})).unwrap_err();
+        assert!(e.ends_with("(it takes: none)"), "{e}");
+    }
+
     /// AIKOQL-005: `imported`, `source:<kind>` and `src:<source>` say an importer wrote the
     /// object; discovery trusts them. A caller may not set them on a native write — not on
     /// remember, not inside a batch — and the refusal names the argument, never the tag.
@@ -861,12 +900,10 @@ mod aikoql_tool_help_tests {
             v(json!([ok, {"op": "remember", "type_name": "device", "zz_unknown": "SECRET-77"}]))
                 .unwrap_err();
         assert!(
-            e.starts_with(
-                "INVALID_ARGUMENT: batch: operation 1: remember: unknown argument 'zz_unknown'"
-            ),
+            e.starts_with("INVALID_ARGUMENT: batch: operation 1: remember: "),
             "{e}"
         );
-        assert!(!e.contains("SECRET-77"), "{e}");
+        assert!(!e.contains("SECRET-77") && !e.contains("zz_unknown"), "{e}");
         let e = v(json!([{"op": "supersede", "old": "x", "evidence": "e"}])).unwrap_err();
         assert!(e.contains("operation 0") && e.contains("'evidence'"), "{e}");
         assert!(v(json!(["remember"])).unwrap_err().contains("operation 0"));

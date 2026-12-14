@@ -7,7 +7,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { McpError, MIN_SERVER_VERSION, withDeadline } from "../src/index.ts";
-import { dial, respond, scripted, toolResult } from "./helpers.ts";
+import { decodeToolEnvelope } from "../src/client.ts";
+import { dial, randomJson, respond, rng, scripted, toolResult } from "./helpers.ts";
 
 function isCode(e: unknown, code: string): boolean {
   return e instanceof McpError && e.code === code;
@@ -45,7 +46,7 @@ test("protocol error on a foreign id", async (t) => {
 
 test("rpc error envelope", async (t) => {
   const addr = await scripted(t, (req) => [
-    [JSON.stringify({ id: req["id"], error: { code: "NOT_FOUND", message: "nope" } }), 0],
+    [JSON.stringify({ id: req["id"], error: { code: -32602, message: "nope", data: { code: "NOT_FOUND" } } }), 0],
   ]);
   const c = await dial(t, addr);
   await assert.rejects(c.initialize(), (e: unknown) => isCode(e, "NOT_FOUND"));
@@ -204,4 +205,62 @@ test("a frame that is JSON but not an object is skipped", async (t) => {
   ]);
   const c = await dial(t, addr);
   assert.deepEqual(await c.callTool("probe", {}), { ok: true });
+});
+
+// A matched response with a malformed error member is still the answer: data.code counts only as a
+// non-empty string, a non-object error is INTERNAL, and a null error is no error (the result is
+// read), never a TypeError.
+test("a malformed or null error member is still the answer to its request", async (t) => {
+  const cases: Array<[string, string, number]> = [
+    [`{"code":-32602,"message":"bad args","data":{"code":17}}`, "-32602", -32602],
+    [`{"code":-32602,"message":"bad args","data":"unexpected"}`, "-32602", -32602],
+    [`"boom"`, "INTERNAL", 0],
+  ];
+  for (const [err, code, rpc] of cases) {
+    const addr = await scripted(t, (req) => [[`{"id":${JSON.stringify(req["id"])},"error":${err}}`, 0]]);
+    const c = await dial(t, addr);
+    await assert.rejects(c.callTool("health"), (e: unknown) => {
+      assert.ok(e instanceof McpError, `${err}: ${String(e)}`);
+      assert.deepEqual([e.code, e.rpcCode], [code, rpc], err);
+      return true;
+    });
+  }
+  const addr = await scripted(t, (req) => {
+    const ok = JSON.parse(toolResult(req["id"], { up: true })) as Record<string, unknown>;
+    return [[JSON.stringify({ ...ok, error: null }), 0]];
+  });
+  const c = await dial(t, addr);
+  assert.deepEqual(await c.callTool("health"), { up: true });
+});
+
+// Robustness: any tools/call result decodes to data, McpError or McpError JSON — never a TypeError.
+// A failure is exactly isError true, its raw the first text block's text; an isError that is
+// neither boolean nor null is malformed.
+test("decodeToolEnvelope seeded fuzz", () => {
+  const keys = ["content", "isError", "type", "text", "structuredContent", "ok", "error", "code"];
+  const r = rng(20261212);
+  for (let i = 0; i < 5000; i++) {
+    let result = randomJson(r, 3, keys);
+    if (typeof result === "object" && result !== null && !Array.isArray(result) && r() < 0.5) {
+      (result as Record<string, unknown>).content = Array.from({ length: 1 + Math.floor(r() * 3) }, () =>
+        r() < 0.5
+          ? randomJson(r, 1, keys)
+          : { type: "text", text: JSON.stringify(randomJson(r, 2, ["ok", "error", "code", "message"])) },
+      );
+    }
+    result = JSON.parse(JSON.stringify(result) ?? "null"); // the wire form
+    const obj = (typeof result === "object" && result !== null && !Array.isArray(result) ? result : {}) as Record<string, unknown>;
+    const blocks = Array.isArray(obj.content) ? (obj.content as unknown[]) : [];
+    const block = blocks.find((b) => typeof b === "object" && b !== null && typeof (b as { text?: unknown }).text === "string");
+    const want = (block as { text?: string } | undefined)?.text ?? "";
+    const flag = obj.isError;
+    try {
+      decodeToolEnvelope("t", result);
+      assert.ok(flag === undefined || flag === null || flag === false, JSON.stringify(result));
+    } catch (e) {
+      assert.ok(e instanceof McpError, `${JSON.stringify(result)}: ${String(e)}`);
+      if (flag === true) assert.ok(e.code !== "JSON" && e.code !== "" && e.raw === want, JSON.stringify(result));
+      else assert.equal(e.code, "JSON", JSON.stringify(result));
+    }
+  }
 });

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math/rand"
 	"os"
 	"testing"
 	"time"
@@ -25,7 +26,7 @@ func decodeRPCError(t *testing.T, frame string) *McpError {
 }
 
 func TestAProtocolErrorKeepsItsNumberAndNamesItsApplicationCode(t *testing.T) {
-	e := decodeRPCError(t, `{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown tool: x","data":{"code":"UNKNOWN_TOOL"}}}`)
+	e := decodeRPCError(t, `{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown tool; tools/list names the tools this server offers","data":{"code":"UNKNOWN_TOOL"}}}`)
 	if e.Code != CodeUnknownTool || e.RPCCode != RPCInvalidParams {
 		t.Fatalf("got Code=%q RPCCode=%d", e.Code, e.RPCCode)
 	}
@@ -34,9 +35,9 @@ func TestAProtocolErrorKeepsItsNumberAndNamesItsApplicationCode(t *testing.T) {
 	if e.Code != "-32001" || e.RPCCode != -32001 {
 		t.Fatalf("legacy: Code=%q RPCCode=%d", e.Code, e.RPCCode)
 	}
-	// a string code is an application code with no protocol number
+	// a string error.code is no protocol number and no application code (only data.code names one)
 	e = decodeRPCError(t, `{"jsonrpc":"2.0","id":1,"error":{"code":"VERSION_MISMATCH","message":"old"}}`)
-	if e.Code != CodeVersionMismatch || e.RPCCode != 0 {
+	if e.Code != CodeInternal || e.RPCCode != 0 {
 		t.Fatalf("string code: Code=%q RPCCode=%d", e.Code, e.RPCCode)
 	}
 	// a code from a newer server is kept exactly
@@ -105,5 +106,72 @@ func TestRealServerAnUnknownToolIsUnknownToolNotInternal(t *testing.T) {
 	}
 	if _, err := c.Health(ctx); err != nil {
 		t.Fatalf("a real tool still runs: %v", err)
+	}
+}
+
+// A JSON-RPC error whose data or message is not the shape this SDK expects is still the answer to
+// its request: the protocol number survives, data.code counts only as a non-empty string, and the
+// frame is never skipped as noise (which left the call waiting for its deadline).
+func TestAMalformedErrorFrameIsStillTheAnswerNeverNoise(t *testing.T) {
+	cases := []struct {
+		errJSON string
+		code    string
+		rpc     int
+	}{
+		{`{"code":-32602,"message":"bad args","data":{"code":"INVALID_ARGUMENT"}}`, CodeInvalidArgument, RPCInvalidParams},
+		{`{"code":-32602,"message":"bad args","data":{"code":17}}`, "-32602", RPCInvalidParams},
+		{`{"code":-32602,"message":"bad args","data":{"code":null}}`, "-32602", RPCInvalidParams},
+		{`{"code":-32602,"message":"bad args","data":{}}`, "-32602", RPCInvalidParams},
+		{`{"code":-32602,"message":"bad args","data":"unexpected"}`, "-32602", RPCInvalidParams},
+		{`{"code":-32602,"message":"bad args","data":{"code":""}}`, "-32602", RPCInvalidParams},
+		{`{"code":-32602,"message":7,"data":{"code":"INVALID_ARGUMENT"}}`, CodeInvalidArgument, RPCInvalidParams},
+		{`"boom"`, CodeInternal, 0},
+	}
+	for _, tc := range cases {
+		addr := fakeServer(t, func(t *testing.T, req rpcFrame) []rpcFrame {
+			return []rpcFrame{{JSONRPC: "2.0", ID: req.ID, Error: json.RawMessage(tc.errJSON)}}
+		})
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		c, err := Dial(ctx, addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = c.CallTool(ctx, "health", nil)
+		var me *McpError
+		if !errors.As(err, &me) || me.Code != tc.code || me.RPCCode != tc.rpc {
+			t.Errorf("%s: want Code=%q RPCCode=%d, got %v", tc.errJSON, tc.code, tc.rpc, err)
+		}
+		c.Close()
+		cancel()
+	}
+}
+
+// Robustness: any error member decodes — the frame is never noise — to a non-empty code; data.code
+// is the code only when it is a non-empty string.
+func TestRPCErrorSeededFuzz(t *testing.T) {
+	r := rand.New(rand.NewSource(20261212))
+	keys := []string{"code", "message", "data", "x"}
+	for i := 0; i < 5000; i++ {
+		member := randomJSONWith(r, 3, keys)
+		frame, _ := json.Marshal(map[string]any{"id": 1, "error": member})
+		var resp rpcResponse
+		if err := json.Unmarshal(frame, &resp); err != nil {
+			t.Fatalf("%s: the frame failed to decode (it would be skipped as noise): %v", frame, err)
+		}
+		if member == nil {
+			if resp.Error != nil {
+				t.Fatalf("%s: a null error is no error", frame)
+			}
+			continue
+		}
+		me := resp.Error.mcpError()
+		if me.Code == "" {
+			t.Fatalf("%s: empty code", frame)
+		}
+		m, _ := member.(map[string]any)
+		d, _ := m["data"].(map[string]any)
+		if app, ok := d["code"].(string); ok && app != "" && me.Code != app {
+			t.Fatalf("%s: data.code %q not the code %q", frame, app, me.Code)
+		}
 	}
 }

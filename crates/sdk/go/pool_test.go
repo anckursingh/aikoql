@@ -249,7 +249,8 @@ func startRealServerOn(t *testing.T, bin, addr, dbDir string) (stop func()) {
 		t.Fatalf("spawn %s: %v", bin, err)
 	}
 	var lastErr error
-	for i := 0; i < 100; i++ {
+	// 30 s, as integration_test.go: a cold start under -race beside other servers can pass 10 s
+	for i := 0; i < 300; i++ {
 		conn, err := net.DialTimeout("tcp", addr, time.Second)
 		if err == nil {
 			if cerr := conn.Close(); cerr != nil {
@@ -269,6 +270,9 @@ func startRealServerOn(t *testing.T, bin, addr, dbDir string) (stop func()) {
 		lastErr = err
 		time.Sleep(100 * time.Millisecond)
 	}
+	// stop the server before reading stderr: its writer goroutine owns the buffer until Wait
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
 	t.Fatalf("server never came up on %s: %v\nstderr:\n%s", addr, lastErr, stderr.String())
 	return nil
 }

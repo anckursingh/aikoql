@@ -40,7 +40,8 @@ class CorpusPinTest {
             "corp-i01", "corp-i02", "corp-i03", "corp-i04",
             "corp-p01", "corp-p02", "corp-p03", "corp-p04", "corp-p05",
             "corp-f01", "corp-f02", "corp-f03",
-            "corp-t13", "corp-p06", "corp-p07", "corp-p08", "corp-p09", "corp-p10", "corp-p11");
+            "corp-t13", "corp-p06", "corp-p07", "corp-p08", "corp-p09", "corp-p10", "corp-p11",
+            "corp-b01", "corp-b02", "corp-b03", "corp-b04", "corp-b05", "corp-b06", "corp-b07", "corp-b08", "corp-b09", "corp-b10");
 
     private static final Set<String> SURFACES = Set.of(
             "version", "rpc_error", "response_id", "nonfinite", "notify", "correlation",
@@ -167,13 +168,16 @@ class CorpusPinTest {
                 return m;
             }
             case "rpc_codes" -> {
-                // Connection.rpcError — what the request loop throws; a non-numeric number is 0
-                AikoqlException e = Connection.rpcError(Json.dotGet(Json.parse(((Json.Str) input).v()), "error"));
+                // Connection.rpcError — what the request loop throws; a non-numeric number is 0; a
+                // null error is no error (the request loop's check, restated)
+                Json.Value err = Json.dotGet(Json.parse(((Json.Str) input).v()), "error");
+                if (err == null || err instanceof Json.Null) return "reject";
+                AikoqlException e = Connection.rpcError(err);
                 Map<String, Object> m = new LinkedHashMap<>();
                 m.put("code", e.getCode());
-                int rpc = 0;
+                long rpc = 0;
                 try {
-                    rpc = Integer.parseInt(e.getRpcCode());
+                    rpc = Long.parseLong(e.getRpcCode());
                 } catch (NumberFormatException notANumber) {
                     // a string code: no protocol number
                 }
@@ -193,6 +197,7 @@ class CorpusPinTest {
                     } else {
                         m.put("verdict", "error");
                         m.put("code", e.getCode());
+                        m.put("raw", e.getRaw());
                     }
                 }
                 return m;

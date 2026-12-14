@@ -68,3 +68,33 @@ export async function dial(t: TestContext, addr: string): Promise<Client> {
 export function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
+
+/** A seeded PRNG (mulberry32), so a failing page reproduces. */
+export function rng(seed: number): () => number {
+  return () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let x = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x;
+    return ((x ^ (x >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+export function randomJson(
+  r: () => number,
+  depth: number,
+  keys = ["tools", "nextCursor", "name", "description", "inputSchema", "x"],
+): unknown {
+  const pick = <T>(xs: T[]): T => xs[Math.floor(r() * xs.length)] as T;
+  const k = Math.floor(r() * 8);
+  if (k === 0) return null;
+  if (k === 1) return r() < 0.5;
+  if (k === 2) return r() * 200 - 100;
+  if (k === 3) return pick(["", "c", "health", "\u0000", "é"]);
+  if (k <= 5 && depth > 0) return Array.from({ length: Math.floor(r() * 4) }, () => randomJson(r, depth - 1, keys));
+  if (depth > 0) {
+    const o: Record<string, unknown> = {};
+    for (let i = Math.floor(r() * 4); i > 0; i--) o[pick(keys)] = randomJson(r, depth - 1, keys);
+    return o;
+  }
+  return "s";
+}

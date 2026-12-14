@@ -134,7 +134,7 @@ fn call(port: u16, token: &str, method: &str, path: &str, tenant: Option<&J>, ko
             }
             let mut r = http(port, method, path, token, &body.to_string());
             // AIKOQL-003: a route's tool refuses an argument it does not declare; drop it and resend
-            while let Some(arg) = refused_argument(&r.body) {
+            while let Some(arg) = refused_argument(&r.body, &body) {
                 assert!(
                     body.as_object_mut().unwrap().remove(&arg).is_some(),
                     "{method} {path} refused '{arg}', which was not sent: {}",
@@ -147,14 +147,27 @@ fn call(port: u16, token: &str, method: &str, path: &str, tenant: Option<&J>, ko
     }
 }
 
-/// The argument a 400 INVALID_ARGUMENT names, if `out` is one.
-fn refused_argument(out: &str) -> Option<String> {
+/// The argument a 400 INVALID_ARGUMENT refused, if `out` is one: named when declared, else the one
+/// `sent` outside the "it takes" list.
+fn refused_argument(out: &str, sent: &J) -> Option<String> {
     let msg = serde_json::from_str::<J>(out).ok()?["error"]
         .as_str()?
         .to_string();
     let rest = msg.strip_prefix("INVALID_ARGUMENT: ")?;
-    let name = rest.split_once("argument '")?.1.split('\'').next()?;
-    Some(name.to_string())
+    // a declared argument of the wrong type or value is named
+    if let Some((_, after)) = rest.split_once("argument '") {
+        return after.split('\'').next().map(str::to_string);
+    }
+    // an undeclared one is not (it is the caller's text): the reply lists what the tool takes, and
+    // the refused argument is one sent outside that list (identity arguments are always allowed)
+    let takes = rest.split_once("(it takes: ")?.1.trim_end_matches(')');
+    let takes: Vec<&str> = takes.split(", ").collect();
+    sent.as_object()?
+        .keys()
+        .find(|k| {
+            !takes.contains(&k.as_str()) && !["subject", "roles", "tenant"].contains(&k.as_str())
+        })
+        .cloned()
 }
 
 fn aikoql(port: u16, token: &str, tenant: Option<&str>) -> Resp {

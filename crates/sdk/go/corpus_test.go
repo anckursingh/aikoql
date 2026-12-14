@@ -31,6 +31,8 @@ var corpusCaseIDs = []string{
 	"corp-p01", "corp-p02", "corp-p03", "corp-p04", "corp-p05",
 	"corp-f01", "corp-f02", "corp-f03",
 	"corp-t13", "corp-p06", "corp-p07", "corp-p08", "corp-p09", "corp-p10", "corp-p11",
+	"corp-b01", "corp-b02", "corp-b03", "corp-b04", "corp-b05",
+	"corp-b06", "corp-b07", "corp-b08", "corp-b09", "corp-b10",
 }
 
 // The frozen §16 surfaces.
@@ -223,17 +225,14 @@ func corpusEvaluate(surface string, input json.RawMessage) (string, error) {
 		var me *McpError
 		switch {
 		case errors.As(err, &me):
-			out, err := json.Marshal(map[string]string{"verdict": "error", "code": me.Code})
+			out, err := json.Marshal(map[string]string{"verdict": "error", "code": me.Code, "raw": string(me.Raw)})
 			return string(out), err
 		case err != nil:
 			return `{"verdict":"malformed"}`, nil
 		}
-		var v any
-		if err := json.Unmarshal(data, &v); err != nil {
-			return `{"verdict":"malformed"}`, nil
-		}
-		out, err := json.Marshal(map[string]any{"verdict": "ok", "data": v})
-		return string(out), err
+		// the data exactly as decodeToolEnvelope returned it: re-parsing it here would turn what
+		// production accepted into "malformed" and hide it
+		return `{"verdict":"ok","data":` + string(data) + `}`, nil
 	case "correlation":
 		var pair struct {
 			Want int64 `json:"want"`
