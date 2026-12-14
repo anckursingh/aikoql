@@ -18,7 +18,7 @@ impl Rng {
 
 #[test]
 fn hostile_columns_never_panic_and_scores_stay_bounded() {
-    let mut r = Rng(0xA1D0_C6);
+    let mut r = Rng(0x00A1_D0C6);
     let list = |r: &mut Rng| -> Vec<String> {
         (0..r.below(300))
             .map(|_| {

@@ -954,7 +954,7 @@ pub fn identity_overlap_proposals(
             }
             s
         };
-        let sig = vec![signal(&m.name, VERSION, o.score)];
+        let sig = vec![signal(m.name, VERSION, o.score)];
         let evidence = ctx.evidence(
             &m,
             &format!(
