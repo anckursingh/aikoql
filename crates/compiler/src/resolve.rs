@@ -58,6 +58,15 @@ impl MappingUsed {
     }
 }
 
+/// The JOIN clause a plan's query wrote, canonically: the ON keys and the kind, as the AST
+/// named them (PR 13: the provenance's join detail).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JoinUsed {
+    pub kind: crate::parser::ast::JoinKind,
+    pub on_left: String,
+    pub on_right: String,
+}
+
 /// One plan to run, and the mapping it reads through (None: the query named a physical type
 /// or a class with no mappings, so the plan is exactly what was written).
 #[derive(Clone, Debug, PartialEq)]
@@ -67,6 +76,8 @@ pub struct SemanticPlan {
     /// The mappings a JOIN's right-hand class reads, in the order its sources are joined
     /// (empty: the right side is a physical type, or there is no JOIN).
     pub joined: Vec<MappingUsed>,
+    /// The JOIN clause the query wrote, when it wrote one.
+    pub join: Option<JoinUsed>,
 }
 
 /// Something about the query worth telling its author; the query still runs.
@@ -135,11 +146,20 @@ pub fn compile_semantic(
             })
             .unwrap_or_default(),
     };
+    let join_info = match &stmt {
+        Statement::Match(m) => m.join.as_ref().map(|j| JoinUsed {
+            kind: j.kind.clone(),
+            on_left: j.on.left.clone(),
+            on_right: j.on.right.clone(),
+        }),
+        _ => None,
+    };
     let Statement::Match(m) = &stmt else {
         out.plans.push(SemanticPlan {
             plan,
             mapping: None,
             joined: vec![],
+            join: None,
         });
         return Ok(out);
     };
@@ -165,6 +185,7 @@ pub fn compile_semantic(
             plan,
             mapping: None,
             joined,
+            join: join_info.clone(),
         });
         return Ok(out);
     };
@@ -177,6 +198,7 @@ pub fn compile_semantic(
             plan,
             mapping: None,
             joined,
+            join: join_info,
         });
         return Ok(out);
     }
@@ -232,6 +254,7 @@ pub fn compile_semantic(
             plan,
             mapping: Some(mapping),
             joined: joined.clone(),
+            join: join_info.clone(),
         });
     }
     Ok(out)

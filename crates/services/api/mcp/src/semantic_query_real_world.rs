@@ -307,11 +307,17 @@ fn a_semantic_query_carries_row_set_provenance_and_a_raw_one_carries_none() {
             save(&k, definition("Customer", json!([])));
             let reply = query(&k, "MATCH Customer RETURN *", Mode::Semantic);
             let prov = &reply["provenance"];
-            assert!(prov.is_object(), "a semantic query carries provenance: {reply}");
+            assert!(
+                prov.is_object(),
+                "a semantic query carries provenance: {reply}"
+            );
             assert_eq!(prov["granularity"], json!("row_set"));
             assert_eq!(prov["schema_version"], json!(1));
             let ont = &prov["ontology"];
-            assert!(ont["koid"].is_string() && ont["version"].is_number(), "{ont}");
+            assert!(
+                ont["koid"].is_string() && ont["version"].is_number(),
+                "{ont}"
+            );
             // every executed plan's mapping, in plan order — the shop plan ran too (zero rows)
             let mappings = prov["mappings"].as_array().expect("mappings");
             assert_eq!(mappings.len(), 2, "{prov}");
@@ -320,7 +326,10 @@ fn a_semantic_query_carries_row_set_provenance_and_a_raw_one_carries_none() {
             assert_eq!(mappings[1]["source"], json!("shop"), "{prov}");
             // a raw query: no provenance key
             let raw = query(&k, "MATCH crm:customers RETURN *", Mode::Raw);
-            assert!(raw.get("provenance").is_none(), "a raw query carries none: {raw}");
+            assert!(
+                raw.get("provenance").is_none(),
+                "a raw query carries none: {raw}"
+            );
         },
     )
 }

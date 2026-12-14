@@ -170,6 +170,7 @@ pub(crate) fn compile(
                     plan,
                     mapping: None,
                     joined: vec![],
+                    join: None,
                 }],
                 class: None,
                 warnings: vec![],
@@ -219,7 +220,7 @@ pub(crate) fn run(
     let mut answer = Answer {
         rows: vec![],
         warnings: c.warnings.clone(),
-        provenance: row_set_provenance(c),
+        provenance: row_set_provenance(c, mode),
     };
     // (row, its values in canonical names for the merge)
     let mut rows: Vec<(J, PropertyMap)> = vec![];
@@ -396,14 +397,33 @@ fn canonical_group(
 /// bare registry), and every mapping a plan reads, in plan order. Omitted entirely when no
 /// mapping was used (raw, physical type, TRAVERSE, a class with no mappings): nothing is ever
 /// fabricated.
-fn row_set_provenance(c: &SemanticCompile) -> Option<J> {
+fn row_set_provenance(c: &SemanticCompile, mode: Mode) -> Option<J> {
+    // a raw query applies no mappings: its response stays exactly as it always was
+    if mode == Mode::Raw {
+        return None;
+    }
     let mut mappings: Vec<J> = Vec::new();
+    let mut joins: Vec<J> = Vec::new();
     for p in &c.plans {
         if let Some(m) = &p.mapping {
             mappings.push(mapping_json(m));
         }
-        for m in &p.joined {
-            mappings.push(mapping_json(m));
+        if let Some(j) = &p.join {
+            if !p.joined.is_empty() {
+                let record = json!({
+                    "kind": match j.kind {
+                        aikoql_compiler::parser::ast::JoinKind::Inner => "inner",
+                        aikoql_compiler::parser::ast::JoinKind::Left => "left",
+                    },
+                    "on_left": j.on_left,
+                    "on_right": j.on_right,
+                    "joined": p.joined.iter().map(mapping_json).collect::<Vec<_>>(),
+                });
+                // one join clause, however many left plans execute it: the record is emitted once
+                if !joins.contains(&record) {
+                    joins.push(record);
+                }
+            }
         }
     }
     if mappings.is_empty() {
@@ -416,12 +436,16 @@ fn row_set_provenance(c: &SemanticCompile) -> Option<J> {
             "semantic_version": id.semantic_version,
         })
     });
-    Some(json!({
+    let mut block = json!({
         "schema_version": 1,
         "granularity": "row_set",
         "ontology": ontology,
         "mappings": mappings,
-    }))
+    });
+    if !joins.is_empty() {
+        block["joins"] = json!(joins);
+    }
+    Some(block)
 }
 
 fn mapping_json(m: &MappingUsed) -> J {
