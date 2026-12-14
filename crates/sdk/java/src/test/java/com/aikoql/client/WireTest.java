@@ -89,7 +89,7 @@ class WireTest {
     void rpcErrorEnvelope() throws Exception {
         try (ServerSocket srv = Scripted.scripted(req -> List.of(new Scripted.Frame(
                 "{\"id\":" + Scripted.num(req.fields.get("id"))
-                        + ",\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"nope\"}}",
+                        + ",\"error\":{\"code\":-32602,\"message\":\"nope\",\"data\":{\"code\":\"NOT_FOUND\"}}}",
                 0)))) {
             try (Connection c = dial(srv)) {
                 assertEquals("NOT_FOUND", thrownCode(() -> c.initialize(null)));

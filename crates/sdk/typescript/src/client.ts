@@ -72,14 +72,44 @@ export function versionLess(a: number[], b: number[]): boolean {
 
 /** An RPC-level error keeps only code/message; codes normalize to their
  * string form (string-encoded and numeric codes both occur). */
-export function rpcError(e: { code?: unknown; message?: string; data?: unknown }): McpError {
-  const raw = e.code === undefined || e.code === null ? "" : String(e.code);
+export function rpcError(error: unknown): McpError {
+  // an error member that is not an object is INTERNAL; data.code counts only as a non-empty string
+  const e = (isObject(error) ? error : {}) as { code?: unknown; message?: unknown; data?: unknown };
+  const n = protocolNumber(e, e.code);
   // SDK-11: a server that names the application code (data.code) is believed over the number
-  const app = (e.data as { code?: unknown } | null | undefined)?.code;
-  const code = typeof app === "string" && app !== "" ? app : raw;
-  const err = new McpError(code === "" ? "INTERNAL" : code, e.message ?? "", false, "");
-  if (typeof e.code === "number" && Number.isInteger(e.code)) err.rpcCode = e.code;
+  const app = isObject(e.data) ? e.data.code : undefined;
+  const code = typeof app === "string" && app !== "" ? app : n === undefined ? "INTERNAL" : String(n);
+  const err = new McpError(code, typeof e.message === "string" ? e.message : "", false, "");
+  if (n !== undefined) err.rpcCode = n;
   return err;
+}
+
+// The literal each error.code was written as: JSON.parse keeps only the double, and -32602.0 or
+// 1e3 parse to integers without being integer literals (parseFrame records the source text).
+const CODE_SOURCE = new WeakMap<object, string>();
+
+/** error.code as the protocol number: only a JSON integer literal (no fraction, no exponent, not a
+ * string) within ±(2^53-1), the range every SDK reads exactly; otherwise undefined. */
+function protocolNumber(holder: object, code: unknown): number | undefined {
+  if (typeof code !== "number") return undefined;
+  const src = CODE_SOURCE.get(holder);
+  // built in code, not parsed from a wire line: only the value is known
+  if (src === undefined) return Number.isSafeInteger(code) ? code : undefined;
+  if (!/^-?(0|[1-9][0-9]*)$/.test(src)) return undefined;
+  // a literal past 2^53-1 rounds to at least 2^53, which is not a safe integer: never a rounded code
+  const n = Number(src);
+  return Number.isSafeInteger(n) ? n : undefined;
+}
+
+/** One wire line parsed as the request loop parses it: an error frame's code keeps the literal it
+ * was written as (see protocolNumber). Throws on text that is not JSON. */
+export function parseWire(line: string): unknown {
+  const v: unknown = JSON.parse(line);
+  if (!isObject(v) || !isObject(v["error"]) || typeof v["error"]["code"] !== "number") return v;
+  return JSON.parse(line, function (this: object, key: string, value: unknown, ctx?: { source?: string }) {
+    if (key === "code" && typeof value === "number" && ctx?.source !== undefined) CODE_SOURCE.set(this, ctx.source);
+    return value;
+  });
 }
 
 /** The frozen §3.3 correlation rules, restated: a smaller id is skipped
@@ -110,7 +140,7 @@ export function streamNotify(frame: Record<string, unknown>, streamId: string): 
 function parseFrame(line: string): Record<string, unknown> | undefined {
   let v: unknown;
   try {
-    v = JSON.parse(line);
+    v = parseWire(line);
   } catch {
     return undefined;
   }
@@ -129,6 +159,9 @@ export class Client {
   private closed = false;
   // SDK-07: the session identity the server last reported (initialize, sessionInit)
   private sessionIdentity: SessionIdentity | null = null;
+  // the request id sessionIdentity came from: an initialize sent sets it (and clears the
+  // identity), and a reply to an earlier request is late and never replaces it
+  private identityId = 0;
   private cfg: ClientConfig = { name: "aikoql-ts-sdk", version: CLIENT_VERSION };
   private chain: Promise<unknown> = Promise.resolve();
   // The open stream's release (null when none): close() cancels a
@@ -201,9 +234,24 @@ export class Client {
     params?: unknown,
     signal?: AbortSignal,
   ): Promise<unknown> {
+    return (await this.requestId(method, params, signal)).result;
+  }
+
+  /** request, also returning the request's id (ids are assigned in send order). */
+  private async requestId(
+    method: string,
+    params?: unknown,
+    signal?: AbortSignal,
+  ): Promise<{ result: unknown; id: number }> {
     return this.withLock(async () => {
       if (this.closed) throw McpError.unavailable();
       const id = ++this.nextId;
+      if (method === "initialize") {
+        // a handshake sent replaces the identity: until its reply there is none, and a reply to
+        // any earlier request is late
+        this.sessionIdentity = null;
+        this.identityId = id;
+      }
       const frame: Record<string, unknown> = { jsonrpc: "2.0", id, method };
       if (params !== undefined) frame.params = params;
       this.transport.write(JSON.stringify(frame));
@@ -234,12 +282,21 @@ export class Client {
           case "match":
             break;
         }
-        if (resp["error"] !== undefined) {
-          throw rpcError(resp["error"] as { code?: unknown; message?: string });
+        if (resp["error"] !== undefined && resp["error"] !== null) {
+          throw rpcError(resp["error"]); // a null error is no error
         }
-        return resp["result"] ?? null;
+        return { result: resp["result"] ?? null, id };
       }
     });
+  }
+
+  /** Keeps the identity a successful handshake result reports (none leaves none), unless the
+   * reply is late: its request (id) was sent before the one the current identity came from, or
+   * before the latest initialize. */
+  private rememberIdentity(raw: unknown, id: number): void {
+    if (id < this.identityId) return;
+    this.sessionIdentity = decodeSessionIdentity(raw);
+    this.identityId = id;
   }
 
   /** Performs the MCP handshake (protocol version, client info, token)
@@ -252,14 +309,14 @@ export class Client {
       clientInfo: { name: this.cfg.name, version: this.cfg.version },
     };
     if (this.cfg.token !== undefined) params.token = this.cfg.token;
-    const raw = (await this.request("initialize", params, opts.signal)) as {
-      serverInfo?: { version?: string };
-    };
+    this.sessionIdentity = null; // a handshake replaces the identity: until it succeeds there is none
+    const { result, id } = await this.requestId("initialize", params, opts.signal);
+    const raw = result as { serverInfo?: { version?: string } };
     const server = raw?.serverInfo?.version ?? "";
     if (versionLess(parseVersion(server), parseVersion(MIN_SERVER_VERSION))) {
       throw McpError.versionMismatch(server);
     }
-    this.sessionIdentity = decodeSessionIdentity(raw);
+    this.rememberIdentity(raw, id);
   }
 
   /** Every tool the server lists for this session, following nextCursor (SDK-02). A server
@@ -301,7 +358,8 @@ export class Client {
    * it. On TCP the identity is server-assigned by --tcp-token, so
    * agent_id must be omitted there — only run_id is per-session. */
   async sessionInit(p: SessionParams): Promise<void> {
-    this.sessionIdentity = decodeSessionIdentity(await this.request("session/init", p));
+    const { result, id } = await this.requestId("session/init", p);
+    this.rememberIdentity(result, id);
   }
 
   /** Calls any registered MCP tool by name and returns its data payload —
@@ -398,8 +456,8 @@ export class Client {
         if (resp === undefined) continue; // non-JSON or non-object noise
         const rid = resp["id"] ?? 0;
         if (typeof rid === "number" && rid === id) {
-          if (resp["error"] !== undefined) {
-            throw rpcError(resp["error"] as { code?: unknown; message?: string });
+          if (resp["error"] !== undefined && resp["error"] !== null) {
+            throw rpcError(resp["error"]); // a null error is no error
           }
           const head = (resp["result"] ?? {}) as {
             stream_id?: string;
@@ -554,33 +612,56 @@ export async function withDeadline<T>(
 }
 
 /** The tools/call result frame's payload. The frame's isError decides failure, never the
- * payload's own field names (SDK-03): a success is the first text block whole; a failure is the
- * server's {ok: false, error: {...}} envelope as McpError, or INTERNAL when the text is not that
- * envelope. The failed answer's text is kept as `McpError.raw`. */
+ * payload's own field names (SDK-03): true fails; false, absent or null succeeds; any other value
+ * is malformed (McpError JSON). The text is the first content element that is an object with a
+ * string `text` (other blocks are skipped; "" when there is none); structuredContent is not read. A
+ * success is that text whole; a failure is the server's {ok: false, error: {...}} envelope as
+ * McpError, each field read on its own, or INTERNAL when the text is not that envelope. The failed
+ * text is kept exactly as `McpError.raw`. */
 export function decodeToolEnvelope(name: string, result: unknown): unknown {
-  const raw = result as { content?: Array<{ text?: string }>; isError?: unknown };
-  const text = raw?.content?.[0]?.text ?? "";
-  if (raw?.isError === true) {
-    let e: { code?: string; message?: string; retryable?: boolean; suggestion?: string; leader?: string } | undefined;
-    try {
-      const parsed = JSON.parse(text) as { ok?: unknown; error?: unknown };
-      if (parsed !== null && parsed.ok === false && typeof parsed.error === "object" && parsed.error !== null) {
-        e = parsed.error as typeof e;
-      }
-    } catch {
-      // not the error envelope: an INTERNAL failure below
-    }
-    const err = e
-      ? new McpError(e.code || "INTERNAL", e.message ?? "", e.retryable ?? false, e.suggestion ?? "", e.leader)
-      : new McpError("INTERNAL", `tool ${name} failed without an error envelope`, false, "");
-    err.raw = text;
-    throw err;
+  if (!isObject(result)) throw McpError.json(`tool ${name} answered a result that is not an object`);
+  const content = Array.isArray(result.content) ? result.content : [];
+  const block = content.find((b): b is { text: string } => isObject(b) && typeof b.text === "string");
+  const text = block?.text ?? "";
+  if (result.isError === true) throw toolFailure(name, text);
+  if (result.isError !== undefined && result.isError !== null && result.isError !== false) {
+    throw McpError.json(`tool ${name} answered isError ${JSON.stringify(result.isError)}, not a boolean`);
   }
   try {
-    return JSON.parse(text) as unknown;
+    return parsePayload(text);
   } catch (e) {
     throw McpError.json(String(e));
   }
+}
+
+/** A tool's JSON payload. A number outside f64's range (JSON.parse reads it as Infinity) is
+ * refused: no SDK hands a caller a value it did not send. */
+function parsePayload(text: string): unknown {
+  return JSON.parse(text, (_key, value: unknown) => {
+    if (typeof value === "number" && !Number.isFinite(value)) {
+      throw new SyntaxError("the payload holds a number outside f64's range");
+    }
+    return value;
+  }) as unknown;
+}
+
+/** A failed tool's text as McpError: the {ok: false, error: {...}} envelope's fields, each read on
+ * its own (code only as a non-empty string, else INTERNAL), or INTERNAL when the text is not that
+ * envelope. `raw` is the text exactly. */
+function toolFailure(name: string, text: string): McpError {
+  let e: Record<string, unknown> | undefined;
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    if (isObject(parsed) && parsed.ok === false && isObject(parsed.error)) e = parsed.error;
+  } catch {
+    // not the error envelope: an INTERNAL failure below
+  }
+  const str = (v: unknown): string => (typeof v === "string" ? v : "");
+  const err = e
+    ? new McpError(str(e.code) || "INTERNAL", str(e.message), e.retryable === true, str(e.suggestion), str(e.leader) || undefined)
+    : new McpError("INTERNAL", `tool ${name} failed without an error envelope`, false, "");
+  err.raw = text;
+  return err;
 }
 
 /** The identity the server says a session runs as (SDK-07). `identity_source` is "token" when the
@@ -601,10 +682,11 @@ export function decodeSessionIdentity(result: unknown): SessionIdentity | null {
   const s = (isObject(r.session) ? r.session : r._meta?.session) as Record<string, unknown> | undefined;
   if (!isObject(s)) return null;
   const text = (v: unknown): string | null => (typeof v === "string" ? v : null);
+  // each member on its own: a wrong type reads as unset; an empty tenant/run_id is unset
   return {
     agent_id: text(s.agent_id) ?? "",
-    run_id: text(s.run_id),
-    tenant: text(s.tenant),
+    run_id: text(s.run_id) || null,
+    tenant: text(s.tenant) || null,
     roles: Array.isArray(s.roles) ? s.roles.filter((x): x is string => typeof x === "string") : [],
     identity_source: text(s.identity_source) ?? "",
   };

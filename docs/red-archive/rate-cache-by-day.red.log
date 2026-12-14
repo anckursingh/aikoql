@@ -1,0 +1,20 @@
+
+running 1 test
+knowledge::metric_eval::rate_cache_tests::date_bounded_rates_are_cached_by_day_not_by_row --- FAILED
+
+failures:
+
+---- knowledge::metric_eval::rate_cache_tests::date_bounded_rates_are_cached_by_day_not_by_row stdout ----
+
+thread 'knowledge::metric_eval::rate_cache_tests::date_bounded_rates_are_cached_by_day_not_by_row' (41572571) panicked at crates/kernel/src/knowledge/metric_eval.rs:1373:9:
+1000 cached rates
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    knowledge::metric_eval::rate_cache_tests::date_bounded_rates_are_cached_by_day_not_by_row
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 282 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-kernel --lib`
+EXIT=101

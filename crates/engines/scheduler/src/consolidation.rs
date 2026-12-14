@@ -10,6 +10,7 @@
 //! already a `derived_from` source. Consolidation NEVER deletes — sources
 //! stay readable and only `forget` deletes (AG-13c).
 
+use aikoql_kernel::knowledge::governance::is_governed_type;
 use aikoql_kernel::knowledge::kom::*;
 use aikoql_kernel::transaction::kernel::{Kernel, KnowledgeContext, Subject};
 use aikoql_kernel::{MergeRequest, MergeStrategy};
@@ -44,6 +45,10 @@ pub fn consolidate(k: &Kernel, subject: &Subject, threshold: f64) -> KResult<Vec
         if aikoql_kernel::knowledge::proposal::is_record_type(&type_name) {
             continue;
         }
+        // nor governed records: only publication writes them, and the kernel refuses the merge
+        if is_governed_type(&type_name) {
+            continue;
+        }
         let kos = k.scan_by_type(subject, &type_name)?;
         let mut used: HashSet<KOID> = HashSet::new();
         'pairs: for i in 0..kos.len() {
@@ -76,21 +81,46 @@ pub fn consolidate(k: &Kernel, subject: &Subject, threshold: f64) -> KResult<Vec
 /// demote session-scoped Memory KOs that are past the TTL and low-salience
 /// (recency × accesses × authority × links below the threshold). Demotion
 /// is an epistemic Superseded transition — the memory stays readable and
-/// only `forget` deletes (AG-13c). Returns the number demoted.
+/// only `forget` deletes (AG-13c).
 pub fn decay(
     k: &Kernel,
     subject: &Subject,
     session_ttl_ms: u64,
     demote_below: f64,
-) -> KResult<usize> {
+) -> KResult<Decayed> {
     let counts: HashMap<KOID, u64> = k.take_access_counts().into_iter().collect();
+    let mut skipped = 0;
+    // a count outlives its record's deletion or an access change made since the recall: that
+    // record is not the job's to touch any more, and the rest of the pass goes on
+    let gone = |e: &KError| matches!(e, KError::NotFound(_) | KError::AccessDenied { .. });
     for (koid, n) in &counts {
-        k.refresh_salience(
+        // the type is all decay reads: an authorized head read that decrypts no field, so a field
+        // that does not decrypt cannot end the pass
+        match k.get_at(
+            KnowledgeContext::new(subject.clone()),
+            koid,
+            k.snapshot_now(),
+        ) {
+            // the kernel refuses to version a governed record outside publication, so it carries
+            // no salience
+            Ok(ko) if is_governed_type(&ko.metadata.type_name) => continue,
+            Ok(_) => {}
+            Err(e) if gone(&e) => {
+                skipped += 1;
+                continue;
+            }
+            Err(e) => return Err(e),
+        }
+        match k.refresh_salience(
             KnowledgeContext::new(subject.clone()),
             koid,
             *n,
             session_ttl_ms,
-        )?;
+        ) {
+            Ok(_) => {}
+            Err(e) if gone(&e) => skipped += 1,
+            Err(e) => return Err(e),
+        }
     }
     let now = k.clock_now();
     let mut demoted = 0;
@@ -126,7 +156,15 @@ pub fn decay(
             demoted += 1;
         }
     }
-    Ok(demoted)
+    Ok(Decayed { demoted, skipped })
+}
+
+/// One decay pass: session memories demoted, and access counts skipped because their record was
+/// gone or no longer readable and writable by the job.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Decayed {
+    pub demoted: usize,
+    pub skipped: usize,
 }
 
 /// Both sides must be current claims, same tenant, not already merge
@@ -238,13 +276,14 @@ impl ConsolidationJob {
                 match consolidate(&k, &subject, DEFAULT_THRESHOLD).and_then(|merged| {
                     Ok((merged, decay(&k, &subject, SESSION_TTL_MS, DEMOTE_BELOW)?))
                 }) {
-                    Ok((merged, demoted)) => {
+                    Ok((merged, decayed)) => {
                         water_w.store(head, Ordering::Relaxed);
-                        if !merged.is_empty() || demoted > 0 {
+                        if !merged.is_empty() || decayed.demoted > 0 || decayed.skipped > 0 {
                             eprintln!(
-                                "ag-13: consolidated {} near-duplicate(s), demoted {} stale session memor(y/ies)",
+                                "ag-13: consolidated {} near-duplicate(s), demoted {} stale session memor(y/ies), skipped {} access count(s) for records gone or denied",
                                 merged.len(),
-                                demoted
+                                decayed.demoted,
+                                decayed.skipped
                             );
                         }
                     }

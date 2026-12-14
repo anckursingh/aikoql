@@ -1,0 +1,31 @@
+=== leg: python-corpus
+tests/test_corpus_pin.py:160: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_corpus_pin.py::test_corpus_pin - AssertionError: case corp-...
+1 failed in 0.09s
+=== exit 1
+=== leg: go-corpus
+--- FAIL: TestCorpusPin (0.00s)
+    corpus_test.go:283: case corp-b03: bad evaluation: json: cannot unmarshal number 1e400 into Go struct field .data.n of type float64
+    corpus_test.go:283: case corp-b04: bad evaluation: json: cannot unmarshal number -999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999
+FAIL
+FAIL	github.com/anckursingh/aikoql/crates/sdk/go	0.191s
+FAIL
+=== exit 1
+=== leg: typescript-corpus
+ℹ pass 0
+ℹ fail 1
+  AssertionError [ERR_ASSERTION]: case corp-b03 (tool_envelope): typescript column drift — got {"verdict":"ok","data":{"n":null}}, want {"verdict":"malformed"}
+=== exit 1
+=== leg: java-corpus
+[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.056 s <<< FAILURE! -- in com.aikoql.client.CorpusPinTest
+org.opentest4j.AssertionFailedError: case corp-b03 (tool_envelope): java column drift ==> expected: <{"verdict":"malformed"}> but was: <{"verdict":"ok","data":{"n":Infinity}}>
+[ERROR]   CorpusPinTest.corpusPin:257 case corp-b03 (tool_envelope): java column drift ==> expected: <{"verdict":"malformed"}> but was: <{"verdict":"ok","data":{"n":Infinity}}>
+[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0
+=== exit 1
+=== leg: rust-corpus
+thread 'corpus_pin' (47437529) panicked at crates/sdk/rust/tests/fuzz_corpus_pin.rs:203:9:
+assertion `left == right` failed: case corp-b01 (response_id): rust column drift — got "skip", want "match"
+test result: FAILED. 4 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+=== exit 101
+EXIT=1

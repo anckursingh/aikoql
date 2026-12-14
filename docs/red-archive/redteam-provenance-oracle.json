@@ -1,0 +1,9 @@
+{
+  "id": "redteam-provenance-oracle",
+  "pre_fix_commit": "2a8edb18",
+  "command": "bash -c cargo test -j 2 -p aikoql-kernel --test redteam_provenance rt0 2>&1",
+  "captured_at": "2026-12-12T15:29:35Z",
+  "captured_head": "2a8edb18dec2383b0d7d2f7ccb957e90f0c2a797",
+  "exit_code": 101,
+  "note": "GREEN (red team F1-F3): the provenance decision for a caller who may write but not read the stored version no longer depends on the stored tags - its provenance tags are dropped, as the MCP/REST handlers drop them, and the stored ones are kept (`provenance_checked(.., readable)`, computed with a Read authorize at both write sites: remember_locked_as and transact phase 2). A right and a wrong `src:` guess now answer the same via remember, transact and a foreign-tenant writer of an untenanted object. Drop, not refuse: internal operations (split, supersede, contradict...) restate the stored tags as the calling subject, who may hold Write only; a refusal would break a write-only split of an imported object (pinned by a_write_only_caller_gets_one_answer_and_its_split_keeps_provenance). Mutants A1/A3/A4 caught."
+}

@@ -1,0 +1,62 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.17s
+     Running unittests src/lib.rs (target/debug/deps/aikoql_kernel-9cb05ad79ae6d376)
+
+running 1 test
+test knowledge::system_columns::tests::a005_an_update_never_strips_provenance_tags ... FAILED
+
+failures:
+
+---- knowledge::system_columns::tests::a005_an_update_never_strips_provenance_tags stdout ----
+
+thread 'knowledge::system_columns::tests::a005_an_update_never_strips_provenance_tags' (43589453) panicked at crates/kernel/src/knowledge/system_columns.rs:375:9:
+assertion `left == right` failed
+  left: []
+ right: ["imported", "source:sqlite", "src:crm"]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    knowledge::system_columns::tests::a005_an_update_never_strips_provenance_tags
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 289 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql-kernel --lib`
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/ingest-columns/crates/kernel)
+   Compiling aikoql-storage-v2 v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/ingest-columns/crates/storage/aikoql-v2)
+   Compiling aikoql-vector v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/ingest-columns/crates/engines/vector)
+   Compiling aikoql-compiler v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/ingest-columns/crates/compiler)
+   Compiling aikoql-neo4j v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/ingest-columns/crates/providers/neo4j)
+   Compiling aikoql-ingestion v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/ingest-columns/crates/ingestion)
+   Compiling aikoql-sqlite v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/ingest-columns/crates/providers/sqlite)
+   Compiling aikoql-mongodb v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/ingest-columns/crates/providers/mongodb)
+   Compiling aikoql-graph v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/ingest-columns/crates/engines/graph)
+   Compiling aikoql-clickhouse v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/ingest-columns/crates/providers/clickhouse)
+   Compiling aikoql-postgres v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/ingest-columns/crates/providers/postgres)
+   Compiling aikoql-scheduler v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/ingest-columns/crates/engines/scheduler)
+   Compiling aikoql-runtime v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/ingest-columns/crates/runtime)
+   Compiling aikoql-semantic v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/ingest-columns/crates/engines/semantic)
+   Compiling aikoql v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/ingest-columns/crates/services/api/mcp)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 32.55s
+     Running unittests src/main.rs (target/debug/deps/aikoql-dbcfa0722a2eb9f2)
+
+running 1 test
+test sources::reserved::tests::a_provenance_tag_never_changes_the_answer_for_an_unreadable_object ... FAILED
+
+failures:
+
+---- sources::reserved::tests::a_provenance_tag_never_changes_the_answer_for_an_unreadable_object stdout ----
+
+thread 'sources::reserved::tests::a_provenance_tag_never_changes_the_answer_for_an_unreadable_object' (43592005) panicked at crates/services/api/mcp/src/sources/reserved.rs:792:17:
+assertion `left == right` failed: imported on 0000000027100000000100000000beef
+  left: "ACCESS_DENIED: bob cannot read <koid>"
+ right: "ACCESS_DENIED: bob cannot write <koid>"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    sources::reserved::tests::a_provenance_tag_never_changes_the_answer_for_an_unreadable_object
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 866 filtered out; finished in 0.02s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=1

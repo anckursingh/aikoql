@@ -189,7 +189,7 @@ fn e05_field_level_encrypt_remember_decrypt_get() {
 
     // Mark "salary" and "ssn" as encrypted for type "employee".
     let policy = EncryptionPolicy::new(vec!["salary".to_string(), "ssn".to_string()]);
-    k.set_encryption_policy("employee", policy);
+    k.set_encryption_policy("employee", policy).unwrap();
 
     // T-55 (P3-009): a tenant-less subject can no longer read a tenanted
     // row — the reader must be scoped to the row's tenant.
@@ -437,7 +437,8 @@ fn e09_deks_persist_across_kernel_restart() {
         k.set_encryption_policy(
             "employee",
             EncryptionPolicy::new(vec!["salary".to_string()]),
-        );
+        )
+        .unwrap();
         let alice = Subject::new("alice");
         let mut props = BTreeMap::new();
         props.insert("name".into(), Value::Text("Alice".into()));
@@ -475,7 +476,8 @@ fn e09_deks_persist_across_kernel_restart() {
         k.set_encryption_policy(
             "employee",
             EncryptionPolicy::new(vec!["salary".to_string()]),
-        );
+        )
+        .unwrap();
         let alice = Subject::new("alice");
         let ko = k.get(&alice, &remembered.koid).unwrap();
         assert_eq!(ko.properties.get("salary"), Some(&Value::Int(150000)));
@@ -589,4 +591,24 @@ fn e13_tampered_field_ciphertext_fails_closed() {
             .is_err(),
         "tampered ciphertext must fail AEAD authentication"
     );
+}
+
+/// A decrypt-only policy exists for governed records stored encrypted before governed writes; the
+/// kernel refuses one for any other type, whose fields belong in an ordinary policy.
+#[test]
+fn e14_decrypt_only_policies_are_for_governed_types() {
+    let k = Kernel::open(
+        Arc::new(MemoryEngine::new()),
+        Arc::new(ManualClock::new(1)),
+        0xE14,
+    )
+    .unwrap();
+    assert!(k
+        .set_legacy_decrypt_policy("Secret", EncryptionPolicy::new(["pin"]))
+        .is_err());
+    k.set_legacy_decrypt_policy(
+        aikoql_kernel::knowledge::ontology::ONTOLOGY_TYPE,
+        EncryptionPolicy::new(["version"]),
+    )
+    .unwrap();
 }

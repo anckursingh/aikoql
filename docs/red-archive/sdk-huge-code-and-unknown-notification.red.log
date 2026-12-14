@@ -1,0 +1,41 @@
+=== leg: python-corpus-and-wire
+                frame = json.loads(text)
+                if not isinstance(frame, dict):
+                    # valid JSON but not an object (a number, string, array,
+                    # null): malformed — never a response, never a notify
+                    continue
+                return frame
+>           chunk = self._sock.recv(4096)
+                    ^^^^^^^^^^^^^^^^^^^^^
+E           TimeoutError: timed out
+
+python/aikoql/mcp_client.py:344: TimeoutError
+=========================== short test summary info ============================
+FAILED tests/test_corpus_pin.py::test_corpus_pin - ValueError: Exceeds the li...
+FAILED tests/test_wire_contract.py::test_an_error_code_past_any_integer_limit_is_still_the_answer
+2 failed, 10 deselected in 2.11s
+=== exit 1
+=== leg: go-corpus
+ok  	github.com/anckursingh/aikoql/crates/sdk/go	0.120s
+=== exit 0
+=== leg: typescript-corpus
+ℹ pass 1
+ℹ fail 0
+=== exit 0
+=== leg: java-corpus
+[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.044 s <<< FAILURE! -- in com.aikoql.client.CorpusPinTest
+org.opentest4j.AssertionFailedError: case corp-k31 (rpc_codes): java column drift ==> expected: <{"code":"INTERNAL","rpc_code":0}> but was: <{"code":"-9223372036854775808","rpc_code":-9.223372036854776E18}>
+[ERROR]   CorpusPinTest.corpusPin:257 case corp-k31 (rpc_codes): java column drift ==> expected: <{"code":"INTERNAL","rpc_code":0}> but was: <{"code":"-9223372036854775808","rpc_code":-9.223372036854776E18}>
+[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0
+=== exit 1
+=== leg: rust-corpus
+thread 'corpus_pin' (46844957) panicked at crates/sdk/rust/tests/fuzz_corpus_pin.rs:203:9:
+assertion `left == right` failed: case corp-k28 (rpc_codes): rust column drift — got "reject", want {"code":"INTERNAL","rpc_code":0}
+test result: FAILED. 4 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+=== exit 101
+=== leg: server-unknown-notifications
+thread 'transport::tcp_auth_tests::an_unknown_notifications_request_is_answered_and_audited_once' (46845045) panicked at crates/services/api/mcp/src/transport.rs:586:54:
+called `Result::unwrap()` on an `Err` value: Os { code: 35, kind: WouldBlock, message: "Resource temporarily unavailable" }
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 861 filtered out; finished in 60.09s
+=== exit 101
+EXIT=1

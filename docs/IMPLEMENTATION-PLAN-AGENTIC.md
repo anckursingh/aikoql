@@ -389,9 +389,11 @@ unusable.
   (crash-safe), readers fall back to the previous generation, a re-run
   resumes without swapping generations again, and a later `key rotate`
   rewraps the previous generation too so history stays readable (kr006).
-  shortcut: a roll can be re-run but not repeated — a second roll is a
-  no-op walk (returns 0); forcing a fresh roll needs a manual reset of
-  the DEK rows, which nothing offers yet. Closed 2026-11-02: cloud KMS
+  Closed 2026-12-12: every roll is a real rotation — a pending mark,
+  written with the generation swap and cleared when the walk completes,
+  tells a crash re-run (resume, same generation) from a new roll (next
+  generation); every retired generation is kept, newest first, for the
+  history it encrypted (kr015, kr016). Closed 2026-11-02: cloud KMS
   `install` — `aikoql key install [DB] [--kms-region R]` wraps the
   master key under a new AWS KMS CMK (`alias/aikoql/<db>`, envelope
   Encrypt/Decrypt through the kernel's SDK-free `KmsOps` seam; the serve

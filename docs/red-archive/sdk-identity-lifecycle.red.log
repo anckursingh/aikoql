@@ -1,0 +1,244 @@
+--- FAIL: TestCorpusPin (0.01s)
+    corpus_test.go:290: case corp-i05 (identity): go column drift — got null, want {"agent_id": "", "run_id": null, "tenant": null, "roles": ["viewer", "editor"], "identity_source": ""}
+    corpus_test.go:290: case corp-i06 (identity): go column drift — got null, want {"agent_id": "a1", "run_id": null, "tenant": null, "roles": [], "identity_source": "token"}
+    corpus_test.go:290: case corp-i07 (identity): go column drift — got null, want {"agent_id": "m", "run_id": null, "tenant": "t", "roles": [], "identity_source": "client"}
+--- FAIL: TestIdentityFollowsEveryHandshakeAndAFailedOneClearsIt (0.00s)
+    identity_lifecycle_test.go:101: a failed initialize: identity &{AgentID:old RunID: Tenant:A Roles:[viewer] Source:token}, want <nil>
+FAIL
+FAIL	github.com/anckursingh/aikoql/crates/sdk/go	0.133s
+FAIL
+
+running 3 tests
+. 1/3
+client::tests::identity_follows_every_handshake_and_a_failed_one_clears_it --- FAILED
+.
+failures:
+
+---- client::tests::identity_follows_every_handshake_and_a_failed_one_clears_it stdout ----
+
+thread 'client::tests::identity_follows_every_handshake_and_a_failed_one_clears_it' (42397504) panicked at crates/sdk/rust/src/client.rs:1521:9:
+assertion `left == right` failed: a failed initialize clears the identity
+  left: Some(SessionIdentity { agent_id: "tok", run_id: Some("r3"), tenant: Some("A"), roles: ["viewer"], identity_source: "token" })
+ right: None
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    client::tests::identity_follows_every_handshake_and_a_failed_one_clears_it
+
+test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 19 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql-sdk --lib`
+
+running 3 tests
+...
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 19 filtered out; finished in 0.00s
+
+
+running 4 tests
+corpus_pin --- FAILED
+...
+failures:
+
+---- corpus_pin stdout ----
+
+thread 'corpus_pin' (42397586) panicked at crates/sdk/rust/tests/fuzz_corpus_pin.rs:203:9:
+assertion `left == right` failed: case corp-i05 (identity): rust column drift — got {"agent_id":"","identity_source":"","roles":["viewer","editor"],"run_id":"","tenant":null}, want {"agent_id":"","identity_source":"","roles":["viewer","editor"],"run_id":null,"tenant":null}
+  left: Object {"agent_id": String(""), "identity_source": String(""), "roles": Array [String("viewer"), String("editor")], "run_id": String(""), "tenant": Null}
+ right: Object {"agent_id": String(""), "identity_source": String(""), "roles": Array [String("viewer"), String("editor")], "run_id": Null, "tenant": Null}
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    corpus_pin
+
+test result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+error: test failed, to rerun pass `-p aikoql-sdk --test fuzz_corpus_pin`
+.....F.F                                                                 [100%]
+=================================== FAILURES ===================================
+_______ test_identity_follows_every_handshake_and_a_failed_one_clears_it _______
+
+    def test_identity_follows_every_handshake_and_a_failed_one_clears_it():
+        inits = []
+    
+        def respond(req):
+            if req["method"] == "session/init":
+                return [_session_reply(req)]
+            inits.append(1)
+            return [{1: _init_reply(req, None, _session("tok")),
+                     2: _init_reply(req, None),
+                     3: _init_reply(req, "0.0.1", _session("old"))}[len(inits)]]
+    
+        with ScriptedServer(respond=respond) as srv:
+            c = McpClient("127.0.0.1", srv.port).connect(timeout=5)
+            try:
+                assert c.identity() is None
+                c.initialize()
+                assert c.identity() == _session("tok")
+                for run in ("r1", "r2"):  # a repeated session/init replaces the identity
+                    c.session_init(run_id=run)
+                    assert c.identity() == _session("tok", run)
+                c.initialize()
+                assert c.identity() is None, "an initialize reporting no session"
+                c.session_init(run_id="r3")
+                assert c.identity() == _session("tok", "r3")
+                with pytest.raises(McpError) as e:
+                    c.initialize()
+                assert e.value.code == "VERSION_MISMATCH"
+>               assert c.identity() is None, "a failed initialize clears the identity"
+E               AssertionError: a failed initialize clears the identity
+E               assert {'agent_id': 'tok', 'run_id': 'r3', 'tenant': 'A', 'roles': ['viewer'], ...} is None
+E                +  where {'agent_id': 'tok', 'run_id': 'r3', 'tenant': 'A', 'roles': ['viewer'], ...} = identity()
+E                +    where identity = <aikoql.mcp_client.McpClient object at 0x1095142f0>.identity
+
+tests/test_wire_contract.py:129: AssertionError
+_______________________________ test_corpus_pin ________________________________
+
+    def test_corpus_pin():
+        spec = _load()
+        cases = spec["cases"]
+        by_id = {c["id"]: c for c in cases}
+        for cid in CASE_IDS:
+            assert cid in by_id, f"case {cid} is gone from the §16 corpus — a removed case is a coverage loss"
+        have_surfaces = {c["surface"] for c in cases}
+        for s in SURFACES:
+            assert s in have_surfaces, f"surface {s} has no cases in the §16 corpus"
+        for c in cases:
+            assert "python" in c["expected"], f"case {c['id']} has no python column in the §16 corpus"
+            got = _classify(c["surface"], c["input"])
+            want = c["expected"]["python"]
+>           assert got == want, (
+                f"case {c['id']} ({c['surface']}): python column drift — "
+                f"got {got!r}, want {want!r}"
+            )
+E           AssertionError: case corp-i05 (identity): python column drift — got {'agent_id': 3, 'run_id': '', 'tenant': 7, 'roles': ['viewer', 5, None, 'editor'], 'identity_source': True}, want {'agent_id': '', 'run_id': None, 'tenant': None, 'roles': ['viewer', 'editor'], 'identity_source': ''}
+E           assert {'agent_id': ...editor'], ...} == {'agent_id': ...editor'], ...}
+E             
+E             Differing items:
+E             {'roles': ['viewer', 5, None, 'editor']} != {'roles': ['viewer', 'editor']}
+E             {'run_id': ''} != {'run_id': None}
+E             {'tenant': 7} != {'tenant': None}
+E             {'agent_id': 3} != {'agent_id': ''}
+E             {'identity_source': True} != {'identity_source': ''}
+E             Use -v to get more diff
+
+tests/test_corpus_pin.py:159: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_wire_contract.py::test_identity_follows_every_handshake_and_a_failed_one_clears_it
+FAILED tests/test_corpus_pin.py::test_corpus_pin - AssertionError: case corp-...
+2 failed, 6 passed in 0.12s
+✖ the §16 corpus pin (2.077833ms)
+✔ the default client identity is the package version (3.849792ms)
+✖ identity follows every handshake and a failed one clears it (2.322791ms)
+✔ a leader redirect shows the leader's identity (1.465541ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 2
+ℹ fail 2
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 183.290625
+
+✖ failing tests:
+
+test at tests/corpus-pin.test.ts:121:1
+✖ the §16 corpus pin (2.077833ms)
+  AssertionError [ERR_ASSERTION]: case corp-i05 (identity): typescript column drift — got {"agent_id":"","run_id":"","tenant":null,"roles":["viewer","editor"],"identity_source":""}, want {"agent_id":"","run_id":null,"tenant":null,"roles":["viewer","editor"],"identity_source":""}
+  + actual - expected
+  
+    {
+      agent_id: '',
+      identity_source: '',
+      roles: [
+        'viewer',
+        'editor'
+      ],
+  +   run_id: '',
+  -   run_id: null,
+      tenant: null
+    }
+  
+      at TestContext.<anonymous> (file:///Users/pukku/coding/aikoql/.claude/worktrees/pr75-followup/crates/sdk/typescript/tests/corpus-pin.test.ts:135:12)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:387:17) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: { agent_id: '', run_id: '', tenant: null, roles: [ 'viewer', 'editor' ], identity_source: '' },
+    expected: { agent_id: '', run_id: null, tenant: null, roles: [ 'viewer', 'editor' ], identity_source: '' },
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at tests/identity.test.ts:41:1
+✖ identity follows every handshake and a failed one clears it (2.322791ms)
+  AssertionError [ERR_ASSERTION]: a failed initialize clears the identity
+  + actual - expected
+  
+  + {
+  +   agent_id: 'tok',
+  +   identity_source: 'token',
+  +   roles: [
+  +     'viewer'
+  +   ],
+  +   run_id: 'r3',
+  +   tenant: 'A'
+  + }
+  - null
+  
+      at TestContext.<anonymous> (file:///Users/pukku/coding/aikoql/.claude/worktrees/pr75-followup/crates/sdk/typescript/tests/identity.test.ts:66:10)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: { agent_id: 'tok', run_id: 'r3', tenant: 'A', roles: [ 'viewer' ], identity_source: 'token' },
+    expected: null,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+[ERROR] Tests run: 5, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.125 s <<< FAILURE! -- in com.aikoql.client.WireContractTest
+[ERROR] com.aikoql.client.WireContractTest.identityFollowsEveryHandshakeAndAFailedOneClearsIt -- Time elapsed: 0.043 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: a failed initialize clears the identity ==> expected: <null> but was: <SessionIdentity[agentId=tok, runId=r3, tenant=A, roles=[viewer], identitySource=token]>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:182)
+	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:1156)
+	at com.aikoql.client.WireContractTest.identityFollowsEveryHandshakeAndAFailedOneClearsIt(WireContractTest.java:149)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:583)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1612)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1612)
+
+[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.014 s <<< FAILURE! -- in com.aikoql.client.CorpusPinTest
+[ERROR] com.aikoql.client.CorpusPinTest.corpusPin -- Time elapsed: 0.012 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: case corp-i05 (identity): java column drift ==> expected: <{"agent_id":"","run_id":null,"tenant":null,"roles":["viewer","editor"],"identity_source":""}> but was: <{"agent_id":"","run_id":"","tenant":null,"roles":["viewer","editor"],"identity_source":""}>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:182)
+	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:1156)
+	at com.aikoql.client.CorpusPinTest.corpusPin(CorpusPinTest.java:257)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:583)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1612)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1612)
+
+[ERROR] Failures: 
+[ERROR]   CorpusPinTest.corpusPin:257 case corp-i05 (identity): java column drift ==> expected: <{"agent_id":"","run_id":null,"tenant":null,"roles":["viewer","editor"],"identity_source":""}> but was: <{"agent_id":"","run_id":"","tenant":null,"roles":["viewer","editor"],"identity_source":""}>
+[ERROR]   WireContractTest.identityFollowsEveryHandshakeAndAFailedOneClearsIt:149 a failed initialize clears the identity ==> expected: <null> but was: <SessionIdentity[agentId=tok, runId=r3, tenant=A, roles=[viewer], identitySource=token]>
+[ERROR] Tests run: 6, Failures: 2, Errors: 0, Skipped: 0
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.5.2:test (default-test) on project aikoql-client: There are test failures.
+[ERROR] 
+[ERROR] See /Users/pukku/coding/aikoql/.claude/worktrees/pr75-followup/crates/sdk/java/target/surefire-reports for the individual test results.
+[ERROR] See dump files (if any exist) [date].dump, [date]-jvmRun[N].dump and [date].dumpstream.
+[ERROR] -> [Help 1]
+[ERROR] 
+[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.
+[ERROR] Re-run Maven using the -X switch to enable full debug logging.
+[ERROR] 
+[ERROR] For more information about the errors and possible solutions, please read the following articles:
+[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/MojoFailureException
+EXIT=1

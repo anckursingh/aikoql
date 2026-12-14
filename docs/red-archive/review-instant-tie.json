@@ -1,0 +1,9 @@
+{
+  "id": "review-instant-tie",
+  "pre_fix_commit": "c930df3eaa807e28f4cb767528a2134fca64b464",
+  "command": "bash -c cargo test -p aikoql-kernel --test metric_exec -- two_instants",
+  "captured_at": "2026-12-12T10:36:29Z",
+  "captured_head": "c930df3eaa807e28f4cb767528a2134fca64b464",
+  "exit_code": 101,
+  "note": "GREEN: semi-additive rows are ordered by (local day, instant); the day only buckets a row, and a tie is the same date or the same instant"
+}

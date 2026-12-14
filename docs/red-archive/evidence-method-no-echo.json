@@ -1,0 +1,9 @@
+{
+  "id": "evidence-method-no-echo",
+  "pre_fix_commit": "27726ef9",
+  "command": "cargo test -q -j 2 -p aikoql --bin aikoql -- an_unknown_evidence_method_is_refused_without_echo",
+  "captured_at": "2026-12-12T14:00:19Z",
+  "captured_head": "27726ef92b37e5ee15fdaa6497b6a8792a755f48",
+  "exit_code": 101,
+  "note": "GREEN after the fix commit: the same command passes (5 evidence tests). The RED log is the mutation check: restoring format!(\"unknown evidence method: {}\", method) fails it on the first case."
+}

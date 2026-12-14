@@ -1330,8 +1330,29 @@ fn an_undeclared_tool_argument_is_invalid_argument_over_http() {
     assert_eq!(j["error"]["data"]["code"], "INVALID_ARGUMENT", "{}", r.body);
 }
 
+/// AIKOQL-005: HTTP /mcp refuses remember with a provenance tag (-32602, INVALID_ARGUMENT).
+#[test]
+fn a005_provenance_tags_are_invalid_argument_over_http() {
+    let srv = serve("a005-tags", &[]);
+    let sid = initialize(srv.port);
+    let r = request(
+        srv.port,
+        "POST",
+        &[BEARER, ("Mcp-Session-Id", &sid)],
+        &rpc(
+            2,
+            "tools/call",
+            json!({"name": "remember", "arguments": {"type_name": "Note",
+                   "properties": {"_draft": 1}, "tags": ["imported", "source:sqlite"]}}),
+        ),
+    );
+    let j = r.json();
+    assert_eq!(j["error"]["code"], -32602, "{}", r.body);
+    assert_eq!(j["error"]["data"]["code"], "INVALID_ARGUMENT", "{}", r.body);
+}
+
 /// Over HTTP /mcp a call naming a tenant its token does not carry is refused (ACCESS_DENIED,
-/// -32001) before the call runs, on tools/call (also inside a batch) and on resources/read; the
+/// -32001) before the call runs, on tools/call (also inside a batch) and on resources/read, and audited once each; the
 /// refusal never echoes more than the caller's own argument.
 #[test]
 fn a_tenant_the_token_does_not_carry_is_refused_over_http() {
@@ -1371,6 +1392,14 @@ fn a_tenant_the_token_does_not_carry_is_refused_over_http() {
         json!({"uri": "aikoql://ko/01a2", "tenant": "acme"}),
     );
     denied(&r, "resources/read");
+    // each refusal is audited exactly once, on every path (the audit log sits beside the db)
+    let log =
+        std::fs::read_to_string(format!("{}.audit.log", srv.db.display())).unwrap_or_default();
+    let denials = log
+        .lines()
+        .filter(|l| l.contains("\"denied:tenant\""))
+        .count();
+    assert_eq!(denials, 3, "three refusals, audited once each: {log}");
     // the session itself still works after the refusals
     let ok = tool(
         srv.port,

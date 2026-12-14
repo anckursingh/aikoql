@@ -161,8 +161,12 @@ pub(crate) fn parse_evidence(args: &J) -> Result<Vec<Evidence>, String> {
                 .get("method")
                 .and_then(|m| m.as_str())
                 .ok_or("evidence entries need method")?;
-            let method = EvidenceMethod::from_str(method)
-                .ok_or_else(|| format!("unknown evidence method: {}", method))?;
+            // the method sent is the caller's text: refused with a fixed message, never repeated
+            let method = EvidenceMethod::from_str(method).ok_or(
+                "unknown evidence method (it takes: ast_extraction, doc_extraction, \
+                 test_observation, ci_observation, runtime_observation, agent_analysis, \
+                 llm_inference, human_provided, derivation)",
+            )?;
             let mut e = Evidence::new(source_artifact, method);
             if let Some(l) = ev.get("location").and_then(|l| l.as_str()) {
                 e = e.with_location(l);
@@ -450,5 +454,34 @@ mod embedding_naming_tests {
             "{s}"
         );
         assert_eq!(scrub_urls("no url here"), "no url here");
+    }
+}
+
+#[cfg(test)]
+mod evidence_method_echo_tests {
+    use super::parse_evidence;
+    use crate::json;
+
+    /// An unknown evidence method is refused with a fixed message naming the methods it takes;
+    /// the value sent is the caller's text and is never repeated, however long or odd it is.
+    #[test]
+    fn an_unknown_evidence_method_is_refused_without_echo() {
+        let huge = format!("{}<script>", "m".repeat(200_000));
+        for sent in ["bogus_method", "Ast_Extraction", huge.as_str()] {
+            let args = json!({"evidence": [{"source_artifact": "a.rs", "method": sent}]});
+            let err = parse_evidence(&args).expect_err("an unknown method is refused");
+            assert!(
+                !err.contains(sent),
+                "the reply echoed the method: {err:.200}"
+            );
+            assert!(err.len() < 512, "the reply is bounded: {} bytes", err.len());
+            assert!(err.starts_with("unknown evidence method"), "{err}");
+            assert!(
+                err.contains("ast_extraction") && err.contains("derivation"),
+                "{err}"
+            );
+        }
+        let ok = json!({"evidence": [{"source_artifact": "a.rs", "method": "derivation"}]});
+        assert_eq!(parse_evidence(&ok).expect("a known method parses").len(), 1);
     }
 }

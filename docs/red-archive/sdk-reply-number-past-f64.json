@@ -1,0 +1,9 @@
+{
+  "id": "sdk-reply-number-past-f64",
+  "pre_fix_commit": "15a5ad8e1cd14ee5a593eb1ebdb190a686e3a0f8",
+  "command": "bash /Users/pukku/coding/aikoql-ontology-private/evidence/pr75-followup/round4/red_round4.sh",
+  "captured_at": "2026-12-12T16:51:31Z",
+  "captured_head": "15a5ad8e1cd14ee5a593eb1ebdb190a686e3a0f8",
+  "exit_code": 1,
+  "note": "A success reply holding a number f64 cannot hold: Rust dropped the result frame as noise (corp-b01 'skip'), Python handed back inf, TypeScript null (Infinity), Java Infinity, Go the raw value; the Go pin re-parsed the data and showed malformed, masking production. GREEN: the Rust lenient read turns such a result frame into an immediate INTERNAL error for its id; Python, TypeScript, Go and Java refuse a tool payload holding a number outside f64's range (a 309-digit or 3-digit-exponent prefilter, then an exact check), Rust's serde already did. Python's frame parse is plain-first (bench evidence/pr75-followup/round4/python-parse-bench.log)."
+}

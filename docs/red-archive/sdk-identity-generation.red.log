@@ -1,0 +1,106 @@
+== go
+# github.com/anckursingh/aikoql/crates/sdk/go [github.com/anckursingh/aikoql/crates/sdk/go.test]
+./identity_lifecycle_test.go:147:37: too many arguments in call to c.rememberIdentity
+	have ("encoding/json".RawMessage, number)
+	want ("encoding/json".RawMessage)
+./identity_lifecycle_test.go:152:82: too many arguments in call to c.rememberIdentity
+	have ("encoding/json".RawMessage, number)
+	want ("encoding/json".RawMessage)
+FAIL	github.com/anckursingh/aikoql/crates/sdk/go [build failed]
+FAIL
+== python
+F                                                                        [100%]
+=================================== FAILURES ===================================
+____________ test_a_late_identity_reply_never_replaces_a_newer_one _____________
+
+    def test_a_late_identity_reply_never_replaces_a_newer_one():
+        """A reply lands after a newer handshake: an identity is kept only from a request sent no
+        earlier than the one the current identity came from, and an initialize sent clears it. The
+        request id is the clock. The late replies are applied directly (a scripted server cannot time
+        the gap between a reply and its remember step)."""
+        def respond(req):
+            if req["method"] == "session/init":
+                return [_session_reply(req)]
+            return [_init_reply(req, None, _session("tok"))]
+    
+        with ScriptedServer(respond=respond) as srv:
+            c = McpClient("127.0.0.1", srv.port).connect(timeout=5)
+            try:
+                c.initialize()  # request 1
+                assert c.identity() == _session("tok")
+                c.session_init(run_id="r1")  # request 2
+                c.initialize()  # request 3
+>               c._remember_identity({"session": _session("tok", "stale")}, 2)
+                ^^^^^^^^^^^^^^^^^^^^
+E               AttributeError: 'McpClient' object has no attribute '_remember_identity'
+
+tests/test_wire_contract.py:151: AttributeError
+=========================== short test summary info ============================
+FAILED tests/test_wire_contract.py::test_a_late_identity_reply_never_replaces_a_newer_one
+1 failed, 9 deselected in 0.30s
+== typescript
+✖ a late identity reply never replaces a newer one (10.632375ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 0
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 409.07175
+
+✖ failing tests:
+
+test at tests/identity.test.ts:73:1
+✖ a late identity reply never replaces a newer one (10.632375ms)
+  TypeError [Error]: c.rememberIdentity is not a function
+      at remember (file:///Users/pukku/coding/aikoql/.claude/worktrees/pr75-followup/crates/sdk/typescript/tests/identity.test.ts:80:76)
+      at TestContext.<anonymous> (file:///Users/pukku/coding/aikoql/.claude/worktrees/pr75-followup/crates/sdk/typescript/tests/identity.test.ts:85:3)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3)
+== rust
+error[E0599]: no method named `remember_identity` found for struct `client::Client` in the current scope
+    --> crates/sdk/rust/src/client.rs:1611:11
+     |
+ 149 | pub struct Client {
+     | ----------------- method `remember_identity` not found for this struct
+...
+1611 |         c.remember_identity(&serde_json::json!({"session": session("tok", Some("stale"))}), 2);
+     |           ^^^^^^^^^^^^^^^^^ method not found in `client::Client`
+
+error[E0599]: no method named `remember_identity` found for struct `client::Client` in the current scope
+    --> crates/sdk/rust/src/client.rs:1614:11
+     |
+ 149 | pub struct Client {
+     | ----------------- method `remember_identity` not found for this struct
+...
+1614 |         c.remember_identity(&serde_json::json!({"_meta": {"session": session("late", None)}}), 3);
+     |           ^^^^^^^^^^^^^^^^^ method not found in `client::Client`
+
+For more information about this error, try `rustc --explain E0599`.
+error: could not compile `aikoql-sdk` (lib test) due to 2 previous errors
+== java
+[ERROR] COMPILATION ERROR : 
+[ERROR] /Users/pukku/coding/aikoql/.claude/worktrees/pr75-followup/crates/sdk/java/src/test/java/com/aikoql/client/WireContractTest.java:[172,18] cannot find symbol
+  symbol:   method rememberIdentity(com.aikoql.client.Json.Value,int)
+  location: variable c of type com.aikoql.client.Connection
+[ERROR] /Users/pukku/coding/aikoql/.claude/worktrees/pr75-followup/crates/sdk/java/src/test/java/com/aikoql/client/WireContractTest.java:[175,18] cannot find symbol
+  symbol:   method rememberIdentity(com.aikoql.client.Json.Value,int)
+  location: variable c of type com.aikoql.client.Connection
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.13.0:testCompile (default-testCompile) on project aikoql-client: Compilation failure: Compilation failure: 
+[ERROR] /Users/pukku/coding/aikoql/.claude/worktrees/pr75-followup/crates/sdk/java/src/test/java/com/aikoql/client/WireContractTest.java:[172,18] cannot find symbol
+[ERROR]   symbol:   method rememberIdentity(com.aikoql.client.Json.Value,int)
+[ERROR]   location: variable c of type com.aikoql.client.Connection
+[ERROR] /Users/pukku/coding/aikoql/.claude/worktrees/pr75-followup/crates/sdk/java/src/test/java/com/aikoql/client/WireContractTest.java:[175,18] cannot find symbol
+[ERROR]   symbol:   method rememberIdentity(com.aikoql.client.Json.Value,int)
+[ERROR]   location: variable c of type com.aikoql.client.Connection
+[ERROR] -> [Help 1]
+[ERROR] 
+[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.
+[ERROR] Re-run Maven using the -X switch to enable full debug logging.
+[ERROR] 
+[ERROR] For more information about the errors and possible solutions, please read the following articles:
+[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/MojoFailureException
+failing SDKs: 5 of 5
+EXIT=1

@@ -1,0 +1,9 @@
+{
+  "id": "reserved-columns-grant-gate-crlf",
+  "pre_fix_commit": "097e64d4",
+  "command": "bash -c a=crates/services/api/mcp/src/sources/reserved.rs; cp $a $a.probe-bak; perl -pi -e 's/\\n/\\r\\n/' $a; bash scripts/check-governance-bypass.sh; r=$?; mv $a.probe-bak $a; touch $a; [ $r -eq 0 ]",
+  "captured_at": "2026-12-12T14:09:02Z",
+  "captured_head": "097e64d4ea30fdaf8f72b4cc1ac95f18a6bdd67e",
+  "exit_code": 1,
+  "note": "GREEN (Codex recheck of 9999d9dc..097e64d4, low): with `* text=auto`, a Windows checkout can give .rs files CRLF endings; the gate then failed closed - it no longer saw a test module's `#[cfg(test)]` line and flagged allowed mentions inside it, and kernel.rs's definition line would no longer match its exact exemption (RED: reserved.rs converted to CRLF, gate FAIL). The test-module range strips a trailing CR before matching and the exemption allows trailing whitespace. Verified: reserved.rs and kernel.rs as CRLF pass; the clean tree passes; a mint after reserved.rs's tests, a mint just above kernel.rs's tests, and a doc_graph mint on a line that copies the definition text still fail the gate."
+}

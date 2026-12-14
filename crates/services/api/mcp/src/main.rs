@@ -37,6 +37,7 @@ mod intelligence;
 mod knowledge_runtime;
 mod license;
 mod mcp_http;
+mod metric_query;
 mod model;
 mod native;
 mod node;
@@ -85,7 +86,7 @@ pub(crate) struct HttpSession {
 pub(crate) use aikoql_graph::*;
 pub(crate) use aikoql_kernel::ir::*;
 pub(crate) use aikoql_kernel::knowledge::ontology::{
-    discover_ontology, OntologyDef, OntologyRegistry, ONTOLOGY_TYPE,
+    discover_ontology_with, OntologyDef, OntologyRegistry, ONTOLOGY_TYPE,
 };
 pub(crate) use aikoql_kernel::*;
 pub(crate) use aikoql_scheduler::Scheduler;
@@ -467,6 +468,7 @@ fn main() {
     crate::tool_registry::CODE_PROFILE.get_or_init(|| cfg.tool_profile == "code");
     crate::tools::ingestion::INGEST_POLICY.get_or_init(|| cfg.ingestion_policy.clone());
     crate::sources::install(&cfg.sources);
+    crate::metric_query::install(cfg.metric_limits.clone());
     if let Some(chat) = &cfg.chat {
         let _ = crate::chat::client::CHAT_CONFIG.set(chat.clone());
     }

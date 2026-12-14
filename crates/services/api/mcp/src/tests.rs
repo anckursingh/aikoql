@@ -1905,6 +1905,38 @@ fn a_lost_discovered_version_leaves_a_readable_manual_one_served() {
     );
 }
 
+/// PR #78 review: a metric answer is tied to the ontology that was active at its row snapshot.
+/// Read at a snapshot, the active ontology is the version active then, whatever was published
+/// since; read with no snapshot, it is the current one.
+#[test]
+fn the_active_ontology_at_a_snapshot_is_the_one_active_then() {
+    let _serial = crate::http::ontology_serial();
+    let k = m2_kernel("active-at-snapshot");
+    let save = |class: &str, expected: Option<u64>| {
+        let mut a = serde_json::json!({"subject": "admin", "roles": ["admin"],
+            "definition": {"namespace": "shop", "version": "1", "classes": [{"name": class}]}});
+        if let Some(v) = expected {
+            a["expected_version"] = v.into();
+        }
+        crate::tools::tool_save_ontology(&k, &a).expect("published");
+    };
+    save("Order", None);
+    let (v1, _) = crate::http::active_ontology_for(&k, None).expect("v1");
+    let s = k.snapshot_now();
+    save("Later", Some(v1.version));
+    let (v2, _) = crate::http::active_ontology_for(&k, None).expect("v2");
+    assert!(v2.version > v1.version);
+    let (at, _) = crate::http::active_ontology_for_at(&k, None, Some(s)).expect("at s");
+    assert_eq!((at.koid, at.version), (v1.koid, v1.version));
+    assert_eq!(at.properties, v1.properties);
+    let (now, _) = crate::http::active_ontology_for_at(&k, None, None).expect("now");
+    assert_eq!((now.koid, now.version), (v2.koid, v2.version));
+    // before anything was published there is none
+    let k0 = m2_kernel("active-at-snapshot-empty");
+    let before = k0.snapshot_now();
+    assert!(crate::http::active_ontology_for_at(&k0, None, Some(before)).is_none());
+}
+
 #[test]
 fn the_active_ontology_is_the_version_the_kernel_activated() {
     let _serial = crate::http::ontology_serial();

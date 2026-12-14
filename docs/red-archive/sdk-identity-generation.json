@@ -1,0 +1,9 @@
+{
+  "id": "sdk-identity-generation",
+  "pre_fix_commit": "d41d17f7",
+  "command": "bash /private/tmp/claude-501/-Users-pukku-coding-aikoql--claude-worktrees-feature-enterprise-tiers/ea015b83-c5f1-4c50-a55a-4cc452ed6780/scratchpad/red_identity.sh",
+  "captured_at": "2026-12-12T09:59:05Z",
+  "captured_head": "d41d17f739b98d8e48d0bac35a3ed6ce4bc09f17",
+  "exit_code": 1,
+  "note": "GREEN in all five SDKs: the request id (assigned under the send lock, in send order) is the generation. An initialize sent clears the identity and sets identityId to its id; a reply's identity is kept only when its request id >= identityId, which then moves to it. A session/init reply sent before the latest initialize, an initialize reply after a newer session/init, and a reply after a failed initialize are dropped. The GREEN commit extends the test with the failed-initialize step (kills the mutant that leaves identityId unmoved at send). The capture script is kept with the private evidence (red_identity.sh); it runs the five targeted tests."
+}

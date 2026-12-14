@@ -33,6 +33,7 @@ _decode_tool_envelope = _mcp.decode_tool_envelope
 _decode_session_identity = _mcp.decode_session_identity
 _decode_tools_page = _mcp.decode_tools_page
 _missing_tools = _mcp.missing_tools
+_parse_frame = _mcp.parse_frame
 
 CORPUS = ROOT / "sdk-fuzz-corpus" / "corpus.json"
 
@@ -49,6 +50,8 @@ CASE_IDS = [
     "corp-p01", "corp-p02", "corp-p03", "corp-p04", "corp-p05",
     "corp-f01", "corp-f02", "corp-f03",
     "corp-t13", "corp-p06", "corp-p07", "corp-p08", "corp-p09", "corp-p10", "corp-p11",
+    "corp-b01", "corp-b02", "corp-b03", "corp-b04", "corp-b05",
+    "corp-b06", "corp-b07", "corp-b08", "corp-b09", "corp-b10",
 ]
 SURFACES = ["version", "rpc_error", "response_id", "nonfinite", "notify", "correlation",
             "tool_envelope", "rpc_codes", "identity",
@@ -68,14 +71,14 @@ def _classify(surface, inp):
     if surface == "version":
         return list(_parse_version(inp))
     if surface == "rpc_error":
-        frame = json.loads(inp)
+        frame = _parse_frame(inp)
         err = frame.get("error")
         # McpError.from_response (mcp_client.py) — the real error renderer.
         e = McpError.from_rpc_error(err)
         return {"code": e.code, "message": e.message}
     if surface == "tools_page":
         try:
-            tools, nxt = _decode_tools_page(json.loads(inp))
+            tools, nxt = _decode_tools_page(_parse_frame(inp))
         except McpError:
             return "malformed"
         return {"names": [t["name"] for t in tools], "next": nxt,
@@ -84,14 +87,17 @@ def _classify(surface, inp):
         return _missing_tools([{"name": n} for n in inp["listed"]], inp["required"])
     if surface == "identity":
         # decode_session_identity (mcp_client.py) — what McpClient.identity() returns
-        return _decode_session_identity(json.loads(inp))
+        return _decode_session_identity(_parse_frame(inp))
     if surface == "rpc_codes":
-        # McpError.from_rpc_error (mcp_client.py) — what _rpc raises
-        e = McpError.from_rpc_error(json.loads(inp)["error"])
+        # McpError.from_rpc_error (mcp_client.py) — what _rpc raises; a null error is no error
+        frame = _parse_frame(inp)
+        if frame.get("error") is None:
+            return "reject"
+        e = McpError.from_rpc_error(frame["error"])
         return {"code": e.code, "rpc_code": e.rpc_code}
     if surface in ("response_id", "nonfinite"):
         try:
-            frame = json.loads(inp)
+            frame = _parse_frame(inp)
             rid = frame.get("id")
         except AttributeError:
             # corp-n01: the bare 1e999 token parses to float inf; the real
@@ -109,7 +115,7 @@ def _classify(surface, inp):
             return "protocol"
         return "match"
     if surface == "notify":
-        frame = json.loads(inp)
+        frame = _parse_frame(inp)
         # The real primitive: _stream_notify (mcp_client.py) — the same
         # verdict the aikoql_stream loop runs; python yields the raw params
         # dict as-is.
@@ -129,10 +135,12 @@ def _classify(surface, inp):
     if surface == "tool_envelope":
         # decode_tool_envelope (mcp_client.py) — the real tools/call decoder
         try:
-            data = _decode_tool_envelope(json.loads(inp))
+            data = _decode_tool_envelope(_parse_frame(inp))
         except McpError as e:
-            return {"verdict": "error", "code": e.code}
-        except Exception:
+            return {"verdict": "error", "code": e.code, "raw": e.raw}
+        except ValueError:
+            # malformed is a ValueError (json.JSONDecodeError for a non-JSON success); any other
+            # exception is a crash and fails the pin
             return {"verdict": "malformed"}
         return {"verdict": "ok", "data": data}
     raise AssertionError(f"unknown surface {surface}")

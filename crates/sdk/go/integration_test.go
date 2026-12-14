@@ -55,7 +55,8 @@ func startRealServer(t *testing.T, bin string, extra ...string) (addr string, st
 	// Readiness: retry Dial until the server accepts (stderr is surfaced
 	// in the failure message if it never does).
 	var lastErr error
-	for i := 0; i < 100; i++ {
+	// 30 s: a cold start loads local models, slower under -race with other servers starting
+	for i := 0; i < 300; i++ {
 		conn, err := net.DialTimeout("tcp", addr, time.Second)
 		if err == nil {
 			if cerr := conn.Close(); cerr != nil {

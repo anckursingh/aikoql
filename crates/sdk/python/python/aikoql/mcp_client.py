@@ -5,6 +5,8 @@ Talks to a aikoql server over TCP. No native dependencies.
 
 import itertools
 import json
+import math
+import re
 import socket
 import ssl
 import time
@@ -32,6 +34,47 @@ def _default_client_version() -> str:
         return _importlib_metadata.version("aikoql")
     except Exception:
         return "dev"
+
+
+def _wire_int(literal: str):
+    """An integer literal as the wire parser keeps it: past the interpreter's int-conversion limit
+    (4300 digits by default) it is a float (inf), a number no SDK reads exactly, never a ValueError
+    that would drop the whole frame as noise."""
+    try:
+        return int(literal)
+    except ValueError:
+        return float(literal)
+
+
+def parse_frame(text: str):
+    """One wire line as the request loop parses it (raises ValueError on text that is not JSON).
+    The plain parse first; only a line it refuses (an integer past the int-conversion limit) is
+    parsed again with the lenient integer hook, so the common frame pays nothing extra."""
+    try:
+        return json.loads(text)
+    except ValueError:
+        return json.loads(text, parse_int=_wire_int)
+
+
+def _f64_number(literal: str):
+    """A payload number, refused when f64 cannot hold it (it would read as inf): no SDK hands a
+    caller a value it did not send."""
+    if math.isinf(float(literal)):
+        raise ValueError(f"the payload holds a number outside f64's range ({literal[:20]}...)")
+    return float(literal) if any(c in literal for c in ".eE") else int(literal)
+
+
+def _f64_constant(literal: str):
+    """Infinity and NaN are not JSON; the strict SDKs refuse them."""
+    raise ValueError(f"the payload holds the non-JSON literal {literal}")
+
+
+def parse_payload(text: str):
+    """A tool's JSON payload (raises ValueError on text that is not JSON, or that holds a number
+    outside f64's range)."""
+    return json.loads(
+        text, parse_int=_f64_number, parse_float=_f64_number, parse_constant=_f64_constant
+    )
 
 
 def _parse_version(v: str) -> Tuple[int, ...]:
@@ -70,20 +113,27 @@ class McpError(Exception):
         self.leader = leader
         # SDK-11: the JSON-RPC error number of a protocol-level refusal; 0 for a tool failure
         self.rpc_code = 0
+        # SDK-03: a failed tool's answer text exactly as sent; None for any other error
+        self.raw: Optional[str] = None
         super().__init__(f"[{code}] {message}")
 
     @classmethod
     def from_rpc_error(cls, err: dict) -> "McpError":
-        """A JSON-RPC error frame's ``error`` object as McpError (SDK-11): the application code is
-        ``data.code`` when the server names one, else the code as sent; ``rpc_code`` keeps the
-        protocol number (0 when the code is not a number)."""
-        code = err.get("code", "INTERNAL")
+        """A JSON-RPC error frame's ``error`` object as McpError (SDK-11). ``error.code`` is the
+        protocol number only when it is a JSON integer (no fraction, no exponent, not a string or
+        a boolean) within ±(2**53-1), the range every SDK reads exactly; ``rpc_code`` keeps it (0 otherwise). The code is
+        ``data.code`` when it is a non-empty string, else the number as a string, else INTERNAL —
+        always a string, as in the other SDKs. An error member that is not an object is
+        INTERNAL."""
+        if not isinstance(err, dict):
+            return cls(code="INTERNAL", message="")
+        code = err.get("code")
+        number = code if type(code) is int and abs(code) <= 2**53 - 1 else None
         data = err.get("data")
         app = data.get("code") if isinstance(data, dict) else None
-        e = cls(code=app if isinstance(app, str) and app else code,
-                message=err.get("message", str(err)))
-        if isinstance(code, int) and not isinstance(code, bool):
-            e.rpc_code = code
+        e = cls(code=app if isinstance(app, str) and app else ("INTERNAL" if number is None else str(number)),
+                message=err.get("message") if isinstance(err.get("message"), str) else "")
+        e.rpc_code = 0 if number is None else number
         return e
 
     @classmethod
@@ -197,36 +247,60 @@ def decode_session_identity(result: dict) -> Optional[dict]:
         s = meta.get("session") if isinstance(meta, dict) else None
     if not isinstance(s, dict):
         return None
+
+    def text(k):
+        return s[k] if isinstance(s.get(k), str) else ""
+
+    roles = s.get("roles")
+    # each member on its own: a wrong type reads as unset; an empty tenant/run_id is unset
     return {
-        "agent_id": s.get("agent_id", ""),
-        "run_id": s.get("run_id"),
-        "tenant": s.get("tenant"),
-        "roles": list(s.get("roles") or []),
-        "identity_source": s.get("identity_source", ""),
+        "agent_id": text("agent_id"),
+        "run_id": text("run_id") or None,
+        "tenant": text("tenant") or None,
+        "roles": [r for r in roles if isinstance(r, str)] if isinstance(roles, list) else [],
+        "identity_source": text("identity_source"),
     }
 
 
 def decode_tool_envelope(result: dict, name: str = "t"):
     """The tools/call result frame's payload. The frame's isError decides failure, never the
-    payload's own field names (SDK-03): a success is the first text block whole; a failure is the
-    server's {ok: false, error: {...}} envelope as McpError, or INTERNAL when the text is not that
-    envelope. The failed answer's text is kept as ``McpError.raw``."""
-    content = result.get("content") or [{}]
-    text = content[0].get("text", "")
-    if result.get("isError") is True:
-        try:
-            body = json.loads(text)
-        except ValueError:
-            body = None
-        err = body.get("error") if isinstance(body, dict) and body.get("ok") is False else None
-        if isinstance(err, dict):
-            e = McpError.from_response(err)
-            e.code = e.code or "INTERNAL"
-        else:
-            e = McpError("INTERNAL", f"tool {name} failed without an error envelope")
-        e.raw = text
-        raise e
-    return json.loads(text)
+    payload's own field names (SDK-03): True fails; False, absent or None succeeds; any other value
+    is malformed (ValueError). The text is the first content element that is a dict with a str
+    ``text`` (other blocks are skipped; "" when there is none); structuredContent is not read. A
+    success is that text whole (ValueError when it is not JSON); a failure is the server's
+    {ok: false, error: {...}} envelope as McpError, each field read on its own, or INTERNAL when the
+    text is not that envelope. The failed text is kept exactly as ``McpError.raw``."""
+    if not isinstance(result, dict):
+        raise ValueError(f"tool {name} answered a result that is not an object")
+    content = result.get("content")
+    text = next((b["text"] for b in content if isinstance(b, dict) and isinstance(b.get("text"), str)),
+                "") if isinstance(content, list) else ""
+    failed = result.get("isError")
+    if failed is True:
+        raise _tool_failure(name, text)
+    if failed is not None and failed is not False:  # identity: 0 == False, but 0 is not a boolean
+        raise ValueError(f"tool {name} answered isError {failed!r}, not a boolean")
+    return parse_payload(text)
+
+
+def _tool_failure(name: str, text: str) -> McpError:
+    """A failed tool's text as McpError: the {ok: false, error: {...}} envelope's fields, each read on
+    its own (code only as a non-empty str, else INTERNAL), or INTERNAL when the text is not that
+    envelope. ``raw`` is the text exactly."""
+    try:
+        body = json.loads(text)
+    except ValueError:
+        body = None
+    err = body.get("error") if isinstance(body, dict) and body.get("ok") is False else None
+    if isinstance(err, dict):
+        def s(k):
+            return err[k] if isinstance(err.get(k), str) else ""
+        e = McpError(s("code") or "INTERNAL", s("message"), err.get("retryable") is True,
+                     s("suggestion"), s("leader") or None)
+    else:
+        e = McpError("INTERNAL", f"tool {name} failed without an error envelope")
+    e.raw = text
+    return e
 
 
 class McpClient:
@@ -238,6 +312,9 @@ class McpClient:
         self.port = port
         # SDK-07: the session identity the server last reported (initialize, session_init)
         self._identity: Optional[dict] = None
+        # the request id _identity came from: an initialize sent sets it (and clears _identity),
+        # and a reply to an earlier request is late and never replaces it
+        self._identity_id = 0
         # P3-M1 servers require a --tcp-token: it rides initialize params.
         self.token = token
         # A server started with --tls-cert/--tls-key: the context's trust
@@ -301,7 +378,7 @@ class McpClient:
                 text = line.decode("utf-8").strip()
                 if not text:
                     continue
-                frame = json.loads(text)
+                frame = parse_frame(text)
                 if not isinstance(frame, dict):
                     # valid JSON but not an object (a number, string, array,
                     # null): malformed — never a response, never a notify
@@ -331,6 +408,11 @@ class McpClient:
 
     def _rpc(self, method: str, params: Optional[dict] = None,
              timeout: Optional[float] = None) -> dict:
+        return self._rpc_id(method, params, timeout)[0]
+
+    def _rpc_id(self, method: str, params: Optional[dict] = None,
+                timeout: Optional[float] = None) -> Tuple[dict, int]:
+        """_rpc, also returning the request's id (ids are assigned in send order)."""
         if self._sock is None or self._dead:
             # A call on a closed (or transport-failed) client fails
             # observably (§7 principle 11: a dead connection never
@@ -341,14 +423,26 @@ class McpClient:
                 suggestion="Connect again.",
             )
         self._next_id += 1
-        req = {"jsonrpc": "2.0", "id": self._next_id, "method": method}
+        rid = self._next_id
+        if method == "initialize":
+            # a handshake sent replaces the identity: until its reply there is none, and a reply
+            # to any earlier request is late
+            self._identity, self._identity_id = None, rid
+        req = {"jsonrpc": "2.0", "id": rid, "method": method}
         if params is not None:
             req["params"] = params
         self._send(req)
-        resp = self._recv_response(self._next_id, timeout)
-        if "error" in resp:
+        resp = self._recv_response(rid, timeout)
+        if resp.get("error") is not None:  # a null error is no error
             raise McpError.from_rpc_error(resp["error"])
-        return resp.get("result", resp)
+        return resp.get("result", resp), rid
+
+    def _remember_identity(self, result: dict, request_id: int) -> None:
+        """Keep the identity a successful handshake result reports (none leaves none), unless
+        the reply is late: its request was sent before the one the current identity came from,
+        or before the latest initialize."""
+        if request_id >= self._identity_id:
+            self._identity, self._identity_id = decode_session_identity(result), request_id
 
     @staticmethod
     def _deadline_error(expected_id: int, timeout: float) -> McpError:
@@ -420,7 +514,9 @@ class McpClient:
         }
         if self.token:
             params["token"] = self.token
-        result = self._rpc("initialize", params)
+        # a handshake replaces the identity: until it succeeds there is none
+        self._identity = None
+        result, rid = self._rpc_id("initialize", params)
         # P5-M12 (ND-12): fail fast on a server older than the contract
         # minimum (docs/version-compatibility.md). A newer server is fine —
         # forward-compatible optimism, no upper bound.
@@ -437,7 +533,7 @@ class McpClient:
                 retryable=False,
                 suggestion="Upgrade the aikoql server to a supported version",
             )
-        self._identity = decode_session_identity(result)
+        self._remember_identity(result, rid)
         return result
 
     def list_tools(self) -> list:
@@ -468,7 +564,8 @@ class McpClient:
         run_id, tenant, roles and identity_source — "token" when the server assigned it from
         --tcp-token (TCP; a client cannot change it), "client" when it is the stdio caller's own.
         None before the handshake. Makes no request (SDK-07)."""
-        return None if self._identity is None else dict(self._identity, roles=list(self._identity["roles"]))
+        me = self._identity  # read once: initialize may clear it from another thread meanwhile
+        return None if me is None else dict(me, roles=list(me["roles"]))
 
     def session_init(self, agent_id: Optional[str] = None, run_id: Optional[str] = None,
                      tenant: Optional[str] = None, roles: Optional[List[str]] = None):
@@ -486,8 +583,8 @@ class McpClient:
             params["tenant"] = tenant
         if roles:
             params["roles"] = roles
-        result = self._rpc("session/init", params)
-        self._identity = decode_session_identity(result)
+        result, rid = self._rpc_id("session/init", params)
+        self._remember_identity(result, rid)
         return result
 
     def call_tool(self, name: str, arguments: Optional[dict] = None) -> dict:

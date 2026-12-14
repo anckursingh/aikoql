@@ -49,11 +49,10 @@ class ScriptedServer:
         conn, _ = self.sock.accept()
         try:
             if self.respond is not None:
-                while True:
-                    data = conn.recv(4096)
-                    if not data:
-                        break
-                    frames = self.respond(json.loads(data.decode().strip()))
+                for line in conn.makefile("rb"):  # whole frames: a request may exceed one recv
+                    if not line.strip():
+                        continue
+                    frames = self.respond(json.loads(line.decode()))
                     if frames:
                         conn.sendall(b"".join(frame_bytes(f) for f in frames))
                     else:

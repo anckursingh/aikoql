@@ -440,7 +440,8 @@ fn st009_encrypted_db_streams_identical_rows() {
     .unwrap()
     .with_field_encryption(crypto, envelope)
     .unwrap();
-    enc.set_encryption_policy("Person", EncryptionPolicy::new(vec!["name".to_string()]));
+    enc.set_encryption_policy("Person", EncryptionPolicy::new(vec!["name".to_string()]))
+        .unwrap();
     for n in &names {
         person(&enc, n);
     }

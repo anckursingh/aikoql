@@ -40,6 +40,47 @@ aikoql serve <db-path> \
   invisible on another.
 - `shutdown` — graceful shutdown: replies `{"shutting_down": true}`, closes
   the connection (EOF), stops accepting, drains, and the process exits 0.
+- `session/init` — the session's identity. `initialize` reports it as
+  `_meta.session` and `session/init` as `session`: `agent_id`, `run_id`,
+  `tenant`, `roles` and `identity_source` (`token` on a network session: the
+  identity its token maps to, which no request can change, so a `session/init`
+  naming a tenant, roles or an agent is refused -32602 `INVALID_ARGUMENT`;
+  `client` over stdio, set by the caller). A `run_id` that is `""` is refused
+  -32602 `INVALID_ARGUMENT` on every transport, as an empty tenant is; each
+  refusal is audited once (see error-codes.md, Audit lines).
+
+### Session identity in the SDKs
+
+All five SDKs cache the reported identity and return it from `Identity()`
+(Python `identity()`, Rust `identity()`) without a request (corpus surface
+`identity`). Each member is read on its own: `agent_id` and `identity_source`
+only as strings (else empty), `run_id` and `tenant` only as non-empty strings
+(else unset: an empty tenant is no tenant, as the server refuses one), `roles`
+as the string members of an array. Every `initialize` replaces the identity:
+until it succeeds there is none, so a failed one (a refused token, an RPC
+error, a server older than the SDK minimum) leaves none, and one whose result
+reports no session leaves none. Each successful `session/init` replaces it; a
+refused one leaves it as it was. A reply is late, and never replaces the
+identity, when its request was sent before the latest `initialize` or before
+the request the current identity came from; the request id, assigned in send
+order, is the clock (pinned by a test in each SDK; the corpus cannot express
+timing). After a NOT_LEADER redirect the SDK re-runs
+`initialize` on the leader, so the identity is the leader's report and a
+`run_id` set with `session/init` on the old server is not carried over. The
+returned identity is a copy (Java: an immutable record), safe to read from any
+thread.
+
+### Tool listing in the SDKs
+
+All five SDKs list tools by following `tools/list` pages (corpus surface
+`tools_page`). The first page is asked for with no cursor. A `nextCursor` that
+is absent, `null` or `""` ends the listing (`""` cannot name a position, since
+the first page is asked for with none); any other string, whitespace included,
+is opaque and sent back exactly as received. A cursor already sent, more than
+256 pages, or a malformed page is an `INTERNAL` error raised before another
+request. Tools are returned in server order, duplicates kept; a preflight check
+treats the names as a set and calls no tool. The server sends one page today
+and never a `nextCursor`.
 
 ## Lifecycle
 

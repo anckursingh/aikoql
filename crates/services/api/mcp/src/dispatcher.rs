@@ -23,10 +23,32 @@ use crate::tool_registry::*;
 use crate::transport::{run_with_timeout, SHUTDOWN_FLAG};
 use aikoql_storage_v2::engine::StorageAdminApi;
 
-/// A network call that named another tenant than its token's: ACCESS_DENIED, as REST's 403.
-fn refuse_tenant(stdout: &Arc<Mutex<impl Write + Send + 'static>>, id: &Option<J>, message: &str) {
+/// A network call that named another tenant than its token's: ACCESS_DENIED, as REST's 403. Every
+/// refusal is audited here, once, whichever method `what` names (a tool, or the method itself).
+/// `named` is the tenant as `refuse_foreign_tenant` shows it: kept in the audit line, never in
+/// the reply.
+fn refuse_tenant(
+    stdout: &Arc<Mutex<impl Write + Send + 'static>>,
+    id: &Option<J>,
+    named: &str,
+    db_path: &str,
+    session: &McpSession,
+    what: &str,
+) {
+    crate::audit::audit_log(
+        db_path,
+        &session.agent_id,
+        what,
+        "denied:tenant",
+        &format!("ACCESS_DENIED: tenant {named} refused"),
+    );
     if let Some(id) = id {
-        let frame = crate::protocol::coded_err_frame(id, -32001, "ACCESS_DENIED", message);
+        let frame = crate::protocol::coded_err_frame(
+            id,
+            -32001,
+            "ACCESS_DENIED",
+            crate::session::FOREIGN_TENANT,
+        );
         write_frame(&mut *stdout.lock().unwrap(), frame); // justified: Mutex poison is unrecoverable
     }
 }
@@ -91,6 +113,22 @@ pub(crate) fn handle_message(
                 );
             }
             return;
+        }
+    }
+    // a method whose scope is the session's (sub_scope) takes no tenant: naming another one is
+    // refused and audited, as koql/subscribe refuses it
+    if matches!(
+        method,
+        "resources/subscribe"
+            | "resources/unsubscribe"
+            | "notifications/subscribe"
+            | "notifications/unsubscribe"
+            | "notifications/ack"
+            | "koql/unsubscribe"
+    ) {
+        let params = msg.get("params").cloned().unwrap_or(J::Null);
+        if let Err(message) = crate::session::refuse_foreign_tenant(&params, session) {
+            return refuse_tenant(stdout, &id, &message, db_path, session, method);
         }
     }
     let mut out = stdout.lock().unwrap(); // justified: Mutex poison is unrecoverable
@@ -158,7 +196,9 @@ pub(crate) fn handle_message(
             // R9/PRR-2: session identity; a network call naming another tenant is refused
             let params = match inject_for_session(&params, session) {
                 Ok(p) => p,
-                Err(message) => return refuse_tenant(stdout, &id, &message),
+                Err(message) => {
+                    return refuse_tenant(stdout, &id, &message, db_path, session, method)
+                }
             };
             let k = k.clone(); // P5-M11: the worker owns its kernel handle
             let result = run_with_timeout(request_timeout_secs, move |token| {
@@ -214,7 +254,9 @@ pub(crate) fn handle_message(
             // R9/PRR-2: session identity; a network call naming another tenant is refused
             let params = match inject_for_session(&params, session) {
                 Ok(p) => p,
-                Err(message) => return refuse_tenant(stdout, &id, &message),
+                Err(message) => {
+                    return refuse_tenant(stdout, &id, &message, db_path, session, method)
+                }
             };
             let query = params.get("query").and_then(|q| q.as_str()).unwrap_or("");
             let subject = params
@@ -298,16 +340,47 @@ pub(crate) fn handle_message(
                     || params.get("roles").is_some()
                     || params.get("agent_id").is_some())
             {
+                let message = "TCP identity is server-assigned by --tcp-token; agent_id/tenant/roles cannot be set per session";
+                let (outcome, detail) = match params.get("tenant") {
+                    Some(t) => (
+                        "denied:tenant",
+                        format!(
+                            "INVALID_ARGUMENT: session/init named tenant {}",
+                            crate::session::shown_tenant(t.as_str())
+                        ),
+                    ),
+                    None => ("denied:identity", format!("INVALID_ARGUMENT: {message}")),
+                };
+                crate::audit::audit_log(db_path, &session.agent_id, method, outcome, &detail);
                 if let Some(id) = id {
                     write_frame(
                         &mut *out,
-                        crate::protocol::coded_err_frame(&id, -32602, crate::tool_registry::INVALID_ARGUMENT,
-                            "TCP identity is server-assigned by --tcp-token; agent_id/tenant/roles cannot be set per session"),
+                        crate::protocol::coded_err_frame(
+                            &id,
+                            -32602,
+                            crate::tool_registry::INVALID_ARGUMENT,
+                            message,
+                        ),
                     );
                 }
             } else {
                 let frame = match tool_session_init(&params, session) {
                     Ok(resp) => json!({"jsonrpc":"2.0","id":id.clone(),"result":resp}),
+                    Err(e) if crate::session::reject_empty_run_id(&params).is_err() => {
+                        crate::audit::audit_log(
+                            db_path,
+                            &session.agent_id,
+                            method,
+                            "denied:run_id",
+                            &format!("INVALID_ARGUMENT: {e}"),
+                        );
+                        crate::protocol::coded_err_frame(
+                            id.as_ref().unwrap_or(&J::Null),
+                            -32602,
+                            crate::tool_registry::INVALID_ARGUMENT,
+                            &e,
+                        )
+                    }
                     Err(e) => crate::protocol::coded_err_frame(
                         id.as_ref().unwrap_or(&J::Null),
                         -32602,
@@ -339,14 +412,7 @@ pub(crate) fn handle_message(
             let args = params.get("arguments").cloned().unwrap_or(J::Null);
             // a foreign tenant is refused first, whatever else is wrong with the call, and audited
             if let Err(message) = crate::session::refuse_foreign_tenant(&args, session) {
-                crate::audit::audit_log(
-                    db_path.as_ref(),
-                    &session.agent_id,
-                    &name,
-                    "denied:tenant",
-                    &format!("ACCESS_DENIED: {message}"),
-                );
-                return refuse_tenant(stdout, &id, &message);
+                return refuse_tenant(stdout, &id, &message, db_path, session, &name);
             }
             // AIKOQL-003: what the client sent, checked before the session adds its identity; an
             // unknown tool is left to call_tool (UNKNOWN_TOOL)
@@ -366,7 +432,9 @@ pub(crate) fn handle_message(
             }
             let args = match inject_for_session(&args, session) {
                 Ok(a) => a,
-                Err(message) => return refuse_tenant(stdout, &id, &message),
+                Err(message) => {
+                    return refuse_tenant(stdout, &id, &message, db_path, session, &name)
+                }
             };
             let span = info_span!("tool_call", tool = %name);
             let groups_before = session.tool_groups.len();
@@ -450,7 +518,7 @@ pub(crate) fn handle_message(
             let params = msg.get("params").cloned().unwrap_or(J::Null);
             if let Err(message) = crate::session::refuse_foreign_tenant(&params, session) {
                 drop(out); // refuse_tenant takes the lock itself
-                return refuse_tenant(stdout, &id, &message);
+                return refuse_tenant(stdout, &id, &message, db_path, session, method);
             }
             let result = crate::resources::resources_read(k, session, &params);
             if let Some(id) = id {
@@ -498,7 +566,9 @@ pub(crate) fn handle_message(
             // R9/PRR-2: session identity; a network call naming another tenant is refused
             let params = match inject_for_session(&params, session) {
                 Ok(p) => p,
-                Err(message) => return refuse_tenant(stdout, &id, &message),
+                Err(message) => {
+                    return refuse_tenant(stdout, &id, &message, db_path, session, method)
+                }
             };
             let result = koql_subscribe(k, sub_ids, stdout, &params, &sub_scope(session));
             let mut out = stdout.lock().unwrap(); // justified: Mutex poison is unrecoverable
@@ -533,7 +603,7 @@ pub(crate) fn handle_message(
             let params = msg.get("params").cloned().unwrap_or(J::Null);
             if let Err(message) = crate::session::refuse_foreign_tenant(&params, session) {
                 drop(out); // refuse_tenant takes the lock itself
-                return refuse_tenant(stdout, &id, &message);
+                return refuse_tenant(stdout, &id, &message, db_path, session, method);
             }
             let result = crate::prompts::prompts_get(k, session, &params);
             if let Some(id) = id {
@@ -544,13 +614,19 @@ pub(crate) fn handle_message(
                 write_frame(&mut *out, frame);
             }
         }
-        m if m.starts_with("notifications/") => {}
+        // a notification gets no reply; a request (it has an id) to one is an unknown method
+        m if m.starts_with("notifications/") && id.is_none() => {}
         _ => {
+            // the method is the caller's text: audited bounded (audit_log), never repeated
+            crate::audit::audit_log(
+                db_path,
+                &session.agent_id,
+                method,
+                "denied:unknown-method",
+                "method not found",
+            );
             if let Some(id) = id {
-                write_frame(
-                    &mut *out,
-                    err_frame(&id, -32601, &format!("method not found: {}", method)),
-                );
+                write_frame(&mut *out, err_frame(&id, -32601, "method not found"));
             }
         }
     }

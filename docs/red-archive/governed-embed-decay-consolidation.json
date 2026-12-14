@@ -1,0 +1,9 @@
+{
+  "id": "governed-embed-decay-consolidation",
+  "pre_fix_commit": "2078e0b9182a321eb4d25ea3ac9df6376e57bd6d",
+  "command": "cargo test -p aikoql-scheduler --test memory_consolidation governed",
+  "captured_at": "2026-12-12T09:52:04Z",
+  "captured_head": "2078e0b9182a321eb4d25ea3ac9df6376e57bd6d",
+  "exit_code": 101,
+  "note": "decay refreshed salience on a governed koid a recall had surfaced, re-versioning the ontology itself (v1 -> v2); consolidation tried to merge two near-identical decisions and ended the run on the kernel refusal (ONT-GOV-009). Fixed: decay skips governed records before refresh_salience; consolidate skips governed types like discovery records."
+}

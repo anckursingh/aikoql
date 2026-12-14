@@ -1,0 +1,9 @@
+{
+  "id": "governed-embed-engine-skip",
+  "pre_fix_commit": "2078e0b9182a321eb4d25ea3ac9df6376e57bd6d",
+  "command": "cargo test -p aikoql-semantic --lib semantic_engine_skips_every_governed_record",
+  "captured_at": "2026-12-12T09:52:00Z",
+  "captured_head": "2078e0b9182a321eb4d25ea3ac9df6376e57bd6d",
+  "exit_code": 101,
+  "note": "SemanticEngine skipped only the ontology type, so the catch-up and the live loop asked the provider for the impact report, decision and active-version record of every publication and wrote them back. Fixed: enrich_one and the catch-up type loop skip every is_governed_type, so no write-back is attempted and the watermark moves past their events."
+}

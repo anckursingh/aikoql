@@ -1,0 +1,22 @@
+    Finished `test` profile [unoptimized] target(s) in 0.37s
+     Running unittests src/main.rs (target/debug/deps/aikoql-03769e10d266a09b)
+
+running 1 test
+test engine::tests::kr010_without_legacy_decrypt_the_roll_is_refused_by_name ... FAILED
+
+failures:
+
+---- engine::tests::kr010_without_legacy_decrypt_the_roll_is_refused_by_name stdout ----
+
+thread 'engine::tests::kr010_without_legacy_decrypt_the_roll_is_refused_by_name' (45582825) panicked at crates/services/api/mcp/src/engine.rs:832:48:
+a roll over legacy ciphertext: 2
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    engine::tests::kr010_without_legacy_decrypt_the_roll_is_refused_by_name
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 852 filtered out; finished in 6.02s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

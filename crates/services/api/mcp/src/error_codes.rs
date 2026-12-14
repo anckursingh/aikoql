@@ -175,6 +175,20 @@ pub fn wrap_result(result: Result<J, String>) -> J {
 mod tests {
     use super::*;
 
+    /// A stale version from a caller who may not read the object carries no version, and is still
+    /// a VERSION_CONFLICT to every client.
+    #[test]
+    fn a_stale_version_without_found_is_still_a_version_conflict() {
+        let e = aikoql_kernel::KError::StaleVersion {
+            koid: aikoql_kernel::KOID::ZERO,
+            expected: 7,
+        };
+        assert_eq!(
+            ErrorCode::classify(&e.to_string()),
+            ErrorCode::VersionConflict
+        );
+    }
+
     /// MRFC-0080 R4d — a fenced node's write refusal is NOT_LEADER,
     /// retryable against the leader whose client address it carries.
     #[test]

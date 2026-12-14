@@ -1,0 +1,25 @@
+   Compiling aikoql v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-ade36716cbeb4e78f/crates/services/api/mcp)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 25.87s
+     Running unittests src/main.rs (target/debug/deps/aikoql-dbcfa0722a2eb9f2)
+
+running 1 test
+test api_rest::tests::an_ontology_saves_after_the_embedder_has_caught_up ... FAILED
+
+failures:
+
+---- api_rest::tests::an_ontology_saves_after_the_embedder_has_caught_up stdout ----
+
+thread 'api_rest::tests::an_ontology_saves_after_the_embedder_has_caught_up' (43616725) panicked at crates/services/api/mcp/src/api_rest.rs:1572:9:
+assertion `left == right` failed: a save naming GET's version 1: {"error":"VERSION_CONFLICT: da39020de11c9dfd5dd4208d5adba3d4 expected version 1 found 2"}
+  left: "409 Conflict"
+ right: "200 OK"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    api_rest::tests::an_ontology_saves_after_the_embedder_has_caught_up
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 848 filtered out; finished in 0.22s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

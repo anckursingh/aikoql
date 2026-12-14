@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { McpError } from "../src/error.ts";
 import { decodeToolsPage, MAX_TOOL_PAGES } from "../src/client.ts";
-import { dial, scripted } from "./helpers.ts";
+import { dial, randomJson, rng, scripted } from "./helpers.ts";
 
 function page(id: unknown, names: string[], next?: string): string {
   const result: Record<string, unknown> = {
@@ -58,33 +58,6 @@ test("an endless listing stops at the page cap", async (t) => {
   assert.equal(pages, MAX_TOOL_PAGES);
 });
 
-/** A seeded PRNG (mulberry32), so a failing page reproduces. */
-function rng(seed: number): () => number {
-  return () => {
-    seed = (seed + 0x6d2b79f5) | 0;
-    let x = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-    x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x;
-    return ((x ^ (x >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-function randomJson(r: () => number, depth: number): unknown {
-  const keys = ["tools", "nextCursor", "name", "description", "inputSchema", "x"];
-  const pick = <T>(xs: T[]): T => xs[Math.floor(r() * xs.length)] as T;
-  const k = Math.floor(r() * 8);
-  if (k === 0) return null;
-  if (k === 1) return r() < 0.5;
-  if (k === 2) return r() * 200 - 100;
-  if (k === 3) return pick(["", "c", "health", "\u0000", "é"]);
-  if (k <= 5 && depth > 0) return Array.from({ length: Math.floor(r() * 4) }, () => randomJson(r, depth - 1));
-  if (depth > 0) {
-    const o: Record<string, unknown> = {};
-    for (let i = Math.floor(r() * 4); i > 0; i--) o[pick(keys)] = randomJson(r, depth - 1);
-    return o;
-  }
-  return "s";
-}
-
 test("decodeToolsPage seeded fuzz: tools with names, or INTERNAL", () => {
   const r = rng(20261211);
   for (let i = 0; i < 5000; i++) {
@@ -102,5 +75,33 @@ test("decodeToolsPage seeded fuzz: tools with names, or INTERNAL", () => {
     }
     for (const tool of out.tools) assert.ok(typeof tool.name === "string" && tool.name !== "", JSON.stringify(p));
     assert.ok(out.next === null || (typeof out.next === "string" && out.next !== ""), JSON.stringify(p));
+  }
+});
+
+test("listTools paging edges, with the requests counted", async (t) => {
+  const long = "x".repeat(10000);
+  const cases: Array<[string, (p: number) => string | undefined, number | null, string[]]> = [
+    ["exactly the cap", (p) => (p < MAX_TOOL_PAGES ? `c${p}` : undefined), MAX_TOOL_PAGES,
+      ["", ...Array.from({ length: MAX_TOOL_PAGES - 1 }, (_, i) => `c${i + 1}`)]],
+    ["a repeated cursor", () => "same", null, ["", "same"]],
+    ["an empty cursor ends", () => "", 1, [""]],
+    ["cursors go back verbatim", (p) => ({ 1: " ", 2: long } as Record<number, string>)[p], 3, ["", " ", long]],
+  ];
+  for (const [name, next, tools, sent] of cases) {
+    const got: string[] = [];
+    const addr = await scripted(t, (req) => {
+      got.push(((req.params ?? {}) as { cursor?: string }).cursor ?? "");
+      const p: Record<string, unknown> = { tools: [{ name: `t${got.length}` }] };
+      const c = next(got.length);
+      if (c !== undefined) p.nextCursor = c;
+      return [[JSON.stringify({ id: req.id, result: p }), 0]];
+    });
+    const c = await dial(t, addr);
+    if (tools === null) {
+      await assert.rejects(c.listTools(), (e: unknown) => e instanceof McpError && e.code === "INTERNAL", name);
+    } else {
+      assert.equal((await c.listTools()).length, tools, name);
+    }
+    assert.deepEqual(got, sent, name);
   }
 });

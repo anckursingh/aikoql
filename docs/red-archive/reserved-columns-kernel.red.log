@@ -1,0 +1,64 @@
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/ingest-columns/crates/kernel)
+   Compiling aikoql-storage-v2 v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/ingest-columns/crates/storage/aikoql-v2)
+   Compiling aikoql-vector v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/ingest-columns/crates/engines/vector)
+   Compiling aikoql-compiler v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/ingest-columns/crates/compiler)
+   Compiling aikoql-graph v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/ingest-columns/crates/engines/graph)
+   Compiling aikoql-scheduler v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/ingest-columns/crates/engines/scheduler)
+   Compiling aikoql-runtime v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/ingest-columns/crates/runtime)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 9.66s
+     Running unittests src/lib.rs (target/debug/deps/aikoql_kernel-9cb05ad79ae6d376)
+
+running 6 tests
+test knowledge::system_columns::tests::a005_reserved_prefix_is_exactly_ascii_underscore_on_the_physical_name ... FAILED
+test knowledge::system_columns::tests::a005_mongodb_id_is_the_source_identity_and_only_exactly_that ... FAILED
+test knowledge::system_columns::tests::a005_importer_added_only_on_objects_the_graph_importer_wrote ... FAILED
+test knowledge::system_columns::tests::a005_discovery_readmits_exactly_what_the_operator_names ... FAILED
+test knowledge::system_columns::tests::a005_discovery_from_stored_objects_leaves_out_and_reports_plumbing ... FAILED
+test knowledge::system_columns::tests::a005_fuzz_discovery_matches_the_rule_and_reports_every_exclusion ... ok
+
+failures:
+
+---- knowledge::system_columns::tests::a005_reserved_prefix_is_exactly_ascii_underscore_on_the_physical_name stdout ----
+
+thread 'knowledge::system_columns::tests::a005_reserved_prefix_is_exactly_ascii_underscore_on_the_physical_name' (41951704) panicked at crates/kernel/src/knowledge/system_columns.rs:99:13:
+assertion `left == right` failed: "_source_row_number"
+  left: None
+ right: Some(ReservedPrefix)
+
+---- knowledge::system_columns::tests::a005_mongodb_id_is_the_source_identity_and_only_exactly_that stdout ----
+
+thread 'knowledge::system_columns::tests::a005_mongodb_id_is_the_source_identity_and_only_exactly_that' (41951703) panicked at crates/kernel/src/knowledge/system_columns.rs:132:13:
+assertion `left == right` failed: "_ID"
+  left: None
+ right: Some(ReservedPrefix)
+
+---- knowledge::system_columns::tests::a005_importer_added_only_on_objects_the_graph_importer_wrote stdout ----
+
+thread 'knowledge::system_columns::tests::a005_importer_added_only_on_objects_the_graph_importer_wrote' (41951702) panicked at crates/kernel/src/knowledge/system_columns.rs:159:9:
+assertion `left == right` failed
+  left: None
+ right: Some(ImporterAdded)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- knowledge::system_columns::tests::a005_discovery_readmits_exactly_what_the_operator_names stdout ----
+
+thread 'knowledge::system_columns::tests::a005_discovery_readmits_exactly_what_the_operator_names' (41951700) panicked at crates/kernel/src/knowledge/system_columns.rs:252:9:
+assertion failed: !def.property_defs.contains_key("_source_row_number")
+
+---- knowledge::system_columns::tests::a005_discovery_from_stored_objects_leaves_out_and_reports_plumbing stdout ----
+
+thread 'knowledge::system_columns::tests::a005_discovery_from_stored_objects_leaves_out_and_reports_plumbing' (41951699) panicked at crates/kernel/src/knowledge/system_columns.rs:219:13:
+_source_row_number must not be a candidate
+
+
+failures:
+    knowledge::system_columns::tests::a005_discovery_from_stored_objects_leaves_out_and_reports_plumbing
+    knowledge::system_columns::tests::a005_discovery_readmits_exactly_what_the_operator_names
+    knowledge::system_columns::tests::a005_importer_added_only_on_objects_the_graph_importer_wrote
+    knowledge::system_columns::tests::a005_mongodb_id_is_the_source_identity_and_only_exactly_that
+    knowledge::system_columns::tests::a005_reserved_prefix_is_exactly_ascii_underscore_on_the_physical_name
+
+test result: FAILED. 1 passed; 5 failed; 0 ignored; 0 measured; 281 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql-kernel --lib`
+EXIT=101

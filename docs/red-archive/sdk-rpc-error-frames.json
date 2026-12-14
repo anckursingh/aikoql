@@ -1,0 +1,9 @@
+{
+  "id": "sdk-rpc-error-frames",
+  "pre_fix_commit": "87412f4d",
+  "command": "bash -c rc=0; (cd crates/sdk/go && go test -count=1 -run 'TestAMalformedErrorFrame|TestCorpusPin' .) || rc=1; cargo test -q -p aikoql-sdk --lib a_malformed_error_frame || rc=1; cargo test -q -p aikoql-sdk --test fuzz_corpus_pin || rc=1; (cd crates/sdk/python && /private/tmp/claude-501/-Users-pukku-coding-aikoql--claude-worktrees-feature-enterprise-tiers/ea015b83-c5f1-4c50-a55a-4cc452ed6780/scratchpad/venv/bin/python -m pytest -q tests/test_wire_contract.py tests/test_corpus_pin.py) || rc=1; (cd crates/sdk/typescript && node --test tests/wire.test.ts tests/corpus-pin.test.ts) || rc=1; (cd crates/sdk/java && mvn -q -o test -Dtest='WireContractTest,CorpusPinTest') || rc=1; exit $rc",
+  "captured_at": "2026-12-12T07:58:24Z",
+  "captured_head": "87412f4d4ba193f8ebbc3e6afacb40776720ff2f",
+  "exit_code": 1,
+  "note": "GREEN: Go rpcError and Rust RpcError decode from any JSON value and never fail the frame (non-object error INTERNAL, non-string message \"\", missing code INTERNAL, data.code only as a non-empty string); Python/TypeScript/Java read a null error as no error and a non-object error as INTERNAL; Python McpError.raw defaults to None. Seeded fuzz of the error decode in Go and Rust (5000 frames each). Wire rule in docs/error-codes.md."
+}

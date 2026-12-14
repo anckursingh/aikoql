@@ -1,0 +1,9 @@
+{
+  "id": "reserved-columns-stored-links",
+  "pre_fix_commit": "5fa42a3f",
+  "command": "bash -c cargo test -p aikoql --bin aikoql sources::reserved::tests::bb16_a_stored",
+  "captured_at": "2026-12-12T08:55:50Z",
+  "captured_head": "5fa42a3ff9d2d70449f5c70dedfc03cea18a504d",
+  "exit_code": 101,
+  "note": "GREEN: store::choose_links reads the snapshot's business view (business_schema with the source's admit_reserved) before reusing a stored link check: links and rejections naming a reserved column (from, to, or any join column) are dropped, considered pairs from one are dropped, and a junction whose table lost a link goes; the rest of the record stands. Both callers (sources/ontology and record_discovery_run) go through it. RED: the legacy verified link through _source_row_number came back in the preview. Mutations: links / rejected / junctions unfiltered and admit ignored all fail (the admit assertion was strengthened during GREEN to require the stored verified link); considered unfiltered survives by construction (the name rule never proposes a reserved column, so the pair has no effect)."
+}

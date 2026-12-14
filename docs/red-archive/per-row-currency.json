@@ -1,0 +1,9 @@
+{
+  "id": "per-row-currency",
+  "pre_fix_commit": "e105b8d2",
+  "command": "bash -c CARGO_INCREMENTAL=0 cargo test -p aikoql-kernel --test metric_currency_per_row",
+  "captured_at": "2026-12-12T01:50:05Z",
+  "captured_head": "e105b8d26a918ec763cdb9469a7f241630394bf7",
+  "exit_code": 101,
+  "note": "GREEN (PR 11 C1a, R11): PropertyDef.currency_property names a sibling Text property holding each row's ISO 4217 code. Codec: encoded/decoded; a property with both currency and currency_property does not decode. Validation: ONT-STRUCT-011 when the code property is absent, not Text, not listed by every class listing the amount, the amount is not Int/Float, or it also has a fixed currency. Checker: SemType.currency_property = (class, property); amounts of one per-row source add, subtract, divide (ratio) and scale by a number; SUM/AVG/MIN/MAX over them, comparing or combining with another currency is ONT-TYPE-012; COUNT/COUNT DISTINCT allowed; convert_currency gives the fixed target. Evaluator: the code is read per row (a null amount needs none); a missing or malformed code is EvalError::CurrencyCode naming Class.property, never the value; from == to is the identity; rounding per row half away from zero is unchanged (mul_at). The PR 10 soundness property test now generates per-row amounts, conversions and hostile codes, and checks no error echoes a stored code. Docs: ONTOLOGY-DEFINITIONS gains the section and the codes (plus ONT-STRUCT-010 / ONT-TYPE-011, which existed but were not listed)."
+}

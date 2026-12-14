@@ -1,0 +1,9 @@
+{
+  "id": "sdk-huge-code-and-unknown-notification",
+  "pre_fix_commit": "e43e103072c8d752c959c041da55d5cbab48d4a4",
+  "command": "bash /Users/pukku/coding/aikoql-ontology-private/evidence/pr75-followup/round3/red_round3.sh",
+  "captured_at": "2026-12-12T15:29:28Z",
+  "captured_head": "e43e103072c8d752c959c041da55d5cbab48d4a4",
+  "exit_code": 1,
+  "note": "Round 3 (boundary checklist + owner-style Codex pass). RED legs: Python dropped a frame whose error.code has 5000 digits as noise (json.loads ValueError past the int-conversion limit), so the call waited for its deadline; Rust dropped a 400-digit code the same way (serde_json number out of range); Java and Rust took -9223372036854775808 as a protocol number (Math.abs / i64::abs of the minimum is negative; in a Rust debug build it panics); the server left an id-bearing request to an unhandled notifications/ method unanswered and unaudited. Go and TypeScript already passed corp-k28..k32. GREEN: Python parses wire lines with parse_frame (parse_int falls back to float past the limit), used by the request loop and the corpus pin; Rust parse_response reads an error frame leniently (IgnoredAny for the code) in the request and stream loops; Java and Rust test the range instead of abs (also the Java fuzz oracle); the dispatcher answers an id-bearing notifications/ request as an unknown method (-32601, no echo, audited once). Capture-script edit after RED: the Java leg's grep now tolerates a quiet successful mvn -q run (with pipefail an empty grep was exit 1); the RED Java leg had printed the drift line, so its failure was real."
+}

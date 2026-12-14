@@ -25,6 +25,7 @@ pub mod event;
 pub mod index;
 pub mod ir;
 pub mod jobs;
+pub mod metric_exec;
 pub mod object;
 pub mod relationship;
 pub mod statistics;
@@ -42,11 +43,13 @@ pub mod knowledge {
     pub mod metric;
     pub(crate) mod metric_check;
     pub mod metric_eval;
+    pub mod metric_plan;
     pub mod notify;
     pub mod ontology;
     pub mod proposal;
     pub mod scope;
     pub mod scoring;
+    pub mod system_columns;
     pub mod validate;
 }
 
@@ -93,8 +96,8 @@ pub use jobs::{JobHandle, JobKind, JobRecord, JobScheduler, JobStatus, DEFAULT_M
 pub use knowledge::authority::{Authority, AuthorityRanking};
 pub use knowledge::definitions::{
     Aggregation, ConstraintCheck, ConstraintDef, ConstraintSeverity, DefinitionStatus,
-    DimensionDef, DimensionLevel, MetricDef, OnEmpty, RuleDef, SemanticRef, TermAlias, TermDef,
-    TimeSemantics,
+    DimensionDef, DimensionLevel, MetricDef, OnEmpty, PeriodValue, RuleDef, SemanticRef, TermAlias,
+    TermDef, TimeSemantics,
 };
 pub use knowledge::evidence::{Evidence, EvidenceMethod};
 pub use knowledge::kom::{
@@ -178,11 +181,11 @@ pub use transaction::kernel::{
     AssertionRequest, ClaimRequest, ClaimResult, Clock, ComplianceReport,
     ConflictResolutionOutcome, ConflictResolutionRequest, ContradictionRequest,
     ContradictionResult, ConversationMessage, DeriveRequest, EventFilter, Evolved,
-    ExperienceRequest, Explanation, ForgetMode, Forgotten, Fusion, HandoffRequest, IngestRequest,
-    InvalidationRequest, InvalidationResult, Kernel, KnowledgeContext, Lineage, ManualClock,
-    MergeRequest, MergeStrategy, ObservationRequest, OfflineProof, Proof, PropertyFilter,
-    ReleaseRequest, RememberRequest, Remembered, ScoredKO, SimilarityQuery, SplitRequest,
-    SplitResult, Subject, SubscriptionRecord, SummarizeConversationRequest, SupersedeRequest,
-    SupersedeResult, SystemClock, Transaction, TransactionOp, TxnMetrics, TxnMetricsSnapshot,
-    VerificationRequest, VerificationResult, VersionRecord, MASKED_SCAN_CAP,
+    ExperienceRequest, Explanation, ForgetMode, Forgotten, Fusion, HandoffRequest, ImportGrant,
+    IngestRequest, InvalidationRequest, InvalidationResult, Kernel, KnowledgeContext, Lineage,
+    ManualClock, MergeRequest, MergeStrategy, ObservationRequest, OfflineProof, Proof,
+    PropertyFilter, ReleaseRequest, RememberRequest, Remembered, ScoredKO, SimilarityQuery,
+    SplitRequest, SplitResult, Subject, SubscriptionRecord, SummarizeConversationRequest,
+    SupersedeRequest, SupersedeResult, SystemClock, Transaction, TransactionOp, TxnMetrics,
+    TxnMetricsSnapshot, VerificationRequest, VerificationResult, VersionRecord, MASKED_SCAN_CAP,
 };

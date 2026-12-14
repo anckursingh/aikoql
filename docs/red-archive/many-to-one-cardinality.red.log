@@ -1,0 +1,63 @@
+
+running 1 test
+knowledge::ontology::tests::edge_cardinality_many_to_one_round_trips --- FAILED
+
+failures:
+
+---- knowledge::ontology::tests::edge_cardinality_many_to_one_round_trips stdout ----
+
+thread 'knowledge::ontology::tests::edge_cardinality_many_to_one_round_trips' (41618050) panicked at crates/kernel/src/knowledge/ontology.rs:2273:9:
+assertion `left == right` failed
+  left: None
+ right: Some(ManyToOne)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    knowledge::ontology::tests::edge_cardinality_many_to_one_round_trips
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 283 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-kernel --lib`
+
+running 2 tests
+. 1/2
+t06w_cardinality_n_to_1_is_a_reference --- FAILED
+
+failures:
+
+---- t06w_cardinality_n_to_1_is_a_reference stdout ----
+
+thread 't06w_cardinality_n_to_1_is_a_reference' (41618070) panicked at crates/kernel/tests/conformance.rs:2500:46:
+called `Result::unwrap_err()` on an `Ok` value: Remembered { koid: KOID(00000000271000000007000000c0ffee), version: 1, commit_ts: 655360006, journal_seq: 8 }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    t06w_cardinality_n_to_1_is_a_reference
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 124 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test conformance`
+
+running 1 test
+sources::checks::tests::a_many_to_one_link_needs_a_unique_target_column --- FAILED
+
+failures:
+
+---- sources::checks::tests::a_many_to_one_link_needs_a_unique_target_column stdout ----
+
+thread 'sources::checks::tests::a_many_to_one_link_needs_a_unique_target_column' (41618092) panicked at crates/services/api/mcp/src/sources/checks.rs:1424:9:
+assertion `left == right` failed
+  left: []
+ right: [("ONT-REL-005", "mappings", Some(1))]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    sources::checks::tests::a_many_to_one_link_needs_a_unique_target_column
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 845 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=1

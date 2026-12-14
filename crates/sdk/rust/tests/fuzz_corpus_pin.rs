@@ -12,7 +12,7 @@ use aikoql_sdk::fuzz::{
 };
 use serde_json::{json, Value};
 
-const CASE_IDS: [&str; 57] = [
+const CASE_IDS: [&str; 67] = [
     "corp-v01", "corp-v02", "corp-v03", "corp-v04", "corp-v05", "corp-e01", "corp-e02", "corp-e03",
     "corp-e04", "corp-e05", "corp-r01", "corp-r02", "corp-n01", "corp-s01", "corp-s02", "corp-s03",
     "corp-c01", "corp-c02", "corp-c03", "corp-c04", "corp-t01", "corp-t02", "corp-t03", "corp-t04",
@@ -20,7 +20,8 @@ const CASE_IDS: [&str; 57] = [
     "corp-e06", "corp-k01", "corp-k02", "corp-k03", "corp-k04", "corp-k05", "corp-i01", "corp-i02",
     "corp-i03", "corp-i04", "corp-p01", "corp-p02", "corp-p03", "corp-p04", "corp-p05", "corp-f01",
     "corp-f02", "corp-f03", "corp-t13", "corp-p06", "corp-p07", "corp-p08", "corp-p09", "corp-p10",
-    "corp-p11",
+    "corp-p11", "corp-b01", "corp-b02", "corp-b03", "corp-b04", "corp-b05", "corp-b06", "corp-b07",
+    "corp-b08", "corp-b09", "corp-b10",
 ];
 const SURFACES: [&str; 11] = [
     "version",
@@ -108,7 +109,9 @@ fn evaluate(surface: &str, input: &Value) -> Value {
                     .expect("the frame is JSON");
             match decode_tool_envelope("t", frame) {
                 Ok(data) => json!({"verdict": "ok", "data": data}),
-                Err(aikoql_sdk::Error::Mcp(e)) => json!({"verdict": "error", "code": e.code}),
+                Err(aikoql_sdk::Error::Mcp(e)) => {
+                    json!({"verdict": "error", "code": e.code, "raw": e.raw.as_deref()})
+                }
                 Err(_) => json!({"verdict": "malformed"}),
             }
         }
@@ -220,27 +223,35 @@ impl Rng {
         self.next() % n
     }
     fn json(&mut self, depth: u32) -> Value {
-        const KEYS: [&str; 6] = [
-            "tools",
-            "nextCursor",
-            "name",
-            "description",
-            "inputSchema",
-            "x",
-        ];
+        self.json_with(
+            depth,
+            &[
+                "tools",
+                "nextCursor",
+                "name",
+                "description",
+                "inputSchema",
+                "x",
+            ],
+        )
+    }
+    /// `json`, biased toward objects with the given keys.
+    fn json_with(&mut self, depth: u32, keys: &[&'static str]) -> Value {
         match self.below(8) {
             0 => Value::Null,
             1 => json!(self.below(2) == 0),
             2 => json!(self.below(20_000) as f64 / 100.0 - 100.0),
             3 => json!(["", "c", "health", "\u{0}", "é"][self.below(5) as usize]),
-            4 | 5 if depth > 0 => {
-                Value::Array((0..self.below(4)).map(|_| self.json(depth - 1)).collect())
-            }
+            4 | 5 if depth > 0 => Value::Array(
+                (0..self.below(4))
+                    .map(|_| self.json_with(depth - 1, keys))
+                    .collect(),
+            ),
             _ if depth > 0 => {
                 let mut o = serde_json::Map::new();
                 for _ in 0..self.below(4) {
-                    let k = KEYS[self.below(6) as usize];
-                    o.insert(k.into(), self.json(depth - 1));
+                    let k = keys[self.below(keys.len() as u64) as usize];
+                    o.insert(k.into(), self.json_with(depth - 1, keys));
                 }
                 Value::Object(o)
             }
@@ -266,6 +277,114 @@ fn decode_tools_page_seeded_fuzz() {
             }
             Err(aikoql_sdk::Error::Mcp(e)) => assert_eq!(e.code, "INTERNAL", "{page}"),
             Err(e) => panic!("{page}: want INTERNAL, got {e:?}"),
+        }
+    }
+}
+
+/// Robustness: any error member decodes — the frame is never noise — to a non-empty code; data.code
+/// is the code only when it is a non-empty string; a null error is no error.
+#[test]
+fn rpc_error_seeded_fuzz() {
+    let mut r = Rng(20261212);
+    for _ in 0..5000 {
+        let member = r.json_with(3, &["code", "message", "data", "x"]);
+        let frame = json!({"id": 1, "error": member}).to_string();
+        let Some((_, err, _)) = decode_response(&frame) else {
+            panic!("{frame}: the frame failed to decode (it would be skipped as noise)");
+        };
+        if member.is_null() {
+            assert!(err.is_none(), "{frame}: a null error is no error");
+            continue;
+        }
+        let e = err.unwrap_or_else(|| panic!("{frame}: no error"));
+        assert!(!e.code.is_empty(), "{frame}: empty code");
+        if let Some(app) = member["data"]["code"].as_str().filter(|c| !c.is_empty()) {
+            assert_eq!(e.code, app, "{frame}");
+        }
+    }
+}
+
+/// Robustness: any tools/call result decodes to data, `Error::Mcp` or `Error::Json` — never a
+/// panic. A failure is exactly isError true, its raw the first text block's text; an isError that
+/// is neither boolean nor null is malformed.
+#[test]
+fn decode_tool_envelope_seeded_fuzz() {
+    const KEYS: [&str; 8] = [
+        "content",
+        "isError",
+        "type",
+        "text",
+        "structuredContent",
+        "ok",
+        "error",
+        "code",
+    ];
+    let mut r = Rng(20261212);
+    for _ in 0..5000 {
+        let mut result = r.json_with(3, &KEYS);
+        if result.is_object() && r.below(2) == 0 {
+            let blocks = (0..=r.below(3))
+                .map(|_| {
+                    let text = r
+                        .json_with(2, &["ok", "error", "code", "message"])
+                        .to_string();
+                    if r.below(2) == 0 {
+                        r.json_with(1, &KEYS)
+                    } else {
+                        json!({"type": "text", "text": text})
+                    }
+                })
+                .collect();
+            result["content"] = Value::Array(blocks);
+        }
+        let want = result["content"]
+            .as_array()
+            .and_then(|c| c.iter().find_map(|b| b.as_object()?.get("text")?.as_str()))
+            .unwrap_or_default()
+            .to_string();
+        let flag = result.get("isError").cloned();
+        let out = decode_tool_envelope("t", result.clone());
+        match (flag, out) {
+            (Some(Value::Bool(true)), Err(aikoql_sdk::Error::Mcp(e))) => {
+                assert!(!e.code.is_empty(), "{result}");
+                assert_eq!(e.raw.as_deref(), Some(want.as_str()), "{result}");
+            }
+            (Some(Value::Bool(true)), other) => panic!("{result}: want a failure, got {other:?}"),
+            (Some(f), out) if !f.is_null() && !f.is_boolean() => {
+                assert!(
+                    matches!(out, Err(aikoql_sdk::Error::Json(_))),
+                    "{result}: {out:?}"
+                )
+            }
+            (_, Err(aikoql_sdk::Error::Mcp(e))) => {
+                panic!("{result}: failure without isError: {e:?}")
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Robustness: any handshake result decodes to None or an identity with no empty tenant/run_id —
+/// never a panic.
+#[test]
+fn decode_session_identity_seeded_fuzz() {
+    let keys = [
+        "session",
+        "_meta",
+        "agent_id",
+        "run_id",
+        "tenant",
+        "roles",
+        "identity_source",
+    ];
+    let mut r = Rng(20261212);
+    for _ in 0..5000 {
+        let result = r.json_with(4, &keys);
+        if let Some(id) = aikoql_sdk::fuzz::decode_session_identity(&result) {
+            assert!(
+                id.tenant.as_deref() != Some("") && id.run_id.as_deref() != Some(""),
+                "{result}"
+            );
         }
     }
 }

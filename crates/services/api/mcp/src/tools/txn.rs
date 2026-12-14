@@ -34,7 +34,7 @@ pub(crate) fn txn_dispatch(
         "txn_stage" => txn_stage(k, args, session, txns),
         "txn_commit" => txn_commit(k, args, session, txns),
         "txn_rollback" => txn_rollback(k, args, session, txns),
-        other => return Err((-32602, format!("unknown tool: {other}"))),
+        _ => return Err(crate::tool_registry::unknown_tool()),
     };
     match r {
         Ok(mut out) => {

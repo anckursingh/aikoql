@@ -1,0 +1,9 @@
+{
+  "id": "tenant-type-index-ontology-lookup",
+  "pre_fix_commit": "2b772810a42b258483b402f1459eca578a6458d0",
+  "command": "bash -c CARGO_INCREMENTAL=0 cargo test -j 2 -q -p aikoql --bin aikoql metric_query::tests::another_tenant_s_publications_never_move_the_ontology_lookup",
+  "captured_at": "2026-12-12T16:07:19Z",
+  "captured_head": "2b772810a42b258483b402f1459eca578a6458d0",
+  "exit_code": 101,
+  "note": "Captured with the same sources reverted as tenant-type-index. RED: the least cap that answers moved from 6 to 86 with 40 publications in another tenant (the lookup walked every tenant's governed index entries). GREEN: IndexBudget::scan_at walks the caller's tenant index, so another tenant's publications never move the cap; the cap is shared between lookup and rows only now that both walk the caller's tag."
+}

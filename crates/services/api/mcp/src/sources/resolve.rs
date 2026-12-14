@@ -822,6 +822,8 @@ mod tests {
 
     #[test]
     fn resolution_stays_inside_its_tenant() {
+        // publishes tenant ontologies, which refresh the process-wide tenant registries
+        let _serial = crate::http::ontology_serial();
         let (k, db) = setup("c7", Some("t1"));
         run(sqlite_source("crm", Some("t1")), &db, || {
             tool_sources_discover(&k, &json!({"source": "crm", "tenant": "t1"}), "x").unwrap();
@@ -899,6 +901,8 @@ mod tests {
 
     #[test]
     fn two_tenants_with_identical_data_get_independent_objects() {
+        // publishes tenant ontologies, which refresh the process-wide tenant registries
+        let _serial = crate::http::ontology_serial();
         let (k, db) = setup("c10", None);
         with_test_sources(
             vec![

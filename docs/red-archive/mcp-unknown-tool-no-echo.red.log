@@ -1,0 +1,41 @@
+
+running 1 test
+transport::tcp_auth_tests::an_unknown_tool_is_invalid_params_with_a_stable_code_never_internal --- FAILED
+
+failures:
+
+---- transport::tcp_auth_tests::an_unknown_tool_is_invalid_params_with_a_stable_code_never_internal stdout ----
+
+thread 'transport::tcp_auth_tests::an_unknown_tool_is_invalid_params_with_a_stable_code_never_internal' (44911275) panicked at crates/services/api/mcp/src/transport.rs:1201:13:
+{"jsonrpc":"2.0","id":2,"error":{"code":-32602,"message":"unknown tool: this_tool_does_not_exist","data":{"code":"UNKNOWN_TOOL"}}}
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    transport::tcp_auth_tests::an_unknown_tool_is_invalid_params_with_a_stable_code_never_internal
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 858 filtered out; finished in 0.10s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+
+running 2 tests
+. 1/2
+list_tools_over_the_native_protocol_is_a_typed_error --- FAILED
+
+failures:
+
+---- list_tools_over_the_native_protocol_is_a_typed_error stdout ----
+
+thread 'list_tools_over_the_native_protocol_is_a_typed_error' (44929224) panicked at crates/sdk/rust/tests/capabilities.rs:107:13:
+[UNKNOWN_TOOL] unknown tool: no_such_tool_native
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    list_tools_over_the_native_protocol_is_a_typed_error
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 19.51s
+
+error: test failed, to rerun pass `-p aikoql-sdk --test capabilities`
+failing=2
+EXIT=1

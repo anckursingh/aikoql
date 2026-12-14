@@ -121,11 +121,13 @@ fn one_term_proposal_per_name_read_through_an_abbreviation() {
             name: "crm",
             kind: "postgres",
             meta: &crm,
+            admit: &aikoql_ingestion::NO_ADMIT,
         },
         SourceInput {
             name: "shop",
             kind: "sqlite",
             meta: &shop,
+            admit: &aikoql_ingestion::NO_ADMIT,
         },
     ];
     let got = term_proposals(&ctx(&snaps, &inputs)).unwrap();
@@ -195,11 +197,13 @@ fn one_term_proposal_per_name_read_through_an_abbreviation() {
             name: "shop",
             kind: "sqlite",
             meta: &shop,
+            admit: &aikoql_ingestion::NO_ADMIT,
         },
         SourceInput {
             name: "crm",
             kind: "postgres",
             meta: &crm,
+            admit: &aikoql_ingestion::NO_ADMIT,
         },
     ];
     let again = term_proposals(&ctx(&snaps, &swapped)).unwrap();
@@ -251,11 +255,13 @@ fn names_that_differ_only_in_formatting_propose_nothing_unless_expanded() {
             name: "a",
             kind: "postgres",
             meta: &a,
+            admit: &aikoql_ingestion::NO_ADMIT,
         },
         SourceInput {
             name: "b",
             kind: "sqlite",
             meta: &b,
+            admit: &aikoql_ingestion::NO_ADMIT,
         },
     ];
     let terms: Vec<Value> = term_proposals(&ctx(&snaps, &inputs))
@@ -298,6 +304,7 @@ fn a_term_seen_in_many_places_keeps_its_evidence_bounded() {
         name: "crm",
         kind: "postgres",
         meta: &meta,
+        admit: &aikoql_ingestion::NO_ADMIT,
     }];
     let got = term_proposals(&ctx(&snaps, &inputs)).unwrap();
     let customer = got.iter().find(|p| matches!(&p.proposal.candidate, Value::Map(m) if m["term"] == Value::Text("customer id".into()))).unwrap();

@@ -833,6 +833,377 @@ mod tcp_auth_tests {
         );
     }
 
+    /// Every refusal of a foreign tenant over TCP is audited exactly once (`denied:tenant`), on
+    /// every method that takes params: tools/call (top level, a txn_stage op, a batch operation),
+    /// resources/read, prompts/get, koql/query, koql/execute, aikoql/stream and koql/subscribe.
+    #[test]
+    fn every_tenant_refusal_is_audited_exactly_once() {
+        let (addr, db) = spawn_server_at(&["userA:tenantA:editor"], 1000);
+        let mut c = TcpClient::connect(addr);
+        c.init("userA");
+        let b = "tenantB";
+        let attempts: Vec<(&str, J)> = vec![
+            (
+                "tools/call",
+                json!({"name": "get", "arguments": {"koid": "01a2", "tenant": b}}),
+            ),
+            (
+                "tools/call",
+                json!({"name": "txn_stage", "arguments": {"txn_id": "t",
+                "op": {"action": "create", "type_name": "n", "tenant": b}}}),
+            ),
+            (
+                "tools/call",
+                json!({"name": "batch", "arguments": {"operations": [
+                {"op": "remember", "type_name": "n", "tenant": b}]}}),
+            ),
+            (
+                "resources/read",
+                json!({"uri": "aikoql://ko/01a2", "tenant": b}),
+            ),
+            ("prompts/get", json!({"name": "x", "tenant": b})),
+            (
+                "koql/query",
+                json!({"query": "MATCH n RETURN *", "tenant": b}),
+            ),
+            (
+                "koql/execute",
+                json!({"query": "MATCH n RETURN *", "tenant": b}),
+            ),
+            (
+                "aikoql/stream",
+                json!({"query": "MATCH n RETURN *", "tenant": b}),
+            ),
+            (
+                "koql/subscribe",
+                json!({"query": "MATCH n RETURN *", "tenant": b}),
+            ),
+        ];
+        let count = || {
+            std::fs::read_to_string(crate::audit::audit_log_path(&db))
+                .unwrap_or_default()
+                .lines()
+                .filter(|l| l.contains("\"denied:tenant\""))
+                .count()
+        };
+        for (method, params) in attempts {
+            let before = count();
+            let r = c.req(method, params.clone());
+            assert_eq!(
+                r["error"]["data"]["code"], "ACCESS_DENIED",
+                "{method} {params}: {r}"
+            );
+            assert_eq!(
+                count() - before,
+                1,
+                "{method} {params}: audited {} times",
+                count() - before
+            );
+        }
+    }
+
+    /// The tenant member's value over TCP: null or the token's own goes through; "", a number, an
+    /// object or another tenant is refused; a token with no tenant naming any tenant is refused.
+    #[test]
+    fn tenant_values_and_a_tenantless_token() {
+        let (addr, _db) = spawn_server_at(&["userA:tenantA:editor", "ops::editor"], 1000);
+        let mut c = TcpClient::connect(addr);
+        c.init("userA");
+        for (tenant, refused) in [
+            (J::Null, false),
+            (json!("tenantA"), false),
+            (json!(""), true),
+            (json!(5), true),
+            (json!({"t": "tenantA"}), true),
+            (json!("tenanta"), true),
+        ] {
+            let r = c.call("health", json!({"tenant": tenant}));
+            let denied = r["error"]["data"]["code"] == "ACCESS_DENIED";
+            assert_eq!(denied, refused, "tenant {tenant}: {r}");
+        }
+        let mut ops = TcpClient::connect(addr);
+        ops.init("ops");
+        for tenant in [json!("tenantA"), json!(""), json!("x")] {
+            let r = ops.call("health", json!({"tenant": tenant}));
+            assert_eq!(
+                r["error"]["data"]["code"], "ACCESS_DENIED",
+                "tenant-less token, {tenant}: {r}"
+            );
+        }
+        assert!(ops
+            .call("health", json!({"tenant": null}))
+            .get("result")
+            .is_some());
+    }
+
+    /// A batch with one foreign-tenant operation writes nothing (refused before any runs); a batch
+    /// operation in the key shape ({"remember": {...}}) cannot carry another tenant into the store.
+    #[test]
+    fn a_batch_naming_a_foreign_tenant_writes_nothing() {
+        let (addr, _db) = spawn_server_at(&["userA:tenantA:editor", "userB:tenantB:editor"], 1000);
+        let mut a = TcpClient::connect(addr);
+        a.init("userA");
+        let r = a.call("batch", json!({"operations": [
+            {"op": "remember", "type_name": "BatchProbe", "properties": {"body": "first"}},
+            {"op": "remember", "type_name": "BatchProbe", "properties": {"body": "second"}, "tenant": "tenantB"},
+        ]}));
+        assert_eq!(r["error"]["data"]["code"], "ACCESS_DENIED", "{r}");
+        let r = a.call(
+            "batch",
+            json!({"operations": [
+                {"remember": {"type_name": "KeyProbe", "properties": {}, "tenant": "tenantB"},
+                 "type_name": "KeyProbe", "properties": {"body": "key"}},
+            ]}),
+        );
+        let text = r["result"]["content"][0]["text"].as_str().unwrap_or("");
+        let koid = serde_json::from_str::<J>(text).unwrap_or(J::Null)["results"][0]["result"]
+            ["koid"]
+            .as_str()
+            .unwrap_or_else(|| panic!("the key-shape op wrote nothing: {r}"))
+            .to_string();
+        // control: the probe query shows a property written in this tenant
+        a.call(
+            "remember",
+            json!({"type_name": "BatchProbe", "properties": {"body": "control"}}),
+        );
+        let seen = a.req("koql/query", json!({"query": "MATCH BatchProbe RETURN *"}));
+        assert!(
+            seen.to_string().contains("control"),
+            "the probe query cannot see properties: {seen}"
+        );
+        let mut b = TcpClient::connect(addr);
+        b.init("userB");
+        for (who, cl) in [("A", &mut a), ("B", &mut b)] {
+            let q = cl.req("koql/query", json!({"query": "MATCH BatchProbe RETURN *"}));
+            assert!(
+                q.get("result").is_some()
+                    || q["error"]["data"]["code"] == "UNKNOWN_ONTOLOGY_CONCEPT",
+                "{who}: the probe query must run: {q}"
+            );
+            assert!(
+                !q.to_string().contains("first"),
+                "{who}: a refused batch ran its first op: {q}"
+            );
+        }
+        let mine = a.call("get", json!({"koid": koid}));
+        assert!(
+            mine.to_string().contains("\\\"key\\\""),
+            "the key-shape op lands in the token's tenant: {mine}"
+        );
+        let theirs = b.call("get", json!({"koid": koid}));
+        assert!(
+            !theirs.to_string().contains("\\\"key\\\""),
+            "the key-shape op is readable from tenantB: {theirs}"
+        );
+    }
+
+    fn audit_lines(db: &str, outcome: &str) -> Vec<String> {
+        std::fs::read_to_string(crate::audit::audit_log_path(db))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.contains(&format!("\"outcome\":\"{outcome}\"")))
+            .map(String::from)
+            .collect()
+    }
+
+    /// A TCP session/init naming a tenant, roles or an agent, or an empty run_id, is refused
+    /// INVALID_ARGUMENT and audited exactly once: denied:tenant, denied:identity, denied:run_id.
+    #[test]
+    fn session_init_refusals_are_audited_exactly_once() {
+        let (addr, db) = spawn_server_at(&["userA:tenantA:editor"], 1000);
+        let mut c = TcpClient::connect(addr);
+        c.init("userA");
+        for (params, outcome) in [
+            (json!({"tenant": "tenantB"}), "denied:tenant"),
+            (json!({"tenant": "tenantA", "run_id": "r"}), "denied:tenant"),
+            (json!({"roles": ["admin"]}), "denied:identity"),
+            (json!({"agent_id": "root"}), "denied:identity"),
+            (json!({"run_id": ""}), "denied:run_id"),
+        ] {
+            let before = audit_lines(&db, outcome).len();
+            let r = c.req("session/init", params.clone());
+            assert_eq!(
+                r["error"]["data"]["code"], "INVALID_ARGUMENT",
+                "{params}: {r}"
+            );
+            assert_eq!(
+                audit_lines(&db, outcome).len() - before,
+                1,
+                "{params}: {outcome}"
+            );
+        }
+        let ok = c.req("session/init", json!({"run_id": "r1"}));
+        assert_eq!(ok["result"]["session"]["run_id"], "r1", "{ok}");
+    }
+
+    /// The subscription methods take their scope from the session; one that names another tenant
+    /// is refused ACCESS_DENIED and audited once, as koql/subscribe is.
+    #[test]
+    fn subscription_methods_refuse_a_foreign_tenant_audited_once() {
+        let (addr, db) = spawn_server_at(&["userA:tenantA:editor"], 1000);
+        let mut c = TcpClient::connect(addr);
+        c.init("userA");
+        for method in [
+            "resources/subscribe",
+            "resources/unsubscribe",
+            "notifications/subscribe",
+            "notifications/unsubscribe",
+            "notifications/ack",
+            "koql/unsubscribe",
+        ] {
+            let before = audit_lines(&db, "denied:tenant").len();
+            let r = c.req(
+                method,
+                json!({"uri": "aikoql://ko/01a2", "subscription_id": "s", "tenant": "tenantB"}),
+            );
+            assert_eq!(r["error"]["data"]["code"], "ACCESS_DENIED", "{method}: {r}");
+            assert_eq!(
+                audit_lines(&db, "denied:tenant").len() - before,
+                1,
+                "{method}"
+            );
+        }
+    }
+
+    /// An unknown method is refused -32601 with a reply that repeats nothing the caller sent, and
+    /// audited exactly once (denied:unknown-method) under the method as a label: a plain one as
+    /// sent, a 200 000-char one as <invalid>. A known method's label keeps its slash
+    /// (session/init, koql/subscribe): a method name is plain text.
+    #[test]
+    fn an_unknown_method_is_refused_without_echo_and_audited_once() {
+        let (addr, db) = spawn_server_at(&["userA:tenantA:editor"], 1000);
+        let mut c = TcpClient::connect(addr);
+        c.init("userA");
+        let huge = "m".repeat(200_000);
+        for (i, method) in ["koql/no_such_method", huge.as_str()].iter().enumerate() {
+            let r = c.req(method, json!({}));
+            assert_eq!(
+                r["error"]["code"],
+                -32601,
+                "{}",
+                &r.to_string()[..200.min(r.to_string().len())]
+            );
+            let text = r.to_string();
+            assert!(
+                !text.contains("no_such_method") && !text.contains("mmmmmmmm") && text.len() < 512,
+                "the reply echoed the method: {}",
+                &text[..200.min(text.len())]
+            );
+            let lines = audit_lines(&db, "denied:unknown-method");
+            assert_eq!(lines.len(), i + 1, "audited once each");
+            assert!(lines.iter().all(|l| l.len() < 1024));
+        }
+        let lines = audit_lines(&db, "denied:unknown-method");
+        assert!(
+            lines[0].contains("\"tool\":\"koql/no_such_method\""),
+            "{}",
+            lines[0]
+        );
+        assert!(
+            lines[1].contains("\"tool\":\"<invalid>\""),
+            "{}",
+            &lines[1][..200.min(lines[1].len())]
+        );
+        // a known method's audit label keeps its slash
+        let r = c.req("koql/subscribe", json!({"tenant": "tenantB"}));
+        assert_eq!(r["error"]["data"]["code"], "ACCESS_DENIED", "{r}");
+        let lines = audit_lines(&db, "denied:tenant");
+        assert!(
+            lines
+                .last()
+                .is_some_and(|l| l.contains("\"tool\":\"koql/subscribe\"")),
+            "{lines:?}"
+        );
+    }
+
+    /// A request (it has an id) to a `notifications/` method the server does not handle is an
+    /// unknown method: refused -32601 without echo and audited once, never left unanswered. A
+    /// notification (no id) still gets no reply and no audit line.
+    #[test]
+    fn an_unknown_notifications_request_is_answered_and_audited_once() {
+        let (addr, db) = spawn_server_at(&["userA:tenantA:editor"], 1000);
+        let mut c = TcpClient::connect(addr);
+        c.init("userA");
+        for method in ["notifications/initialized", "notifications/no_such_thing"] {
+            let line = json!({"jsonrpc":"2.0","method":method,"params":{}}).to_string() + "\n";
+            c.stream.write_all(line.as_bytes()).unwrap();
+        }
+        // the first frame read answers the first request sent after the notifications
+        let r = c.req("notifications/no_such_thing", json!({}));
+        assert_eq!(r["error"]["code"], -32601, "{r}");
+        assert!(!r.to_string().contains("no_such_thing"), "{r}");
+        let r = c.req("ping", json!({}));
+        assert!(r.get("error").is_none(), "the session goes on: {r}");
+        let lines = audit_lines(&db, "denied:unknown-method");
+        assert_eq!(
+            lines.len(),
+            1,
+            "the request audited once, the notifications not: {lines:?}"
+        );
+        assert!(
+            lines[0].contains("\"tool\":\"notifications/no_such_thing\""),
+            "{}",
+            lines[0]
+        );
+    }
+
+    /// An audit line never carries the caller's raw text unbounded: a tool name that is not plain
+    /// or longer than 64 chars is <invalid>, a tenant that is not plain or longer than 64 chars is
+    /// <not plain> in the audit; a plain one is recorded there. The refusal itself is a generic
+    /// ACCESS_DENIED that repeats no tenant at all.
+    #[test]
+    fn audit_lines_and_refusals_never_echo_unbounded_caller_text() {
+        let (addr, db) = spawn_server_at(&["userA:tenantA:editor"], 1000);
+        let mut c = TcpClient::connect(addr);
+        c.init("userA");
+        let huge = "x".repeat(200_000);
+        let r = c.call(&huge, json!({"tenant": "tenantB"}));
+        assert_eq!(
+            r["error"]["data"]["code"], "ACCESS_DENIED",
+            "huge tool name"
+        );
+        let r = c.call("health", json!({"tenant": "evil\ntenant\u{202e}"}));
+        let msg = r["error"]["message"].as_str().unwrap_or("").to_string();
+        assert!(
+            !msg.contains("evil") && !msg.contains("<not plain>"),
+            "{msg}"
+        );
+        let long = "t".repeat(65);
+        let r = c.call("health", json!({"tenant": long}));
+        assert!(
+            !r.to_string().contains(&long),
+            "a 65-char tenant was echoed: {r}"
+        );
+        let r = c.call("health", json!({"tenant": "tenantB"}));
+        assert_eq!(r["error"]["data"]["code"], "ACCESS_DENIED", "{r}");
+        assert!(
+            !r.to_string().contains("tenantB"),
+            "the refusal echoed the tenant: {r}"
+        );
+        let lines = audit_lines(&db, "denied:tenant");
+        assert_eq!(lines.len(), 4, "{lines:?}");
+        assert!(
+            lines.iter().all(|l| l.len() < 1024),
+            "an audit line grew with caller text"
+        );
+        assert!(
+            lines[0].contains("\"tool\":\"<invalid>\""),
+            "{}",
+            &lines[0][..200.min(lines[0].len())]
+        );
+        assert!(
+            lines[1].contains("<not plain>") && !lines[1].contains("evil"),
+            "{}",
+            lines[1]
+        );
+        assert!(
+            lines[2].contains("<not plain>") && !lines[2].contains(&long),
+            "{}",
+            lines[2]
+        );
+        assert!(lines[3].contains("tenantB"), "{}", lines[3]);
+    }
+
     #[test]
     fn tcp_admin_token_allows_privileged_tools() {
         let addr = spawn_server(&["boss::admin", "user1:acme:viewer"]);
@@ -908,6 +1279,15 @@ mod tcp_auth_tests {
                 "no tool envelope for an unknown name: {r}"
             );
             assert!(!r.to_string().contains("INTERNAL"), "{r}");
+            // the name is the caller's text: the reply never repeats it
+            assert!(!r.to_string().contains("this_tool_does_not_exist"), "{r}");
+            assert!(
+                r["error"]["message"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("tools/list"),
+                "the reply points at tools/list: {r}"
+            );
             // a real tool still runs
             let h = c.call("health", json!({}));
             assert_eq!(h["result"]["isError"], false, "{token}: {h}");
@@ -965,8 +1345,11 @@ mod tcp_auth_tests {
                 "{name}: {r}"
             );
             let m = r["error"]["message"].as_str().unwrap_or("");
+            // the tool is named; the undeclared argument (the caller's text) is not
             assert!(
-                m.contains(name) && m.contains("aikoql_no_such_argument"),
+                m.contains(name)
+                    && m.contains("does not declare")
+                    && !m.contains("aikoql_no_such_argument"),
                 "{name}: {m}"
             );
         }

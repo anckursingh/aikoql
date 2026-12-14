@@ -108,4 +108,4 @@ atomic or absent.
 3. The gate chain: `bash scripts/check-*.sh` — all of them.
 4. If `docs/PR6-TDD-DISPOSITIONS.md` changed at all: the dogfood
    re-emit + re-stamp commit as the tip (the ritual in `AGENTS.md`).
-5. Never push — the user pushes.
+5. Push only after review-policy stages 0–6 in `AGENTS.md` pass on the exact tip; never force-push or merge.

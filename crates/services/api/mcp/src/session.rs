@@ -241,6 +241,7 @@ pub(crate) fn identity_json(session: &McpSession) -> J {
 }
 
 pub(crate) fn tool_session_init(args: &J, session: &mut McpSession) -> Result<J, String> {
+    reject_empty_run_id(args)?;
     reject_empty_tenant(args)?;
     if session.trust_mode == TrustMode::Tcp {
         // PRR-2: TCP identity is server-assigned from --tcp-token. On the
@@ -292,6 +293,14 @@ pub(crate) fn tool_session_init(args: &J, session: &mut McpSession) -> Result<J,
         "established": true,
         "note": "Session identity established. Subsequent tool calls in this connection inherit this context."
     }))
+}
+
+/// An empty run_id is refused, as an empty tenant is: it would scope nothing.
+pub(crate) fn reject_empty_run_id(args: &J) -> Result<(), String> {
+    if args.get("run_id").and_then(J::as_str) == Some("") {
+        return Err("invalid run_id: must be a non-empty string when provided".into());
+    }
+    Ok(())
 }
 
 /// P2c (P3-009 LOW): a tenant that is present but empty is an invisible
@@ -373,7 +382,8 @@ pub(crate) fn inject_session_forced(args: &J, session: &McpSession) -> J {
 
 /// Dispatch on trust mode: stdio fills-if-absent, TCP forces. A network call that names a tenant
 /// other than its token's (in its arguments or any batch operation) is refused, never silently
-/// answered in the token's tenant: the Err is the refusal message (ACCESS_DENIED, as REST's 403).
+/// answered in the token's tenant: the Err is the named tenant as an audit line may show it (see
+/// [`refuse_foreign_tenant`]); the reply is [`FOREIGN_TENANT`] (ACCESS_DENIED, as REST's 403).
 pub(crate) fn inject_for_session(args: &J, session: &McpSession) -> Result<J, String> {
     match session.trust_mode {
         TrustMode::Stdio => Ok(inject_session(args, session)),
@@ -384,30 +394,34 @@ pub(crate) fn inject_for_session(args: &J, session: &McpSession) -> Result<J, St
     }
 }
 
+/// The reply to a refused foreign tenant: generic, it repeats nothing the caller sent.
+pub(crate) const FOREIGN_TENANT: &str =
+    "a network session runs in its token's tenant; name no tenant, or the token's own";
+
 /// The refusal for a network call naming another tenant than its token's (in its arguments, a
 /// batch operation or a txn_stage op); stdio is never refused. Callers that do not inject
 /// identity (resources/read, prompts/get, native PREPARE) and tools/call, before it validates
 /// arguments, check this first.
+/// The Err is the named tenant as an audit line may show it (plain, else `<not plain>`): the
+/// refusal helpers audit it and reply [`FOREIGN_TENANT`], which names no tenant.
 pub(crate) fn refuse_foreign_tenant(args: &J, session: &McpSession) -> Result<(), String> {
     if session.trust_mode != TrustMode::Tcp {
         return Ok(());
     }
     match foreign_tenant(args, session) {
-        Some(named) => Err(format!(
-            "tenant {named}: a network session runs in its token's tenant; \
-             name no tenant, or the token's own"
-        )),
+        Some(named) => Err(named),
         None => Ok(()),
     }
 }
 
 /// The tenant a network call names that is not its token's (any non-null `tenant` other than the
-/// session's, in the arguments, a batch operation or a txn_stage `op`), as the caller wrote it,
-/// cut to 64 chars. Depth is bounded by serde_json's nesting limit (128).
-fn foreign_tenant(args: &J, session: &McpSession) -> Option<String> {
+/// session's, in the arguments, a batch operation or a txn_stage `op`): the name when it is
+/// plain (see [`crate::audit::plain`]), else `<not plain>` — a refusal and its audit line never
+/// repeat the caller's raw text. Depth is bounded by serde_json's nesting limit (128).
+pub(crate) fn foreign_tenant(args: &J, session: &McpSession) -> Option<String> {
     if let Some(t) = args.get("tenant").filter(|t| !t.is_null()) {
         if t.as_str().is_none() || t.as_str() != session.tenant.as_deref() {
-            return Some(t.to_string().chars().take(64).collect());
+            return Some(shown_tenant(t.as_str()));
         }
     }
     if let Some(op) = args.get("op").filter(|op| op.is_object()) {
@@ -418,6 +432,13 @@ fn foreign_tenant(args: &J, session: &McpSession) -> Option<String> {
     args.get("operations")
         .and_then(J::as_array)
         .and_then(|ops| ops.iter().find_map(|op| foreign_tenant(op, session)))
+}
+
+/// A tenant as a refusal or an audit line may show it: the name when plain, else `<not plain>`.
+pub(crate) fn shown_tenant(t: Option<&str>) -> String {
+    t.filter(|t| crate::audit::plain(t))
+        .unwrap_or("<not plain>")
+        .to_string()
 }
 
 /// Is the caller the platform's own view: an admin, or the local operator (no roles, and not a
@@ -745,6 +766,27 @@ mod tests {
         s.trust_mode = TrustMode::Stdio;
         let f = inject_for_session(&args, &s).unwrap();
         assert_eq!(f["subject"], "mallory");
+    }
+
+    /// An empty run_id is refused on every transport, as an empty tenant is; none, or a
+    /// non-empty one, is set.
+    #[test]
+    fn an_empty_run_id_is_refused_on_every_transport() {
+        for mode in [TrustMode::Stdio, TrustMode::Tcp] {
+            let mut s = McpSession {
+                trust_mode: mode,
+                ..Default::default()
+            };
+            assert!(
+                tool_session_init(&json!({"run_id": ""}), &mut s).is_err(),
+                "{mode:?}"
+            );
+            assert!(
+                tool_session_init(&json!({"run_id": "r1"}), &mut s).is_ok(),
+                "{mode:?}"
+            );
+            assert_eq!(s.run_id.as_deref(), Some("r1"));
+        }
     }
 
     /// A network call naming another tenant than its token's is refused, in its arguments and in

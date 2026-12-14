@@ -1305,6 +1305,27 @@ mod tests {
         let e = tool_ontology_history(&k, &with(&admin(Some("globex")), json!({"version": 1})))
             .unwrap_err();
         assert!(e.starts_with("not found"), "{e}");
+        // the unscoped (global) scope has no ontology either: the same exact empty shape, and
+        // malformed pages or versions are refused there too, never an empty success
+        let h = tool_ontology_history(&k, &admin(None)).expect("an empty global history");
+        assert_eq!(h, json!({"koid": null, "versions": [], "more": false}));
+        for bad in [
+            json!({"version": 1}),
+            json!({"version": "1"}),
+            json!({"limit": "ten"}),
+            json!({"limit": -1}),
+            json!({"before": 0}),
+            json!({"before": "x"}),
+        ] {
+            assert!(
+                tool_ontology_history(&k, &with(&admin(None), bad.clone())).is_err(),
+                "global {bad}"
+            );
+            assert!(
+                tool_ontology_history(&k, &with(&admin(Some("globex")), bad.clone())).is_err(),
+                "globex {bad}"
+            );
+        }
     }
 
     /// A reviewer certifies an element through the tool; the status reads it back, then reads

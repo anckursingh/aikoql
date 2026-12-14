@@ -1,0 +1,9 @@
+{
+  "id": "review78-forged-plan",
+  "pre_fix_commit": "a05ace0d02a8b3e143c6235765be3aca664a532a",
+  "command": "bash -c cargo test -p aikoql-kernel --test metric_exec -- a_plan_edited",
+  "captured_at": "2026-12-12T12:43:57Z",
+  "captured_head": "a05ace0d02a8b3e143c6235765be3aca664a532a",
+  "exit_code": 101,
+  "note": "GREEN: a MetricPlan carries its Question; run plans it again against the given ontology and runs only an equal plan, before any read. Each of group_by, filters, time, containers, columns, joins, reads, rates and link_columns edited with the metric id and digest kept is refused as invalid with a zero row budget. Mutant 'drop the equality check' caught."
+}

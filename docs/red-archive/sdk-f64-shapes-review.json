@@ -1,0 +1,9 @@
+{
+  "id": "sdk-f64-shapes-review",
+  "pre_fix_commit": "15a5ad8e1cd14ee5a593eb1ebdb190a686e3a0f8",
+  "command": "cargo test -p aikoql-sdk --test fuzz_corpus_pin; (cd crates/sdk/go && go test -run TestCorpus -count=1 .)",
+  "captured_at": "2026-12-13T12:00:00Z",
+  "captured_head": "15a5ad8e1cd14ee5a593eb1ebdb190a686e3a0f8",
+  "exit_code": 1,
+  "note": "The owner-style review (2026-12-13) found shapes the 309-digit/3-digit-exponent prefilter missed: a long mantissa with a 2-digit exponent (300 nines e30) reads as inf in Python/TypeScript/Java and raw in Go; Python's plain json.loads accepts the non-JSON Infinity/NaN literals; Rust still dropped an error frame whose message is 1e400 (noise, then timeout); Go dropped a frame whose jsonrpc is 1e400. GREEN: the prefilters are gone — every SDK now checks payloads exactly (a number f64 cannot read is refused, Python refuses the non-JSON constants too); Rust reads the lenient error members as raw text, so a readable code stays the answer (corp-b07); Go reads jsonrpc as raw bytes (corp-b10)."
+}

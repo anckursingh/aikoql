@@ -597,7 +597,11 @@ pub enum Kind {
 pub struct SemType {
     pub kind: Kind,
     pub unit: Option<String>,
+    /// The ISO 4217 code of a fixed-currency amount.
     pub currency: Option<String>,
+    /// `(class, property)` of the Text property holding each row's code, for an amount whose
+    /// currency varies by row. Never set together with `currency`.
+    pub currency_property: Option<(String, String)>,
     pub nullable: bool,
 }
 

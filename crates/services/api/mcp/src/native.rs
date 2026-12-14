@@ -166,8 +166,25 @@ fn pump_native_chunks(
     );
 }
 
-/// A native call that named another tenant than its token's: ACCESS_DENIED, as REST's 403.
-fn refuse_tenant(writer: &Writer, request_id: u64, message: &str) {
+/// A native call that named another tenant than its token's: ACCESS_DENIED, as REST's 403. Every
+/// refusal is audited here, once, under the tool or message class `what` names.
+fn refuse_tenant(
+    writer: &Writer,
+    request_id: u64,
+    named: &str,
+    db_path: &str,
+    agent: &str,
+    what: &str,
+) {
+    // `named` (bounded by refuse_foreign_tenant) goes to the audit line, never to the reply
+    audit_log(
+        db_path,
+        agent,
+        what,
+        "denied:tenant",
+        &format!("ACCESS_DENIED: tenant {named} refused"),
+    );
+    let message = crate::session::FOREIGN_TENANT;
     respond(
         writer,
         request_id,
@@ -406,14 +423,14 @@ pub(crate) fn handle_native_client(
                 }
                 // a foreign tenant is refused first, whatever else is wrong with the call, and audited
                 if let Err(message) = crate::session::refuse_foreign_tenant(&args, &session) {
-                    audit_log(
-                        db_path.as_ref(),
+                    refuse_tenant(
+                        &writer,
+                        header.request_id,
+                        &message,
+                        &db_path,
                         &session.agent_id,
                         &tool,
-                        "denied:tenant",
-                        &format!("ACCESS_DENIED: {message}"),
                     );
-                    refuse_tenant(&writer, header.request_id, &message);
                     continue;
                 }
                 // AIKOQL-003: the client's own arguments, checked before the session's identity
@@ -431,7 +448,14 @@ pub(crate) fn handle_native_client(
                 let args = match inject_for_session(&args, &session) {
                     Ok(a) => a,
                     Err(message) => {
-                        refuse_tenant(&writer, header.request_id, &message);
+                        refuse_tenant(
+                            &writer,
+                            header.request_id,
+                            &message,
+                            &db_path,
+                            &session.agent_id,
+                            &tool,
+                        );
                         continue;
                     }
                 };
@@ -468,7 +492,14 @@ pub(crate) fn handle_native_client(
             nat::PREPARE => {
                 let prep: J = serde_json::from_slice(&payload).unwrap_or(J::Null);
                 if let Err(message) = crate::session::refuse_foreign_tenant(&prep, &session) {
-                    refuse_tenant(&writer, header.request_id, &message);
+                    refuse_tenant(
+                        &writer,
+                        header.request_id,
+                        &message,
+                        &db_path,
+                        &session.agent_id,
+                        "native:PREPARE",
+                    );
                     continue;
                 }
                 let query = prep
@@ -491,7 +522,14 @@ pub(crate) fn handle_native_client(
                 ) {
                     Ok(a) => a,
                     Err(message) => {
-                        refuse_tenant(&writer, header.request_id, &message);
+                        refuse_tenant(
+                            &writer,
+                            header.request_id,
+                            &message,
+                            &db_path,
+                            &session.agent_id,
+                            "native:QUERY",
+                        );
                         continue;
                     }
                 };
@@ -618,7 +656,14 @@ pub(crate) fn handle_native_client(
                 ) {
                     Ok(a) => a,
                     Err(message) => {
-                        refuse_tenant(&writer, header.request_id, &message);
+                        refuse_tenant(
+                            &writer,
+                            header.request_id,
+                            &message,
+                            &db_path,
+                            &session.agent_id,
+                            tool,
+                        );
                         continue;
                     }
                 };
@@ -768,5 +813,124 @@ mod native_error_code_tests {
         assert_eq!(native_error_code("health", -32602), "INVALID_ARGUMENT");
         assert_eq!(native_error_code("health", -32001), "ACCESS_DENIED");
         assert_eq!(native_error_code("health", -32099), "-32099");
+    }
+}
+
+#[cfg(test)]
+mod native_tenant_tests {
+    use crate::{json, Arc, Kernel, Mutex, TcpListener, J};
+    use aikoql_native as nat;
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+
+    fn send(s: &mut TcpStream, id: u64, msg_type: u16, payload: &J) {
+        let body = serde_json::to_vec(payload).unwrap();
+        let mut out = nat::header_bytes(0, id, msg_type, body.len() as u32).to_vec();
+        out.extend_from_slice(&body);
+        let crc = nat::crc32(&out);
+        out.extend_from_slice(&crc.to_le_bytes());
+        s.write_all(&out).unwrap();
+    }
+
+    fn recv(s: &mut TcpStream) -> (u16, J) {
+        let mut hdr = [0u8; nat::HEADER_LEN];
+        s.read_exact(&mut hdr).unwrap();
+        let h = nat::parse_header(&hdr).unwrap();
+        let mut rest = vec![0u8; h.payload_len + 4];
+        s.read_exact(&mut rest).unwrap();
+        (
+            h.msg_type,
+            serde_json::from_slice(&rest[..h.payload_len]).unwrap_or(J::Null),
+        )
+    }
+
+    /// Every native refusal of a foreign tenant (EXECUTE, PREPARE, QUERY, BEGIN) is ACCESS_DENIED
+    /// and audited exactly once (`denied:tenant`).
+    #[test]
+    fn every_native_tenant_refusal_is_audited_exactly_once() {
+        let db = std::env::temp_dir().join(format!("native-tenant-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&db);
+        let engine = aikoql_storage_v2::AikoqlStorageEngineV2::open(&db).expect("open engine");
+        let kernel = Kernel::open(Arc::new(engine), Arc::new(crate::SystemClock), 0xA9C9)
+            .expect("open kernel");
+        let auth = Arc::new(
+            crate::session::TcpAuthTable::parse(&["userA:tenantA:editor".to_string()]).unwrap(),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let db_path = Arc::new(db.to_str().unwrap().to_string());
+        let rate = Arc::new(Mutex::new(crate::rate_limiter::RateLimiter::new(
+            true, 1000,
+        )));
+        let dp = db_path.clone();
+        std::thread::spawn(move || {
+            super::run_native_listener(
+                Arc::new(kernel),
+                listener,
+                auth,
+                dp,
+                rate,
+                None,
+                30,
+                100,
+                None,
+            )
+        });
+        let mut s = TcpStream::connect(addr).unwrap();
+        s.set_read_timeout(Some(std::time::Duration::from_secs(30)))
+            .unwrap();
+        send(
+            &mut s,
+            1,
+            nat::HELLO,
+            &json!({"protocol_version": 1, "capabilities": []}),
+        );
+        recv(&mut s);
+        send(&mut s, 2, nat::AUTH, &json!({"token": "userA"}));
+        assert_eq!(recv(&mut s).1["ok"], true);
+        let count = || {
+            std::fs::read_to_string(crate::audit::audit_log_path(&db_path))
+                .unwrap_or_default()
+                .lines()
+                .filter(|l| l.contains("\"denied:tenant\""))
+                .count()
+        };
+        let b = "tenantB";
+        let attempts = [
+            (
+                nat::EXECUTE,
+                json!({"tool": "get", "args": {"koid": "01a2", "tenant": b}}),
+            ),
+            (
+                nat::PREPARE,
+                json!({"aikoql": "MATCH n RETURN *", "tenant": b}),
+            ),
+            (
+                nat::QUERY,
+                json!({"query": "MATCH n RETURN *", "tenant": b}),
+            ),
+            (nat::BEGIN, json!({"tenant": b})),
+        ];
+        for (i, (msg_type, payload)) in attempts.iter().enumerate() {
+            let before = count();
+            send(&mut s, 10 + i as u64, *msg_type, payload);
+            let (t, r) = recv(&mut s);
+            assert_eq!(
+                (t, r["code"].as_str()),
+                (nat::ERROR, Some("ACCESS_DENIED")),
+                "{payload}: {r}"
+            );
+            // the reply never repeats the tenant the caller named; the audit line keeps it
+            assert!(
+                !r.to_string().contains(b),
+                "the refusal echoed the tenant: {r}"
+            );
+            assert_eq!(
+                count() - before,
+                1,
+                "type {msg_type} {payload}: audited {} times",
+                count() - before
+            );
+        }
     }
 }

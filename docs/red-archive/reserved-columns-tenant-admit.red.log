@@ -1,0 +1,24 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.48s
+     Running unittests src/main.rs (target/debug/deps/aikoql-dbcfa0722a2eb9f2)
+
+running 1 test
+test sources::reserved::tests::bb16_readmission_is_the_owning_tenants_only_and_reports_never_cross_tenants ... FAILED
+
+failures:
+
+---- sources::reserved::tests::bb16_readmission_is_the_owning_tenants_only_and_reports_never_cross_tenants stdout ----
+
+thread 'sources::reserved::tests::bb16_readmission_is_the_owning_tenants_only_and_reports_never_cross_tenants' (42332673) panicked at crates/services/api/mcp/src/sources/reserved.rs:357:13:
+assertion `left == right` failed
+  left: ["fab:raw_udyam_unit._b_only"]
+ right: ["fab:raw_udyam_unit._b_only", "fab:raw_udyam_unit._source_record_hash"]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    sources::reserved::tests::bb16_readmission_is_the_owning_tenants_only_and_reports_never_cross_tenants
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 854 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

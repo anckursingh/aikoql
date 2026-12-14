@@ -33,6 +33,7 @@ pub(crate) fn print_usage() {
         "  key rotate [DB]        Rotate the master key of an encrypted database (offline; rewraps, no re-encryption)\n",
         "  key change-passphrase NEW [DB]  Re-wrap the master key under a new passphrase (offline; the key itself does not change)\n",
         "  key roll-deks [DB]    Mint fresh tenant data keys and re-encrypt every encrypted field (offline)\n",
+        "  key migrate-governed [DB]  Republish legacy encrypted ontologies as plaintext (offline; before roll-deks)\n",
         "  key install [DB]      Wrap the master key under a new AWS KMS CMK (offline; IAM gates later opens)\n",
         "  hash-password PASSWORD Print an argon2id hash for [auth].users (aikoql.toml)\n",
         "  pitr --archive URL --to DIR [--until-seq N | --until-ms MS]  Restore from the archive\n",
@@ -62,7 +63,7 @@ pub(crate) fn print_usage() {
         "  --follow HOST:PORT       Serve as a read replica of that leader (writes answer NOT_LEADER)\n",
         "  --archive DIR|s3://BUCKET[/PREFIX] [--archive-log-ms MS] [--archive-snapshot-secs S] [--archive-keep N]  Continuous archive (PITR)\n",
         "  --ha-lease PATH|s3://BUCKET/KEY|k8s://NS/NAME --ha-node ID [--ha-ttl-ms MS]  Automatic failover on a shared lease\n",
-        "  --tool-profile P        Tools listed to agents: \"full\" (default, 121 tools, ~16,000 tokens a turn), \"core\" (13) or \"code\" (4: a code lookup, ~900)\n",
+        "  --tool-profile P        Tools listed to agents: \"full\" (default, 124 tools, ~17,000 tokens a turn), \"core\" (13) or \"code\" (4: a code lookup, ~900)\n",
         "  --embedding-provider P  Embedding provider: \"candle\" (default), \"http\", or \"ollama\"\n",
         "  --embedding-base-url U  OpenAI-compatible base URL (default: http://localhost:11434)\n",
         "  --embedding-model M     Model id: a local model installed with `model install` (default: sentence-transformers/all-MiniLM-L6-v2), or with the http provider an endpoint model (default: nomic-embed-text)\n",
@@ -343,13 +344,40 @@ pub(crate) fn dispatch(args: &[String], subcmd: Option<&str>, subcmd_idx: Option
                     eprintln!("{e}");
                     std::process::exit(1);
                 });
-                match crate::engine::roll_deks(db, &cfg.encryption) {
-                    Ok(n) => println!(
+                match crate::engine::roll_deks(db, &cfg.encryption)
+                    .and_then(|n| Ok((n, crate::engine::key_report(db, &cfg.encryption)?)))
+                {
+                    Ok((n, report)) => println!(
                         "{}",
-                        serde_json::json!({"rolled": true, "objects": n, "db": db})
+                        serde_json::json!({"rolled": true, "objects": n, "db": db,
+                            "generations_kept": report["generations_kept"],
+                            "legacy_kept": report["legacy_kept"],
+                            "unopened": report["unopened"]})
                     ),
                     Err(e) => {
                         eprintln!("key roll-deks: {e}");
+                        std::process::exit(1);
+                    }
+                }
+                true
+            }
+            Some("migrate-governed") => {
+                let db = arg_after2.unwrap_or(DEFAULT_DB_PATH);
+                let cfg = crate::config::load(&[], None, None).unwrap_or_else(|e| {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                });
+                match crate::engine::migrate_governed(db, &cfg.encryption)
+                    .and_then(|n| Ok((n, crate::engine::key_report(db, &cfg.encryption)?)))
+                {
+                    Ok((n, report)) => println!(
+                        "{}",
+                        serde_json::json!({"migrated": true, "ontologies": n, "db": db,
+                            "legacy_kept": report["legacy_kept"],
+                            "unopened": report["unopened"]})
+                    ),
+                    Err(e) => {
+                        eprintln!("key migrate-governed: {e}");
                         std::process::exit(1);
                     }
                 }
@@ -385,6 +413,7 @@ pub(crate) fn dispatch(args: &[String], subcmd: Option<&str>, subcmd_idx: Option
                 eprintln!("Usage: aikoql key rotate [DB_PATH]");
                 eprintln!("       aikoql key change-passphrase NEW_PASSPHRASE [DB_PATH]");
                 eprintln!("       aikoql key roll-deks [DB_PATH]");
+                eprintln!("       aikoql key migrate-governed [DB_PATH]");
                 eprintln!("       aikoql key install [DB_PATH] [--kms-region REGION]");
                 eprintln!("rotate rewraps every data key under a new master key — no data is");
                 eprintln!("re-encrypted — and the old key file no longer opens the database.");
@@ -394,6 +423,20 @@ pub(crate) fn dispatch(args: &[String], subcmd: Option<&str>, subcmd_idx: Option
                 eprintln!(
                     "field under them (one committed version per object). Stop the server first."
                 );
+                eprintln!(
+                    "Every run is a new rotation; a run after one that stopped part-way resumes"
+                );
+                eprintln!(
+                    "it. No key generation is ever retired: history keeps every version, so it"
+                );
+                eprintln!("may need any of them (the report counts them as generations_kept).");
+                eprintln!(
+                    "migrate-governed republishes, through publication, the ontologies saved"
+                );
+                eprintln!(
+                    "with field encryption before governed writes, as plaintext; it reads them"
+                );
+                eprintln!("with [encryption.legacy_decrypt]. roll-deks refuses until it has run.");
                 eprintln!("install wraps the master key under a new AWS KMS CMK (aikoql/<db>) —");
                 eprintln!("AWS IAM gates every later open, the passphrase stops gating.");
                 std::process::exit(2);

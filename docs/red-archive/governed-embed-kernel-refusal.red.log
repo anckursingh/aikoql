@@ -1,0 +1,38 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.60s
+     Running tests/governed_enrichment.rs (target/debug/deps/governed_enrichment-5108a761ea9efdec)
+
+running 3 tests
+test a_foreign_tenant_learns_nothing_from_the_refusal ... FAILED
+test seeded_fuzz_governed_versions_never_move ... FAILED
+test enrichment_never_versions_a_governed_record ... FAILED
+
+failures:
+
+---- a_foreign_tenant_learns_nothing_from_the_refusal stdout ----
+
+thread 'a_foreign_tenant_learns_nothing_from_the_refusal' (43612877) panicked at crates/kernel/tests/governed_enrichment.rs:157:17:
+attach_semantic in the owner tenant: Remembered { koid: KOID(00000000271000000001000000c0ffee), version: 2, commit_ts: 655360004, journal_seq: 8 }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- seeded_fuzz_governed_versions_never_move stdout ----
+
+thread 'seeded_fuzz_governed_versions_never_move' (43612879) panicked at crates/kernel/tests/governed_enrichment.rs:314:17:
+assertion `left == right` failed: seed 0x1 step 0 on KOID(0ccbc37939f4407efeccec0abdf1231e): a governed call succeeded
+  left: Some(2)
+ right: None
+
+---- enrichment_never_versions_a_governed_record stdout ----
+
+thread 'enrichment_never_versions_a_governed_record' (43612878) panicked at crates/kernel/tests/governed_enrichment.rs:157:17:
+attach_semantic: Remembered { koid: KOID(00000000271000000001000000c0ffee), version: 2, commit_ts: 655360004, journal_seq: 8 }
+
+
+failures:
+    a_foreign_tenant_learns_nothing_from_the_refusal
+    enrichment_never_versions_a_governed_record
+    seeded_fuzz_governed_versions_never_move
+
+test result: FAILED. 0 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test governed_enrichment`
+EXIT=101

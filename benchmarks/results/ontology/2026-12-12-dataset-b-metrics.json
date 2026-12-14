@@ -1,0 +1,41 @@
+{
+ "runs": {
+  "dataset_b-metrics": {
+   "answerability": {
+    "f1": 1.0,
+    "false_answerable_rate": 0.0,
+    "fn": 0,
+    "fp": 0,
+    "tp": 18
+   },
+   "answerable": {
+    "exact": 18,
+    "groups_checked": "value, rows (where stated), rate rows (where stated)",
+    "questions": 18
+   },
+   "config": {
+    "commit": "0449f1f1377215c9c975e1f4b15ba1fac97e0e32",
+    "harness": "cargo test -p aikoql-runtime --test dataset_b",
+    "loader": "strict translator -> OntologyDef::decode",
+    "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+    "time_zones": "aikoql_runtime::zones::BundledZones"
+   },
+   "dataset": "benchmarks/ontology/dataset_b",
+   "dataset_sha256": "fbe3855b19dcc264ff5661f29a5341e6ba29909b2488987ec2011e94c8eb7fdd",
+   "determinism": {
+    "rows_loaded_reversed": "answers and plan digests identical"
+   },
+   "errors": {
+    "code_and_message_right": 4,
+    "echoes": 0,
+    "questions": 4
+   },
+   "unanswerable": {
+    "exact_category_sets_answerable": 8,
+    "exact_category_sets_query": 8,
+    "questions": 8
+   }
+  }
+ },
+ "what": "PR 11 C10: Dataset B (financial metrics ground truth) scored against a real kernel by crates/runtime/tests/dataset_b.rs. Every tolerance is 0; values compared as numbers."
+}
