@@ -343,6 +343,12 @@ fn every_surface_answers_alike() {
         };
         assert_eq!(strip(&mcp["results"]), rest_rows, "mcp: {q}");
         assert_eq!(strip(&J::Array(streamed)), rest_rows, "stream: {q}");
+        // PR 13: the provenance is the same on every ordinary surface
+        assert_eq!(
+            mcp["provenance"],
+            rest(&k, q, &admin(), Mode::Semantic)["provenance"],
+            "mcp provenance: {q}"
+        );
     }
 }
 
@@ -1457,15 +1463,55 @@ fn explain_and_the_ordinary_response_agree_and_unmapped_surfaces_carry_none() {
             assert_eq!(&o[k], &e[k], "agree on {k}: {o} vs {e}");
         }
     }
+    assert_eq!(
+        exp["ontology"]["semantic_version"], reply["provenance"]["ontology"]["semantic_version"],
+        "explain and the response name the same ontology: {exp}"
+    );
+    // a class with no mappings carries no provenance block
+    let (_, ver3) = active_global(&k);
+    crate::tools::tool_save_ontology(
+        &k,
+        &json!({"subject": "admin", "roles": ["admin"], "expected_version": ver3, "definition": {
+            "namespace": "global", "version": "3",
+            "classes": [
+                {"name": "Customer", "properties": ["key", "email", "name"]},
+                {"name": "Vendor", "properties": ["key", "email"]},
+            ],
+            "property_defs": [
+                {"name": "key", "type": "Text"},
+                {"name": "email", "type": "Text"},
+                {"name": "name", "type": "Text"},
+            ],
+            "mappings": [
+                {"source": "kernel", "physical_type": "crm_customers", "class": "Customer",
+                 "property_map": {"cust_id": "key", "email_address": "email", "full_name": "name"}},
+            ],
+        }}),
+    )
+    .unwrap();
+    let nomap = rest(&k, "MATCH Vendor RETURN *", &admin(), Mode::Semantic);
+    assert!(nomap.get("provenance").is_none(), "{nomap}");
     // a TRAVERSE and a physical type carry no provenance block
     let traverse = rest(&k, "TRAVERSE Customer RETURN *", &admin(), Mode::Semantic);
     assert!(traverse.get("provenance").is_none(), "{traverse}");
     let physical = rest(&k, "MATCH crm_customers RETURN *", &admin(), Mode::Semantic);
     assert!(physical.get("provenance").is_none(), "{physical}");
     // a masked answer's provenance is identical: the names are schema, never values
-    let full = reply["provenance"].clone();
+    k.deploy_property_policy(
+        "hide-emails",
+        "deny",
+        "masked-reader",
+        "read",
+        "crm_customers",
+        "properties",
+        &aikoql_kernel::Value::List(vec![aikoql_kernel::Value::Text("email_address".into())]),
+        &crate::Subject::with_roles("admin", &["admin"]),
+    )
+    .unwrap();
+    // captured at the CURRENT ontology version (v3 after the no-mapping save above)
+    let full = rest(&k, "MATCH Customer RETURN *", &admin(), Mode::Semantic)["provenance"].clone();
     let masked_subject = crate::Subject::with_roles("m", &["masked-reader"]);
-    if let Ok(masked) = crate::semantic_query::compile(
+    let masked = crate::semantic_query::compile(
         "MATCH Customer RETURN *",
         &masked_subject,
         None,
@@ -1479,10 +1525,140 @@ fn explain_and_the_ordinary_response_agree_and_unmapped_surfaces_carry_none() {
             crate::semantic_query::Shape { extensions: false },
         )
         .map(|a| a.to_json())
-    }) {
-        assert_eq!(
-            masked["provenance"], full,
-            "masked provenance is unchanged: {masked}"
-        );
-    }
+    })
+    .expect("the masked reader can query");
+    // the deny is in force: the masked reader sees no rows (the rows are unreadable), yet the
+    // provenance is byte-identical — it names schema, never a value
+    assert!(
+        masked["results"].as_array().unwrap().is_empty(),
+        "the deny really masks: {masked}"
+    );
+    assert_eq!(
+        masked["provenance"], full,
+        "masked provenance is unchanged: {masked}"
+    );
+}
+
+/// PR 13 C2 (AIKOQL-002): a JOIN's provenance names the query-written ON keys and the kind,
+/// with the right side's mappings under `joined`; the left mappings stay in `mappings`. A
+/// physical right side carries no join record, and a physical LEFT side with a mapped right
+/// side still carries the block — nothing fabricated, nothing dropped.
+#[test]
+fn a_join_provenance_names_the_on_keys_and_the_joined_mappings() {
+    let _serial = crate::http::ontology_serial();
+    let k = two_source_store("join-prov");
+    let (_, version) = active_global(&k);
+    crate::tools::tool_save_ontology(
+        &k,
+        &json!({"subject": "admin", "roles": ["admin"], "expected_version": version, "definition": {
+            "namespace": "global", "version": "2",
+            "classes": [
+                {"name": "Customer", "properties": ["key", "email", "name"]},
+                {"name": "Order", "properties": ["number", "customer_key"]},
+            ],
+            "property_defs": [
+                {"name": "key", "type": "Text"},
+                {"name": "email", "type": "Text"},
+                {"name": "name", "type": "Text"},
+                {"name": "number", "type": "Text"},
+                {"name": "customer_key", "type": "Text"},
+            ],
+            "mappings": [
+                {"source": "kernel", "physical_type": "crm_customers", "class": "Customer",
+                 "property_map": {"cust_id": "key", "email_address": "email", "full_name": "name"}},
+                {"source": "kernel", "physical_type": "shop_clients", "class": "Customer",
+                 "property_map": {"client_no": "key", "mail": "email", "name": "name"}},
+                {"source": "kernel", "physical_type": "crm_orders", "class": "Order",
+                 "property_map": {"order_no": "number", "buyer": "customer_key"}},
+                {"source": "kernel", "physical_type": "shop_orders", "class": "Order",
+                 "property_map": {"ref": "number", "client": "customer_key"}},
+            ],
+        }}),
+    )
+    .expect("orders in two sources");
+    let reply = rest(
+        &k,
+        "MATCH Order JOIN Customer ON customer_key == key RETURN *",
+        &admin(),
+        Mode::Semantic,
+    );
+    let prov = &reply["provenance"];
+    assert!(prov.is_object(), "{reply}");
+    // the left mappings in plan order, the right mappings under the join
+    let mappings = prov["mappings"].as_array().expect("mappings");
+    assert_eq!(mappings.len(), 2, "{prov}");
+    assert_eq!(mappings[0]["physical_type"], json!("crm_orders"), "{prov}");
+    assert_eq!(mappings[1]["physical_type"], json!("shop_orders"), "{prov}");
+    let joins = prov["joins"].as_array().expect("joins");
+    assert_eq!(joins.len(), 1, "{prov}");
+    let j = &joins[0];
+    assert_eq!(j["kind"], json!("inner"), "{prov}");
+    assert_eq!(j["on_left"], json!("customer_key"), "{prov}");
+    assert_eq!(j["on_right"], json!("key"), "{prov}");
+    let joined = j["joined"].as_array().expect("joined mappings");
+    assert_eq!(joined.len(), 2, "{prov}");
+    assert_eq!(joined[0]["physical_type"], json!("crm_customers"), "{prov}");
+    assert_eq!(joined[1]["physical_type"], json!("shop_clients"), "{prov}");
+    // a physical right side: no join record, nothing fabricated
+    let raw_right = rest(
+        &k,
+        "MATCH Order JOIN crm_customers ON customer_key == cust_id RETURN *",
+        &admin(),
+        Mode::Semantic,
+    );
+    let prov = &raw_right["provenance"];
+    assert!(
+        prov.get("joins").is_none() || prov["joins"].as_array().unwrap().is_empty(),
+        "{prov}"
+    );
+    // a physical LEFT side with a mapped right side: the block survives — the join record
+    // carries the right mappings, and the left adds no fabricated mapping
+    let mixed = rest(
+        &k,
+        "MATCH crm_orders JOIN Customer ON buyer == key RETURN *",
+        &admin(),
+        Mode::Semantic,
+    );
+    let prov = &mixed["provenance"];
+    assert!(
+        prov.is_object(),
+        "the block survives a physical left side: {mixed}"
+    );
+    assert_eq!(prov["mappings"].as_array().unwrap().len(), 0, "{prov}");
+    let joins = prov["joins"].as_array().expect("joins");
+    assert_eq!(joins.len(), 1, "{prov}");
+    assert_eq!(joins[0]["on_left"], json!("buyer"), "{prov}");
+    assert_eq!(joins[0]["joined"].as_array().unwrap().len(), 2, "{prov}");
+}
+
+/// PR 13 C4: a tenant without its own ontology queries the GLOBAL one — the provenance names
+/// the global ontology, never anything fabricated for the tenant.
+#[test]
+fn a_tenant_without_its_own_ontology_names_the_global_one() {
+    let _serial = crate::http::ontology_serial();
+    let k = crate::tests::m2_kernel("global-fallback");
+    crate::tools::tool_save_ontology(
+        &k,
+        &json!({"subject": "admin", "roles": ["admin"], "definition": {
+            "namespace": "global", "version": "1",
+            "classes": [{"name": "Customer", "properties": ["key", "email"]}],
+            "property_defs": [
+                {"name": "key", "type": "Text"},
+                {"name": "email", "type": "Text"},
+            ],
+            "mappings": [{"source": "kernel", "physical_type": "customers", "class": "Customer",
+                          "property_map": {"cust_id": "key", "mail": "email"}}],
+        }}),
+    )
+    .expect("global ontology");
+    let other = crate::Subject::scoped("eve".into(), vec!["admin".into()], Some("other".into()));
+    let reply = rest(&k, "MATCH Customer RETURN *", &other, Mode::Semantic);
+    let prov = &reply["provenance"];
+    assert!(prov.is_object(), "{reply}");
+    assert_eq!(
+        prov["ontology"]["version"],
+        json!(1),
+        "the global ontology: {prov}"
+    );
+    assert_eq!(prov["mappings"][0]["class"], json!("Customer"), "{prov}");
 }

@@ -426,7 +426,8 @@ fn row_set_provenance(c: &SemanticCompile, mode: Mode) -> Option<J> {
             }
         }
     }
-    if mappings.is_empty() {
+    // no MappingUsed anywhere — not on the left plans, not under a join — means no provenance
+    if mappings.is_empty() && joins.is_empty() {
         return None;
     }
     let ontology = c.ontology.as_ref().map_or(J::Null, |id| {
@@ -496,6 +497,7 @@ pub(crate) fn explain(c: &SemanticCompile) -> J {
 #[cfg(test)]
 mod provenance_fuzz_tests {
     use super::*;
+    use aikoql_compiler::resolve::JoinUsed;
     use aikoql_kernel::ir::IrPlan;
     use aikoql_kernel::knowledge::ontology::OntologyIdentity;
     use aikoql_kernel::KOID;
@@ -536,10 +538,26 @@ mod provenance_fuzz_tests {
                         operators: vec![],
                     },
                     mapping: (r.next() % 2 == 0).then(|| mapping(&mut r)),
-                    joined: (r.next() % 2 == 0)
-                        .then(|| vec![mapping(&mut r), mapping(&mut r)])
-                        .unwrap_or_default(),
-                    join: None,
+                    join: (r.next() % 2 == 0).then(|| JoinUsed {
+                        kind: if r.next() % 2 == 0 {
+                            aikoql_compiler::parser::ast::JoinKind::Inner
+                        } else {
+                            aikoql_compiler::parser::ast::JoinKind::Left
+                        },
+                        on_left: format!("l{}", r.next() % 9),
+                        on_right: format!("r{}", r.next() % 9),
+                    }),
+                    // the resolver's invariant: a joined list rides a join clause only
+                    joined: Vec::new(),
+                })
+                .collect::<Vec<_>>();
+            let plans = plans
+                .into_iter()
+                .map(|mut p| {
+                    if p.join.is_some() {
+                        p.joined = vec![mapping(&mut r), mapping(&mut r)];
+                    }
+                    p
                 })
                 .collect();
             let c = SemanticCompile {
@@ -554,24 +572,55 @@ mod provenance_fuzz_tests {
                 merge: None,
                 aggregates: vec![],
             };
-            let p = row_set_provenance(&c, Mode::Semantic);
-            match p {
-                None => {}
-                Some(block) => {
-                    assert_eq!(block["schema_version"], json!(1), "{block}");
-                    assert_eq!(block["granularity"], json!("row_set"), "{block}");
-                    let mappings = block["mappings"].as_array().unwrap();
-                    let planned: usize = c
-                        .plans
-                        .iter()
-                        .map(|p| usize::from(p.mapping.is_some()))
-                        .sum();
-                    assert_eq!(mappings.len(), planned, "{block}");
-                    match &c.ontology {
-                        Some(id) => {
-                            assert_eq!(block["ontology"]["koid"], json!(id.koid.to_hex()));
+            for mode in [Mode::Semantic, Mode::Raw] {
+                let p = row_set_provenance(&c, mode);
+                match p {
+                    None => {
+                        let any_mapping = c
+                            .plans
+                            .iter()
+                            .any(|p| p.mapping.is_some() || !p.joined.is_empty());
+                        assert!(
+                            mode == Mode::Raw || !any_mapping,
+                            "a mapping somewhere demands a block: {c:?}"
+                        );
+                    }
+                    Some(block) => {
+                        assert_ne!(mode, Mode::Raw, "raw never carries provenance");
+                        assert_eq!(block["schema_version"], json!(1), "{block}");
+                        assert_eq!(block["granularity"], json!("row_set"), "{block}");
+                        let mappings = block["mappings"].as_array().unwrap();
+                        let planned: usize = c
+                            .plans
+                            .iter()
+                            .map(|p| usize::from(p.mapping.is_some()))
+                            .sum();
+                        assert_eq!(mappings.len(), planned, "{block}");
+                        match &c.ontology {
+                            Some(id) => {
+                                assert_eq!(block["ontology"]["koid"], json!(id.koid.to_hex()));
+                                assert_eq!(block["ontology"]["version"], json!(id.version));
+                            }
+                            None => assert!(block["ontology"].is_null(), "{block}"),
                         }
-                        None => assert!(block["ontology"].is_null(), "{block}"),
+                        // the mapping fields are exactly the compiled ones, never invented
+                        let mut planned: Vec<&MappingUsed> = c
+                            .plans
+                            .iter()
+                            .flat_map(|p| p.mapping.iter().chain(p.joined.iter()))
+                            .collect();
+                        planned.dedup_by(|a, b| {
+                            (a.source.as_str(), a.physical_type.as_str())
+                                == (b.source.as_str(), b.physical_type.as_str())
+                        });
+                        for m in block["mappings"].as_array().unwrap() {
+                            assert!(
+                                planned.iter().any(|p| {
+                                    p.source == m["source"] && p.physical_type == m["physical_type"]
+                                }),
+                                "an invented mapping: {block}"
+                            );
+                        }
                     }
                 }
             }

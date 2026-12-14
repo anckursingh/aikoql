@@ -361,7 +361,11 @@ fn a_mapping_change_is_traceable_in_the_provenance() {
             .unwrap();
             save(&k, definition("Customer", json!([])));
             let first = query(&k, "MATCH Customer RETURN *", Mode::Semantic);
-            assert_eq!(first["provenance"]["ontology"]["version"], json!(1), "{first}");
+            assert_eq!(
+                first["provenance"]["ontology"]["version"],
+                json!(1),
+                "{first}"
+            );
             assert_eq!(
                 first["provenance"]["mappings"][0]["names"]["key"],
                 json!("id"),
@@ -384,7 +388,11 @@ fn a_mapping_change_is_traceable_in_the_provenance() {
             });
             save(&k, v2);
             let second = query(&k, "MATCH Customer RETURN *", Mode::Semantic);
-            assert_eq!(second["provenance"]["ontology"]["version"], json!(2), "{second}");
+            assert_eq!(
+                second["provenance"]["ontology"]["version"],
+                json!(2),
+                "{second}"
+            );
             assert_eq!(
                 second["provenance"]["mappings"][0]["source"],
                 json!("crm"),
