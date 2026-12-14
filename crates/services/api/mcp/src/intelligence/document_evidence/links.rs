@@ -21,6 +21,8 @@ pub(super) fn expand(
     caller: &Subject,
     primary: &[J],
     extractor: &dyn EntityExtractor,
+    document: Option<&str>,
+    include: impl Fn(&KnowledgeObject) -> bool,
 ) -> Result<Vec<J>, String> {
     let Some((anchor, excerpt)) = primary.iter().find_map(|row| anchor(kernel, caller, row)) else {
         return Ok(Vec::new());
@@ -35,12 +37,14 @@ pub(super) fn expand(
     let mut seen: BTreeSet<_> = primary.iter().filter_map(source_id).collect();
     let mut linked = Vec::new();
     for name in anchor_names(excerpt, names) {
-        for entity in entities(kernel, caller, &anchor, &name)? {
+        for entity in entities(kernel, caller, &anchor, &name, document)? {
             for chunk in passages(kernel, caller, &entity) {
                 if linked.len() == MAX_LINKED_EXCERPTS {
                     return Ok(linked);
                 }
-                if !seen.contains(&chunk.koid) {
+                if !seen.contains(&chunk.koid)
+                    && include(&chunk)
+                    && document.is_none_or(|id| matches!(chunk.properties.get("document"), Some(Value::Text(source)) if source == id)) {
                     if let Some(excerpt) = linked_excerpt(&chunk, &name, anchor.koid) {
                         seen.insert(chunk.koid);
                         linked.push(excerpt);
@@ -99,6 +103,7 @@ fn entities(
     caller: &Subject,
     anchor: &KnowledgeObject,
     name: &str,
+    document: Option<&str>,
 ) -> Result<Vec<KnowledgeObject>, String> {
     let subject = match &anchor.metadata.tenant {
         Some(tenant) => caller.clone().in_tenant(tenant),
@@ -109,7 +114,10 @@ fn entities(
             context: (&subject).into(),
             filter: Some(PropertyFilter {
                 type_name: Some(T_ENTITY.into()),
-                required: Vec::new(),
+                required: document
+                    .map(|id| ("document".into(), Value::Text(id.into())))
+                    .into_iter()
+                    .collect(),
             }),
             text: Some(name.into()),
             vector: None,
@@ -147,7 +155,7 @@ fn passages<'a>(
         })
 }
 
-fn current(ko: &KnowledgeObject, now: u64) -> bool {
+pub(super) fn current(ko: &KnowledgeObject, now: u64) -> bool {
     ko.lifecycle.state != LifecycleState::Deleted
         && ko.epistemic_status() != EpistemicStatus::Superseded
         && ko.valid_at(now)
@@ -161,16 +169,32 @@ fn same_document(entity: &KnowledgeObject, chunk: &KnowledgeObject) -> bool {
 }
 
 fn readable_document(kernel: &Kernel, caller: &Subject, passage: &KnowledgeObject) -> bool {
-    let Some(Value::Text(id)) = passage.properties.get("document") else {
-        return false;
+    document_for_passage(kernel, caller, passage).is_some()
+}
+
+pub(super) fn readable_saved_document(
+    kernel: &Kernel,
+    caller: &Subject,
+    passage: &KnowledgeObject,
+) -> bool {
+    crate::tools::doc_graph::DOC_TYPES.contains(&passage.metadata.type_name.as_str())
+        && document_for_passage(kernel, caller, passage)
+            .is_some_and(|doc| crate::tools::doc_graph::graph_info(&doc)["status"] == "saved")
+}
+
+fn document_for_passage(
+    kernel: &Kernel,
+    caller: &Subject,
+    passage: &KnowledgeObject,
+) -> Option<KnowledgeObject> {
+    let Value::Text(id) = passage.properties.get("document")? else {
+        return None;
     };
-    let Ok(id) = KOID::from_hex(id) else {
-        return false;
-    };
-    kernel.get(caller, &id).is_ok_and(|doc| {
+    let id = KOID::from_hex(id).ok()?;
+    kernel.get(caller, &id).ok().filter(|doc| {
         doc.metadata.type_name == "aikoql:document"
             && doc.metadata.tenant == passage.metadata.tenant
-            && current(&doc, kernel.clock_now())
+            && current(doc, kernel.clock_now())
     })
 }
 
@@ -248,7 +272,7 @@ mod tests {
         let primary = [
             json!({"koid":anchor, "properties":{"excerpt":"DocumentPage: The winning project came from Harbor Lab."}}),
         ];
-        let evidence = expand(&k, &caller, &primary, &KnownEntity).unwrap();
+        let evidence = expand(&k, &caller, &primary, &KnownEntity, None, |_| true).unwrap();
         assert_eq!(evidence.len(), 1);
         assert_eq!(evidence[0]["koid"], bridge);
         assert_eq!(evidence[0]["linked_from"], anchor);
@@ -256,7 +280,19 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("Dana Rivers"));
-        assert!(expand(&k, &caller, &[], &KnownEntity).unwrap().is_empty());
+        assert!(expand(&k, &caller, &[], &KnownEntity, None, |_| true)
+            .unwrap()
+            .is_empty());
+        assert!(
+            expand(&k, &caller, &primary, &KnownEntity, Some(&intro), |_| true)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(expand(&k, &caller, &primary, &KnownEntity, None, |ko| {
+            readable_saved_document(&k, &caller, ko)
+        })
+        .unwrap()
+        .is_empty());
     }
 }
 

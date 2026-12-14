@@ -22,12 +22,31 @@ pub(super) fn answer(
     caller: &Subject,
     question: &str,
     mode: RetrievalMode,
+    document: Option<&str>,
+    strict: bool,
 ) -> Result<J, String> {
+    let upload = document
+        .map(|id| selected_upload(kernel, caller, id))
+        .transpose()?;
+    let document = upload.as_ref().map(|ko| ko.koid.to_hex());
+    let scope = match upload.as_ref().and_then(|ko| ko.metadata.tenant.as_ref()) {
+        Some(tenant) => caller.clone().in_tenant(tenant),
+        None => caller.clone(),
+    };
     let reranker = (mode != RetrievalMode::Hybrid)
         .then(crate::tools::query::reranker)
         .flatten();
-    let candidates =
-        crate::chat::context::retrieve_evidence(kernel, caller, question, reranker.as_deref())?;
+    let include = |ko: &aikoql_kernel::KnowledgeObject| {
+        !strict || links::readable_saved_document(kernel, &scope, ko)
+    };
+    let candidates = crate::chat::context::retrieve_evidence(
+        kernel,
+        &scope,
+        question,
+        reranker.as_deref(),
+        document.as_deref(),
+        include,
+    )?;
     let mut result = pack_evidence(question, candidates);
     let evidence = result["evidence"].as_array_mut().expect("evidence array");
     let primary_count = evidence.len();
@@ -35,7 +54,14 @@ pub(super) fn answer(
         .then(crate::tools::query::entity_extractor)
         .flatten();
     let graph_warning = extractor.as_deref().and_then(|model| {
-        match links::expand(kernel, caller, evidence, model) {
+        match links::expand(
+            kernel,
+            &scope,
+            evidence,
+            model,
+            document.as_deref(),
+            include,
+        ) {
             Ok(linked) => {
                 evidence.extend(linked);
                 None
@@ -55,6 +81,31 @@ pub(super) fn answer(
         result["warnings"] = json!([{ "message": message }]);
     }
     Ok(result)
+}
+
+fn selected_upload(
+    kernel: &Kernel,
+    caller: &Subject,
+    id: &str,
+) -> Result<aikoql_kernel::KnowledgeObject, String> {
+    let id = crate::KOID::from_hex(id)
+        .map_err(|_| "invalid intelligence request: invalid document ID".to_string())?;
+    let doc = kernel
+        .get(caller, &id)
+        .map_err(|_| "ACCESS_DENIED: selected document is unavailable".to_string())?;
+    let allowed = doc.metadata.type_name == "aikoql:document"
+        && links::current(&doc, kernel.clock_now())
+        && caller
+            .tenant
+            .as_ref()
+            .is_none_or(|tenant| doc.metadata.tenant.as_ref() == Some(tenant));
+    if !allowed {
+        return Err("ACCESS_DENIED: selected document is unavailable".into());
+    }
+    if crate::tools::doc_graph::graph_info(&doc)["status"] != "saved" {
+        return Err("invalid intelligence request: save the document to the knowledge base before asking about it".into());
+    }
+    Ok(doc)
 }
 
 fn pack_evidence(question: &str, candidates: Vec<Fact>) -> J {

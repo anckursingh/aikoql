@@ -229,10 +229,19 @@ fn ensure_same_caller(expected: &Subject, current: &Subject) -> Result<(), Strin
 #[serde(deny_unknown_fields)]
 struct StudioAskRequest {
     question: String,
+    mode: Option<StudioAskMode>,
+    document_koid: Option<String>,
     #[serde(default)]
     evidence_only: bool,
     #[serde(default)]
     retrieval: document_evidence::RetrievalMode,
+}
+
+#[derive(Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum StudioAskMode {
+    Documents,
+    Knowledge,
 }
 
 pub(crate) fn studio_ask(
@@ -241,29 +250,59 @@ pub(crate) fn studio_ask(
     body: &serde_json::Value,
     reauthorize: impl Fn() -> Result<Subject, String>,
 ) -> Result<serde_json::Value, String> {
-    let request: StudioAskRequest = serde_json::from_value(body.clone()).map_err(|_| {
-        "invalid intelligence request: expected a question, optional evidence_only flag, and optional retrieval mode"
-    })?;
+    let request: StudioAskRequest = serde_json::from_value(body.clone())
+        .map_err(|error| format!("invalid intelligence request: {error}"))?;
     if !(1..=2000).contains(&request.question.trim().chars().count()) {
         return Err("question must be 1-2000 characters".into());
+    }
+    if (request.evidence_only && request.mode == Some(StudioAskMode::Knowledge))
+        || (request.document_koid.is_some() && request.mode != Some(StudioAskMode::Documents))
+    {
+        return Err(
+            "invalid intelligence request: document selection requires Documents mode".into(),
+        );
     }
     let evidence = || {
         ensure_same_caller(caller, &reauthorize()?)?;
         let head = execution::journal_head(kernel)?;
-        let result =
-            document_evidence::answer(kernel, caller, &request.question, request.retrieval)?;
+        let result = document_evidence::answer(
+            kernel,
+            caller,
+            &request.question,
+            request.retrieval,
+            request.document_koid.as_deref(),
+            request.mode == Some(StudioAskMode::Documents),
+        )?;
         ensure_same_caller(caller, &reauthorize()?)?;
         if execution::journal_head(kernel)? != head {
             return Err("CONTEXT_CHANGED: data or policy changed during retrieval; retry".into());
         }
         Ok(result)
     };
-    if request.evidence_only
-        || crate::http::registry_for(caller.tenant.as_deref())
-            .is_none_or(|registry| registry.identity().is_none())
-        || crate::chat::client::runtime_config().is_none()
-    {
+    if request.evidence_only || request.mode == Some(StudioAskMode::Documents) {
         return evidence();
+    }
+    let has_ontology = crate::http::registry_for(caller.tenant.as_deref())
+        .is_some_and(|registry| registry.identity().is_some());
+    let has_model = crate::chat::client::runtime_config().is_some();
+    if !has_ontology || !has_model {
+        if request.mode.is_none() {
+            return evidence();
+        }
+        let (code, message) = if !has_ontology {
+            (
+                "ONTOLOGY_REQUIRED",
+                "Publish an ontology for this tenant to ask about its knowledge objects.",
+            )
+        } else {
+            (
+                "MODEL_REQUIRED",
+                "Connect a query model to ask questions in Knowledge mode.",
+            )
+        };
+        return Ok(
+            serde_json::json!({"status": "refused", "error": {"code": code, "message": message}}),
+        );
     }
     let request_body = serde_json::json!({
         "schema_version": contracts::SCHEMA_VERSION,
@@ -274,7 +313,7 @@ pub(crate) fn studio_ask(
         "max_rows": 100,
     });
     let result = query_for_session(kernel, caller, &request_body.to_string(), &reauthorize)?;
-    if result["error"]["code"] == "UNSUPPORTED_INTENT" {
+    if request.mode.is_none() && result["error"]["code"] == "UNSUPPORTED_INTENT" {
         evidence()
     } else {
         Ok(result)
@@ -671,6 +710,83 @@ mod tests {
     use crate::intelligence::context;
     use crate::{OntologyRegistry, Subject};
     use std::sync::Mutex;
+
+    #[test]
+    fn studio_ask_keeps_explicit_modes_separate() {
+        let kernel = crate::chat::stub::kernel();
+        let caller = Subject::scoped("alice".into(), vec![], Some("ask-no-ontology".into()));
+        for (request, expected) in [
+            (
+                serde_json::json!({"question": "Find a passage"}),
+                "completed",
+            ),
+            (
+                serde_json::json!({"question": "Find a passage", "mode": "documents"}),
+                "completed",
+            ),
+            (
+                serde_json::json!({"question": "Find a passage", "mode": "knowledge"}),
+                "refused",
+            ),
+        ] {
+            let result =
+                super::studio_ask(&kernel, &caller, &request, || Ok(caller.clone())).unwrap();
+            assert_eq!(result["status"], expected);
+            if expected == "refused" {
+                assert_eq!(result["error"]["code"], "ONTOLOGY_REQUIRED");
+                assert!(result["evidence"].is_null());
+            } else {
+                assert_eq!(result["execution"]["kind"], "document_evidence");
+            }
+        }
+    }
+
+    #[test]
+    fn studio_ask_retrieves_evidence_only_from_the_selected_document() {
+        use crate::chat::stub::{kernel, seed};
+        let kernel = kernel();
+        let parent = |tenant| {
+            seed(
+                &kernel,
+                Some(tenant),
+                "aikoql:document",
+                &[("graph_status", "saved")],
+            )
+        };
+        let selected = parent("ask-files");
+        let other = parent("ask-files");
+        let foreign = parent("ask-private");
+        let chunk = |doc: &str, text| {
+            seed(
+                &kernel,
+                Some("ask-files"),
+                crate::tools::doc_graph::T_CHUNK,
+                &[("document", doc), ("text", text)],
+            )
+        };
+        let visa = chunk(&selected, "Alex Example previously worked for Visa.");
+        chunk(&other, "Alex Example previously worked for Northwind.");
+        let caller = Subject::scoped("alice".into(), vec![], Some("ask-files".into()));
+        let ask = |id: &str| {
+            super::studio_ask(
+                &kernel,
+                &caller,
+                &serde_json::json!({
+                    "question": "Where did Alex Example work?", "mode": "documents", "document_koid": id
+                }),
+                || Ok(caller.clone()),
+            )
+        };
+        let result = ask(&selected).unwrap();
+        assert_eq!(result["execution"]["row_count"], 1, "{result}");
+        assert_eq!(result["evidence"][0]["koid"], visa);
+        assert!(result["evidence"][0]["properties"]["excerpt"]
+            .as_str()
+            .unwrap()
+            .contains("Visa"));
+        assert!(ask(&foreign).unwrap_err().starts_with("ACCESS_DENIED:"));
+        assert!(ask(&visa).unwrap_err().starts_with("ACCESS_DENIED:"));
+    }
 
     #[test]
     fn studio_ask_accepts_opt_in_document_retrieval_modes() {

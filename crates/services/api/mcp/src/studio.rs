@@ -196,6 +196,18 @@ table { width: 100%; border-collapse: collapse; font-size: 11px; }
 th { background: rgba(var(--accent-rgb),0.06); color: var(--accent); padding: 6px 10px; text-align: left; font-weight: 600; position: sticky; top: 0; }
 td { padding: 5px 10px; border-bottom: 1px solid var(--border); max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ask-evidence-table td:first-child { max-width: none; white-space: normal; overflow-wrap: anywhere; }
+#panel-ask .ask-toolbar, .ask-scope { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ask-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 30%); gap: 12px; align-items: start; }
+.ask-toolbar button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.ask-scope label { display: grid; gap: 4px; font-size: 11px; color: var(--muted); }
+#ask-document { max-width: min(320px, 70vw); }
+#ask-history { display: grid; gap: 6px; }
+#ask-history button { text-align: left; white-space: normal; overflow-wrap: anywhere; }
+#ask-history button[aria-current="true"] { border-color: var(--accent); }
+#ask-source-id, #ask-source-body { overflow-wrap: anywhere; }
+#ask-source-body pre { white-space: pre-wrap; }
+#panel-ask [hidden] { display: none; }
+@media (max-width: 980px) { .ask-layout { grid-template-columns: minmax(0, 1fr); } }
 tr:hover td { background: rgba(var(--accent-rgb),0.03); }
 .empty-state { color: var(--muted); text-align: center; padding: 40px 20px; font-size: 12px; font-style: italic; }
 .loading { color: var(--muted); font-size: 12px; padding: 20px; }
@@ -675,13 +687,13 @@ td a:hover { text-decoration: underline; }
       <!-- ── Ask ── -->
       <div class="panel" id="panel-ask">
         <div class="card" style="margin-bottom:12px;">
-          <h3>Ask</h3>
-          <p style="font-size:11px;color:var(--muted);">Ask for AikoQL query results or find supporting document excerpts.</p>
-          <div id="ask-disabled" style="display:none;font-size:12px;color:var(--orange);" role="status">No model is connected. Document evidence is available.</div>
-          <div id="ask-model" style="font-size:11px;color:var(--muted);"></div>
+          <div class="ask-toolbar" role="group" aria-label="Ask mode">
+            <button type="button" class="btn btn-sec" id="ask-mode-documents" aria-pressed="true" data-mode="documents" data-click="selectAskMode">Documents</button>
+            <button type="button" class="btn btn-sec" id="ask-mode-knowledge" aria-pressed="false" data-mode="knowledge" data-click="selectAskMode">Knowledge</button>
+          </div>
         </div>
-        <div class="card" id="chat-connect-panel" style="display:none;margin-bottom:12px;">
-          <h4>Model connection</h4>
+        <details class="card" id="chat-connect-panel" style="display:none;margin-bottom:12px;">
+          <summary>Query model connection</summary>
           <p style="font-size:11px;color:var(--muted);">Choose a model reachable from this AikoQL server. The connection probe makes one short model request. Credentials are kept in memory and are never shown again or saved to disk.</p>
           <label style="display:block;font-size:11px;color:var(--muted);margin:8px 0;">Provider
             <select id="chat-provider" data-change="chatProviderChanged" style="display:block;width:100%;margin-top:4px;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;">
@@ -706,19 +718,37 @@ td a:hover { text-decoration: underline; }
             <button class="btn btn-sec btn-sm" data-click="disconnectChatModel">Disconnect</button>
           </div>
           <div id="chat-connection-result" role="status" style="font-size:12px;margin-top:8px;"></div>
-        </div>
+        </details>
+        <div class="ask-layout">
+        <section aria-label="Ask question and result">
         <div class="card" id="ask-form" style="margin-bottom:12px;">
-          <label style="font-size:11px;color:var(--muted);">Tenant <select id="ask-tenant"><option value="">All tenants</option></select></label>
-          <label style="font-size:11px;color:var(--muted);"><input type="checkbox" id="ask-evidence-only" /> Find document evidence only</label>
-          <label style="font-size:11px;color:var(--muted);">Document retrieval <select id="ask-retrieval">
+          <div class="ask-scope">
+          <label>Tenant <select id="ask-tenant" data-change="askTenantChanged"><option value="">Session scope</option></select></label>
+          <label id="ask-document-field">Document <select id="ask-document" data-change="askScopeChanged"><option value="">All accessible documents</option></select></label>
+          <label id="ask-retrieval-field">Retrieval <select id="ask-retrieval">
             <option value="hybrid">Hybrid search</option>
             <option value="reranked">Hybrid + reranker</option>
             <option value="entity_linked">Hybrid + reranker + entity links</option>
           </select></label>
-          <textarea id="ask-question" rows="3" maxlength="2000" placeholder="Ask a question… (Ctrl/Cmd+Enter to send)" style="width:100%;margin-top:8px;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:12px;box-sizing:border-box;"></textarea>
+          </div>
+          <p id="ask-document-status" role="status" hidden></p>
+          <p id="ask-disabled" role="status" hidden></p>
+          <p id="ask-model" hidden></p>
+          <label for="ask-question" id="ask-question-label">Question about documents</label>
+          <textarea id="ask-question" rows="3" maxlength="2000" placeholder="Ask about a document… (Ctrl/Cmd+Enter to send)" style="width:100%;margin-top:8px;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:12px;box-sizing:border-box;"></textarea>
           <div style="margin-top:8px;"><button class="btn btn-pri btn-sm" id="ask-submit" data-click="askQuestion">Ask</button></div>
         </div>
-        <div id="ask-result"></div>
+        <div id="ask-result" role="status"></div>
+        </section>
+        <aside aria-label="Ask details">
+          <section class="card" id="ask-source" aria-labelledby="ask-source-title" hidden>
+            <div class="ask-toolbar"><h4 id="ask-source-title" tabindex="-1">Source</h4><button type="button" class="btn btn-sec btn-sm" data-click="closeAskSource">Close</button></div>
+            <p class="mono" id="ask-source-id"></p>
+            <div id="ask-source-body"></div>
+          </section>
+          <section class="card" aria-labelledby="ask-history-title"><h4 id="ask-history-title">Recent questions</h4><div id="ask-history"></div></section>
+        </aside>
+        </div>
       </div>
 
       <!-- ── Administration ── -->

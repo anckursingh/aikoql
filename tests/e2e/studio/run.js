@@ -103,9 +103,12 @@ async function checkChatDisabledNotice(browser) {
     await pg.click('[data-click="doLogin"]'); await pg.waitForTimeout(1500);
     await pg.locator('button[data-panel="ask"]').click({ timeout: 2000 }).catch(() => {});
     await pg.waitForTimeout(800);
-    const notice = await pg.locator('#ask-disabled:visible').count() ? await pg.innerText('#ask-disabled') : '';
-    ok('Ask still offers evidence when no model is configured',
-      /Document evidence is available/.test(notice) && (await pg.locator('#ask-form:visible').count()) === 1, notice);
+    ok('Documents is available without a query model',
+      (await pg.locator('#ask-document:visible').count()) === 1 && (await pg.locator('#ask-form:visible').count()) === 1);
+    await pg.click('#ask-mode-knowledge');
+    await pg.waitForSelector('#ask-disabled:visible');
+    ok('Knowledge explains the missing query model',
+      /model/i.test(await pg.innerText('#ask-disabled')));
   } finally { server.kill(); fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
@@ -446,20 +449,24 @@ async function main() {
       await page.waitForTimeout(300);
     };
     await page.locator('button[data-panel="ask"]').click({ timeout: 2000 }).catch(() => {});
+    await page.click('#ask-mode-knowledge');
     await page.waitForTimeout(900);
     await page.selectOption('#ask-tenant', 't1', { timeout: 1500 }).catch(() => {});
     await askSubmit('Which companies exist?');
     ok('Ask displays the database record', /AikoQL query results[\s\S]*Acme/.test(await page.innerText('#ask-result')), await page.innerText('#ask-result'));
-    await page.locator('#ask-result a[data-click="openInInspector"]').first().click({ timeout: 2000 }).catch(() => {});
-    await page.waitForTimeout(700);
+    const citation = page.locator('#ask-result [data-click="openAskSource"]').first();
     ok('the evidence link comes from the executed row',
-      await page.evaluate(k => { const a = document.querySelector('#ask-result a[data-click="openInInspector"]'); return !!a && a.dataset.koid === k; }, chatState.companyKoid));
-    ok('a koid link opens the Inspector',
-      await page.evaluate(() => document.getElementById('panel-inspector').classList.contains('active') && document.getElementById('inspector-search-input').value.length > 8));
-    await page.locator('button[data-panel="ask"]').click({ timeout: 2000 }).catch(() => {}); await page.waitForTimeout(500);
+      (await citation.getAttribute('data-koid')) === chatState.companyKoid);
+    await citation.click();
+    ok('a citation opens the source while keeping Ask active',
+      (await page.locator('#ask-source:visible').count()) === 1 && (await page.innerText('#ask-source-id')) === chatState.companyKoid);
     await askSubmit('an unknowable thing');
-    ok('an unsupported query shows document evidence',
-      /Document evidence/.test(await page.innerText('#ask-result')), await page.innerText('#ask-result'));
+    await page.click('#ask-result [data-click="askInDocuments"]');
+    ok('the suggested mode preserves the question without sharing results',
+      (await page.inputValue('#ask-question')) === 'an unknowable thing'
+      && (await page.locator('#ask-result #ask-answer').count()) === 0);
+    await page.click('#ask-mode-knowledge');
+    ok('Knowledge keeps its question history', /Which companies exist/.test(await page.innerText('#ask-history')));
     await askSubmit('hostile companies');
     ok('a hostile answer string is rendered inertly',
       await page.evaluate(() => { const r = document.getElementById('ask-result'); return !!r && r.querySelectorAll('img,[onerror]').length === 0 && !window.__pwned && r.textContent.includes('<img src=x'); }));

@@ -54,6 +54,9 @@ function showLogin() {
   document.getElementById('login-overlay').style.display = 'flex';
   document.getElementById('app').style.display = 'none';
   authToken = null; currentUser = null;
+  clearTimeout(draftTimer);
+  window.__cmSetValue?.('');
+  clearAskWorkspace();
 }
 async function doLogin() {
   const u = document.getElementById('login-user').value.trim();
@@ -192,12 +195,14 @@ function panelFromHash() {
 }
 window.addEventListener('hashchange', () => {
   const p = panelFromHash();
-  if (p && p !== activePanel) switchPanel(p, true);
+  if (p && (p === 'ask' || p !== activePanel)) switchPanel(p, true);
 });
 function switchPanel(name, fromRoute) {
   closeNav();
   activePanel = name;
-  if (!fromRoute && location.hash !== '#/' + name) history.pushState(null, '', '#/' + name);
+  if (name === 'ask' && fromRoute) askMode = askModeFromHash();
+  const route = name === 'ask' ? '#/ask/' + askMode : '#/' + name;
+  if (!fromRoute && location.hash !== route) history.pushState(null, '', route);
   document.querySelectorAll('#sidebar nav button').forEach(b => {
     const on = b.dataset.panel === name;
     b.classList.toggle('active', on);
@@ -220,7 +225,7 @@ function switchPanel(name, fromRoute) {
   if (name === 'benchmarks') loadBenchmarks();
   if (name === 'documents') loadDocuments();
   if (name === 'sources') loadSourcesPanel();
-  if (name === 'ask') loadAskPanel();
+  if (name === 'ask') { renderAskMode(); loadAskPanel(); loadAskDocuments(); }
 }
 document.querySelectorAll('#sidebar nav button').forEach(b => {
   b.addEventListener('click', () => switchPanel(b.dataset.panel));
@@ -244,7 +249,8 @@ setInterval(updateStatus, 15000);
 function initApp() {
   // land where the address says (or where the person was), and make the address true
   const first = panelFromHash() || 'query';
-  if (location.hash !== '#/' + first && !/^#[a-z]+=/.test(location.hash)) history.replaceState(null, '', '#/' + first);
+  const route = first === 'ask' ? '#/ask/' + askModeFromHash() : '#/' + first;
+  if (location.hash !== route && !/^#[a-z]+=/.test(location.hash)) history.replaceState(null, '', route);
   switchPanel(first, true);
   updateStatus();
   loadTenants();
@@ -266,7 +272,10 @@ let tenantContext = '';
 function applyTenantContext() {
   TENANT_SELECTS.forEach(id => {
     const sel = document.getElementById(id);
-    if (sel && sel.value !== tenantContext) sel.value = tenantContext;
+    if (sel && sel.value !== tenantContext) {
+      sel.value = tenantContext;
+      if (id === 'ask-tenant') resetAskDocuments();
+    }
   });
   const g = document.getElementById('tenant-context');
   if (g && g.value !== tenantContext) g.value = tenantContext;
@@ -299,13 +308,14 @@ function loadTenants() {
     st.innerHTML = '<option value="">Global</option>' + [...tenants].map(t => '<option value="'+esc(t)+'">'+esc(t)+'</option>').join('');
     st.value = srcCur;
     const at = document.getElementById('ask-tenant'), askCur = at.value;
-    at.innerHTML = '<option value="">All tenants</option>' + [...tenants].map(t => '<option value="'+esc(t)+'">'+esc(t)+'</option>').join('');
+    at.innerHTML = '<option value="">Session scope</option>' + [...tenants].map(t => '<option value="'+esc(t)+'">'+esc(t)+'</option>').join('');
     at.value = askCur;
     const gctx = document.getElementById('tenant-context');
     gctx.innerHTML = '<option value="">Each panel’s default</option>' + [...tenants].map(t => '<option value="'+esc(t)+'">'+esc(t)+'</option>').join('');
     tenantContext = store.get('tenant', '');
     document.getElementById('graph-tenant').innerHTML = '<option value="">All tenants</option>' + [...tenants].map(t => '<option>'+esc(t)+'</option>').join('');
     applyTenantContext();
+    if (activePanel === 'ask') askTenantChanged();
   }).catch(() => {});
 }
 
@@ -572,7 +582,7 @@ function wireDraft() {
     draftWired = true;
     const ed = document.getElementById('query-editor');
     ['keyup', 'input'].forEach(ev => ed.addEventListener(ev, persistDraft));
-    window.addEventListener('pagehide', () => store.set('draft', window.__cmGetValue()));
+    window.addEventListener('pagehide', () => { if (currentUser) store.set('draft', window.__cmGetValue()); });
   }
   const d = store.get('draft', '');
   if (typeof d === 'string' && d && !window.__cmGetValue()) window.__cmSetValue(d);
@@ -2800,19 +2810,107 @@ async function importSource(name) {
 }
 // Panel: Ask (AikoQL records and document evidence)
 // ═══════════════════════════════════════════
+let askMode = 'documents';
+let askDocumentRequest = 0;
+let askSourceTrigger = null;
+const askThreads = new Map();
+
+function askModeFromHash() {
+  return location.hash === '#/ask/knowledge' ? 'knowledge' : 'documents';
+}
+function askScope() {
+  const tenant = document.getElementById('ask-tenant').value;
+  const document_koid = askMode === 'documents' ? document.getElementById('ask-document').value : '';
+  return {mode: askMode, tenant, document_koid};
+}
+function askScopeKey(scope = askScope()) { return JSON.stringify(scope); }
+function clearAskWorkspace() {
+  askThreads.clear();
+  resetAskDocuments();
+  document.getElementById('ask-question').value = '';
+  renderAskWorkspace();
+}
+
+function selectAskMode(mode, question = '') {
+  if (mode !== 'documents' && mode !== 'knowledge') return;
+  askMode = mode;
+  switchPanel('ask');
+  if (question) document.getElementById('ask-question').value = question;
+}
+function renderAskMode() {
+  const documents = askMode === 'documents';
+  document.getElementById('ask-mode-documents').setAttribute('aria-pressed', String(documents));
+  document.getElementById('ask-mode-knowledge').setAttribute('aria-pressed', String(!documents));
+  document.getElementById('ask-document-field').hidden = !documents;
+  document.getElementById('ask-retrieval-field').hidden = !documents;
+  const notice = document.getElementById('ask-disabled');
+  notice.hidden = true;
+  document.getElementById('ask-model').hidden = true;
+  document.getElementById('chat-connect-panel').style.display = 'none';
+  document.getElementById('ask-document-status').hidden = !documents || !document.getElementById('ask-document-status').textContent;
+  const box = document.getElementById('ask-question');
+  box.placeholder = documents ? 'What does the document say?' : 'Which records match your question?';
+  document.getElementById('ask-question-label').textContent = documents ? 'Question about documents' : 'Question about knowledge objects';
+  askScopeChanged();
+}
+function askScopeChanged() {
+  document.getElementById('ask-question').value = '';
+  renderAskWorkspace();
+}
+function resetAskDocuments() {
+  askDocumentRequest++;
+  document.getElementById('ask-document').replaceChildren(new Option('All accessible documents', ''));
+  document.getElementById('ask-document-status').hidden = true;
+}
+function askTenantChanged() {
+  resetAskDocuments();
+  askScopeChanged();
+  loadAskDocuments();
+}
+async function loadAskDocuments() {
+  if (askMode !== 'documents') return;
+  const ticket = ++askDocumentRequest;
+  const tenant = askScope().tenant;
+  const list = document.getElementById('ask-document');
+  const selected = list.value;
+  const status = document.getElementById('ask-document-status');
+  status.hidden = true;
+  try {
+    const url = '/api/v1/list-documents' + (tenant ? '?tenant=' + encodeURIComponent(tenant) : '');
+    const result = await api(url);
+    if (ticket !== askDocumentRequest || askMode !== 'documents' || tenant !== askScope().tenant) return;
+    const docs = (result.data?.documents || []).filter(d => d.graph?.status === 'saved');
+    list.replaceChildren(new Option('All accessible documents', ''), ...docs.map(d => new Option(d.filename, d.koid)));
+    list.value = docs.some(d => d.koid === selected) ? selected : '';
+    if (list.value !== selected) askScopeChanged();
+    status.textContent = docs.length ? '' : 'No saved documents in this scope. Upload and save a document in Documents.';
+  } catch (e) {
+    if (ticket !== askDocumentRequest || askMode !== 'documents' || tenant !== askScope().tenant) return;
+    status.textContent = 'Could not load saved documents: ' + e.message;
+  }
+  status.hidden = !status.textContent;
+}
+
 async function loadAskPanel() {
-  const off = document.getElementById('ask-disabled'), form = document.getElementById('ask-form'), model = document.getElementById('ask-model');
+  if (askMode !== 'knowledge') return;
+  const threads = askDocumentRequest;
+  const user = currentUser;
+  const relevant = () => currentUser === user && askMode === 'knowledge' && askDocumentRequest === threads;
+  const off = document.getElementById('ask-disabled'), model = document.getElementById('ask-model');
   const connectPanel = document.getElementById('chat-connect-panel');
   try {
     const me = await api('/api/session');
-    currentRoles = Array.isArray(me.roles) ? me.roles : [];
     const st = (await api('/api/v1/chat/status')).data;
-    off.style.display = st.enabled ? 'none' : '';
-    form.style.display = '';
+    if (!relevant()) return;
+    currentRoles = Array.isArray(me.roles) ? me.roles : [];
+    off.textContent = st.enabled ? '' : 'Connect a query model to use Knowledge mode. Documents mode is available.';
+    off.hidden = st.enabled;
+    model.hidden = !st.enabled;
     model.textContent = st.enabled ? 'Provider: ' + st.provider + ' · Model: ' + st.model + (st.reachable === false ? ' — endpoint not reachable' : '') : '';
     connectPanel.style.display = currentRoles.includes('admin') ? '' : 'none';
     if (currentRoles.includes('admin')) {
       const config = (await api('/api/v1/chat/config')).data;
+      if (!relevant()) return;
       if (config.configured) {
         document.getElementById('chat-provider').value = config.provider;
         document.getElementById('chat-model-input').value = config.model;
@@ -2820,8 +2918,9 @@ async function loadAskPanel() {
       chatProviderChanged(document.getElementById('chat-provider'));
     }
   } catch (e) {
+    if (!relevant()) return;
     off.textContent = 'Could not read the chat status: ' + e.message;
-    off.style.display = ''; form.style.display = 'none'; model.textContent = '';
+    off.hidden = false; model.hidden = true;
     connectPanel.style.display = 'none';
   }
 }
@@ -2918,7 +3017,10 @@ async function disconnectChatModel() {
 }
 function renderAskResult(r) {
   if (r.status !== 'completed') {
-    return '<div class="card" id="ask-answer">'+esc(r.error?.message || 'No result was produced.')+'</div>';
+    let h = '<div class="card" id="ask-answer"><p>'+esc(r.error?.message || 'No result was produced.')+'</p>';
+    if (r.error?.code === 'UNSUPPORTED_INTENT') h += '<button type="button" class="btn btn-sec" data-click="askInDocuments">Try in Documents</button>';
+    if (r.error?.code === 'ONTOLOGY_REQUIRED') h += '<button type="button" class="btn btn-sec" data-click="askOpenOntology">Open Ontology</button>';
+    return h + '</div>';
   }
   const isQuery = r.execution.kind === 'database_rows';
   const entries = isQuery ? r.execution.rows : r.evidence;
@@ -2933,11 +3035,11 @@ function renderAskResult(r) {
   for (const warning of r.warnings || []) h += '<p>'+esc(warning.message)+'</p>';
   if (entries.length) {
     h += '<table class="data-table '+esc(isQuery ? '' : 'ask-evidence-table')+'"><thead><tr><th>Result</th><th>Source</th></tr></thead><tbody>';
-    for (const row of entries) {
+    for (const [index, row] of entries.entries()) {
       h += '<tr><td>';
       for (const [name, value] of Object.entries(row.properties)) h += '<div>'+esc(isQuery ? name + ': ' : '')+esc(cell(value))+'</div>';
-      h += '</td><td class="mono"><a href="#" data-koid="'+esc(row.koid)+'" data-click="openInInspector">'+esc(row.koid.substring(0, 16))+'…</a>';
-      if (row.linked_from) h += '<br><a href="#" data-koid="'+esc(row.linked_from)+'" data-click="openInInspector">Linked from</a>';
+      h += '</td><td class="mono"><button type="button" class="btn btn-sec btn-sm" data-index="'+esc(index)+'" data-koid="'+esc(row.koid)+'" data-click="openAskSource" aria-label="Inspect source '+esc(row.koid)+'">'+esc(row.koid.substring(0, 16))+'…</button>';
+      if (row.linked_from) h += '<br><button type="button" class="btn btn-sec btn-sm" data-index="'+esc(index)+'" data-linked="true" data-click="openAskSource">Linked from</button>';
       h += '</td></tr>';
     }
     h += '</tbody></table>';
@@ -2945,28 +3047,107 @@ function renderAskResult(r) {
     h += '<p>'+esc(isQuery ? 'Query returned no records.' : 'No relevant evidence was found.')+'</p>';
   }
   const query = r.generated_query?.query;
-  if (query) h += '<details><summary>Query</summary><code>'+esc(query)+'</code></details>';
+  if (query) {
+    h += '<details><summary>Validated query</summary><code>'+esc(query)+'</code></details>';
+    h += '<button type="button" class="btn btn-sec btn-sm" data-click="askOpenQuery">Open in Query Editor</button>';
+  }
   return h + '</div>';
 }
-async function askQuestion() {
-  const box = document.getElementById('ask-question'), btn = document.getElementById('ask-submit'), out = document.getElementById('ask-result');
-  if (btn.disabled) return;
-  const question = box.value.trim();
-  if (!question) { out.innerHTML = '<div class="empty-state">Type a question first.</div>'; return; }
-  const tenant = document.getElementById('ask-tenant').value;
-  btn.disabled = true;
-  out.innerHTML = '<div class="loading">Thinking...</div>';
-  try {
-    const evidence_only = document.getElementById('ask-evidence-only').checked;
-    const retrieval = document.getElementById('ask-retrieval').value;
-    const r = (await apiPost('/api/v1/intelligence/ask', tenant ? {question, tenant, evidence_only, retrieval} : {question, evidence_only, retrieval})).data;
-    out.innerHTML = renderAskResult(r);
-  } catch (e) {
-    const msg = e.message === 'Failed to fetch' ? 'Could not reach the server.' : e.message;
-    out.innerHTML = '<div class="card" style="border-color:var(--red);">'+esc(msg)+'</div>';
-  } finally {
-    btn.disabled = false;
+function currentAskTurn() {
+  const thread = askThreads.get(askScopeKey());
+  return thread?.turns[thread.selected];
+}
+function renderAskWorkspace() {
+  closeAskSource(false);
+  const thread = askThreads.get(askScopeKey());
+  const turn = currentAskTurn();
+  const result = document.getElementById('ask-result');
+  document.getElementById('ask-submit').disabled = Boolean(thread?.pending);
+  if (turn) result.innerHTML = renderAskResult(turn.result);
+  else result.textContent = thread?.pending ? 'Working on your question…' : '';
+  const history = document.getElementById('ask-history');
+  history.replaceChildren();
+  for (const [index, item] of (thread?.turns || []).entries()) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn btn-sec btn-sm';
+    button.textContent = item.question.length > 100 ? item.question.slice(0, 100) + '…' : item.question;
+    button.dataset.click = 'selectAskTurn';
+    button.dataset.index = String(index);
+    if (thread.selected === index) button.setAttribute('aria-current', 'true');
+    history.append(button);
   }
+  if (!history.childElementCount) history.textContent = 'No questions in this scope yet.';
+}
+function selectAskTurn(index) {
+  const thread = askThreads.get(askScopeKey());
+  if (!thread?.turns[index]) return;
+  thread.selected = index;
+  renderAskWorkspace();
+  document.getElementById('ask-history').children[index]?.focus();
+}
+function openAskSource(button) {
+  const result = currentAskTurn()?.result;
+  if (!result || result.status !== 'completed') return;
+  const rows = result.execution.kind === 'database_rows' ? result.execution.rows : result.evidence;
+  const row = rows[Number(button.dataset.index)];
+  if (!row) return;
+  const source = button.dataset.linked ? result.evidence.find(e => e.koid === row.linked_from) : row;
+  if (!source) return;
+  askSourceTrigger = button;
+  document.getElementById('ask-source-id').textContent = source.koid;
+  const content = document.createElement('pre');
+  content.textContent = source.properties.excerpt || JSON.stringify(source.properties, null, 2);
+  document.getElementById('ask-source-body').replaceChildren(content);
+  document.getElementById('ask-source').hidden = false;
+  document.getElementById('ask-source-title').focus();
+}
+function closeAskSource(restoreFocus = true) {
+  document.getElementById('ask-source').hidden = true;
+  document.getElementById('ask-source-id').textContent = '';
+  document.getElementById('ask-source-body').replaceChildren();
+  if (restoreFocus) askSourceTrigger?.focus();
+  askSourceTrigger = null;
+}
+function askOpenQuery() {
+  const query = currentAskTurn()?.result.generated_query?.query;
+  if (!query || !window.__cmSetValue) return;
+  document.getElementById('query-tenant').value = askScope().tenant;
+  document.getElementById('query-raw').checked = false;
+  switchPanel('query');
+  window.__cmSetValue(query);
+  persistDraft();
+}
+async function askQuestion() {
+  const box = document.getElementById('ask-question');
+  const question = box.value.trim();
+  if (!question) { box.focus(); return; }
+  const scope = askScope();
+  const key = askScopeKey(scope);
+  const thread = askThreads.get(key) || {turns: [], selected: null, pending: false};
+  if (thread.pending) return;
+  askThreads.delete(key);
+  askThreads.set(key, thread);
+  if (askThreads.size > 12) askThreads.delete(askThreads.keys().next().value);
+  thread.pending = true;
+  thread.selected = null;
+  const body = {question, mode: scope.mode};
+  if (scope.tenant) body.tenant = scope.tenant;
+  if (scope.document_koid) body.document_koid = scope.document_koid;
+  if (scope.mode === 'documents') body.retrieval = document.getElementById('ask-retrieval').value;
+  renderAskWorkspace();
+  let result;
+  try {
+    result = (await apiPost('/api/v1/intelligence/ask', body)).data;
+  } catch (e) {
+    result = {status: 'error', error: {message: e.message === 'Failed to fetch' ? 'Could not reach the server.' : e.message}};
+  }
+  if (askThreads.get(key) !== thread) return;
+  thread.pending = false;
+  thread.turns.unshift({question, result});
+  thread.turns.length = Math.min(thread.turns.length, 8);
+  thread.selected = 0;
+  if (activePanel === 'ask' && askScopeKey() === key) renderAskWorkspace();
 }
 document.getElementById('ask-question').addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') askQuestion(); });
 
@@ -3065,6 +3246,18 @@ const ACTIONS = Object.assign(Object.create(null), {
   applySourceOntology: el => applySourceOntology(),
   importSource: el => importSource(el.dataset.name),
   askQuestion: el => askQuestion(),
+  selectAskMode: el => selectAskMode(el.dataset.mode),
+  askInDocuments: el => selectAskMode('documents', currentAskTurn()?.question),
+  askTenantChanged: el => askTenantChanged(),
+  askScopeChanged: el => askScopeChanged(),
+  selectAskTurn: el => selectAskTurn(Number(el.dataset.index)),
+  openAskSource: el => openAskSource(el),
+  closeAskSource: el => closeAskSource(),
+  askOpenQuery: el => askOpenQuery(),
+  askOpenOntology: el => {
+    document.getElementById('ontology-tenant').value = askScope().tenant;
+    switchPanel('ontology');
+  },
   chatProviderChanged: el => chatProviderChanged(el),
   connectChatModel: el => connectChatModel(),
   disconnectChatModel: el => disconnectChatModel(),

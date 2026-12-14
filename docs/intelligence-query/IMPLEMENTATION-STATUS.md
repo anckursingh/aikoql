@@ -6,6 +6,19 @@ Base: `origin/main` at `87412f4d` (2026-12-12), working branch
 
 ## Delivered in this slice
 
+- Studio Ask offers two routes in one workspace. **Documents**
+  (`#/ask/documents`) retrieves excerpts and citations from saved documents
+  and can scope retrieval to one selected upload. **Knowledge**
+  (`#/ask/knowledge`) requires a published ontology and a connected query
+  model. It shows executed AikoQL rows, source details, and the query that
+  can be opened in the Query Editor. An unsupported Knowledge question can
+  be copied to Documents for a fresh submission.
+- The Ask workspace keeps recent questions in memory for the active browser
+  session, grouped by mode, tenant, and selected document. Citations open
+  their evidence in place. Fabric can link to Ask from its application menu.
+- `POST /api/v1/intelligence/ask` accepts explicit `documents` and
+  `knowledge` modes. `document_koid` is valid only in Documents mode.
+  Requests that omit `mode` retain the legacy document fallback.
 - Version 2 request parsing is strict, size-bounded, rejects unknown fields,
   and refuses identity, policy, approval, and credential fields.
 - The production server path builds caller-visible context from the active

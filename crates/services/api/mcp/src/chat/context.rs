@@ -333,7 +333,7 @@ pub(crate) fn try_retrieve_fallback(
 ) -> Result<Vec<Fact>, String> {
     let ctx =
         crate::session::subject_of(&json!({"subject": subject, "roles": roles, "tenant": tenant}));
-    retrieve_evidence(k, &ctx, question, None)
+    retrieve_evidence(k, &ctx, question, None, None, |_| true)
 }
 
 pub(crate) fn retrieve_evidence(
@@ -341,13 +341,18 @@ pub(crate) fn retrieve_evidence(
     ctx: &crate::Subject,
     question: &str,
     reranker: Option<&dyn aikoql_semantic::Reranker>,
+    document: Option<&str>,
+    include: impl Fn(&aikoql_kernel::KnowledgeObject) -> bool,
 ) -> Result<Vec<Fact>, String> {
     // hybrid, as `recall` and `memory_search`: the question's embedding
     // feeds the vector leg (text-only when no model is loaded)
     let (vector, _) = crate::tools::query::embed_query(k, question);
     let hits = k.find_similar(crate::SimilarityQuery {
         context: ctx.into(),
-        filter: None,
+        filter: document.map(|id| aikoql_kernel::PropertyFilter {
+            type_name: None,
+            required: vec![("document".into(), crate::Value::Text(id.into()))],
+        }),
         text: Some(question.to_string()),
         vector,
         embedding_model: crate::helpers::current_vector_model(),
@@ -363,6 +368,11 @@ pub(crate) fn retrieve_evidence(
                 .as_ref()
                 .is_none_or(|t| h.ko.metadata.tenant.as_ref() == Some(t))
         })
+        .filter(|h| document.is_none_or(|id| {
+            DOC_TYPES.contains(&h.ko.metadata.type_name.as_str())
+                && matches!(h.ko.properties.get("document"), Some(crate::Value::Text(source)) if source == id)
+        }))
+        .filter(|h| include(&h.ko))
         .collect();
     let hits = match reranker {
         Some(model) => crate::tools::query::rerank_hits(model, question, hits),
