@@ -179,6 +179,8 @@ type Client struct {
 	// identityID is the request id identity came from (an initialize sent sets it and clears
 	// identity); a reply from an earlier request is late and never replaces it. Under mu.
 	identityID int64
+	// qf is the SDK-06 tools/list probe cache (query.go).
+	qf queryFeatures
 }
 
 // Dial opens a TCP connection to addr ("host:port"). The handshake is

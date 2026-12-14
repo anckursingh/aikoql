@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { classifyID, decodeSessionIdentity, decodeToolEnvelope, decodeToolsPage, missingTools, parseVersion, parseWire, rpcError, streamNotify } from "../src/client.ts";
 import { McpError } from "../src/error.ts";
 import { decodeSchemaProfile } from "../src/schema.ts";
+import { buildQueryArgs, type QueryParams } from "../src/query.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CORPUS = path.resolve(__dirname, "..", "..", "..", "..", "sdk-fuzz-corpus", "corpus.json");
@@ -36,7 +37,7 @@ const CASE_IDS = [
   "corp-d01", "corp-d02", "corp-d03", "corp-d04", "corp-d05",
   "corp-d06", "corp-d07", "corp-d08", "corp-d09", "corp-d10",
 ];;
-const SURFACES = ["version", "rpc_error", "response_id", "nonfinite", "notify", "correlation", "tool_envelope", "rpc_codes", "identity", "tools_page", "preflight"];
+const SURFACES = ["version", "rpc_error", "response_id", "nonfinite", "notify", "correlation", "tool_envelope", "rpc_codes", "identity", "tools_page", "preflight", "schema_profile", "query_args"];
 
 function load(): { cases: Array<{ id: string; surface: string; input: unknown; expected: Record<string, unknown> }> } {
   let raw: string;
@@ -118,6 +119,14 @@ function classify(surface: string, input: unknown): unknown {
         if (!(e instanceof McpError)) throw e; // a crash, never a verdict
         if (e.code !== "JSON") return { verdict: "error", code: e.code, raw: e.raw };
         return { verdict: "malformed" };
+      }
+    }
+    case "query_args": {
+      try {
+        return buildQueryArgs(input as QueryParams);
+      } catch (e) {
+        if (!(e instanceof McpError)) throw e; // a crash, never a verdict
+        return "error";
       }
     }
     case "schema_profile": {

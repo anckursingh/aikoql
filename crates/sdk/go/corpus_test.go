@@ -22,6 +22,8 @@ var corpusCaseIDs = []string{
 	"corp-v01", "corp-v02", "corp-v03", "corp-v04", "corp-v05",
 	"corp-d01", "corp-d02", "corp-d03", "corp-d04", "corp-d05",
 	"corp-d06", "corp-d07", "corp-d08", "corp-d09", "corp-d10",
+	"corp-q01", "corp-q02", "corp-q03", "corp-q04", "corp-q05", "corp-q06",
+	"corp-q07", "corp-q08", "corp-q09", "corp-q10", "corp-q11", "corp-q12",
 	"corp-e01", "corp-e02", "corp-e03", "corp-e04", "corp-e05",
 	"corp-r01", "corp-r02", "corp-n01",
 	"corp-s01", "corp-s02", "corp-s03",
@@ -43,6 +45,7 @@ var corpusSurfaces = map[string]bool{
 	"nonfinite": true, "notify": true, "correlation": true,
 	"tool_envelope": true, "rpc_codes": true, "identity": true,
 	"tools_page": true, "preflight": true, "schema_profile": true,
+	"query_args": true,
 }
 
 // The §16 stream the notify verdicts run against (the Go loop's
@@ -217,6 +220,17 @@ func corpusEvaluate(surface string, input json.RawMessage) (string, error) {
 		}
 		me := resp.Error.mcpError()
 		out, err := json.Marshal(map[string]any{"code": me.Code, "rpc_code": me.RPCCode})
+		return string(out), err
+	case "query_args":
+		var p QueryParams
+		if err := json.Unmarshal(input, &p); err != nil {
+			return `"error"`, nil
+		}
+		args, err := buildQueryArgs(p)
+		if err != nil {
+			return `"error"`, nil
+		}
+		out, err := json.Marshal(args)
 		return string(out), err
 	case "schema_profile":
 		p, err := decodeSchemaProfile(input)

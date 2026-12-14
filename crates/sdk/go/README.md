@@ -28,6 +28,9 @@ defer client.Close()
 **Schema.** `DiscoverSchema` returns a typed `*SchemaProfile` (`Types`, `TypeInfo[type].Count`, `TotalTypes`, `Raw` the exact payload); a malformed answer is an `*McpError`, never a partial profile.
 
 
+**Query.** `Query(QueryParams{Query, Params, Subject, Mode, Explain})` is the canonical typed query (SDK-05/06): `Mode` is `QueryModeSemantic`/`QueryModeRaw`, `Explain` returns a plan with no rows. Invalid values are `CodeInvalidArgument` client-side. When `Mode`/`Explain` is used, the SDK probes `tools/list` once per client and refuses a server whose `aikoql` schema lacks the option with `CodeVersionMismatch` — no query is sent; plain queries never probe (old servers keep working). `Subject` is the ACL calling principal only; the SDK never sends tenant/roles/agent_id (over TCP the token's identity is forced).
+
+
 - Tests: `AIKOQL_MCP_BIN=$PWD/target/release/aikoql go test -v ./...`
 - Fuzz smokes (8 targets): `go test -fuzz '^Fuzz' -fuzztime 5s .` (one target at a time)
 - License: AGPL-3.0-only

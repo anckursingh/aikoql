@@ -28,6 +28,9 @@ pip install aikoql
 **Schema.** `discover_schema()` returns a typed `SchemaProfile` (`types`, `type_info[type].count`, `total_types`, `raw` the exact payload); a malformed answer raises `McpError`, never a partial profile.
 
 
+**Query.** `query(QueryParams(query, params, subject, mode, explain))` is the canonical typed query (SDK-05/06): `mode` is `QueryMode.SEMANTIC`/`QueryMode.RAW`, `explain=True` returns a plan with no rows. Invalid values raise `McpError(INVALID_ARGUMENT)` client-side. With `mode`/`explain`, the SDK probes `list_tools` once per client and refuses a server whose `aikoql` schema lacks the option with `VERSION_MISMATCH` — no query is sent; plain queries never probe. `subject` is the ACL calling principal only; the SDK never sends tenant/roles/agent_id (over TCP the token's identity is forced).
+
+
 - Install from source: `pip install .` (maturin builds the Rust core; one abi3 wheel covers Python 3.9+)
 - Tests (the fuzz estate included): `python -m pytest tests/`
 - License: AGPL-3.0-only

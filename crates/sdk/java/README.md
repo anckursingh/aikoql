@@ -25,6 +25,9 @@ ResultSet rows = conn.query("MATCH person RETURN *");
 **Schema.** `discoverSchema(dl)` returns a typed `SchemaProfile` (`types()`, `typeInfo().get(t).count()`, `totalTypes()`, `raw()` the exact payload); a malformed answer is an `AikoqlException`, never a partial profile.
 
 
+**Query.** `query(QueryParams, dl)` is the canonical typed query (SDK-05/06): `mode` is `QueryMode.SEMANTIC`/`QueryMode.RAW`, `explain` returns a plan with no rows. Invalid values are `INVALID_ARGUMENT` client-side. With `mode`/`explain`, the SDK probes `listTools` once per connection and refuses a server whose `aikoql` schema lacks the option with `VERSION_MISMATCH` — no query is sent; plain queries never probe. `subject` is the ACL calling principal only; the SDK never sends tenant/roles/agent_id (over TCP the token's identity is forced).
+
+
 - Tests: `mvn test` (real-server conformance honors `AIKOQL_MCP_BIN`)
 - Fuzz smokes (7 Jazzer targets): `bash jazzer-smoke.sh` (`AIKOQL_JAZZER_SECONDS` for a bigger budget)
 - License: AGPL-3.0-only

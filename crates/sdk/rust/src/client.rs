@@ -142,6 +142,13 @@ struct Inner {
     /// With it, the request id it came from: an initialize sent sets that id (and clears the
     /// identity), and a reply to an earlier request is late and never replaces it.
     identity: std::sync::Mutex<(Option<crate::fuzz::SessionIdentity>, u64)>,
+    /// SDK-06: the cached tools/list probe (query.rs).
+    query_features: std::sync::Mutex<QueryFeatures>,
+}
+
+pub(crate) struct QueryFeatures {
+    pub(crate) checked: bool,
+    pub(crate) schema: Option<serde_json::Value>,
 }
 
 /// One MCP JSON-RPC connection to an aikoql server. Clone shares the
@@ -150,6 +157,16 @@ struct Inner {
 #[derive(Clone)]
 pub struct Client {
     inner: Arc<Inner>,
+}
+
+impl Client {
+    pub(crate) fn is_native(&self) -> bool {
+        self.inner.native.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub(crate) fn query_features(&self) -> &std::sync::Mutex<QueryFeatures> {
+        &self.inner.query_features
+    }
 }
 
 impl std::fmt::Debug for Client {
@@ -189,6 +206,7 @@ impl Client {
                 addr: std::sync::Mutex::new(addr.to_string()),
                 tls,
                 identity: std::sync::Mutex::new((None, 0)),
+                query_features: std::sync::Mutex::new(QueryFeatures { checked: false, schema: None }),
             }),
         })
     }

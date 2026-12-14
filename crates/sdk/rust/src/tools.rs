@@ -163,12 +163,79 @@ impl Client {
     }
 
     /// Runs an AikoQL query and returns the raw result rows.
+    ///
+    /// Deprecated: use `query` with `QueryParams` (SDK-05).
     pub async fn aikoql(&self, query: &str, subject: &str) -> Result<Value, Error> {
-        let mut pairs = vec![("query", Value::String(query.into()))];
-        if !subject.is_empty() {
-            pairs.push(("subject", Value::String(subject.into())));
+        self.query(QueryParams {
+            query: query.into(),
+            subject: (!subject.is_empty()).then(|| subject.into()),
+            ..Default::default()
+        })
+        .await
+    }
+
+    /// Runs one typed query (SDK-05): canonical semantic rows by default,
+    /// raw rows with `QueryMode::Raw`, a plan-only answer with `explain`.
+    pub async fn query(&self, p: QueryParams) -> Result<Value, Error> {
+        self.ensure_query_features(p.mode, p.explain).await?;
+        self.call_tool("aikoql", Some(query_args(&p)?)).await
+    }
+
+    /// SDK-06: once per client, verify the server's aikoql tool declares
+    /// the requested option fields. An old server (-32601) or a missing
+    /// tool/property/schema is VERSION_MISMATCH and no query is sent.
+    /// Plain queries never probe. Native transport: Mode rides the native
+    /// QUERY frame, Explain is refused (no native explain frame).
+    async fn ensure_query_features(&self, mode: Option<QueryMode>, explain: bool) -> Result<(), Error> {
+        if mode.is_none() && !explain {
+            return Ok(());
         }
-        self.call_tool("aikoql", args(&pairs)).await
+        if self.is_native() {
+            if explain {
+                return Err(version_mismatch(
+                    "the native transport has no explain frame — use the MCP transport for explain",
+                ));
+            }
+            return Ok(()); // Mode is a native QUERY field, gated by the native handshake
+        }
+        let mut cached = self.query_features().lock().unwrap();
+        if !cached.checked {
+            let schema = match self.list_tools().await {
+                Ok(tools) => tools
+                    .iter()
+                    .find(|t| t.name == "aikoql")
+                    .map(|t| t.input_schema.clone()),
+                Err(e) => {
+                    return Err(version_mismatch(&format!(
+                        "tools/list failed, so the aikoql options cannot be verified: {e}"
+                    )))
+                }
+            };
+            match schema {
+                Some(v) => {
+                    cached.schema = Some(v);
+                    cached.checked = true;
+                }
+                None => {
+                    return Err(version_mismatch(
+                        "the server does not list the aikoql tool — the options cannot be verified",
+                    ))
+                }
+            }
+        }
+        let schema = cached.schema.as_ref().expect("checked");
+        let props = schema.get("properties");
+        if mode.is_some() && !props.and_then(|p| p.get("mode")).is_some_and(|m| m.is_object()) {
+            return Err(version_mismatch(
+                "the server's aikoql tool has no mode option — upgrade the server or omit the mode",
+            ));
+        }
+        if explain && !props.and_then(|p| p.get("explain")).is_some() {
+            return Err(version_mismatch(
+                "the server's aikoql tool has no explain option — upgrade the server or omit explain",
+            ));
+        }
+        Ok(())
     }
 
     /// Links two knowledge objects.
@@ -336,5 +403,95 @@ pub fn decode_schema_profile(payload: &Value) -> Result<SchemaProfile, Error> {
         type_info,
         total_types,
         raw: payload.clone(),
+    })
+}
+
+
+/// SDK-05: the query projection — semantic (canonical names) or raw
+/// (physical names).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum QueryMode {
+    Semantic,
+    Raw,
+}
+
+impl std::fmt::Display for QueryMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            QueryMode::Semantic => "semantic",
+            QueryMode::Raw => "raw",
+        })
+    }
+}
+
+/// SDK-05/06: one typed query. `None` values are omitted on the wire;
+/// `subject` is the ACL calling principal only — tenant/roles/agent_id are
+/// not exposed.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct QueryParams {
+    pub query: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub params: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<QueryMode>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub explain: bool,
+}
+
+fn bad_query_args(reason: &str) -> Error {
+    Error::Mcp(McpError {
+        code: crate::codes::INVALID_ARGUMENT.into(),
+        message: format!("aikoql: {reason}"),
+        retryable: false,
+        suggestion: String::new(),
+        leader: None,
+        rpc_code: 0,
+        raw: None,
+    })
+}
+
+/// Renders the wire arguments for one query; an invalid value is
+/// INVALID_ARGUMENT before any wire call.
+pub fn query_args(p: &QueryParams) -> Result<Value, Error> {
+    if p.query.is_empty() {
+        return Err(bad_query_args("query must be a non-empty string"));
+    }
+    if p.params.as_ref().is_some_and(|v| !v.is_object()) {
+        return Err(bad_query_args("params must be an object"));
+    }
+    if p.subject.as_ref().is_some_and(|s| !s.is_empty() && !s.chars().all(char::is_alphanumeric)) {
+        // any string is a valid subject — no rejection here
+    }
+    let mut m = serde_json::Map::new();
+    m.insert("query".into(), Value::String(p.query.clone()));
+    if let Some(params) = &p.params {
+        m.insert("params".into(), params.clone());
+    }
+    if let Some(subject) = &p.subject {
+        if !subject.is_empty() {
+            m.insert("subject".into(), Value::String(subject.clone()));
+        }
+    }
+    if let Some(mode) = p.mode {
+        m.insert("mode".into(), Value::String(mode.to_string()));
+    }
+    if p.explain {
+        m.insert("explain".into(), Value::Bool(true));
+    }
+    Ok(Value::Object(m))
+}
+
+fn version_mismatch(message: &str) -> Error {
+    Error::Mcp(McpError {
+        code: crate::codes::VERSION_MISMATCH.into(),
+        message: message.into(),
+        retryable: false,
+        suggestion: String::new(),
+        leader: None,
+        rpc_code: 0,
+        raw: None,
     })
 }

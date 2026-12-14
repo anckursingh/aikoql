@@ -43,12 +43,14 @@ class CorpusPinTest {
             "corp-t13", "corp-p06", "corp-p07", "corp-p08", "corp-p09", "corp-p10", "corp-p11",
             "corp-b01", "corp-b02", "corp-b03", "corp-b04", "corp-b05", "corp-b06", "corp-b07", "corp-b08", "corp-b09", "corp-b10",
             "corp-d01", "corp-d02", "corp-d03", "corp-d04", "corp-d05",
-            "corp-d06", "corp-d07", "corp-d08", "corp-d09", "corp-d10");
+            "corp-d06", "corp-d07", "corp-d08", "corp-d09", "corp-d10",
+            "corp-q01", "corp-q02", "corp-q03", "corp-q04", "corp-q05", "corp-q06",
+            "corp-q07", "corp-q08", "corp-q09", "corp-q10", "corp-q11", "corp-q12");
 
     private static final Set<String> SURFACES = Set.of(
             "version", "rpc_error", "response_id", "nonfinite", "notify", "correlation",
             "tool_envelope", "rpc_codes", "identity",
-            "tools_page", "preflight", "schema_profile");
+            "tools_page", "preflight", "schema_profile", "query_args");
 
     private static Path repoRoot() {
         Path dir = Path.of(System.getProperty("user.dir")).toAbsolutePath();
@@ -203,6 +205,36 @@ class CorpusPinTest {
                     }
                 }
                 return m;
+            }
+            case "query_args" -> {
+                // Connection.buildQueryArgs — the typed query wire builder
+                try {
+                    Json.Obj obj = (Json.Obj) input;
+                    String query = Json.jsonStr(Json.dotGet(obj, "query"));
+                    QueryMode mode = null;
+                    Json.Value mv = Json.dotGet(obj, "mode");
+                    if (mv instanceof Json.Str ms) mode = QueryMode.of(ms.v());
+                    else if (mv != null) return "error";
+                    Json.Value ev = Json.dotGet(obj, "explain");
+                    if (ev != null && !(ev instanceof Json.Bool)) return "error";
+                    boolean explain = ev instanceof Json.Bool b && b.v();
+                    Map<String, Object> params = null;
+                    Json.Value pv = Json.dotGet(obj, "params");
+                    if (pv != null) {
+                        if (!(pv instanceof Json.Obj)) return "error";
+                        params = new java.util.LinkedHashMap<>();
+                        for (Map.Entry<String, Json.Value> e : ((Json.Obj) pv).fields.entrySet()) {
+                            params.put(e.getKey(), e.getValue());
+                        }
+                    }
+                    Json.Value sv = Json.dotGet(obj, "subject");
+                    if (sv != null && !(sv instanceof Json.Str)) return "error";
+                    String subject = sv instanceof Json.Str ss ? ss.v() : null;
+                    return Connection.buildQueryArgs(
+                            new QueryParams(query, params, subject, mode, explain));
+                } catch (AikoqlException e) {
+                    return "error";
+                }
             }
             case "schema_profile" -> {
                 // Connection.decodeSchemaProfile — the typed discoverSchema decoder

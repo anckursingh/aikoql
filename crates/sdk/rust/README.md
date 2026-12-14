@@ -19,6 +19,9 @@ let secure = Client::dial_tls("db.internal:9090", &tls).await?.with_token("s3cre
 **Schema.** `discover_schema()` returns a typed `SchemaProfile` (`types`, `type_info[type].count`, `total_types`, `raw` the exact payload); a malformed answer is an error, never a partial profile.
 
 
+**Query.** `query(QueryParams)` is the canonical typed query (SDK-05/06): `mode` is `QueryMode::Semantic`/`QueryMode::Raw`, `explain: true` returns a plan with no rows. Invalid values are `INVALID_ARGUMENT` client-side. With `mode`/`explain`, the SDK probes `list_tools` once per client and refuses a server whose `aikoql` schema lacks the option with `VERSION_MISMATCH` — no query is sent; plain queries never probe. Native transport: `Mode` rides the native QUERY frame, `Explain` is refused (no native explain frame). `subject` is the ACL calling principal only; the SDK never sends tenant/roles/agent_id.
+
+
 - Embedded: `aikoql_sdk::Kernel::open("kb")` — the same opener the server uses
 - Tests: `AIKOQL_MCP_BIN=$PWD/target/release/aikoql cargo test -p aikoql-sdk`
 - Fuzz (8 libFuzzer targets): `cd fuzz && cargo fuzz run <target>`

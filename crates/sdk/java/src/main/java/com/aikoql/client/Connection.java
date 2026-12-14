@@ -633,6 +633,81 @@ public final class Connection implements AutoCloseable {
         return callTool("health", null, dl);
     }
 
+    /** SDK-05: runs one typed query — canonical semantic rows by default,
+     * raw rows with QueryMode.RAW, a plan-only answer with explain. */
+    public Json.Value query(QueryParams p, Deadline dl) throws AikoqlException {
+        ensureQueryFeatures(p.mode(), p.explain(), dl);
+        return callTool("aikoql", buildQueryArgs(p), dl);
+    }
+
+    /** Renders the wire arguments for one query; an invalid value is
+     * INVALID_ARGUMENT before any wire call. */
+    public static Map<String, Object> buildQueryArgs(QueryParams p) throws AikoqlException {
+        if (p == null || p.query() == null || p.query().isEmpty()) {
+            throw AikoqlException.invalidArgument("aikoql: query must be a non-empty string");
+        }
+        if (p.subject() != null && !(p.subject() instanceof String)) {
+            throw AikoqlException.invalidArgument("aikoql: subject must be a string");
+        }
+        Map<String, Object> args = new java.util.LinkedHashMap<>();
+        args.put("query", p.query());
+        if (p.params() != null) args.put("params", p.params());
+        if (p.subject() != null && !p.subject().isEmpty()) args.put("subject", p.subject());
+        if (p.mode() != null) args.put("mode", p.mode().wire);
+        if (p.explain()) args.put("explain", true);
+        return args;
+    }
+
+    /** SDK-06: once per connection, verify the server's aikoql tool
+     * declares the requested option fields. An old server (-32601) or a
+     * missing tool/property/schema is VERSION_MISMATCH and no query is
+     * sent. Plain queries never probe. */
+    private void ensureQueryFeatures(QueryMode mode, boolean explain, Deadline dl)
+            throws AikoqlException {
+        if (mode == null && !explain) return;
+        synchronized (queryFeaturesLock) {
+            if (!queryFeaturesChecked) {
+                try {
+                    for (ToolInfo tool : listTools(dl)) {
+                        if (tool.name().equals("aikoql")) {
+                            queryFeaturesSchema = tool.inputSchema();
+                            break;
+                        }
+                    }
+                } catch (AikoqlException e) {
+                    throw new AikoqlException(ErrorCodes.VERSION_MISMATCH,
+                            "tools/list failed, so the aikoql options cannot be verified: "
+                                    + e.getMessage());
+                }
+                if (queryFeaturesSchema == null) {
+                    throw new AikoqlException(ErrorCodes.VERSION_MISMATCH,
+                            "the server does not list the aikoql tool — the options cannot be verified");
+                }
+                queryFeaturesChecked = true;
+            }
+        }
+        Json.Value props = Json.dotGet(queryFeaturesSchema, "properties");
+        if (!(props instanceof Json.Obj propsObj)) {
+            throw new AikoqlException(ErrorCodes.VERSION_MISMATCH,
+                    "the server's aikoql inputSchema declares no properties — the options cannot be verified");
+        }
+        if (mode != null) {
+            Json.Value m = propsObj.fields.get("mode");
+            if (!(m instanceof Json.Obj)) {
+                throw new AikoqlException(ErrorCodes.VERSION_MISMATCH,
+                        "the server's aikoql tool has no mode option — upgrade the server or omit the mode");
+            }
+        }
+        if (explain && !propsObj.fields.containsKey("explain")) {
+            throw new AikoqlException(ErrorCodes.VERSION_MISMATCH,
+                    "the server's aikoql tool has no explain option — upgrade the server or omit explain");
+        }
+    }
+
+    private final Object queryFeaturesLock = new Object();
+    private boolean queryFeaturesChecked = false;
+    private Json.Value queryFeaturesSchema = null;
+
     /** Returns the typed schema-discovery profile (SDK-04); the raw payload
      * stays reachable through {@link SchemaProfile#raw()}. */
     public SchemaProfile discoverSchema(Deadline dl) throws AikoqlException {

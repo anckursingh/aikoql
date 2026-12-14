@@ -3,12 +3,15 @@
 Talks to a aikoql server over TCP. No native dependencies.
 """
 
+import dataclasses
+import enum
 import itertools
 import json
 import math
 import re
 import socket
 import ssl
+import threading
 import time
 import uuid
 from importlib import metadata as _importlib_metadata
@@ -128,6 +131,53 @@ CODE_NOT_LEADER = "NOT_LEADER"
 CODE_COMPILE_ERROR = "COMPILE_ERROR"
 CODE_NOT_A_PROGRAM = "NOT_A_PROGRAM"
 CODE_FRAME_TOO_LARGE = "FRAME_TOO_LARGE"
+
+
+class QueryMode(enum.Enum):
+    """SDK-05: the query projection — semantic (canonical names) or raw
+    (physical names)."""
+    SEMANTIC = "semantic"
+    RAW = "raw"
+
+
+@dataclasses.dataclass
+class QueryParams:
+    """SDK-05/06: one typed query. ``None`` values are omitted on the wire."""
+    query: str
+    params: Optional[Dict[str, Any]] = None
+    subject: Optional[str] = None
+    mode: Optional[QueryMode] = None
+    explain: bool = False
+
+
+def build_query_args(p: QueryParams) -> Dict[str, Any]:
+    """Render the wire arguments for one query; an invalid value raises
+    McpError(INVALID_ARGUMENT) before any wire call."""
+    if not isinstance(p, QueryParams) or not isinstance(p.query, str) or not p.query:
+        raise McpError(code=CODE_INVALID_ARGUMENT,
+                       message="aikoql: query must be a non-empty string")
+    if p.params is not None and not isinstance(p.params, dict):
+        raise McpError(code=CODE_INVALID_ARGUMENT,
+                       message="aikoql: params must be an object")
+    if p.subject is not None and not isinstance(p.subject, str):
+        raise McpError(code=CODE_INVALID_ARGUMENT,
+                       message="aikoql: subject must be a string")
+    if p.mode is not None and p.mode not in (QueryMode.SEMANTIC, QueryMode.RAW):
+        raise McpError(code=CODE_INVALID_ARGUMENT,
+                       message="aikoql: mode must be QueryMode.SEMANTIC or QueryMode.RAW")
+    if not isinstance(p.explain, bool):
+        raise McpError(code=CODE_INVALID_ARGUMENT,
+                       message="aikoql: explain must be a bool")
+    args: Dict[str, Any] = {"query": p.query}
+    if p.params is not None:
+        args["params"] = p.params
+    if p.subject:
+        args["subject"] = p.subject
+    if p.mode is not None:
+        args["mode"] = p.mode.value
+    if p.explain:
+        args["explain"] = True
+    return args
 
 
 class SchemaTypeInfo:
@@ -409,6 +459,9 @@ class McpClient:
 
     def __init__(self, host: str = "127.0.0.1", port: int = 9090, token: Optional[str] = None,
                  tls: Optional[ssl.SSLContext] = None):
+        self._query_features_lock = threading.Lock()
+        self._query_features_checked = False
+        self._query_features_schema = None
         self.host = host
         self.port = port
         # SDK-07: the session identity the server last reported (initialize, session_init)
@@ -782,12 +835,56 @@ class McpClient:
 
     def aikoql(self, query: str, subject: Optional[str] = None,
                params: Optional[Dict[str, Any]] = None) -> dict:
-        args: Dict[str, Any] = {"query": query}
-        if params is not None:
-            args["params"] = params  # bound by the server, never inlined here
-        if subject:
-            args["subject"] = subject
-        return self.call_tool("aikoql", args)
+        """Deprecated: use query(QueryParams(...)) (SDK-05)."""
+        return self.query(QueryParams(query=query, subject=subject, params=params))
+
+    def query(self, p: QueryParams) -> dict:
+        """Run one typed query (SDK-05): canonical semantic rows by
+        default, raw rows with mode=QueryMode.RAW, a plan-only answer with
+        explain=True."""
+        self._ensure_query_features(p.mode, p.explain)
+        return self.call_tool("aikoql", build_query_args(p))
+
+    def _ensure_query_features(self, mode, explain):
+        """SDK-06: once per client, verify the server's aikoql tool
+        declares the requested option fields. An old server (-32601) or a
+        missing tool/property/schema is VERSION_MISMATCH and no query is
+        sent. Plain queries never probe."""
+        if mode is None and not explain:
+            return
+        with self._query_features_lock:
+            if self._query_features_checked:
+                schema = self._query_features_schema
+            else:
+                try:
+                    tools = self.list_tools()
+                except McpError as e:
+                    raise McpError(
+                        code=CODE_VERSION_MISMATCH,
+                        message=f"tools/list failed, so the aikoql options cannot be verified: {e.message}")
+                schema = None
+                for tool in tools:
+                    if tool.get("name") == "aikoql":
+                        schema = tool.get("inputSchema")
+                        break
+                if schema is None:
+                    raise McpError(code=CODE_VERSION_MISMATCH,
+                                   message="the server does not list the aikoql tool — the options cannot be verified")
+                self._query_features_schema = schema
+                self._query_features_checked = True
+        props = schema.get("properties", {}) if isinstance(schema, dict) else {}
+        if mode is not None:
+            m = props.get("mode")
+            if not isinstance(m, dict):
+                raise McpError(code=CODE_VERSION_MISMATCH,
+                               message="the server's aikoql tool has no mode option — upgrade the server or omit the mode")
+            enum_values = m.get("enum")
+            if isinstance(enum_values, list) and mode.value not in enum_values:
+                raise McpError(code=CODE_VERSION_MISMATCH,
+                               message=f"the server's aikoql tool has no {mode.value!r} in its mode enum")
+        if explain and "explain" not in props:
+            raise McpError(code=CODE_VERSION_MISMATCH,
+                           message="the server's aikoql tool has no explain option — upgrade the server or omit explain")
 
     def prepare(self, query: str) -> "PreparedStatement":
         """Prepare a statement (§3.6): validates the query client-side and

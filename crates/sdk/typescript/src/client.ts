@@ -13,6 +13,7 @@ import { randomBytes } from "node:crypto";
 import type { ConnectionOptions } from "node:tls";
 import { readFileSync } from "node:fs";
 import { McpError, ErrorCodes} from "./error.ts";
+import { buildQueryArgs, type QueryParams, type QueryMode } from "./query.ts";
 import { decodeSchemaProfile, type SchemaProfile } from "./schema.ts";
 import { TcpTransport, type Transport } from "./tcp.ts";
 import type {
@@ -163,6 +164,8 @@ export class Client {
   // the request id sessionIdentity came from: an initialize sent sets it (and clears the
   // identity), and a reply to an earlier request is late and never replaces it
   private identityId = 0;
+  private queryFeaturesChecked = false;
+  private queryFeaturesSchema: Record<string, unknown> | undefined;
   private cfg: ClientConfig = { name: "aikoql-ts-sdk", version: CLIENT_VERSION };
   private chain: Promise<unknown> = Promise.resolve();
   // The open stream's release (null when none): close() cancels a
@@ -526,6 +529,64 @@ export class Client {
     const args: Record<string, unknown> = { query };
     if (subject !== "") args.subject = subject;
     return this.callTool("aikoql", args);
+  }
+  /** Runs one typed query (SDK-05): canonical semantic rows by default,
+   * raw rows with QueryMode.Raw, a plan-only answer with explain. */
+  async query(p: QueryParams): Promise<Record<string, unknown>> {
+    await this.ensureQueryFeatures(p.mode, p.explain === true);
+    return await this.callTool("aikoql", buildQueryArgs(p)) as Record<string, unknown>;
+  }
+
+  /** SDK-06: once per client, verify the server's aikoql tool declares the
+   * requested option fields. An old server (-32601) or a missing
+   * tool/property/schema is VERSION_MISMATCH and no query is sent. Plain
+   * queries never probe. */
+  private async ensureQueryFeatures(mode: QueryMode | undefined, explain: boolean): Promise<void> {
+    if (mode === undefined && !explain) return;
+    if (!this.queryFeaturesChecked) {
+      let tools: Array<{ name?: string; inputSchema?: unknown }>;
+      try {
+        tools = await this.listTools() as unknown as Array<{ name?: string; inputSchema?: unknown }>;
+      } catch (e) {
+        if (!(e instanceof McpError)) throw e;
+        throw new McpError(
+          ErrorCodes.VersionMismatch,
+          `tools/list failed, so the aikoql options cannot be verified: ${e.message}`,
+        );
+      }
+      const tool = tools.find((t) => t.name === "aikoql");
+      const schema = tool?.inputSchema;
+      if (schema === undefined || schema === null || typeof schema !== "object") {
+        throw new McpError(
+          ErrorCodes.VersionMismatch,
+          "the server's aikoql tool lists no inputSchema — the options cannot be verified",
+        );
+      }
+      this.queryFeaturesSchema = schema as Record<string, unknown>;
+      this.queryFeaturesChecked = true;
+    }
+    const props = (this.queryFeaturesSchema?.properties ?? {}) as Record<string, unknown>;
+    if (mode !== undefined) {
+      const m = props.mode as Record<string, unknown> | undefined;
+      if (m === undefined || typeof m !== "object") {
+        throw new McpError(
+          ErrorCodes.VersionMismatch,
+          "the server's aikoql tool has no mode option — upgrade the server or omit the mode",
+        );
+      }
+      if (Array.isArray(m.enum) && !m.enum.includes(mode)) {
+        throw new McpError(
+          ErrorCodes.VersionMismatch,
+          `the server's aikoql tool has no ${JSON.stringify(mode)} in its mode enum`,
+        );
+      }
+    }
+    if (explain && !("explain" in props)) {
+      throw new McpError(
+        ErrorCodes.VersionMismatch,
+        "the server's aikoql tool has no explain option — upgrade the server or omit explain",
+      );
+    }
   }
 
   /** Links two knowledge objects. */

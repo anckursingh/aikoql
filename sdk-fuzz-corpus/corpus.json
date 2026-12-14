@@ -4070,6 +4070,299 @@
     "java": "error",
     "rust": "error"
    }
+  },
+  {
+   "id": "corp-q01",
+   "surface": "query_args",
+   "input": {
+    "query": "MATCH x RETURN *"
+   },
+   "expected": {
+    "go": {
+     "query": "MATCH x RETURN *"
+    },
+    "python": {
+     "query": "MATCH x RETURN *"
+    },
+    "typescript": {
+     "query": "MATCH x RETURN *"
+    },
+    "java": {
+     "query": "MATCH x RETURN *"
+    },
+    "rust": {
+     "query": "MATCH x RETURN *"
+    }
+   }
+  },
+  {
+   "id": "corp-q02",
+   "surface": "query_args",
+   "input": {
+    "query": "q",
+    "params": {
+     "who": "ada"
+    }
+   },
+   "expected": {
+    "go": {
+     "query": "q",
+     "params": {
+      "who": "ada"
+     }
+    },
+    "python": {
+     "query": "q",
+     "params": {
+      "who": "ada"
+     }
+    },
+    "typescript": {
+     "query": "q",
+     "params": {
+      "who": "ada"
+     }
+    },
+    "java": {
+     "query": "q",
+     "params": {
+      "who": "ada"
+     }
+    },
+    "rust": {
+     "query": "q",
+     "params": {
+      "who": "ada"
+     }
+    }
+   }
+  },
+  {
+   "id": "corp-q03",
+   "surface": "query_args",
+   "input": {
+    "query": "q",
+    "subject": "alice"
+   },
+   "expected": {
+    "go": {
+     "query": "q",
+     "subject": "alice"
+    },
+    "python": {
+     "query": "q",
+     "subject": "alice"
+    },
+    "typescript": {
+     "query": "q",
+     "subject": "alice"
+    },
+    "java": {
+     "query": "q",
+     "subject": "alice"
+    },
+    "rust": {
+     "query": "q",
+     "subject": "alice"
+    }
+   }
+  },
+  {
+   "id": "corp-q04",
+   "surface": "query_args",
+   "input": {
+    "query": "q",
+    "mode": "semantic"
+   },
+   "expected": {
+    "go": {
+     "query": "q",
+     "mode": "semantic"
+    },
+    "python": {
+     "query": "q",
+     "mode": "semantic"
+    },
+    "typescript": {
+     "query": "q",
+     "mode": "semantic"
+    },
+    "java": {
+     "query": "q",
+     "mode": "semantic"
+    },
+    "rust": {
+     "query": "q",
+     "mode": "semantic"
+    }
+   }
+  },
+  {
+   "id": "corp-q05",
+   "surface": "query_args",
+   "input": {
+    "query": "q",
+    "mode": "raw"
+   },
+   "expected": {
+    "go": {
+     "query": "q",
+     "mode": "raw"
+    },
+    "python": {
+     "query": "q",
+     "mode": "raw"
+    },
+    "typescript": {
+     "query": "q",
+     "mode": "raw"
+    },
+    "java": {
+     "query": "q",
+     "mode": "raw"
+    },
+    "rust": {
+     "query": "q",
+     "mode": "raw"
+    }
+   }
+  },
+  {
+   "id": "corp-q06",
+   "surface": "query_args",
+   "input": {
+    "query": "q",
+    "explain": true
+   },
+   "expected": {
+    "go": {
+     "query": "q",
+     "explain": true
+    },
+    "python": {
+     "query": "q",
+     "explain": true
+    },
+    "typescript": {
+     "query": "q",
+     "explain": true
+    },
+    "java": {
+     "query": "q",
+     "explain": true
+    },
+    "rust": {
+     "query": "q",
+     "explain": true
+    }
+   }
+  },
+  {
+   "id": "corp-q07",
+   "surface": "query_args",
+   "input": {
+    "query": "q",
+    "explain": false
+   },
+   "expected": {
+    "go": {
+     "query": "q"
+    },
+    "python": {
+     "query": "q"
+    },
+    "typescript": {
+     "query": "q"
+    },
+    "java": {
+     "query": "q"
+    },
+    "rust": {
+     "query": "q"
+    }
+   }
+  },
+  {
+   "id": "corp-q08",
+   "surface": "query_args",
+   "input": {
+    "query": "q",
+    "subject": ""
+   },
+   "expected": {
+    "go": {
+     "query": "q"
+    },
+    "python": {
+     "query": "q"
+    },
+    "typescript": {
+     "query": "q"
+    },
+    "java": {
+     "query": "q"
+    },
+    "rust": {
+     "query": "q"
+    }
+   }
+  },
+  {
+   "id": "corp-q09",
+   "surface": "query_args",
+   "input": {
+    "query": "q",
+    "mode": "SEMANTIC"
+   },
+   "expected": {
+    "go": "error",
+    "python": "error",
+    "typescript": "error",
+    "java": "error",
+    "rust": "error"
+   }
+  },
+  {
+   "id": "corp-q10",
+   "surface": "query_args",
+   "input": {
+    "query": "q",
+    "mode": 1
+   },
+   "expected": {
+    "go": "error",
+    "python": "error",
+    "typescript": "error",
+    "java": "error",
+    "rust": "error"
+   }
+  },
+  {
+   "id": "corp-q11",
+   "surface": "query_args",
+   "input": {
+    "query": "q",
+    "explain": "yes"
+   },
+   "expected": {
+    "go": "error",
+    "python": "error",
+    "typescript": "error",
+    "java": "error",
+    "rust": "error"
+   }
+  },
+  {
+   "id": "corp-q12",
+   "surface": "query_args",
+   "input": {},
+   "expected": {
+    "go": "error",
+    "python": "error",
+    "typescript": "error",
+    "java": "error",
+    "rust": "error"
+   }
   }
  ]
 }

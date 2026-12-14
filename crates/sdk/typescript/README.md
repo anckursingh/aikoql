@@ -25,6 +25,9 @@ npm install @aikoql/client
 **Schema.** `discoverSchema()` returns a typed `SchemaProfile` (`types`, `typeInfo[type].count`, `totalTypes`, `raw` the exact payload); a malformed answer throws `McpError`, never a partial profile.
 
 
+**Query.** `query(QueryParams)` is the canonical typed query (SDK-05/06): `mode` is `QueryMode.Semantic`/`QueryMode.Raw`, `explain: true` returns a plan with no rows. Invalid values throw `McpError(INVALID_ARGUMENT)` client-side. With `mode`/`explain`, the SDK probes `tools/list` once per client and refuses a server whose `aikoql` schema lacks the option with `VERSION_MISMATCH` — no query is sent; plain queries never probe. `subject` is the ACL calling principal only; the SDK never sends tenant/roles/agent_id (over TCP the token's identity is forced).
+
+
 - Runs on Node ≥ 24 (native type-stripping) with a browser-compatible core
 - Tests: `AIKOQL_MCP_BIN=$PWD/target/release/aikoql node --test tests/`
 - License: AGPL-3.0-only

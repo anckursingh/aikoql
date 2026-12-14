@@ -33,6 +33,9 @@ _decode_tool_envelope = _mcp.decode_tool_envelope
 _decode_session_identity = _mcp.decode_session_identity
 _decode_tools_page = _mcp.decode_tools_page
 decode_schema_profile = _mcp.decode_schema_profile
+_query_params = _mcp.QueryParams
+_query_mode = _mcp.QueryMode
+_build_query_args = _mcp.build_query_args
 _missing_tools = _mcp.missing_tools
 _parse_frame = _mcp.parse_frame
 
@@ -55,10 +58,12 @@ CASE_IDS = [
     "corp-b06", "corp-b07", "corp-b08", "corp-b09", "corp-b10",
     "corp-d01", "corp-d02", "corp-d03", "corp-d04", "corp-d05",
     "corp-d06", "corp-d07", "corp-d08", "corp-d09", "corp-d10",
+    "corp-q01", "corp-q02", "corp-q03", "corp-q04", "corp-q05", "corp-q06",
+    "corp-q07", "corp-q08", "corp-q09", "corp-q10", "corp-q11", "corp-q12",
 ]
 SURFACES = ["version", "rpc_error", "response_id", "nonfinite", "notify", "correlation",
             "tool_envelope", "rpc_codes", "identity",
-            "tools_page", "preflight", "schema_profile"]
+            "tools_page", "preflight", "schema_profile", "query_args"]
 
 
 def _load():
@@ -146,6 +151,19 @@ def _classify(surface, inp):
             # exception is a crash and fails the pin
             return {"verdict": "malformed"}
         return {"verdict": "ok", "data": data}
+    if surface == "query_args":
+        try:
+            p = _query_params(**inp) if isinstance(inp, dict) else None
+            if p is None:
+                return "error"
+            if p.mode is not None:
+                mode = _query_mode(p.mode) if isinstance(p.mode, str) else None
+                if mode is None:
+                    return "error"
+                p.mode = mode
+            return _build_query_args(p)
+        except (McpError, ValueError, TypeError):
+            return "error"
     if surface == "schema_profile":
         try:
             p = decode_schema_profile(inp)
