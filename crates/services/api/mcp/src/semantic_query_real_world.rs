@@ -333,3 +333,63 @@ fn a_semantic_query_carries_row_set_provenance_and_a_raw_one_carries_none() {
         },
     )
 }
+
+/// PR 13 C3 (AIKOQL-002): a mapping change is traceable — the provenance names the ontology
+/// version that supplied the mapping and the mapping's names at that version.
+#[test]
+fn a_mapping_change_is_traceable_in_the_provenance() {
+    let _serial = crate::http::ontology_serial();
+    let crm = source_db(
+        "prov-ver",
+        "CREATE TABLE customers (id INTEGER PRIMARY KEY, email_address TEXT, full_name TEXT)",
+        "customers",
+        |i| format!("{i}, 'c{i}@crm.test', 'crm {i:05}'"),
+    );
+    let store = std::env::temp_dir().join(format!("aikoql-provver-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&store);
+    crate::sources::with_test_sources(
+        vec![sqlite_source("crm", None)],
+        vec![("crm".into(), crm.clone())],
+        || {
+            let k = open(&store);
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            crate::sources::import::tool_sources_import(
+                &k,
+                &json!({"source": "crm", "containers": ["customers"]}),
+                "x",
+            )
+            .unwrap();
+            save(&k, definition("Customer", json!([])));
+            let first = query(&k, "MATCH Customer RETURN *", Mode::Semantic);
+            assert_eq!(first["provenance"]["ontology"]["version"], json!(1), "{first}");
+            assert_eq!(
+                first["provenance"]["mappings"][0]["names"]["key"],
+                json!("id"),
+                "{first}"
+            );
+            // v2 keeps the same mapping but drops the shop source's: the traceable change
+            let v2 = json!({
+                "namespace": "global", "version": "2",
+                "classes": [{"name": "Customer", "properties": ["key", "email", "name"]}],
+                "property_defs": [
+                    {"name": "key", "type": "Int"},
+                    {"name": "email", "type": "Text"},
+                    {"name": "name", "type": "Text"},
+                ],
+                "terms": [],
+                "mappings": [
+                    {"source": "crm", "physical_type": "crm:customers", "class": "Customer",
+                     "property_map": {"id": "key", "email_address": "email", "full_name": "name"}},
+                ],
+            });
+            save(&k, v2);
+            let second = query(&k, "MATCH Customer RETURN *", Mode::Semantic);
+            assert_eq!(second["provenance"]["ontology"]["version"], json!(2), "{second}");
+            assert_eq!(
+                second["provenance"]["mappings"][0]["source"],
+                json!("crm"),
+                "the single mapping at v2: {second}"
+            );
+        },
+    )
+}
