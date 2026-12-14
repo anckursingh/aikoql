@@ -198,6 +198,16 @@ fn document_for_passage(
     })
 }
 
+fn linked_excerpt(chunk: &KnowledgeObject, name: &str, anchor: KOID) -> Option<J> {
+    let fact = facts_from_rows(&json!([context_row(chunk)]), name)
+        .into_iter()
+        .next()?;
+    let text = without_type_label(&fact.statement, &chunk.metadata.type_name);
+    (has_name(&normalize_entity(text), name)
+        && detect_instruction_injection(&fact.statement).is_none())
+        .then(|| json!({"koid": fact.koid, "properties": {"excerpt": fact.statement}, "linked_from": anchor.to_hex()}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -294,14 +304,4 @@ mod tests {
         .unwrap()
         .is_empty());
     }
-}
-
-fn linked_excerpt(chunk: &KnowledgeObject, name: &str, anchor: KOID) -> Option<J> {
-    let fact = facts_from_rows(&json!([context_row(chunk)]), name)
-        .into_iter()
-        .next()?;
-    let text = without_type_label(&fact.statement, &chunk.metadata.type_name);
-    (has_name(&normalize_entity(text), name)
-        && detect_instruction_injection(&fact.statement).is_none())
-        .then(|| json!({"koid": fact.koid, "properties": {"excerpt": fact.statement}, "linked_from": anchor.to_hex()}))
 }
