@@ -13,6 +13,19 @@
 "use strict";
 
 var fabricCatalog = null;
+var fabricSession = 0;
+
+function clearFabricWorkspace() {
+  fabricSession++;
+  fabricCatalog = null;
+  ["fabric-catalog", "fabric-detail", "fabric-preview", "fabric-result",
+   "fabric-plan", "fabric-trace", "fabric-msg", "fabric-query-msg"].forEach(function (id) {
+    var element = document.getElementById(id);
+    if (element) element.textContent = "";
+  });
+  var datasets = document.getElementById("fabric-datasets");
+  if (datasets) datasets.replaceChildren();
+}
 
 function fabricEl(tag, cls, text) {
   var n = document.createElement(tag);
@@ -43,9 +56,11 @@ function fabricWhen(ts) {
 // One transport: the session CSRF header, a 401 returns to sign-in, and the server's error text is
 // surfaced rather than replaced.
 async function fabricFetch(path, init) {
+  var session = fabricSession;
   var opts = init || {};
   opts.headers = authHeaders(opts.body ? { "Content-Type": "application/json" } : {});
   var res = await fetch(path, opts);
+  if (session !== fabricSession) throw new Error("session changed");
   if (res.status === 401) {
     showLogin();
     var box = document.getElementById("login-error");
@@ -53,6 +68,7 @@ async function fabricFetch(path, init) {
     throw new Error("session expired");
   }
   var text = await res.text();
+  if (session !== fabricSession) throw new Error("session changed");
   var data = {};
   try { data = text ? JSON.parse(text) : {}; } catch (_) { data = { error: text || ("HTTP " + res.status) }; }
   if (!res.ok) {
@@ -112,6 +128,7 @@ function fabricFillDatasets() {
 }
 
 async function loadFabricCatalog() {
+  var session = fabricSession;
   var box = document.getElementById("fabric-catalog");
   if (!box) return;
   fabricSetMessage("fabric-msg", "Loading…", false);
@@ -119,6 +136,7 @@ async function loadFabricCatalog() {
   box.appendChild(fabricEl("div", "loading", "Loading the fabric catalog…"));
   try {
     var data = await fabricFetch("/fabric/v1/catalog");
+    if (session !== fabricSession) return;
     fabricCatalog = data;
     fabricFillDatasets();
     fabricSetMessage("fabric-msg", "Updated " + fabricWhen(data.generated_at), false);
@@ -161,6 +179,7 @@ async function loadFabricCatalog() {
       ["Dataset", "Domain", "Publisher", "Status", "Rows", "Schema", ""], rows));
     box.appendChild(card);
   } catch (e) {
+    if (session !== fabricSession) return;
     box.textContent = "";
     var card2 = fabricEl("div", "card");
     card2.appendChild(fabricEl("h3", null, "Fabric is not available"));
@@ -252,6 +271,7 @@ function openFabricDataset(id) {
 }
 
 async function previewFabricDataset(id) {
+  var session = fabricSession;
   var box = document.getElementById("fabric-preview");
   if (!box) return;
   box.textContent = "";
@@ -259,12 +279,15 @@ async function previewFabricDataset(id) {
   try {
     var res = await fetch("/fabric/v1/sources/" + encodeURIComponent(id) + "/rows/stream?limit=20",
       { headers: authHeaders() });
+    if (session !== fabricSession) return;
     if (res.status === 401) { showLogin(); throw new Error("session expired"); }
     if (!res.ok) {
       var body = await res.text();
+      if (session !== fabricSession) return;
       throw new Error(body || ("HTTP " + res.status));
     }
     var lines = (await res.text()).split("\n").filter(function (l) { return l.trim() !== ""; });
+    if (session !== fabricSession) return;
     var meta = null, rows = [];
     lines.forEach(function (line) {
       var evt;
@@ -281,7 +304,7 @@ async function previewFabricDataset(id) {
         dbCard.appendChild(fabricEl("p", "error-text", meta.detail || meta.error));
         dbCard.appendChild(fabricEl("p", "muted",
           "The catalogue and governance work without it. Start PostgreSQL with " +
-          "`docker compose up -d postgres` (or point SOURCE_PG_PORT at a running server), then retry."));
+          "docker compose up -d postgres (or point SOURCE_PG_PORT at a running server), then retry."));
         box.appendChild(dbCard);
       } else {
         box.appendChild(fabricEl("p", "error-text",
@@ -300,6 +323,7 @@ async function previewFabricDataset(id) {
       });
     })));
   } catch (e) {
+    if (session !== fabricSession) return;
     box.textContent = "";
     box.appendChild(fabricEl("p", "error-text", "Preview failed: " + e.message));
   }
@@ -343,6 +367,7 @@ function fabricError(box, payload, statusText) {
 }
 
 async function runFabricQuery() {
+  var session = fabricSession;
   var out = document.getElementById("fabric-result");
   var plan = document.getElementById("fabric-plan");
   if (!out || !plan) return;
@@ -367,7 +392,9 @@ async function runFabricQuery() {
   var data;
   try {
     data = await fabricFetch("/fabric/v1/query", { method: "POST", body: JSON.stringify(body) });
+    if (session !== fabricSession) return;
   } catch (e) {
+    if (session !== fabricSession) return;
     var payload = e.payload || { error: e.message };
     var states = { request: "done", policy: "done" };
     if (e.status === 403 || e.status === 401) states = { request: "done", policy: "fail" };

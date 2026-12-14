@@ -58,6 +58,7 @@ function showLogin() {
   document.getElementById('login-user').value = '';
   document.getElementById('login-pass').value = '';
   authToken = null; currentUser = null;
+  clearFabricWorkspace();
 }
 async function doLogin() {
   const epoch = ++authEpoch;

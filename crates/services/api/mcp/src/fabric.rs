@@ -234,6 +234,7 @@ pub(crate) fn route(
     };
 
     let agent = ureq::AgentBuilder::new()
+        .redirects(0)
         .timeout_connect(Duration::from_secs(2))
         .timeout(Duration::from_secs(20))
         .build();
@@ -256,6 +257,13 @@ pub(crate) fn route(
             return error_reply("502 Bad Gateway", "fabric is unreachable", &format!("{t}"));
         }
     };
+    if (300..400).contains(&resp.status()) {
+        return error_reply(
+            "502 Bad Gateway",
+            "fabric redirect refused",
+            "the configured fabric endpoint returned a redirect",
+        );
+    }
 
     let status = status_line(resp.status());
     let ct = content_type(resp.header("Content-Type"));
