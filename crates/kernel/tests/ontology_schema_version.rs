@@ -57,7 +57,7 @@ fn ontology(version: Option<Value>, class: &str) -> PropertyMap {
 
 #[test]
 fn an_absent_schema_version_reads_as_one_and_stays_absent() {
-    assert_eq!(SCHEMA_VERSION, 1);
+    assert_eq!(SCHEMA_VERSION, 2);
     let stored = ontology(None, "Account");
     let def = OntologyDef::from_property_map(&stored).unwrap();
     assert_eq!(def.schema_version, None);
@@ -82,14 +82,14 @@ fn an_absent_schema_version_reads_as_one_and_stays_absent() {
 
 #[test]
 fn a_newer_schema_still_reads_its_known_sections() {
-    let mut stored = ontology(Some(Value::Int(2)), "Account");
+    let mut stored = ontology(Some(Value::Int(3)), "Account");
     let section = Value::List(vec![Value::Map(
         [("name".to_string(), t("revenue"))].into_iter().collect(),
     )]);
     stored.insert("future_section".into(), section.clone());
     let def = OntologyDef::from_property_map(&stored).unwrap();
-    assert_eq!(def.schema_version, Some(2));
-    assert_eq!(def.effective_schema_version(), 2);
+    assert_eq!(def.schema_version, Some(3));
+    assert_eq!(def.effective_schema_version(), 3);
     assert!(def.classes.contains_key("Account"));
     assert_eq!(def.extra.get("future_section"), Some(&section));
     assert_eq!(def.to_property_map(), stored);
@@ -107,7 +107,7 @@ fn malformed() -> Vec<(Value, &'static str)> {
         (t(CANARY), CANARY),
         (Value::Null, "null"),
         (Value::Bool(true), "true"),
-        (Value::List(vec![Value::Int(2)]), "[2"),
+        (Value::List(vec![Value::Int(3)]), "[3"),
     ]
 }
 
@@ -161,8 +161,8 @@ fn seeded() -> Seeded {
     let clock = Arc::new(ManualClock::new(10_000));
     let k = Kernel::open(store.clone(), clock.clone(), 0xC0FFEE)
         .unwrap()
-        .with_known_ontology_schema(2);
-    let newer = publish(&k, None, ontology(Some(Value::Int(2)), "Account"))
+        .with_known_ontology_schema(3);
+    let newer = publish(&k, None, ontology(Some(Value::Int(3)), "Account"))
         .unwrap()
         .koid;
     let current = publish(&k, None, ontology(None, "Device")).unwrap().koid;
@@ -222,7 +222,7 @@ fn old_codec_refuses_newer_schema() {
     let k = reopen(&s);
     let before = ontology_heads(&k);
     assert_eq!(before.len(), 2);
-    let v2 = || ontology(Some(Value::Int(2)), "Account");
+    let v2 = || ontology(Some(Value::Int(3)), "Account");
     let v1 = || ontology(None, "Account");
     type Write<'a> = Box<dyn Fn() -> KResult<()> + 'a>;
     let paths: Vec<(&str, Write)> = vec![

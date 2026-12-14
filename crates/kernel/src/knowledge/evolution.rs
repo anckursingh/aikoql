@@ -75,6 +75,7 @@ const SECTIONS: &[(&str, &[&str])] = &[
     ("dimensions", &["id"]),
     ("rules", &["id"]),
     ("constraints", &["id"]),
+    ("crosswalks", &[]),
 ];
 
 /// Fields that document an element without changing what it means.
@@ -381,6 +382,36 @@ fn elements(m: &PropertyMap, section: &str, id_keys: &[&str]) -> BTreeMap<String
     };
     for item in items {
         let Value::Map(fields) = item else { continue };
+        if section == "crosswalks" {
+            // the unordered pair is the element's identity: both endpoints, sorted
+            let ep = |k: &str| -> String {
+                match fields.get(k) {
+                    Some(Value::Map(e)) => {
+                        let t = |kk: &str| {
+                            e.get(kk).and_then(|v| match v {
+                                Value::Text(s) => Some(s.clone()),
+                                _ => None,
+                            })
+                        };
+                        format!(
+                            "{}:{}:{}",
+                            t("source").unwrap_or_default(),
+                            t("container").unwrap_or_default(),
+                            t("field").unwrap_or_default()
+                        )
+                    }
+                    _ => String::new(),
+                }
+            };
+            let (a, b) = (ep("a"), ep("b"));
+            let id = if a <= b {
+                format!("{a} <> {b}")
+            } else {
+                format!("{b} <> {a}")
+            };
+            out.insert(id, fields.clone());
+            continue;
+        }
         let parts: Vec<&str> = id_keys
             .iter()
             .filter_map(|k| match fields.get(*k) {

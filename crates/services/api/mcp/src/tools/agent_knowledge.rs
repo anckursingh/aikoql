@@ -836,13 +836,18 @@ pub(crate) fn tool_discover_ontology(k: &Kernel, args: &J) -> Result<J, String> 
             && h.metrics.is_empty()
             && h.dimensions.is_empty()
             && h.rules.is_empty()
-            && h.constraints.is_empty())
+            && h.constraints.is_empty()
+            && h.crosswalks.is_empty())
     }) {
         def.terms = head.terms;
         def.metrics = head.metrics;
         def.dimensions = head.dimensions;
         def.rules = head.rules;
         def.constraints = head.constraints;
+        // adopted crosswalks are operator-approved joins: rediscovery never drops them, and the
+        // stored version that section requires rides along
+        def.crosswalks = head.crosswalks;
+        def.schema_version = head.schema_version;
         if def.validate().is_err() {
             sections_dropped = true;
             def.terms.clear();
@@ -850,6 +855,7 @@ pub(crate) fn tool_discover_ontology(k: &Kernel, args: &J) -> Result<J, String> 
             def.dimensions.clear();
             def.rules.clear();
             def.constraints.clear();
+            def.crosswalks.clear();
         }
     }
     let summary = |saved: bool, koid: Option<String>, version: Option<u64>, changed: bool| {
@@ -1105,6 +1111,16 @@ pub(crate) fn save_ontology(k: &Kernel, args: &J, op: SaveOp) -> Result<J, Strin
         .filter(|d| d.is_object())
         .ok_or("missing argument: definition (an ontology object)")?;
     let mut props = crate::helpers::parse_properties(&json!({ "properties": def_json }))?;
+    // a crosswalks section requires the stored version it ships with: the server stamps it, so
+    // the caller's JSON never names a version
+    if let Some(Value::List(cw)) = props.get("crosswalks") {
+        if !cw.is_empty() {
+            props.insert(
+                "schema_version".into(),
+                Value::Int(aikoql_kernel::knowledge::ontology::SCHEMA_VERSION.into()),
+            );
+        }
+    }
     // the server owns the origin: whatever the caller sent is replaced below
     props.remove("origin");
     props.remove("origin_inferred");
