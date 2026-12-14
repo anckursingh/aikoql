@@ -8,6 +8,7 @@ export { Client, MIN_SERVER_VERSION, withDeadline, type SessionIdentity, type To
 export { ErrorCodes, McpError } from "./error.ts";
 export { decodeSchemaProfile, SchemaProfile, type SchemaTypeInfo } from "./schema.ts";
 export { buildQueryArgs, QueryMode, type QueryParams } from "./query.ts";
+export { decodeStreamChunk, StreamChunk, type StreamRow } from "./stream.ts";
 export { TcpTransport, type Transport } from "./tcp.ts";
 export { Pool, PooledConn, type PoolConfig, type PoolStats } from "./pool.ts";
 export { Tx, type StagedOp, type CommitResult } from "./tx.ts";

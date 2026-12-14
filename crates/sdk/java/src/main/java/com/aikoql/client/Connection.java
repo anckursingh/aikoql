@@ -633,6 +633,18 @@ public final class Connection implements AutoCloseable {
         return callTool("health", null, dl);
     }
 
+    /** SDK-10: one typed query as decoded StreamRow(chunk, index, row)
+     * values, iterated lazily in chunk order. Explain is refused
+     * client-side. */
+    public StreamRows queryRows(QueryParams p, Deadline dl) throws AikoqlException {
+        if (p.explain()) {
+            throw AikoqlException.invalidArgument("aikoql: queryRows does not accept explain");
+        }
+        ensureQueryFeatures(p.mode(), false, dl);
+        ResultSet rs = queryStream(p.query(), p.subject() == null ? "" : p.subject(), dl);
+        return new StreamRows(rs);
+    }
+
     /** SDK-05: runs one typed query — canonical semantic rows by default,
      * raw rows with QueryMode.RAW, a plan-only answer with explain. */
     public Json.Value query(QueryParams p, Deadline dl) throws AikoqlException {
@@ -707,6 +719,51 @@ public final class Connection implements AutoCloseable {
     private final Object queryFeaturesLock = new Object();
     private boolean queryFeaturesChecked = false;
     private Json.Value queryFeaturesSchema = null;
+
+    /** SDK-10: decodes one stream frame strictly: malformed is
+     * PROTOCOL_ERROR, never skipped. */
+    public static StreamChunk decodeStreamChunk(Json.Value payload) throws AikoqlException {
+        if (!(payload instanceof Json.Obj doc)) {
+            throw new AikoqlException(ErrorCodes.PROTOCOL_ERROR,
+                    "aikoql: stream frame is not an object");
+        }
+        Json.Value sidV = doc.fields.get("stream_id");
+        if (!(sidV instanceof Json.Str sid) || sid.v().isEmpty()) {
+            throw new AikoqlException(ErrorCodes.PROTOCOL_ERROR,
+                    "aikoql: stream frame stream_id is not a non-empty string");
+        }
+        Json.Value chunkV = doc.fields.get("chunk");
+        if (!(chunkV instanceof Json.Num num) || !isIntegerLiteral(num) || num.v() < 0) {
+            throw new AikoqlException(ErrorCodes.PROTOCOL_ERROR,
+                    "aikoql: stream frame chunk is not a non-negative integer");
+        }
+        int chunk = (int) ((Json.Num) chunkV).v();
+        Json.Value resultsV = doc.fields.get("results");
+        if (!(resultsV instanceof Json.Arr arr)) {
+            throw new AikoqlException(ErrorCodes.PROTOCOL_ERROR,
+                    "aikoql: stream frame results is not an array");
+        }
+        boolean done = false;
+        Json.Value doneV = doc.fields.get("done");
+        if (doneV != null) {
+            if (!(doneV instanceof Json.Bool b)) {
+                throw new AikoqlException(ErrorCodes.PROTOCOL_ERROR,
+                        "aikoql: stream frame done is not a boolean");
+            }
+            done = b.v();
+        }
+        Integer total = null;
+        Json.Value totalV = doc.fields.get("total_chunks");
+        if (totalV != null) {
+            if (!(totalV instanceof Json.Num tNum) || !isIntegerLiteral(tNum) || tNum.v() < 0
+                    || tNum.v() > Integer.MAX_VALUE) {
+                throw new AikoqlException(ErrorCodes.PROTOCOL_ERROR,
+                        "aikoql: stream frame total_chunks is not a non-negative integer");
+            }
+            total = (int) tNum.v();
+        }
+        return new StreamChunk(sid.v(), chunk, done, total, arr.items);
+    }
 
     /** Returns the typed schema-discovery profile (SDK-04); the raw payload
      * stays reachable through {@link SchemaProfile#raw()}. */

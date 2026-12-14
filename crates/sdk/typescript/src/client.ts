@@ -14,6 +14,7 @@ import type { ConnectionOptions } from "node:tls";
 import { readFileSync } from "node:fs";
 import { McpError, ErrorCodes} from "./error.ts";
 import { buildQueryArgs, type QueryParams, type QueryMode } from "./query.ts";
+import { decodeStreamChunk, type StreamRow } from "./stream.ts";
 import { decodeSchemaProfile, type SchemaProfile } from "./schema.ts";
 import { TcpTransport, type Transport } from "./tcp.ts";
 import type {
@@ -474,7 +475,7 @@ export class Client {
           // Python and Rust SDKs yield it too.
           yield resp["result"] ?? null;
           received += 1;
-          if (total > 0 && received >= total) return;
+          if (total <= 1 || received >= total) return; // total_chunks 0/1: the head is the whole stream
           continue;
         }
         if (streamId === null) continue; // push before the response frame
@@ -530,6 +531,34 @@ export class Client {
     if (subject !== "") args.subject = subject;
     return this.callTool("aikoql", args);
   }
+  /** SDK-10: one typed query as decoded StreamRow values, yielded lazily
+   * in chunk order. Explain is refused client-side. */
+  async *queryRows(p: QueryParams, opts: { signal?: AbortSignal } = {}): AsyncGenerator<StreamRow, void, unknown> {
+    if (p.explain === true) {
+      throw new McpError(
+        ErrorCodes.InvalidArgument,
+        "aikoql: queryRows does not accept explain",
+      );
+    }
+    await this.ensureQueryFeatures(p.mode, false);
+    const stream = this.queryStream(p.query, p.subject ?? "", opts);
+    let expected = 0;
+    let first = true;
+    for await (const chunk of stream) {
+      const ch = decodeStreamChunk(chunk);
+      if (first) {
+        expected = ch.chunk;
+        first = false;
+      } else if (ch.chunk !== expected) {
+        throw new McpError(ErrorCodes.ProtocolError, "aikoql: stream chunk out of order");
+      }
+      expected = ch.chunk + 1;
+      for (const [index, row] of ch.results.entries()) {
+        yield { chunk: ch.chunk, index, row };
+      }
+    }
+  }
+
   /** Runs one typed query (SDK-05): canonical semantic rows by default,
    * raw rows with QueryMode.Raw, a plan-only answer with explain. */
   async query(p: QueryParams): Promise<Record<string, unknown>> {

@@ -912,8 +912,8 @@ async fn stream_call(
             // and Python SDKs yield it too.
             let _ = tx.send(Ok(resp.result.unwrap_or(Value::Null))).await;
             received += 1;
-            if total > 0 && received >= total {
-                return Ok(());
+            if total <= 1 || received >= total {
+                return Ok(()); // total_chunks 0/1: the head is the whole stream
             }
             continue;
         }

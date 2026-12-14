@@ -181,6 +181,66 @@ impl Client {
         self.call_tool("aikoql", Some(query_args(&p)?)).await
     }
 
+    /// SDK-10: one typed query as decoded StreamRow values, streamed
+    /// lazily in chunk order. Explain is refused client-side.
+    pub async fn query_rows(
+        &self,
+        p: QueryParams,
+    ) -> Result<tokio_stream::wrappers::ReceiverStream<Result<StreamRow, Error>>, Error> {
+        use tokio_stream::StreamExt;
+        if p.explain {
+            return Err(bad_query_args("query_rows does not accept explain"));
+        }
+        self.ensure_query_features(p.mode, false).await?;
+        let (tx, rx) = tokio::sync::mpsc::channel(2);
+        let raw = self.query_stream(&p.query, p.subject.as_deref().unwrap_or("")).await?;
+        let task = tokio::spawn(async move {
+            let mut expected: Option<usize> = None;
+            let mut rows = raw;
+            while let Some(frame) = rows.next().await {
+                let frame = match frame {
+                    Ok(f) => f,
+                    Err(e) => {
+                        let _ = tx.send(Err(e)).await;
+                        return;
+                    }
+                };
+                match decode_stream_chunk(&frame) {
+                    Ok(ch) => {
+                        if let Some(exp) = expected {
+                            if ch.chunk != exp {
+                                let _ = tx
+                                    .send(Err(malformed_stream("chunk out of order")))
+                                    .await;
+                                return;
+                            }
+                        }
+                        expected = Some(ch.chunk + 1);
+                        for (index, row) in ch.results.into_iter().enumerate() {
+                            if tx
+                                .send(Ok(StreamRow {
+                                    chunk: ch.chunk,
+                                    index,
+                                    row,
+                                }))
+                                .await
+                                .is_err()
+                            {
+                                return; // consumer gone
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Err(e)).await;
+                        return;
+                    }
+                }
+            }
+        });
+        std::mem::drop(task);
+        Ok(tokio_stream::wrappers::ReceiverStream::new(rx))
+    }
+
     /// SDK-06: once per client, verify the server's aikoql tool declares
     /// the requested option fields. An old server (-32601) or a missing
     /// tool/property/schema is VERSION_MISMATCH and no query is sent.
@@ -324,6 +384,83 @@ impl Client {
     }
 }
 
+
+/// SDK-10: one decoded row with its position (chunk order, then row
+/// order).
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreamRow {
+    pub chunk: usize,
+    pub index: usize,
+    pub row: Value,
+}
+
+/// SDK-10: one decoded stream frame: the head result and every notify
+/// params share the shape {stream_id, chunk, done?, total_chunks?,
+/// results}.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreamChunk {
+    pub stream_id: String,
+    pub chunk: usize,
+    pub done: bool,
+    pub total_chunks: Option<usize>,
+    pub results: Vec<Value>,
+}
+
+fn malformed_stream(field: &str) -> Error {
+    Error::Mcp(McpError {
+        code: crate::codes::PROTOCOL_ERROR.into(),
+        message: format!("aikoql: stream frame {field}"),
+        retryable: false,
+        suggestion: String::new(),
+        leader: None,
+        rpc_code: 0,
+        raw: None,
+    })
+}
+
+/// Decodes one head/notify frame strictly (SDK-10): malformed is
+/// PROTOCOL_ERROR, never skipped.
+pub fn decode_stream_chunk(payload: &Value) -> Result<StreamChunk, Error> {
+    let doc = payload
+        .as_object()
+        .ok_or_else(|| malformed_stream("is not an object"))?;
+    let stream_id = doc
+        .get("stream_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| malformed_stream("stream_id is not a non-empty string"))?
+        .to_string();
+    let chunk = doc
+        .get("chunk")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| malformed_stream("chunk is not a non-negative integer"))? as usize;
+    let results = doc
+        .get("results")
+        .and_then(Value::as_array)
+        .ok_or_else(|| malformed_stream("results is not an array"))?
+        .clone();
+    let done = match doc.get("done") {
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| malformed_stream("done is not a boolean"))?,
+        None => false,
+    };
+    let total_chunks = match doc.get("total_chunks") {
+        Some(v) => Some(
+            v.as_u64()
+                .ok_or_else(|| malformed_stream("total_chunks is not a non-negative integer"))?
+                as usize,
+        ),
+        None => None,
+    };
+    Ok(StreamChunk {
+        stream_id,
+        chunk,
+        done,
+        total_chunks,
+        results,
+    })
+}
 
 /// SDK-04: one type_info entry — the stored row count.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

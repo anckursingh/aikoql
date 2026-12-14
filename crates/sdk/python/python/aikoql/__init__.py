@@ -16,8 +16,8 @@ Unified interface for AI agents. Supports embedded (PyO3) and server (MCP) modes
 
 from aikoql.agent import Agent
 from aikoql.mcp_client import McpClient, McpError, QueryMode, QueryParams, \
-    SchemaProfile, SchemaTypeInfo, Transaction, build_query_args, \
-    decode_schema_profile
+    SchemaProfile, SchemaTypeInfo, StreamChunk, StreamRow, Transaction, \
+    build_query_args, decode_schema_profile, decode_stream_chunk
 from aikoql.mcp_client import (CODE_ACCESS_DENIED, CODE_AUTHENTICATION_FAILED,
     CODE_AUTHORIZATION_FAILED, CODE_CANCELLED, CODE_COMPILE_ERROR,
     CODE_CONFLICT, CODE_DATA_CORRUPTION, CODE_FRAME_TOO_LARGE,

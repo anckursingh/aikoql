@@ -12,7 +12,7 @@ use aikoql_sdk::fuzz::{
 };
 use serde_json::{json, Value};
 
-const CASE_IDS: [&str; 89] = [
+const CASE_IDS: [&str; 101] = [
     "corp-v01", "corp-v02", "corp-v03", "corp-v04", "corp-v05", "corp-e01", "corp-e02", "corp-e03",
     "corp-e04", "corp-e05", "corp-r01", "corp-r02", "corp-n01", "corp-s01", "corp-s02", "corp-s03",
     "corp-c01", "corp-c02", "corp-c03", "corp-c04", "corp-t01", "corp-t02", "corp-t03", "corp-t04",
@@ -26,8 +26,10 @@ const CASE_IDS: [&str; 89] = [
     "corp-d06", "corp-d07", "corp-d08", "corp-d09", "corp-d10",
     "corp-q01", "corp-q02", "corp-q03", "corp-q04", "corp-q05", "corp-q06",
     "corp-q07", "corp-q08", "corp-q09", "corp-q10", "corp-q11", "corp-q12",
+    "corp-w01", "corp-w02", "corp-w03", "corp-w04", "corp-w05", "corp-w06",
+    "corp-w07", "corp-w08", "corp-w09", "corp-w10", "corp-w11", "corp-w12",
 ];
-const SURFACES: [&str; 13] = [
+const SURFACES: [&str; 14] = [
     "version",
     "rpc_error",
     "response_id",
@@ -41,6 +43,7 @@ const SURFACES: [&str; 13] = [
     "preflight",
     "schema_profile",
     "query_args",
+    "stream_rows",
 ];
 
 /// The §16 stream the notify verdicts run against (the client loop's
@@ -157,6 +160,22 @@ fn evaluate(surface: &str, input: &Value) -> Value {
             let required: Vec<&str> = required.iter().map(String::as_str).collect();
             json!(missing_tools(&listed, &required))
         }
+        "stream_rows" => match aikoql_sdk::decode_stream_chunk(input) {
+            Ok(ch) => {
+                let mut out = json!({
+                    "stream_id": ch.stream_id,
+                    "chunk": ch.chunk,
+                    "done": ch.done,
+                    "rows": ch.results.len(),
+                });
+                if let Some(total) = ch.total_chunks {
+                    out["total_chunks"] = json!(total);
+                }
+                out
+            }
+            Err(aikoql_sdk::Error::Mcp(_)) => json!("error"),
+            Err(other) => panic!("stream_rows must fail as an Mcp error, got {other:?}"),
+        },
         "query_args" => match serde_json::from_value::<aikoql_sdk::QueryParams>(input.clone())
             .ok()
             .map(|p| aikoql_sdk::query_args(&p))

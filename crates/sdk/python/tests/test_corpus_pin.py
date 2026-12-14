@@ -33,6 +33,7 @@ _decode_tool_envelope = _mcp.decode_tool_envelope
 _decode_session_identity = _mcp.decode_session_identity
 _decode_tools_page = _mcp.decode_tools_page
 decode_schema_profile = _mcp.decode_schema_profile
+_decode_stream_chunk = _mcp.decode_stream_chunk
 _query_params = _mcp.QueryParams
 _query_mode = _mcp.QueryMode
 _build_query_args = _mcp.build_query_args
@@ -60,10 +61,12 @@ CASE_IDS = [
     "corp-d06", "corp-d07", "corp-d08", "corp-d09", "corp-d10",
     "corp-q01", "corp-q02", "corp-q03", "corp-q04", "corp-q05", "corp-q06",
     "corp-q07", "corp-q08", "corp-q09", "corp-q10", "corp-q11", "corp-q12",
+    "corp-w01", "corp-w02", "corp-w03", "corp-w04", "corp-w05", "corp-w06",
+    "corp-w07", "corp-w08", "corp-w09", "corp-w10", "corp-w11", "corp-w12",
 ]
 SURFACES = ["version", "rpc_error", "response_id", "nonfinite", "notify", "correlation",
             "tool_envelope", "rpc_codes", "identity",
-            "tools_page", "preflight", "schema_profile", "query_args"]
+            "tools_page", "preflight", "schema_profile", "query_args", "stream_rows"]
 
 
 def _load():
@@ -151,6 +154,16 @@ def _classify(surface, inp):
             # exception is a crash and fails the pin
             return {"verdict": "malformed"}
         return {"verdict": "ok", "data": data}
+    if surface == "stream_rows":
+        try:
+            ch = _decode_stream_chunk(inp)
+        except McpError:
+            return "error"
+        out = {"stream_id": ch.stream_id, "chunk": ch.chunk, "done": ch.done,
+               "rows": len(ch.results)}
+        if ch.total_chunks is not None:
+            out["total_chunks"] = ch.total_chunks
+        return out
     if surface == "query_args":
         try:
             p = _query_params(**inp) if isinstance(inp, dict) else None

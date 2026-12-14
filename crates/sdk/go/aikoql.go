@@ -605,8 +605,8 @@ func (c *Client) stream(ctx context.Context, method string, params any, yieldFn 
 				return fmt.Errorf("aikoql: %s consumer: %w", method, err)
 			}
 			received++
-			if total > 0 && received >= total {
-				return nil // the whole stream arrived in the response frame
+			if total <= 1 || received >= total {
+				return nil // total_chunks 0/1: the head is the whole stream (no notify)
 			}
 			continue
 		}

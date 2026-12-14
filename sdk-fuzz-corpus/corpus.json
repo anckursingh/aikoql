@@ -4363,6 +4363,403 @@
     "java": "error",
     "rust": "error"
    }
+  },
+  {
+   "id": "corp-w01",
+   "surface": "stream_rows",
+   "input": {
+    "stream_id": "s",
+    "chunk": 0,
+    "total_chunks": 2,
+    "results": [
+     {
+      "a": 1
+     }
+    ],
+    "future": 1
+   },
+   "expected": {
+    "go": {
+     "stream_id": "s",
+     "chunk": 0,
+     "done": false,
+     "total_chunks": 2,
+     "rows": 1
+    },
+    "python": {
+     "stream_id": "s",
+     "chunk": 0,
+     "done": false,
+     "total_chunks": 2,
+     "rows": 1
+    },
+    "typescript": {
+     "stream_id": "s",
+     "chunk": 0,
+     "done": false,
+     "total_chunks": 2,
+     "rows": 1
+    },
+    "java": {
+     "stream_id": "s",
+     "chunk": 0,
+     "done": false,
+     "total_chunks": 2,
+     "rows": 1
+    },
+    "rust": {
+     "stream_id": "s",
+     "chunk": 0,
+     "done": false,
+     "total_chunks": 2,
+     "rows": 1
+    }
+   }
+  },
+  {
+   "id": "corp-w02",
+   "surface": "stream_rows",
+   "input": {
+    "stream_id": "s",
+    "chunk": 1,
+    "done": true,
+    "results": [
+     {
+      "a": 2
+     }
+    ]
+   },
+   "expected": {
+    "go": {
+     "stream_id": "s",
+     "chunk": 1,
+     "done": true,
+     "rows": 1
+    },
+    "python": {
+     "stream_id": "s",
+     "chunk": 1,
+     "done": true,
+     "rows": 1
+    },
+    "typescript": {
+     "stream_id": "s",
+     "chunk": 1,
+     "done": true,
+     "rows": 1
+    },
+    "java": {
+     "stream_id": "s",
+     "chunk": 1,
+     "done": true,
+     "rows": 1
+    },
+    "rust": {
+     "stream_id": "s",
+     "chunk": 1,
+     "done": true,
+     "rows": 1
+    }
+   }
+  },
+  {
+   "id": "corp-w03",
+   "surface": "stream_rows",
+   "input": {
+    "stream_id": "s",
+    "chunk": 0,
+    "total_chunks": 1,
+    "results": [
+     1,
+     2,
+     3
+    ]
+   },
+   "expected": {
+    "go": {
+     "stream_id": "s",
+     "chunk": 0,
+     "done": false,
+     "total_chunks": 1,
+     "rows": 3
+    },
+    "python": {
+     "stream_id": "s",
+     "chunk": 0,
+     "done": false,
+     "total_chunks": 1,
+     "rows": 3
+    },
+    "typescript": {
+     "stream_id": "s",
+     "chunk": 0,
+     "done": false,
+     "total_chunks": 1,
+     "rows": 3
+    },
+    "java": {
+     "stream_id": "s",
+     "chunk": 0,
+     "done": false,
+     "total_chunks": 1,
+     "rows": 3
+    },
+    "rust": {
+     "stream_id": "s",
+     "chunk": 0,
+     "done": false,
+     "total_chunks": 1,
+     "rows": 3
+    }
+   }
+  },
+  {
+   "id": "corp-w04",
+   "surface": "stream_rows",
+   "input": {
+    "stream_id": "s",
+    "chunk": 0,
+    "total_chunks": 1,
+    "results": [
+     "x"
+    ]
+   },
+   "expected": {
+    "go": {
+     "stream_id": "s",
+     "chunk": 0,
+     "done": false,
+     "total_chunks": 1,
+     "rows": 1
+    },
+    "python": {
+     "stream_id": "s",
+     "chunk": 0,
+     "done": false,
+     "total_chunks": 1,
+     "rows": 1
+    },
+    "typescript": {
+     "stream_id": "s",
+     "chunk": 0,
+     "done": false,
+     "total_chunks": 1,
+     "rows": 1
+    },
+    "java": {
+     "stream_id": "s",
+     "chunk": 0,
+     "done": false,
+     "total_chunks": 1,
+     "rows": 1
+    },
+    "rust": {
+     "stream_id": "s",
+     "chunk": 0,
+     "done": false,
+     "total_chunks": 1,
+     "rows": 1
+    }
+   }
+  },
+  {
+   "id": "corp-w05",
+   "surface": "stream_rows",
+   "input": {
+    "stream_id": "s",
+    "chunk": 0,
+    "total_chunks": 0,
+    "results": []
+   },
+   "expected": {
+    "go": {
+     "stream_id": "s",
+     "chunk": 0,
+     "done": false,
+     "total_chunks": 0,
+     "rows": 0
+    },
+    "python": {
+     "stream_id": "s",
+     "chunk": 0,
+     "done": false,
+     "total_chunks": 0,
+     "rows": 0
+    },
+    "typescript": {
+     "stream_id": "s",
+     "chunk": 0,
+     "done": false,
+     "total_chunks": 0,
+     "rows": 0
+    },
+    "java": {
+     "stream_id": "s",
+     "chunk": 0,
+     "done": false,
+     "total_chunks": 0,
+     "rows": 0
+    },
+    "rust": {
+     "stream_id": "s",
+     "chunk": 0,
+     "done": false,
+     "total_chunks": 0,
+     "rows": 0
+    }
+   }
+  },
+  {
+   "id": "corp-w06",
+   "surface": "stream_rows",
+   "input": {
+    "stream_id": "s",
+    "chunk": 0,
+    "total_chunks": 1,
+    "results": [
+     {
+      "big": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+     }
+    ]
+   },
+   "expected": {
+    "go": {
+     "stream_id": "s",
+     "chunk": 0,
+     "done": false,
+     "total_chunks": 1,
+     "rows": 1
+    },
+    "python": {
+     "stream_id": "s",
+     "chunk": 0,
+     "done": false,
+     "total_chunks": 1,
+     "rows": 1
+    },
+    "typescript": {
+     "stream_id": "s",
+     "chunk": 0,
+     "done": false,
+     "total_chunks": 1,
+     "rows": 1
+    },
+    "java": {
+     "stream_id": "s",
+     "chunk": 0,
+     "done": false,
+     "total_chunks": 1,
+     "rows": 1
+    },
+    "rust": {
+     "stream_id": "s",
+     "chunk": 0,
+     "done": false,
+     "total_chunks": 1,
+     "rows": 1
+    }
+   }
+  },
+  {
+   "id": "corp-w07",
+   "surface": "stream_rows",
+   "input": {
+    "chunk": 0,
+    "total_chunks": 1,
+    "results": []
+   },
+   "expected": {
+    "go": "error",
+    "python": "error",
+    "typescript": "error",
+    "java": "error",
+    "rust": "error"
+   }
+  },
+  {
+   "id": "corp-w08",
+   "surface": "stream_rows",
+   "input": {
+    "stream_id": "",
+    "chunk": 0,
+    "total_chunks": 1,
+    "results": []
+   },
+   "expected": {
+    "go": "error",
+    "python": "error",
+    "typescript": "error",
+    "java": "error",
+    "rust": "error"
+   }
+  },
+  {
+   "id": "corp-w09",
+   "surface": "stream_rows",
+   "input": {
+    "stream_id": "s",
+    "chunk": "x",
+    "total_chunks": 1,
+    "results": []
+   },
+   "expected": {
+    "go": "error",
+    "python": "error",
+    "typescript": "error",
+    "java": "error",
+    "rust": "error"
+   }
+  },
+  {
+   "id": "corp-w10",
+   "surface": "stream_rows",
+   "input": {
+    "stream_id": "s",
+    "chunk": 0,
+    "total_chunks": 1,
+    "results": "x"
+   },
+   "expected": {
+    "go": "error",
+    "python": "error",
+    "typescript": "error",
+    "java": "error",
+    "rust": "error"
+   }
+  },
+  {
+   "id": "corp-w11",
+   "surface": "stream_rows",
+   "input": {
+    "stream_id": "s",
+    "chunk": 0,
+    "done": "yes",
+    "results": []
+   },
+   "expected": {
+    "go": "error",
+    "python": "error",
+    "typescript": "error",
+    "java": "error",
+    "rust": "error"
+   }
+  },
+  {
+   "id": "corp-w12",
+   "surface": "stream_rows",
+   "input": {
+    "stream_id": "s",
+    "chunk": 0,
+    "total_chunks": -1,
+    "results": []
+   },
+   "expected": {
+    "go": "error",
+    "python": "error",
+    "typescript": "error",
+    "java": "error",
+    "rust": "error"
+   }
   }
  ]
 }

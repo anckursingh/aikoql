@@ -133,6 +133,66 @@ CODE_NOT_A_PROGRAM = "NOT_A_PROGRAM"
 CODE_FRAME_TOO_LARGE = "FRAME_TOO_LARGE"
 
 
+class StreamRow:
+    """SDK-10: one decoded row with its position (chunk order, then row
+    order)."""
+    __slots__ = ("chunk", "index", "row")
+
+    def __init__(self, chunk: int, index: int, row):
+        self.chunk = chunk
+        self.index = index
+        self.row = row
+
+    def __repr__(self):
+        return f"StreamRow(chunk={self.chunk}, index={self.index}, row={self.row!r})"
+
+
+class StreamChunk:
+    """SDK-10: one decoded stream frame."""
+    __slots__ = ("stream_id", "chunk", "done", "total_chunks", "results")
+
+    def __init__(self, stream_id: str, chunk: int, done: bool,
+                 total_chunks, results: list):
+        self.stream_id = stream_id
+        self.chunk = chunk
+        self.done = done
+        self.total_chunks = total_chunks
+        self.results = results
+
+
+def decode_stream_chunk(payload) -> StreamChunk:
+    """Decode one head/notify frame strictly: malformed raises
+    McpError(PROTOCOL_ERROR), never skipped."""
+    if not isinstance(payload, dict):
+        raise McpError(code=CODE_PROTOCOL_ERROR,
+                       message="aikoql: stream frame is not an object")
+    sid = payload.get("stream_id")
+    if not isinstance(sid, str) or sid == "":
+        raise McpError(code=CODE_PROTOCOL_ERROR,
+                       message="aikoql: stream frame stream_id is not a non-empty string")
+    chunk = payload.get("chunk")
+    if isinstance(chunk, bool) or not isinstance(chunk, int) or chunk < 0:
+        raise McpError(code=CODE_PROTOCOL_ERROR,
+                       message="aikoql: stream frame chunk is not a non-negative integer")
+    if "results" not in payload:
+        raise McpError(code=CODE_PROTOCOL_ERROR,
+                       message="aikoql: stream frame has no results")
+    results = payload["results"]
+    if not isinstance(results, list):
+        raise McpError(code=CODE_PROTOCOL_ERROR,
+                       message="aikoql: stream frame results is not an array")
+    done = payload.get("done", False)
+    if not isinstance(done, bool):
+        raise McpError(code=CODE_PROTOCOL_ERROR,
+                       message="aikoql: stream frame done is not a boolean")
+    total = payload.get("total_chunks")
+    if total is not None and (isinstance(total, bool) or not isinstance(total, int) or total < 0):
+        raise McpError(code=CODE_PROTOCOL_ERROR,
+                       message="aikoql: stream frame total_chunks is not a non-negative integer")
+    return StreamChunk(stream_id=sid, chunk=chunk, done=done,
+                       total_chunks=total, results=results)
+
+
 class QueryMode(enum.Enum):
     """SDK-05: the query projection — semantic (canonical names) or raw
     (physical names)."""
@@ -967,6 +1027,40 @@ class McpClient:
         if subject:
             args["subject"] = subject
         return self.call_tool("explain", args)
+
+    def query_rows(self, p: QueryParams):
+        """SDK-10: one typed query as decoded StreamRow(chunk, index, row)
+        values, yielded lazily in chunk order. Explain is refused
+        client-side."""
+        if p.explain:
+            raise McpError(code=CODE_INVALID_ARGUMENT,
+                           message="aikoql: query_rows does not accept explain")
+        self._ensure_query_features(p.mode, False)
+        args = build_query_args(p)
+        resp = self._rpc("aikoql/stream", args)
+        head = decode_stream_chunk(resp)
+        if head.stream_id == "":
+            raise McpError(code=CODE_PROTOCOL_ERROR,
+                           message="aikoql: stream head has no stream_id")
+        expected = head.chunk + 1
+        for i, row in enumerate(head.results):
+            yield StreamRow(chunk=head.chunk, index=i, row=row)
+        if (head.total_chunks or 1) <= 1:
+            return
+        while True:
+            frame = self._recv()
+            p = _stream_notify(frame, head.stream_id)
+            if p is None:
+                continue
+            ch = decode_stream_chunk(p)
+            if ch.chunk != expected:
+                raise McpError(code=CODE_PROTOCOL_ERROR,
+                               message="aikoql: stream chunk out of order")
+            expected += 1
+            for i, row in enumerate(ch.results):
+                yield StreamRow(chunk=ch.chunk, index=i, row=row)
+            if ch.done:
+                break
 
     def aikoql_stream(self, query: str, subject: Optional[str] = None):
         """Streaming query — yields result chunks incrementally (MRFC-0040 #5).

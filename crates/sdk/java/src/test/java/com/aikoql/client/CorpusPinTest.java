@@ -45,12 +45,14 @@ class CorpusPinTest {
             "corp-d01", "corp-d02", "corp-d03", "corp-d04", "corp-d05",
             "corp-d06", "corp-d07", "corp-d08", "corp-d09", "corp-d10",
             "corp-q01", "corp-q02", "corp-q03", "corp-q04", "corp-q05", "corp-q06",
-            "corp-q07", "corp-q08", "corp-q09", "corp-q10", "corp-q11", "corp-q12");
+            "corp-q07", "corp-q08", "corp-q09", "corp-q10", "corp-q11", "corp-q12",
+            "corp-w01", "corp-w02", "corp-w03", "corp-w04", "corp-w05", "corp-w06",
+            "corp-w07", "corp-w08", "corp-w09", "corp-w10", "corp-w11", "corp-w12");
 
     private static final Set<String> SURFACES = Set.of(
             "version", "rpc_error", "response_id", "nonfinite", "notify", "correlation",
             "tool_envelope", "rpc_codes", "identity",
-            "tools_page", "preflight", "schema_profile", "query_args");
+            "tools_page", "preflight", "schema_profile", "query_args", "stream_rows");
 
     private static Path repoRoot() {
         Path dir = Path.of(System.getProperty("user.dir")).toAbsolutePath();
@@ -205,6 +207,21 @@ class CorpusPinTest {
                     }
                 }
                 return m;
+            }
+            case "stream_rows" -> {
+                // Connection.decodeStreamChunk — the typed stream frame decoder
+                try {
+                    StreamChunk ch = Connection.decodeStreamChunk(input);
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("stream_id", ch.streamId());
+                    m.put("chunk", ch.chunk());
+                    m.put("done", ch.done());
+                    if (ch.totalChunks() != null) m.put("total_chunks", ch.totalChunks());
+                    m.put("rows", ch.results().size());
+                    return m;
+                } catch (AikoqlException e) {
+                    return "error";
+                }
             }
             case "query_args" -> {
                 // Connection.buildQueryArgs — the typed query wire builder

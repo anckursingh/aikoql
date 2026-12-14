@@ -84,7 +84,7 @@ public final class ResultSet implements Iterator<Json.Value>, AutoCloseable {
                 // the Go, Python, Rust and TS SDKs yield it too.
                 next = head == null ? Json.Null.NULL : head;
                 received++;
-                if (total > 0 && received >= total) eof = true;
+                if (total <= 1 || received >= total) eof = true; // total_chunks 0/1: the head is the whole stream
                 return true;
             }
             if (streamId == null || streamId.isEmpty()) continue; // push before the response frame

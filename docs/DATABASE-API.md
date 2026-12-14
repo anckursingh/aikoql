@@ -59,6 +59,25 @@ Every SDK defines `query -> ResultSet` and
 `query_stream -> Stream<Result>` with cancellation. Streaming is part of
 the canonical API, not an SDK-specific extension.
 
+### Stream framing contract (PR 14, SDK-10)
+
+The MCP head result and every notify params share one shape:
+`{stream_id: string, chunk: int >= 0, done?: bool, total_chunks?: int >= 0,
+results: array}`. The head is the first chunk; `total_chunks` of 0 or 1
+means the head is the whole stream (no notify follows); otherwise notifies
+continue until `done` or the count. Rows are JSON values, chunked by the
+server (up to 100 per chunk).
+
+Every SDK decodes a frame strictly: a non-object frame, a missing or empty
+`stream_id`, a non-integer/negative `chunk` or `total_chunks`, a non-array
+`results`, or a non-bool `done` is `PROTOCOL_ERROR` — never skipped, never
+an empty success. Chunks must arrive in order 0, 1, 2, … (an out-of-order
+chunk is `PROTOCOL_ERROR`); frames of other streams are ignored; non-JSON
+bytes while streaming are `PROTOCOL_ERROR`; transport EOF is a transport
+error. `QueryRows`/`query_rows`/`queryRows` yields `StreamRow
+{chunk, index, row}` lazily per chunk (no whole-stream buffering) and
+refuses `explain` client-side with `INVALID_ARGUMENT`.
+
 ## Error model (SDK-012)
 
 The frozen taxonomy lives in `protocol/errors.json`: every error carries

@@ -24,6 +24,8 @@ var corpusCaseIDs = []string{
 	"corp-d06", "corp-d07", "corp-d08", "corp-d09", "corp-d10",
 	"corp-q01", "corp-q02", "corp-q03", "corp-q04", "corp-q05", "corp-q06",
 	"corp-q07", "corp-q08", "corp-q09", "corp-q10", "corp-q11", "corp-q12",
+	"corp-w01", "corp-w02", "corp-w03", "corp-w04", "corp-w05", "corp-w06",
+	"corp-w07", "corp-w08", "corp-w09", "corp-w10", "corp-w11", "corp-w12",
 	"corp-e01", "corp-e02", "corp-e03", "corp-e04", "corp-e05",
 	"corp-r01", "corp-r02", "corp-n01",
 	"corp-s01", "corp-s02", "corp-s03",
@@ -45,7 +47,7 @@ var corpusSurfaces = map[string]bool{
 	"nonfinite": true, "notify": true, "correlation": true,
 	"tool_envelope": true, "rpc_codes": true, "identity": true,
 	"tools_page": true, "preflight": true, "schema_profile": true,
-	"query_args": true,
+	"query_args": true, "stream_rows": true,
 }
 
 // The §16 stream the notify verdicts run against (the Go loop's
@@ -221,6 +223,17 @@ func corpusEvaluate(surface string, input json.RawMessage) (string, error) {
 		me := resp.Error.mcpError()
 		out, err := json.Marshal(map[string]any{"code": me.Code, "rpc_code": me.RPCCode})
 		return string(out), err
+	case "stream_rows":
+		ch, err := decodeStreamChunk(input)
+		if err != nil {
+			return `"error"`, nil
+		}
+		out := map[string]any{"stream_id": ch.StreamID, "chunk": ch.Chunk, "done": ch.Done, "rows": len(ch.Results)}
+		if ch.TotalChunks != nil {
+			out["total_chunks"] = *ch.TotalChunks
+		}
+		b, err := json.Marshal(out)
+		return string(b), err
 	case "query_args":
 		var p QueryParams
 		if err := json.Unmarshal(input, &p); err != nil {

@@ -14,6 +14,7 @@ import { classifyID, decodeSessionIdentity, decodeToolEnvelope, decodeToolsPage,
 import { McpError } from "../src/error.ts";
 import { decodeSchemaProfile } from "../src/schema.ts";
 import { buildQueryArgs, type QueryParams } from "../src/query.ts";
+import { decodeStreamChunk } from "../src/stream.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CORPUS = path.resolve(__dirname, "..", "..", "..", "..", "sdk-fuzz-corpus", "corpus.json");
@@ -119,6 +120,19 @@ function classify(surface: string, input: unknown): unknown {
         if (!(e instanceof McpError)) throw e; // a crash, never a verdict
         if (e.code !== "JSON") return { verdict: "error", code: e.code, raw: e.raw };
         return { verdict: "malformed" };
+      }
+    }
+    case "stream_rows": {
+      try {
+        const ch = decodeStreamChunk(input);
+        const out: Record<string, unknown> = {
+          stream_id: ch.streamId, chunk: ch.chunk, done: ch.done, rows: ch.results.length,
+        };
+        if (ch.totalChunks !== undefined) out.total_chunks = ch.totalChunks;
+        return out;
+      } catch (e) {
+        if (!(e instanceof McpError)) throw e; // a crash, never a verdict
+        return "error";
       }
     }
     case "query_args": {
