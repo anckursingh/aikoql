@@ -201,3 +201,37 @@ fn a_pattern_never_holds_a_character_of_a_source_value() {
         }
     }
 }
+
+/// R1 (PR 12): a revealed low-cardinality column keeps its distinct values as the code list the
+/// cross-source identity measurement compares; every bound skips the column with a recorded
+/// reason, and an unrevealed column keeps no raw values at all.
+#[test]
+fn a_revealed_low_cardinality_column_keeps_its_code_list_and_bounds_skip_the_rest() {
+    let v = col(&[Some("IN"), Some("EU"), Some("IN"), Some("US"), None]);
+    let p = profile_values(&v, true);
+    assert_eq!(
+        p.code_list.as_deref(),
+        Some(&["EU".to_string(), "IN".to_string(), "US".to_string()][..]),
+        "sorted distinct values"
+    );
+    // unrevealed: no code list, and the reason says privacy
+    let hidden = profile_values(&v, false);
+    assert_eq!(hidden.code_list, None);
+    assert_eq!(hidden.unknown.get("code_list"), Some(&Unknown::Privacy));
+    // past the distinct bound: no values stored, the reason says so
+    let many: Vec<Option<String>> = (0..=200).map(|i| Some(format!("v{i:03}"))).collect();
+    let p = profile_values(&many, true);
+    assert_eq!(p.code_list, None);
+    assert_eq!(p.unknown.get("code_list"), Some(&Unknown::TooLarge));
+    // one 65-byte value skips the whole column, never truncates
+    let long = col(&[Some("a"), Some(&"x".repeat(65))]);
+    let p = profile_values(&long, true);
+    assert_eq!(p.code_list, None);
+    assert_eq!(p.unknown.get("code_list"), Some(&Unknown::TooLarge));
+    // all null: nothing to list
+    let nulls = profile_values(&col(&[None, None]), true);
+    assert_eq!(
+        nulls.unknown.get("code_list"),
+        Some(&Unknown::Unsupported)
+    );
+}

@@ -116,6 +116,8 @@ pub enum Unknown {
     NotPermitted,
     /// Measuring it would store raw values, and the column is not revealed.
     Privacy,
+    /// Measuring it would store more than the profile keeps.
+    TooLarge,
 }
 
 /// A value (a masked shape, or a value of a revealed column) and how many sampled rows had it.
@@ -158,6 +160,11 @@ pub struct FieldProfile {
     /// Masked value shapes; never a character of a source value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub patterns: Option<Vec<ValueCount>>,
+    /// The distinct non-null values of a qualifying low-cardinality column, sorted: the
+    /// cross-source identity measurement's code-list evidence. Present only for a revealed
+    /// column whose set fits the profile's bounds; otherwise `unknown` says why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_list: Option<Vec<String>>,
     /// Sampled values far outside the rest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outliers: Option<u64>,

@@ -181,6 +181,7 @@ fn every_statistic_survives_a_round_trip() {
                     })
                     .collect()
             }),
+            code_list: r.maybe(|r| (0..r.next() % 5).map(|_| r.text()).collect()),
             patterns: r.maybe(|r| {
                 (0..r.next() % 4)
                     .map(|_| ValueCount {
