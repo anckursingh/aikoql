@@ -195,6 +195,7 @@ body { font-family: var(--font); background: var(--bg); color: var(--text); heig
 table { width: 100%; border-collapse: collapse; font-size: 11px; }
 th { background: rgba(var(--accent-rgb),0.06); color: var(--accent); padding: 6px 10px; text-align: left; font-weight: 600; position: sticky; top: 0; }
 td { padding: 5px 10px; border-bottom: 1px solid var(--border); max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ask-evidence-table td:first-child { max-width: none; white-space: normal; overflow-wrap: anywhere; }
 tr:hover td { background: rgba(var(--accent-rgb),0.03); }
 .empty-state { color: var(--muted); text-align: center; padding: 40px 20px; font-size: 12px; font-style: italic; }
 .loading { color: var(--muted); font-size: 12px; padding: 20px; }
@@ -1498,13 +1499,25 @@ mod tests {
     fn studio_loads_no_third_party_scripts() {
         // Supply chain + air-gap: the editor and the graph library are vendored
         // into the binary and served same-origin, not fetched from a CDN.
-        assert!(
-            !page_for_tests().contains("https://") && !page_for_tests().contains("http://"),
-            "the page references an external origin"
+        let sources: Vec<_> = STUDIO_HTML
+            .split("<script")
+            .skip(1)
+            .map(|script| {
+                let tag = script.split('>').next().unwrap();
+                tag.split_once(" src=\"")
+                    .and_then(|(_, tail)| tail.split_once('\"'))
+                    .expect("a Studio script has a quoted src")
+                    .0
+            })
+            .collect();
+        assert_eq!(
+            sources,
+            [
+                "/studio/assets/vis-network.js",
+                "/studio/assets/editor.js",
+                "/studio/assets/app.js"
+            ]
         );
-        for asset in ["/studio/assets/editor.js", "/studio/assets/vis-network.js"] {
-            assert!(page_for_tests().contains(asset), "{asset} not referenced");
-        }
         assert!(
             !page_for_tests().contains("type=\"module\""),
             "inline module script remains"

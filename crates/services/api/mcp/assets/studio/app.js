@@ -2923,23 +2923,30 @@ function renderAskResult(r) {
   const isQuery = r.execution.kind === 'database_rows';
   const entries = isQuery ? r.execution.rows : r.evidence;
   const cell = value => value == null ? '' : typeof value === 'object' ? JSON.stringify(value) : String(value);
-  const table = entries.length ? '<table class="data-table"><thead><tr><th>Result</th><th>Source</th></tr></thead><tbody>'
-    + entries.map(row => '<tr>'
-      + '<td>'+Object.entries(row.properties).map(([name, value]) =>
-        (isQuery ? '<div>' : '<div style="white-space:normal;overflow-wrap:anywhere;">')+esc(isQuery ? name + ': ' : '')+esc(cell(value))+'</div>').join('')+'</td>'
-      + '<td class="mono"><a href="#" data-koid="'+esc(row.koid)+'" data-click="openInInspector">'+esc(row.koid.substring(0, 16))+'…</a>'
-      + (row.linked_from ? '<br><a href="#" data-koid="'+esc(row.linked_from)+'" data-click="openInInspector">Linked from</a>' : '')+'</td></tr>').join('')
-    + '</tbody></table>' : '<p>'+esc(isQuery ? 'Query returned no records.' : 'No relevant evidence was found.')+'</p>';
-  const query = r.generated_query?.query;
   const retrieval = r.execution.retrieval;
-  return '<div class="card" id="ask-answer"><h4>'+esc(isQuery ? 'AikoQL query results' : 'Document evidence')+'</h4>'
-    + (r.execution.limit_reached ? '<p>Row limit reached. Narrow the question to see a smaller result.</p>' : '')
-    + (r.execution.partial ? '<p>Access policy limited the visible result.</p>' : '')
-    + (r.execution.trimmed ? '<p>Evidence excerpts were limited to the context budget.</p>' : '')
-    + (retrieval && retrieval.requested !== 'hybrid' && !retrieval.reranker_available ? '<p>The local reranker is unavailable.</p>' : '')
-    + (retrieval?.requested === 'entity_linked' && !retrieval.entity_model_available ? '<p>The local entity model is unavailable.</p>' : '')
-    + (r.warnings || []).map(w => '<p>'+esc(w.message)+'</p>').join('')
-    + table + (query ? '<details><summary>Query</summary><code>'+esc(query)+'</code></details>' : '') + '</div>';
+  let h = '<div class="card" id="ask-answer"><h4>'+esc(isQuery ? 'AikoQL query results' : 'Document evidence')+'</h4>';
+  if (r.execution.limit_reached) h += '<p>Row limit reached. Narrow the question to see a smaller result.</p>';
+  if (r.execution.partial) h += '<p>Access policy limited the visible result.</p>';
+  if (r.execution.trimmed) h += '<p>Evidence excerpts were limited to the context budget.</p>';
+  if (retrieval && retrieval.requested !== 'hybrid' && !retrieval.reranker_available) h += '<p>The local reranker is unavailable.</p>';
+  if (retrieval?.requested === 'entity_linked' && !retrieval.entity_model_available) h += '<p>The local entity model is unavailable.</p>';
+  for (const warning of r.warnings || []) h += '<p>'+esc(warning.message)+'</p>';
+  if (entries.length) {
+    h += '<table class="data-table '+esc(isQuery ? '' : 'ask-evidence-table')+'"><thead><tr><th>Result</th><th>Source</th></tr></thead><tbody>';
+    for (const row of entries) {
+      h += '<tr><td>';
+      for (const [name, value] of Object.entries(row.properties)) h += '<div>'+esc(isQuery ? name + ': ' : '')+esc(cell(value))+'</div>';
+      h += '</td><td class="mono"><a href="#" data-koid="'+esc(row.koid)+'" data-click="openInInspector">'+esc(row.koid.substring(0, 16))+'…</a>';
+      if (row.linked_from) h += '<br><a href="#" data-koid="'+esc(row.linked_from)+'" data-click="openInInspector">Linked from</a>';
+      h += '</td></tr>';
+    }
+    h += '</tbody></table>';
+  } else {
+    h += '<p>'+esc(isQuery ? 'Query returned no records.' : 'No relevant evidence was found.')+'</p>';
+  }
+  const query = r.generated_query?.query;
+  if (query) h += '<details><summary>Query</summary><code>'+esc(query)+'</code></details>';
+  return h + '</div>';
 }
 async function askQuestion() {
   const box = document.getElementById('ask-question'), btn = document.getElementById('ask-submit'), out = document.getElementById('ask-result');
