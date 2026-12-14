@@ -13,7 +13,7 @@ use aikoql_ingestion::{
     LinkSuggestion, MatchScore, MergeSuggestion, OntologyProposal, PropertyMatch, PropertyProposal,
     RelationshipProposal, ResolutionCandidate, SourceInput,
 };
-use aikoql_kernel::knowledge::proposal::{Basis, ProposalKind};
+use aikoql_kernel::knowledge::proposal::{Basis, EvidenceKind, ProposalKind};
 use aikoql_kernel::{Value, KOID};
 use std::collections::BTreeMap;
 
@@ -438,4 +438,119 @@ fn score_without_calibration_is_labelled_score() {
             assert!(!s.name.is_empty() && !s.version.is_empty());
         }
     }
+}
+
+/// PR 12 C3: two DIFFERENT sources whose revealed low-cardinality columns share a code list
+/// yield one Identity proposal (method identity_overlap/1) with counts-only evidence; a
+/// coincidental vocabulary proposes nothing; a same-source pair is never compared; the candidate
+/// names only the endpoint pair, so the same fixture proposes the same id twice.
+#[test]
+fn identity_overlap_proposes_a_shared_code_list_and_nothing_coincidental() {
+    use aikoql_ingestion::proposal_adapters::identity_overlap_proposals;
+    use aikoql_ingestion::{ConnectorMetadata, ContainerInfo, FieldInfo, FieldProfile};
+
+    let field = |name: &str, code_list: Vec<String>| FieldInfo {
+        name: name.into(),
+        data_type: "text".into(),
+        is_primary_key: false,
+        nullable: true,
+        is_unique: false,
+        provenance: Default::default(),
+        profile: Some(FieldProfile {
+            code_list: Some(code_list.clone()),
+            distinct: Some(code_list.len() as u64),
+            null_ratio: Some(0.05),
+            uniqueness: Some(1.0),
+            ..Default::default()
+        }),
+    };
+    let lgd = ConnectorMetadata {
+        containers: vec![
+            ContainerInfo {
+                name: "lgd_district".into(),
+                fields: vec![
+                    field("district_code", (101..=108).map(|i| i.to_string()).collect()),
+                    // a same-source pair: never compared, whatever it shares
+                    field("alt_code", (101..=108).map(|i| i.to_string()).collect()),
+                    // a cross-source stop-set vocabulary: proposes nothing
+                    field("sex", vec!["m".into(), "f".into(), "y".into()]),
+                ],
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let udyam = ConnectorMetadata {
+        containers: vec![ContainerInfo {
+            name: "udyam_units".into(),
+            fields: vec![
+                field("district_code", (102..=109).map(|i| i.to_string()).collect()),
+                field("sex", vec!["m".into(), "f".into(), "x".into()]),
+            ],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let inputs = [
+        SourceInput { name: "lgd", kind: "postgres", meta: &lgd, admit: &aikoql_ingestion::NO_ADMIT },
+        SourceInput { name: "udyam", kind: "postgres", meta: &udyam, admit: &aikoql_ingestion::NO_ADMIT },
+    ];
+    let snaps = BTreeMap::from([
+        ("lgd".to_string(), "fp-lgd".to_string()),
+        ("udyam".to_string(), "fp-udyam".to_string()),
+    ]);
+    let profiled = [("lgd", &lgd), ("udyam", &udyam)];
+    let got = identity_overlap_proposals(&ctx(&snaps, &inputs), &profiled).unwrap();
+    // the two code-list pairs (alt_code overlaps udyam's list too); the same-source pair and
+    // the stop-set vocabulary propose nothing
+    assert_eq!(got.len(), 2, "{got:?}");
+    let subjects: Vec<&str> = got.iter().map(|p| p.evidence[0].subject.as_str()).collect();
+    assert!(
+        subjects.iter().any(|s| s.starts_with("lgd.lgd_district.district_code ~ udyam")),
+        "{subjects:?}"
+    );
+    assert!(
+        subjects.iter().any(|s| s.starts_with("lgd.lgd_district.alt_code ~ udyam")),
+        "{subjects:?}"
+    );
+    assert!(
+        subjects.iter().all(|s| !s.contains("sex")),
+        "the stop-set proposes nothing: {subjects:?}"
+    );
+    assert!(
+        subjects.iter().all(|s| !s.contains("~ lgd.")),
+        "a same-source pair is never compared: {subjects:?}"
+    );
+    let p = &got[0].proposal;
+    assert_eq!(p.kind, ProposalKind::Identity);
+    assert_eq!(p.method, "identity_overlap");
+    assert_eq!(p.method_version, "1");
+    assert!(p.score.unwrap() > 0.4, "the shared code list scores high: {p:?}");
+    let Value::Map(c) = &p.candidate else { panic!("candidate is the endpoint pair") };
+    for k in ["a", "b"] {
+        let Value::Map(e) = &c[k] else { panic!("{k} is an endpoint map") };
+        assert!(e.contains_key("source") && e.contains_key("container") && e.contains_key("field"));
+    }
+    assert_eq!(p.source_refs.len(), 2);
+    // evidence: counts and ratios only — never a source value
+    let ev = &got[0].evidence;
+    assert_eq!(ev.len(), 1);
+    assert_eq!(ev[0].kind, EvidenceKind::ValueOverlap);
+    // the summary's texts are ratios and statuses only — no key of it is a source value
+    for (k, v) in &ev[0].summary {
+        match v {
+            Value::Int(_) => {}
+            Value::Text(t) => assert!(
+                t.parse::<f64>().is_ok(),
+                "the summary holds a source value under {k}: {t:?}"
+            ),
+            other => panic!("the summary holds {other:?} under {k}"),
+        }
+    }
+    // the same fixture proposes the same id: a re-measurement cannot evade a rejection
+    let again = identity_overlap_proposals(&ctx(&snaps, &inputs), &profiled).unwrap();
+    assert_eq!(
+        got[0].proposal.id(Some("acme")).unwrap(),
+        again[0].proposal.id(Some("acme")).unwrap()
+    );
 }
