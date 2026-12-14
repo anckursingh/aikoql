@@ -45,8 +45,10 @@ test("registry artifact matches live listTools", async (t) => {
   const got = canonical(tools);
   assert.equal(got.length, art.tools.length, "artifact tool count differs from the server");
   for (let i = 0; i < got.length; i++) {
-    assert.equal(got[i].name, art.tools[i].name);
-    assert.equal(got[i].description, art.tools[i].description);
-    assert.deepEqual(got[i].inputSchema, art.tools[i].inputSchema);
+    const want = art.tools[i]!;
+    const have = got[i]!;
+    assert.equal(have.name, want.name);
+    assert.equal(have.description, want.description);
+    assert.deepEqual(have.inputSchema, want.inputSchema);
   }
 });
