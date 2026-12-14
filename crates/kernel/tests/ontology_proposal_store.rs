@@ -467,7 +467,7 @@ fn an_update_keeping_an_evidences_edge_goes_through() {
 /// decodes to an empty list.
 #[test]
 fn run_warnings_ride_the_record_but_never_its_id() {
-    let mut base = a_run();
+    let base = a_run();
     let id = base.id(None);
     let mut with_warnings = base.clone();
     with_warnings.warnings = vec!["identity_overlap: the last pairs are not compared".into()];
@@ -483,5 +483,5 @@ fn run_warnings_ride_the_record_but_never_its_id() {
     old.remove("warnings");
     let back = RunDef::from_property_map(&old).unwrap();
     assert!(back.warnings.is_empty());
-    let _ = base.warnings.clear();
+    drop(base);
 }
