@@ -30,9 +30,25 @@ pub struct Overlap {
 fn stop_set(v: &str) -> bool {
     matches!(
         v.to_ascii_lowercase().as_str(),
-        "0" | "1" | "t" | "f" | "y" | "n" | "yes" | "no" | "true" | "false" | "m" | "f"
-            | "male" | "female"
+        "0" | "1"
+            | "t"
+            | "f"
+            | "y"
+            | "n"
+            | "yes"
+            | "no"
+            | "true"
+            | "false"
+            | "m"
+            | "f"
+            | "male"
+            | "female"
     )
+}
+
+/// A stop-set value or any single character: a 0/1/2 vocabulary is coincidence, not a code list.
+fn stop_like(v: &str) -> bool {
+    v.chars().count() == 1 || stop_set(v)
 }
 
 /// Whether the shared values are code-like: a digit-bearing value, or a mean length of eight or
@@ -70,27 +86,34 @@ fn char_entropy(shared: &[&str]) -> f64 {
 /// on either side. Partial overlap expresses uncertainty through the lower Jaccard, never
 /// inflated.
 pub fn overlap(a: &ColumnSummary, b: &ColumnSummary) -> Overlap {
-    let shared: Vec<&str> = {
-        let set_a: BTreeSet<&str> = a.code_list.iter().map(String::as_str).collect();
-        b.code_list
-            .iter()
-            .map(String::as_str)
-            .filter(|v| set_a.contains(v))
-            .collect()
-    };
-    let union = a.distinct + b.distinct - shared.len() as u64;
+    let set_a: BTreeSet<&str> = a.code_list.iter().map(String::as_str).collect();
+    let set_b: BTreeSet<&str> = b.code_list.iter().map(String::as_str).collect();
+    let shared: Vec<&str> = set_b
+        .iter()
+        .filter(|v| set_a.contains(**v))
+        .copied()
+        .collect();
+    let union = set_a
+        .len()
+        .saturating_add(set_b.len())
+        .saturating_sub(shared.len());
     let jaccard = if union == 0 {
         0.0
     } else {
         shared.len() as f64 / union as f64
     };
+    let finite = a.null_ratio.is_finite()
+        && b.null_ratio.is_finite()
+        && a.uniqueness.is_none_or(|u| u.is_finite() && u >= 0.0)
+        && b.uniqueness.is_none_or(|u| u.is_finite() && u >= 0.0);
     let mut score = 0.0;
-    let ok = shared.len() >= 3
+    let ok = finite
+        && shared.len() >= 3
         && a.distinct >= 3
         && b.distinct >= 3
         && a.null_ratio <= 0.5
         && b.null_ratio <= 0.5
-        && !shared.iter().all(|v| stop_set(v))
+        && !shared.iter().all(|v| stop_like(v))
         && code_like(&shared);
     if ok {
         // a duplicate-laden column is less informative (uniqueness = distinct / present)
@@ -107,5 +130,9 @@ pub fn overlap(a: &ColumnSummary, b: &ColumnSummary) -> Overlap {
         let entropy_norm = (entropy / (total_bytes as f64).log2().max(1.0)).clamp(0.0, 1.0);
         score = (jaccard * entropy_norm * dup_factor).clamp(0.0, 1.0);
     }
-    Overlap { shared: shared.len(), jaccard, score }
+    Overlap {
+        shared: shared.len(),
+        jaccard,
+        score,
+    }
 }

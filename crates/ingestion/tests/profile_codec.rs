@@ -159,6 +159,7 @@ fn every_statistic_survives_a_round_trip() {
         Unknown::Excluded,
         Unknown::NotPermitted,
         Unknown::Privacy,
+        Unknown::TooLarge,
     ];
     for seed in 1..=500u64 {
         let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);

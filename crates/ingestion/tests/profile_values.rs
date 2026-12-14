@@ -230,8 +230,5 @@ fn a_revealed_low_cardinality_column_keeps_its_code_list_and_bounds_skip_the_res
     assert_eq!(p.unknown.get("code_list"), Some(&Unknown::TooLarge));
     // all null: nothing to list
     let nulls = profile_values(&col(&[None, None]), true);
-    assert_eq!(
-        nulls.unknown.get("code_list"),
-        Some(&Unknown::Unsupported)
-    );
+    assert_eq!(nulls.unknown.get("code_list"), Some(&Unknown::Unsupported));
 }

@@ -1185,6 +1185,18 @@ fn profile_containers(
                             named(&a.reveal, &c.name, name),
                         );
                         fp.method = Some(method.into());
+                        // the sampler cut values to PROFILE_CHARS: a value at the cut may be a
+                        // truncated longer one, so its code list would merge distinct codes — the
+                        // profile skips it with the reason rather than store a maybe-cut list
+                        if values
+                            .iter()
+                            .flatten()
+                            .any(|v| v.chars().count() >= PROFILE_CHARS)
+                        {
+                            fp.code_list = None;
+                            fp.unknown
+                                .insert("code_list".into(), aikoql_ingestion::Unknown::TooLarge);
+                        }
                         let info = c.fields.iter().find(|f| same(&f.name, name));
                         fp.semantic_types = Some(aikoql_ingestion::semantic_types_of(
                             name,
