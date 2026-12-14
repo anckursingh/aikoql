@@ -1050,6 +1050,18 @@ fn a_compiled_query_keeps_its_ontology_version() {
     )
     .unwrap()
     .to_json();
+    // PR 13 C3: the v1-compiled answer names the version it was compiled against, even though
+    // v2 is already published — the provenance is the compiled identity, never re-read
+    assert_eq!(
+        answer["provenance"]["ontology"]["version"],
+        json!(before),
+        "{answer}"
+    );
+    assert_eq!(
+        answer["provenance"]["mappings"][0]["names"],
+        json!({"amount": "transaction_amount", "customer": "cust"}),
+        "the v1 names, not the v2 change: {answer}"
+    );
     for r in answer["results"].as_array().unwrap() {
         assert!(r["properties"]["amount"].is_number(), "{r}");
         assert!(r["properties"]["customer"].is_string(), "{r}");
