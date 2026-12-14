@@ -770,3 +770,210 @@ pub fn type_model_proposals(
     }
     Ok(out)
 }
+
+/// PR 12 C3 (AIKOQL-007): the cross-source identity proposals — every pair of columns of two
+/// DIFFERENT sources whose profiles keep a code list, measured with the coincidence gates and
+/// capped before any comparison. The candidate names only the unordered endpoint pair (the
+/// measurement's stats live in the evidence), so a re-measurement mints the same proposal id and
+/// cannot evade a rejection. Skipped columns and pairs are reported in `warnings` (bounded),
+/// never silently.
+pub fn identity_overlap_proposals(
+    ctx: &ProposalContext,
+    profiled: &[(&str, &crate::connector_bridge::ConnectorMetadata)],
+    warnings: &mut Vec<String>,
+) -> KResult<Vec<Proposed>> {
+    use crate::connector_bridge::FieldProfile;
+    use crate::identity_overlap::{self, ColumnSummary};
+
+    const COLUMNS_PER_SOURCE: usize = 64;
+    const PAIRS_MAX: usize = 10_000;
+    const CODE_LIST_MAX: usize = 200;
+    const CODE_LIST_VALUE_BYTES: usize = 64;
+    const CODE_LIST_BYTES: usize = 64 * 1024;
+
+    struct Col<'a> {
+        src: &'a str,
+        container: &'a str,
+        field: &'a str,
+        profile: &'a FieldProfile,
+    }
+    let within_bounds = |p: &FieldProfile| {
+        let Some(l) = p.code_list.as_ref() else {
+            return false;
+        };
+        l.len() <= CODE_LIST_MAX
+            && l.iter().all(|v| v.len() <= CODE_LIST_VALUE_BYTES)
+            && l.iter().map(|v| v.len()).sum::<usize>() <= CODE_LIST_BYTES
+    };
+    // candidate columns, capped per source before any comparison, every bound re-validated and
+    // out-of-bounds columns warned once, before any pair consumes a slot
+    let mut cols: Vec<Col> = Vec::new();
+    for (src, meta) in profiled {
+        let mut here: Vec<Col> = Vec::new();
+        for c in &meta.containers {
+            for f in &c.fields {
+                let Some(p) = f.profile.as_ref() else {
+                    continue;
+                };
+                if p.code_list.is_none() {
+                    continue;
+                }
+                if !within_bounds(p) {
+                    warnings.push(format!(
+                        "identity_overlap: {}.{}.{} code list is past the profile's bounds; not compared",
+                        src, c.name, f.name
+                    ));
+                    continue;
+                }
+                here.push(Col {
+                    src,
+                    container: &c.name,
+                    field: &f.name,
+                    profile: p,
+                });
+            }
+        }
+        here.sort_by(|a, b| (a.container, a.field).cmp(&(b.container, b.field)));
+        if here.len() > COLUMNS_PER_SOURCE {
+            warnings.push(format!(
+                "identity_overlap: source {src} has {} code-list columns; the first {COLUMNS_PER_SOURCE} are compared",
+                here.len()
+            ));
+        }
+        here.truncate(COLUMNS_PER_SOURCE);
+        cols.extend(here);
+    }
+    cols.sort_by(|a, b| (a.src, a.container, a.field).cmp(&(b.src, b.container, b.field)));
+    // pairs across different sources only, prefiltered, enumerated lazily and deterministically
+    // capped: the loops emit pairs in sorted order, and the cap stops the enumeration itself
+    let mut pairs: Vec<(&Col, &Col)> = Vec::new();
+    let mut examined = 0usize;
+    'outer: for i in 0..cols.len() {
+        for j in i + 1..cols.len() {
+            // the iteration itself is bounded, whatever the prefilters reject
+            if examined == PAIRS_MAX {
+                warnings.push(format!(
+                    "identity_overlap: more than {PAIRS_MAX} column pairs examined; the last pairs are not compared"
+                ));
+                break 'outer;
+            }
+            examined += 1;
+            let (a, b) = (&cols[i], &cols[j]);
+            if a.src == b.src {
+                continue;
+            }
+            let card_ok = match (a.profile.distinct, b.profile.distinct) {
+                (Some(x), Some(y)) if x > 0 && y > 0 => Some(x as f64 / y as f64),
+                _ => None,
+            };
+            if let Some(r) = card_ok {
+                if !(0.0625..=16.0).contains(&r) {
+                    // cardinality prefilter: beyond 16x the lists cannot meaningfully overlap
+                    continue;
+                }
+            }
+            pairs.push((a, b));
+        }
+    }
+
+    let m = Method {
+        name: "identity_overlap",
+        basis: Basis::DeterministicInference,
+        warnings: &[],
+    };
+    let mut out = Vec::new();
+    for (a, b) in pairs {
+        let Some(ca) = a.profile.code_list.as_ref() else {
+            continue;
+        };
+        let Some(cb) = b.profile.code_list.as_ref() else {
+            continue;
+        };
+        let o = identity_overlap::overlap(
+            &ColumnSummary {
+                code_list: ca,
+                null_ratio: a.profile.null_ratio.unwrap_or(1.0),
+                distinct: a.profile.distinct.unwrap_or(0),
+                uniqueness: a.profile.uniqueness,
+            },
+            &ColumnSummary {
+                code_list: cb,
+                null_ratio: b.profile.null_ratio.unwrap_or(1.0),
+                distinct: b.profile.distinct.unwrap_or(0),
+                uniqueness: b.profile.uniqueness,
+            },
+        );
+        if o.score < identity_overlap::SCORE_MIN {
+            continue;
+        }
+        let endpoint = |c: &Col| {
+            Value::Map(BTreeMap::from([
+                ("source".to_string(), Value::Text(c.src.to_string())),
+                (
+                    "container".to_string(),
+                    Value::Text(c.container.to_string()),
+                ),
+                ("field".to_string(), Value::Text(c.field.to_string())),
+            ]))
+        };
+        // unordered: the keys sort the pair, so the same two columns name the same candidate
+        let candidate = Value::Map(BTreeMap::from([
+            ("a".to_string(), endpoint(a)),
+            ("b".to_string(), endpoint(b)),
+        ]));
+        let aref = ctx.resolve(&format!("{}.{}.{}", a.src, a.container, a.field), true)?;
+        let bref = ctx.resolve(&format!("{}.{}.{}", b.src, b.container, b.field), true)?;
+        // counts and ratios only — the evidence holds no source value (ratios as text, the
+        // evidence codec's convention)
+        let ratio = |r: f64| Value::Text(format!("{r:.4}"));
+        let summary = {
+            let mut s = BTreeMap::new();
+            s.insert("shared".to_string(), Value::Int(o.shared as i64));
+            s.insert("jaccard".to_string(), ratio(o.jaccard));
+            s.insert(
+                "a_distinct".to_string(),
+                Value::Int(a.profile.distinct.unwrap_or(0) as i64),
+            );
+            s.insert(
+                "b_distinct".to_string(),
+                Value::Int(b.profile.distinct.unwrap_or(0) as i64),
+            );
+            s.insert(
+                "a_null_ratio".to_string(),
+                ratio(a.profile.null_ratio.unwrap_or(1.0)),
+            );
+            s.insert(
+                "b_null_ratio".to_string(),
+                ratio(b.profile.null_ratio.unwrap_or(1.0)),
+            );
+            if let Some(u) = a.profile.uniqueness {
+                s.insert("a_uniqueness".to_string(), ratio(u));
+            }
+            if let Some(u) = b.profile.uniqueness {
+                s.insert("b_uniqueness".to_string(), ratio(u));
+            }
+            s
+        };
+        let sig = vec![signal(m.name, VERSION, o.score)];
+        let evidence = ctx.evidence(
+            &m,
+            &format!(
+                "{}.{}.{} ~ {}.{}.{}",
+                a.src, a.container, a.field, b.src, b.container, b.field
+            ),
+            EvidenceKind::ValueOverlap,
+            Some(aref.clone()),
+            summary,
+            sig,
+        );
+        out.push(ctx.propose(
+            &m,
+            ProposalKind::Identity,
+            candidate,
+            vec![aref, bref],
+            Some(o.score),
+            vec![evidence],
+        )?);
+    }
+    Ok(out)
+}
