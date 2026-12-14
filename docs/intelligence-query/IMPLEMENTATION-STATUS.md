@@ -87,6 +87,18 @@ ranked passage when the hits belong to the same document and tenant.
 It preserves both excerpts within the existing retrieval limits, with
 the stored passage as the source for each excerpt.
 
+Studio Ask's **Document retrieval** selector defaults to hybrid search.
+The two opt-in modes use the server's installed cross-encoder, and the
+entity-linked mode also uses the installed entity tagger on a qualified
+document excerpt. It checks matching saved entities and their
+`mentioned_in` links for readable chunks in the same tenant. It can add
+up to two cited excerpts while preserving the primary excerpt budget.
+Linked rows cite their own chunk and identify the primary source that
+seeded the expansion. If a local model is missing, Studio reports its
+availability and uses the remaining retrieval stages. The setting affects
+document evidence, including the fallback from an unsupported structured
+question. Database query results still use the validated execution path.
+
 ## Traceability and evidence
 
 | AC | Implementation | Evidence |

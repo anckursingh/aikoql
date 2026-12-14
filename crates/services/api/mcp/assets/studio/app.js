@@ -2926,14 +2926,18 @@ function renderAskResult(r) {
   const table = entries.length ? '<table class="data-table"><thead><tr><th>Result</th><th>Source</th></tr></thead><tbody>'
     + entries.map(row => '<tr>'
       + '<td>'+Object.entries(row.properties).map(([name, value]) =>
-        '<div>'+esc(isQuery ? name + ': ' : '')+esc(cell(value))+'</div>').join('')+'</td>'
-      + '<td class="mono"><a href="#" data-koid="'+esc(row.koid)+'" data-click="openInInspector">'+esc(row.koid.substring(0, 16))+'…</a></td></tr>').join('')
+        (isQuery ? '<div>' : '<div style="white-space:normal;overflow-wrap:anywhere;">')+esc(isQuery ? name + ': ' : '')+esc(cell(value))+'</div>').join('')+'</td>'
+      + '<td class="mono"><a href="#" data-koid="'+esc(row.koid)+'" data-click="openInInspector">'+esc(row.koid.substring(0, 16))+'…</a>'
+      + (row.linked_from ? '<br><a href="#" data-koid="'+esc(row.linked_from)+'" data-click="openInInspector">Linked from</a>' : '')+'</td></tr>').join('')
     + '</tbody></table>' : '<p>'+esc(isQuery ? 'Query returned no records.' : 'No relevant evidence was found.')+'</p>';
   const query = r.generated_query?.query;
+  const retrieval = r.execution.retrieval;
   return '<div class="card" id="ask-answer"><h4>'+esc(isQuery ? 'AikoQL query results' : 'Document evidence')+'</h4>'
     + (r.execution.limit_reached ? '<p>Row limit reached. Narrow the question to see a smaller result.</p>' : '')
     + (r.execution.partial ? '<p>Access policy limited the visible result.</p>' : '')
     + (r.execution.trimmed ? '<p>Evidence excerpts were limited to the context budget.</p>' : '')
+    + (retrieval && retrieval.requested !== 'hybrid' && !retrieval.reranker_available ? '<p>The local reranker is unavailable.</p>' : '')
+    + (retrieval?.requested === 'entity_linked' && !retrieval.entity_model_available ? '<p>The local entity model is unavailable.</p>' : '')
     + (r.warnings || []).map(w => '<p>'+esc(w.message)+'</p>').join('')
     + table + (query ? '<details><summary>Query</summary><code>'+esc(query)+'</code></details>' : '') + '</div>';
 }
@@ -2947,7 +2951,8 @@ async function askQuestion() {
   out.innerHTML = '<div class="loading">Thinking...</div>';
   try {
     const evidence_only = document.getElementById('ask-evidence-only').checked;
-    const r = (await apiPost('/api/v1/intelligence/ask', tenant ? {question, tenant, evidence_only} : {question, evidence_only})).data;
+    const retrieval = document.getElementById('ask-retrieval').value;
+    const r = (await apiPost('/api/v1/intelligence/ask', tenant ? {question, tenant, evidence_only, retrieval} : {question, evidence_only, retrieval})).data;
     out.innerHTML = renderAskResult(r);
   } catch (e) {
     const msg = e.message === 'Failed to fetch' ? 'Could not reach the server.' : e.message;

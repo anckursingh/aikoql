@@ -231,6 +231,8 @@ struct StudioAskRequest {
     question: String,
     #[serde(default)]
     evidence_only: bool,
+    #[serde(default)]
+    retrieval: document_evidence::RetrievalMode,
 }
 
 pub(crate) fn studio_ask(
@@ -240,7 +242,7 @@ pub(crate) fn studio_ask(
     reauthorize: impl Fn() -> Result<Subject, String>,
 ) -> Result<serde_json::Value, String> {
     let request: StudioAskRequest = serde_json::from_value(body.clone()).map_err(|_| {
-        "invalid intelligence request: expected a question and optional evidence_only flag"
+        "invalid intelligence request: expected a question, optional evidence_only flag, and optional retrieval mode"
     })?;
     if !(1..=2000).contains(&request.question.trim().chars().count()) {
         return Err("question must be 1-2000 characters".into());
@@ -248,7 +250,8 @@ pub(crate) fn studio_ask(
     let evidence = || {
         ensure_same_caller(caller, &reauthorize()?)?;
         let head = execution::journal_head(kernel)?;
-        let result = document_evidence::answer(kernel, caller, &request.question)?;
+        let result =
+            document_evidence::answer(kernel, caller, &request.question, request.retrieval)?;
         ensure_same_caller(caller, &reauthorize()?)?;
         if execution::journal_head(kernel)? != head {
             return Err("CONTEXT_CHANGED: data or policy changed during retrieval; retry".into());
@@ -668,6 +671,21 @@ mod tests {
     use crate::intelligence::context;
     use crate::{OntologyRegistry, Subject};
     use std::sync::Mutex;
+
+    #[test]
+    fn studio_ask_accepts_opt_in_document_retrieval_modes() {
+        let kernel = crate::chat::stub::kernel();
+        let caller = Subject::scoped("alice".into(), vec![], None);
+        for mode in ["hybrid", "reranked", "entity_linked"] {
+            let result = super::studio_ask(
+                &kernel,
+                &caller,
+                &serde_json::json!({"question": "Find a passage", "evidence_only": true, "retrieval": mode}),
+                || Ok(caller.clone()),
+            ).unwrap();
+            assert_eq!(result["execution"]["retrieval"]["requested"], mode);
+        }
+    }
 
     #[test]
     fn ac044_unknown_concept_refusal_does_not_echo_identifier() {

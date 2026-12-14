@@ -333,28 +333,43 @@ pub(crate) fn try_retrieve_fallback(
 ) -> Result<Vec<Fact>, String> {
     let ctx =
         crate::session::subject_of(&json!({"subject": subject, "roles": roles, "tenant": tenant}));
+    retrieve_evidence(k, &ctx, question, None)
+}
+
+pub(crate) fn retrieve_evidence(
+    k: &Kernel,
+    ctx: &crate::Subject,
+    question: &str,
+    reranker: Option<&dyn aikoql_semantic::Reranker>,
+) -> Result<Vec<Fact>, String> {
     // hybrid, as `recall` and `memory_search`: the question's embedding
     // feeds the vector leg (text-only when no model is loaded)
     let (vector, _) = crate::tools::query::embed_query(k, question);
     let hits = k.find_similar(crate::SimilarityQuery {
-        context: (&ctx).into(),
+        context: ctx.into(),
         filter: None,
         text: Some(question.to_string()),
         vector,
-        embedding_model: None,
+        embedding_model: crate::helpers::current_vector_model(),
         k: MAX_FACTS * 4,
         fusion: crate::helpers::parse_fusion(&json!({})),
     });
     let hits = hits.map_err(|_| "AikoQL could not retrieve document evidence".to_string())?;
-    let mut rows: Vec<serde_json::Value> = hits
-        .iter()
-        .filter(|h| h.score > 0.0)
-        .map(|h| &h.ko)
-        .filter(|ko| !ko.metadata.type_name.starts_with("aikoql:"))
-        .filter(|ko| tenant.is_none_or(|t| ko.metadata.tenant.as_deref() == Some(t)))
-        .map(context_row)
+    let hits: Vec<_> = hits
+        .into_iter()
+        .filter(|h| h.score > 0.0 && !h.ko.metadata.type_name.starts_with("aikoql:"))
+        .filter(|h| {
+            ctx.tenant
+                .as_ref()
+                .is_none_or(|t| h.ko.metadata.tenant.as_ref() == Some(t))
+        })
         .collect();
-    prepare_document_rows(k, &ctx, &mut rows);
+    let hits = match reranker {
+        Some(model) => crate::tools::query::rerank_hits(model, question, hits),
+        None => hits,
+    };
+    let mut rows: Vec<_> = hits.iter().map(|h| context_row(&h.ko)).collect();
+    prepare_document_rows(k, ctx, &mut rows);
     Ok(facts_from_rows(&json!(rows), question))
 }
 
@@ -405,7 +420,7 @@ fn prepare_document_rows(k: &Kernel, subject: &crate::Subject, rows: &mut Vec<se
     });
 }
 
-fn context_row(ko: &KnowledgeObject) -> serde_json::Value {
+pub(crate) fn context_row(ko: &KnowledgeObject) -> serde_json::Value {
     json!({
         "koid": ko.koid.to_hex(),
         "tenant": ko.metadata.tenant,

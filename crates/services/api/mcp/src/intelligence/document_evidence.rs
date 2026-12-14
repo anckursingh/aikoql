@@ -1,3 +1,5 @@
+mod links;
+
 use crate::chat::context::Fact;
 use crate::{json, Kernel, Subject, J};
 use aikoql_ingestion::{
@@ -5,16 +7,54 @@ use aikoql_ingestion::{
 };
 use std::collections::BTreeSet;
 
+#[derive(Clone, Copy, Default, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum RetrievalMode {
+    #[default]
+    Hybrid,
+    Reranked,
+    EntityLinked,
+}
+
 /// Return bounded, redacted excerpts from caller-visible records.
-pub(super) fn answer(kernel: &Kernel, caller: &Subject, question: &str) -> Result<J, String> {
-    let candidates = crate::chat::context::try_retrieve_fallback(
-        kernel,
-        &caller.name,
-        &caller.roles,
-        caller.tenant.as_deref(),
-        question,
-    )?;
-    Ok(pack_evidence(question, candidates))
+pub(super) fn answer(
+    kernel: &Kernel,
+    caller: &Subject,
+    question: &str,
+    mode: RetrievalMode,
+) -> Result<J, String> {
+    let reranker = (mode != RetrievalMode::Hybrid)
+        .then(crate::tools::query::reranker)
+        .flatten();
+    let candidates =
+        crate::chat::context::retrieve_evidence(kernel, caller, question, reranker.as_deref())?;
+    let mut result = pack_evidence(question, candidates);
+    let evidence = result["evidence"].as_array_mut().expect("evidence array");
+    let primary_count = evidence.len();
+    let extractor = (mode == RetrievalMode::EntityLinked)
+        .then(crate::tools::query::entity_extractor)
+        .flatten();
+    let graph_warning = extractor.as_deref().and_then(|model| {
+        match links::expand(kernel, caller, evidence, model) {
+            Ok(linked) => {
+                evidence.extend(linked);
+                None
+            }
+            Err(message) => Some(message),
+        }
+    });
+    let row_count = evidence.len();
+    result["execution"]["row_count"] = json!(row_count);
+    result["execution"]["retrieval"] = json!({
+        "requested": mode,
+        "reranker_available": reranker.is_some(),
+        "entity_model_available": extractor.is_some(),
+        "linked_excerpts": row_count - primary_count,
+    });
+    if let Some(message) = graph_warning {
+        result["warnings"] = json!([{ "message": message }]);
+    }
+    Ok(result)
 }
 
 fn pack_evidence(question: &str, candidates: Vec<Fact>) -> J {
