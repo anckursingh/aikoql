@@ -4,7 +4,7 @@
 //! query_stream. Anything without a wrapper here has call_tool.
 
 use crate::client::Client;
-use crate::error::Error;
+use crate::error::{Error, McpError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -216,9 +216,12 @@ impl Client {
         self.call_tool("health", None).await
     }
 
-    /// Returns the schema-discovery payload.
-    pub async fn discover_schema(&self) -> Result<Value, Error> {
-        self.call_tool("discover_schema", None).await
+    /// Returns the typed schema-discovery profile (SDK-04); the raw
+    /// payload stays reachable through [`SchemaProfile::raw`].
+    pub async fn discover_schema(&self) -> Result<SchemaProfile, Error> {
+        Ok(decode_schema_profile(
+            &self.call_tool("discover_schema", None).await?,
+        )?)
     }
 
     /// Returns the server's metrics.
@@ -252,4 +255,86 @@ impl Client {
         }
         self.call_tool("explain", args(&pairs)).await
     }
+}
+
+
+/// SDK-04: one type_info entry — the stored row count.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SchemaTypeInfo {
+    pub count: u64,
+}
+
+/// SDK-04: the typed discover_schema answer. The server shape is
+/// `{types, type_info?: {type: {count}}, total_types?}`; absent type_info
+/// means empty, absent total_types means types.len(), and unknown fields
+/// stay reachable only through `raw`. There is no version field
+/// server-side.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SchemaProfile {
+    pub types: Vec<String>,
+    pub type_info: std::collections::BTreeMap<String, SchemaTypeInfo>,
+    pub total_types: u64,
+    pub raw: Value,
+}
+
+fn malformed_schema(field: &str) -> Error {
+    Error::Mcp(McpError {
+        code: crate::codes::INTERNAL.into(),
+        message: format!("discover_schema answered a malformed payload: {field}"),
+        retryable: false,
+        suggestion: String::new(),
+        leader: None,
+        rpc_code: 0,
+        raw: None,
+    })
+}
+
+/// Decodes the server shape strictly: a malformed payload is an error,
+/// never a partial or empty success.
+pub fn decode_schema_profile(payload: &Value) -> Result<SchemaProfile, Error> {
+    let doc = payload
+        .as_object()
+        .ok_or_else(|| malformed_schema("the payload is not an object"))?;
+    let types = doc
+        .get("types")
+        .ok_or_else(|| malformed_schema("types is missing"))?
+        .as_array()
+        .ok_or_else(|| malformed_schema("types is not an array of strings"))?
+        .iter()
+        .map(|v| {
+            v.as_str()
+                .map(String::from)
+                .ok_or_else(|| malformed_schema("types is not an array of strings"))
+        })
+        .collect::<Result<Vec<String>, Error>>()?;
+    let mut type_info = std::collections::BTreeMap::new();
+    if let Some(ti) = doc.get("type_info") {
+        let ti = ti
+            .as_object()
+            .ok_or_else(|| malformed_schema("type_info is not an object"))?;
+        for (name, entry) in ti {
+            let entry = entry
+                .as_object()
+                .ok_or_else(|| malformed_schema("a type_info entry is not an object"))?;
+            let count = entry
+                .get("count")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| {
+                    malformed_schema("a type_info count is not a non-negative integer")
+                })?;
+            type_info.insert(name.clone(), SchemaTypeInfo { count });
+        }
+    }
+    let total_types = match doc.get("total_types") {
+        Some(tt) => tt
+            .as_u64()
+            .ok_or_else(|| malformed_schema("total_types is not a non-negative integer"))?,
+        None => types.len() as u64,
+    };
+    Ok(SchemaProfile {
+        types,
+        type_info,
+        total_types,
+        raw: payload.clone(),
+    })
 }

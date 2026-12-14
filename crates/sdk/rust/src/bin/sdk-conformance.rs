@@ -319,7 +319,7 @@ impl Runner {
                 let koid = self.ref_koid(op.get("koid"));
                 self.client().trace(&koid, "").await
             }
-            "discover_schema" => self.client().discover_schema().await,
+            "discover_schema" => self.client().discover_schema().await.map(|p| p.raw),
             other => Err(Error::Kernel(format!("op {other:?} has no adapter arm"))),
         }
     }

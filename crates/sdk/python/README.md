@@ -25,6 +25,9 @@ pip install aikoql
 
 **Threads.** One `McpClient` is one connection and is not safe for concurrent calls from several threads: use one client per thread. `identity()` may be read from any thread.
 
+**Schema.** `discover_schema()` returns a typed `SchemaProfile` (`types`, `type_info[type].count`, `total_types`, `raw` the exact payload); a malformed answer raises `McpError`, never a partial profile.
+
+
 - Install from source: `pip install .` (maturin builds the Rust core; one abi3 wheel covers Python 3.9+)
 - Tests (the fuzz estate included): `python -m pytest tests/`
 - License: AGPL-3.0-only

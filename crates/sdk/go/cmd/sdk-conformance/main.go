@@ -264,11 +264,11 @@ func (r *runner) runOp(op map[string]any) (map[string]any, error) {
 		}
 		return rawMap(raw), nil
 	case "discover_schema":
-		raw, err := r.client.DiscoverSchema(ctx)
+		profile, err := r.client.DiscoverSchema(ctx)
 		if err != nil {
 			return nil, err
 		}
-		return rawMap(raw), nil
+		return rawMap(profile.Raw), nil
 	}
 	return nil, fmt.Errorf("op %q has no adapter arm", name)
 }

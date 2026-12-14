@@ -20,6 +20,8 @@ import (
 // The frozen §16 case ids (the corpus spec; one case removed = RED).
 var corpusCaseIDs = []string{
 	"corp-v01", "corp-v02", "corp-v03", "corp-v04", "corp-v05",
+	"corp-d01", "corp-d02", "corp-d03", "corp-d04", "corp-d05",
+	"corp-d06", "corp-d07", "corp-d08", "corp-d09", "corp-d10",
 	"corp-e01", "corp-e02", "corp-e03", "corp-e04", "corp-e05",
 	"corp-r01", "corp-r02", "corp-n01",
 	"corp-s01", "corp-s02", "corp-s03",
@@ -40,7 +42,7 @@ var corpusSurfaces = map[string]bool{
 	"version": true, "rpc_error": true, "response_id": true,
 	"nonfinite": true, "notify": true, "correlation": true,
 	"tool_envelope": true, "rpc_codes": true, "identity": true,
-	"tools_page": true, "preflight": true,
+	"tools_page": true, "preflight": true, "schema_profile": true,
 }
 
 // The §16 stream the notify verdicts run against (the Go loop's
@@ -215,6 +217,15 @@ func corpusEvaluate(surface string, input json.RawMessage) (string, error) {
 		}
 		me := resp.Error.mcpError()
 		out, err := json.Marshal(map[string]any{"code": me.Code, "rpc_code": me.RPCCode})
+		return string(out), err
+	case "schema_profile":
+		p, err := decodeSchemaProfile(input)
+		if err != nil {
+			return `"error"`, nil
+		}
+		out, err := json.Marshal(map[string]any{
+			"types": p.Types, "type_info": p.TypeInfo, "total_types": p.TotalTypes,
+		})
 		return string(out), err
 	case "tool_envelope":
 		var frame string

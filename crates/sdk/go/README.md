@@ -22,6 +22,12 @@ defer client.Close()
 
 **Pool.** `NewPool(PoolConfig)` returns `(*Pool, error)`: a config with a nil `Factory`, a negative `MaxConns`, `MinIdle` above the effective `MaxConns`, or any negative `AcquireTimeout`/`IdleTimeout`/`MaxLifetime`/`HealthCheckInterval` is refused with `*McpError` `Code == CodeInvalidArgument` — never a panic. Zero values keep the documented defaults (`MaxConns` 10, timeouts 30s/60s/1h/30s; `MinIdle` 0).
 
+**Schema.** `DiscoverSchema` returns a typed `*SchemaProfile` (`Types`, `TypeInfo[type].Count`, `TotalTypes`, `Raw` the exact payload); a malformed answer is an `*McpError`, never a partial profile.
+
+
+**Schema.** `DiscoverSchema` returns a typed `*SchemaProfile` (`Types`, `TypeInfo[type].Count`, `TotalTypes`, `Raw` the exact payload); a malformed answer is an `*McpError`, never a partial profile.
+
+
 - Tests: `AIKOQL_MCP_BIN=$PWD/target/release/aikoql go test -v ./...`
 - Fuzz smokes (8 targets): `go test -fuzz '^Fuzz' -fuzztime 5s .` (one target at a time)
 - License: AGPL-3.0-only

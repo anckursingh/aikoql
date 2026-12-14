@@ -633,9 +633,58 @@ public final class Connection implements AutoCloseable {
         return callTool("health", null, dl);
     }
 
-    /** Returns the schema-discovery payload. */
-    public Json.Value discoverSchema(Deadline dl) throws AikoqlException {
-        return callTool("discover_schema", null, dl);
+    /** Returns the typed schema-discovery profile (SDK-04); the raw payload
+     * stays reachable through {@link SchemaProfile#raw()}. */
+    public SchemaProfile discoverSchema(Deadline dl) throws AikoqlException {
+        return decodeSchemaProfile(callTool("discover_schema", null, dl));
+    }
+
+    /** Decodes the server shape strictly: a malformed payload is an
+     * AikoqlException, never a partial or empty success. */
+    public static SchemaProfile decodeSchemaProfile(Json.Value payload) throws AikoqlException {
+        if (!(payload instanceof Json.Obj doc)) {
+            throw AikoqlException.internal("discover_schema answered a malformed payload: the payload is not an object");
+        }
+        Json.Value typesV = doc.fields.get("types");
+        if (!(typesV instanceof Json.Arr arr) || !arr.items.stream().allMatch(Json.Str.class::isInstance)) {
+            throw AikoqlException.internal("discover_schema answered a malformed payload: types is not an array of strings");
+        }
+        java.util.List<String> types = new java.util.ArrayList<>();
+        for (Json.Value item : arr.items) {
+            types.add(((Json.Str) item).v());
+        }
+        java.util.Map<String, SchemaTypeInfo> typeInfo = new java.util.LinkedHashMap<>();
+        Json.Value tiV = doc.fields.get("type_info");
+        if (tiV != null) {
+            if (!(tiV instanceof Json.Obj ti)) {
+                throw AikoqlException.internal("discover_schema answered a malformed payload: type_info is not an object");
+            }
+            for (java.util.Map.Entry<String, Json.Value> e : ti.fields.entrySet()) {
+                if (!(e.getValue() instanceof Json.Obj entry)) {
+                    throw AikoqlException.internal("discover_schema answered a malformed payload: a type_info entry is not an object");
+                }
+                Json.Value countV = entry.fields.get("count");
+                if (!(countV instanceof Json.Num num) || !isIntegerLiteral(num) || num.v() < 0) {
+                    throw AikoqlException.internal("discover_schema answered a malformed payload: a type_info count is not a non-negative integer");
+                }
+                typeInfo.put(e.getKey(), new SchemaTypeInfo((long) num.v()));
+            }
+        }
+        int totalTypes;
+        Json.Value ttV = doc.fields.get("total_types");
+        if (ttV != null) {
+            if (!(ttV instanceof Json.Num num) || !isIntegerLiteral(num) || num.v() < 0 || num.v() > Integer.MAX_VALUE) {
+                throw AikoqlException.internal("discover_schema answered a malformed payload: total_types is not a non-negative integer");
+            }
+            totalTypes = (int) num.v();
+        } else {
+            totalTypes = types.size();
+        }
+        return new SchemaProfile(java.util.List.copyOf(types), typeInfo, totalTypes, payload);
+    }
+
+    private static boolean isIntegerLiteral(Json.Num num) {
+        return num.v() == Math.rint(num.v()) && !Double.isInfinite(num.v());
     }
 
     /** Returns the server's metrics. */

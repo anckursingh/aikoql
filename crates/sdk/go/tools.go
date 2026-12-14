@@ -176,9 +176,14 @@ func (c *Client) Health(ctx context.Context) (json.RawMessage, error) {
 	return c.CallTool(ctx, "health", nil)
 }
 
-// DiscoverSchema returns the schema-discovery payload.
-func (c *Client) DiscoverSchema(ctx context.Context) (json.RawMessage, error) {
-	return c.CallTool(ctx, "discover_schema", nil)
+// DiscoverSchema returns the typed schema-discovery profile (SDK-04);
+// the raw payload stays reachable through Raw.
+func (c *Client) DiscoverSchema(ctx context.Context) (*SchemaProfile, error) {
+	raw, err := c.CallTool(ctx, "discover_schema", nil)
+	if err != nil {
+		return nil, err
+	}
+	return decodeSchemaProfile(raw)
 }
 
 // Decide records a decision on a KO.

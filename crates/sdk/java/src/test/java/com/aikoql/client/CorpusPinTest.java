@@ -41,12 +41,14 @@ class CorpusPinTest {
             "corp-p01", "corp-p02", "corp-p03", "corp-p04", "corp-p05",
             "corp-f01", "corp-f02", "corp-f03",
             "corp-t13", "corp-p06", "corp-p07", "corp-p08", "corp-p09", "corp-p10", "corp-p11",
-            "corp-b01", "corp-b02", "corp-b03", "corp-b04", "corp-b05", "corp-b06", "corp-b07", "corp-b08", "corp-b09", "corp-b10");
+            "corp-b01", "corp-b02", "corp-b03", "corp-b04", "corp-b05", "corp-b06", "corp-b07", "corp-b08", "corp-b09", "corp-b10",
+            "corp-d01", "corp-d02", "corp-d03", "corp-d04", "corp-d05",
+            "corp-d06", "corp-d07", "corp-d08", "corp-d09", "corp-d10");
 
     private static final Set<String> SURFACES = Set.of(
             "version", "rpc_error", "response_id", "nonfinite", "notify", "correlation",
             "tool_envelope", "rpc_codes", "identity",
-            "tools_page", "preflight");
+            "tools_page", "preflight", "schema_profile");
 
     private static Path repoRoot() {
         Path dir = Path.of(System.getProperty("user.dir")).toAbsolutePath();
@@ -201,6 +203,23 @@ class CorpusPinTest {
                     }
                 }
                 return m;
+            }
+            case "schema_profile" -> {
+                // Connection.decodeSchemaProfile — the typed discoverSchema decoder
+                try {
+                    SchemaProfile p = Connection.decodeSchemaProfile(input);
+                    Map<String, Object> ti = new LinkedHashMap<>();
+                    for (Map.Entry<String, SchemaTypeInfo> e : p.typeInfo().entrySet()) {
+                        ti.put(e.getKey(), Map.of("count", e.getValue().count()));
+                    }
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("types", p.types());
+                    m.put("type_info", ti);
+                    m.put("total_types", p.totalTypes());
+                    return m;
+                } catch (AikoqlException e) {
+                    return "error";
+                }
             }
             default -> throw new AssertionError("unknown surface " + surface);
         }

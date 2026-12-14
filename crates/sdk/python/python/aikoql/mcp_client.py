@@ -130,6 +130,77 @@ CODE_NOT_A_PROGRAM = "NOT_A_PROGRAM"
 CODE_FRAME_TOO_LARGE = "FRAME_TOO_LARGE"
 
 
+class SchemaTypeInfo:
+    """SDK-04: one type_info entry — the stored row count."""
+
+    def __init__(self, count: int):
+        self.count = count
+
+    def __eq__(self, other):
+        return isinstance(other, SchemaTypeInfo) and self.count == other.count
+
+    def __repr__(self):
+        return f"SchemaTypeInfo(count={self.count})"
+
+
+class SchemaProfile:
+    """SDK-04: the typed discover_schema answer.
+
+    The server shape is {types, type_info?: {type: {count}},
+    total_types?}; absent type_info means empty, absent total_types means
+    len(types), and unknown fields stay reachable only through raw.
+    """
+
+    def __init__(self, types, type_info, total_types, raw):
+        self.types = types
+        self.type_info = type_info
+        self.total_types = total_types
+        self.raw = raw
+
+    def __repr__(self):
+        return (f"SchemaProfile(types={self.types!r}, "
+                f"type_info={self.type_info!r}, total_types={self.total_types})")
+
+
+def decode_schema_profile(payload):
+    """Decode the server shape strictly: a malformed payload raises
+    McpError(INTERNAL), never a partial or empty success."""
+    if not isinstance(payload, dict):
+        raise McpError(CODE_INTERNAL,
+                       "discover_schema answered a malformed payload: not an object")
+    if "types" not in payload:
+        raise McpError(CODE_INTERNAL,
+                       "discover_schema answered a malformed payload: types is missing")
+    types = payload["types"]
+    if not isinstance(types, list) or not all(isinstance(t, str) for t in types):
+        raise McpError(CODE_INTERNAL,
+                       "discover_schema answered a malformed payload: types is not an array of strings")
+    type_info = {}
+    ti = payload.get("type_info")
+    if ti is not None:
+        if not isinstance(ti, dict):
+            raise McpError(CODE_INTERNAL,
+                           "discover_schema answered a malformed payload: type_info is not an object")
+        for name, entry in ti.items():
+            if not isinstance(entry, dict) or not isinstance(entry.get("count"), int) \
+                    or isinstance(entry.get("count"), bool) or entry.get("count") < 0:
+                raise McpError(
+                    CODE_INTERNAL,
+                    "discover_schema answered a malformed payload: a type_info count is not a non-negative integer")
+            type_info[name] = SchemaTypeInfo(count=entry["count"])
+    if "total_types" in payload:
+        tt = payload["total_types"]
+        if (isinstance(tt, bool) or not isinstance(tt, int) or tt < 0):
+            raise McpError(
+                CODE_INTERNAL,
+                "discover_schema answered a malformed payload: total_types is not a non-negative integer")
+        total_types = tt
+    else:
+        total_types = len(types)
+    return SchemaProfile(types=types, type_info=type_info,
+                         total_types=total_types, raw=payload)
+
+
 class McpError(Exception):
     """Structured error from the MCP server (MRFC-0040 error codes)."""
 
@@ -760,8 +831,10 @@ class McpClient:
     def health(self) -> dict:
         return self.call_tool("health", {})
 
-    def discover_schema(self) -> dict:
-        return self.call_tool("discover_schema", {})
+    def discover_schema(self):
+        """SDK-04: the typed discover_schema profile; the raw payload
+        stays reachable through ``raw``."""
+        return decode_schema_profile(self.call_tool("discover_schema", {}))
 
     def decide(self, koid: str, decision: str, rationale: str = "",
                confidence: float = 1.0) -> dict:

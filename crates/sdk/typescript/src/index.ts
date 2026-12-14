@@ -6,6 +6,7 @@
 
 export { Client, MIN_SERVER_VERSION, withDeadline, type SessionIdentity, type ToolInfo } from "./client.ts";
 export { ErrorCodes, McpError } from "./error.ts";
+export { decodeSchemaProfile, SchemaProfile, type SchemaTypeInfo } from "./schema.ts";
 export { TcpTransport, type Transport } from "./tcp.ts";
 export { Pool, PooledConn, type PoolConfig, type PoolStats } from "./pool.ts";
 export { Tx, type StagedOp, type CommitResult } from "./tx.ts";

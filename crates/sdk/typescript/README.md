@@ -22,6 +22,9 @@ npm install @aikoql/client
 
 **Errors.** `McpError.code` branches on the exported `ErrorCodes` constants (the 15 `protocol/errors.json` taxonomy codes plus envelope/local codes, each matching its string exactly). Only `retryable` errors may be retried (with backoff); non-retryable errors are terminal, and writes need per-tool idempotency keys.
 
+**Schema.** `discoverSchema()` returns a typed `SchemaProfile` (`types`, `typeInfo[type].count`, `totalTypes`, `raw` the exact payload); a malformed answer throws `McpError`, never a partial profile.
+
+
 - Runs on Node ≥ 24 (native type-stripping) with a browser-compatible core
 - Tests: `AIKOQL_MCP_BIN=$PWD/target/release/aikoql node --test tests/`
 - License: AGPL-3.0-only

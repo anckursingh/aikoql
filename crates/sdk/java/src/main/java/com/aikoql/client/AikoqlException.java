@@ -120,6 +120,10 @@ public class AikoqlException extends RuntimeException {
         return new AikoqlException(ErrorCodes.INVALID_ARGUMENT, message);
     }
 
+    static AikoqlException internal(String message) {
+        return new AikoqlException(ErrorCodes.INTERNAL, message);
+    }
+
     static AikoqlException io(String message) {
         return new AikoqlException("IO", message, false, "Verify the server is reachable.");
     }

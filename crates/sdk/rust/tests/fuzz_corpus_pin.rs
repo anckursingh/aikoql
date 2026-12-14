@@ -12,7 +12,7 @@ use aikoql_sdk::fuzz::{
 };
 use serde_json::{json, Value};
 
-const CASE_IDS: [&str; 67] = [
+const CASE_IDS: [&str; 77] = [
     "corp-v01", "corp-v02", "corp-v03", "corp-v04", "corp-v05", "corp-e01", "corp-e02", "corp-e03",
     "corp-e04", "corp-e05", "corp-r01", "corp-r02", "corp-n01", "corp-s01", "corp-s02", "corp-s03",
     "corp-c01", "corp-c02", "corp-c03", "corp-c04", "corp-t01", "corp-t02", "corp-t03", "corp-t04",
@@ -22,8 +22,10 @@ const CASE_IDS: [&str; 67] = [
     "corp-f02", "corp-f03", "corp-t13", "corp-p06", "corp-p07", "corp-p08", "corp-p09", "corp-p10",
     "corp-p11", "corp-b01", "corp-b02", "corp-b03", "corp-b04", "corp-b05", "corp-b06", "corp-b07",
     "corp-b08", "corp-b09", "corp-b10",
+    "corp-d01", "corp-d02", "corp-d03", "corp-d04", "corp-d05",
+    "corp-d06", "corp-d07", "corp-d08", "corp-d09", "corp-d10",
 ];
-const SURFACES: [&str; 11] = [
+const SURFACES: [&str; 12] = [
     "version",
     "rpc_error",
     "response_id",
@@ -35,6 +37,7 @@ const SURFACES: [&str; 11] = [
     "identity",
     "tools_page",
     "preflight",
+    "schema_profile",
 ];
 
 /// The §16 stream the notify verdicts run against (the client loop's
@@ -151,6 +154,15 @@ fn evaluate(surface: &str, input: &Value) -> Value {
             let required: Vec<&str> = required.iter().map(String::as_str).collect();
             json!(missing_tools(&listed, &required))
         }
+        "schema_profile" => match aikoql_sdk::decode_schema_profile(input) {
+            Ok(p) => json!({
+                "types": p.types,
+                "type_info": p.type_info,
+                "total_types": p.total_types,
+            }),
+            Err(aikoql_sdk::Error::Mcp(_)) => json!("error"),
+            Err(other) => panic!("schema_profile must fail as an Mcp error, got {other:?}"),
+        },
         other => panic!("unknown surface {other}"),
     }
 }

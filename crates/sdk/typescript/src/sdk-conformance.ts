@@ -264,7 +264,7 @@ class Runner {
         return this.current().trace(koid, "");
       }
       case "discover_schema":
-        return this.current().discoverSchema();
+        return (await this.current().discoverSchema()).raw;
       default:
         throw new McpError("INTERNAL", `op ${JSON.stringify(op["op"])} has no adapter arm`);
     }

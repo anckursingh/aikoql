@@ -20,8 +20,7 @@ pub use embedded::Embedded;
 pub use error::{codes, Error, McpError};
 pub use fuzz::{SessionIdentity, ToolInfo};
 pub use tools::{
-    FindSimilarParams, KnowledgeObject, Metrics, RememberParams, Remembered, ScoredKO,
-};
+    FindSimilarParams, KnowledgeObject, Metrics, RememberParams, Remembered, ScoredKO, decode_schema_profile, SchemaProfile, SchemaTypeInfo};
 pub use tx::{CommitResult, StagedOp, Tx};
 
 use std::future::Future;

@@ -13,6 +13,7 @@ import { randomBytes } from "node:crypto";
 import type { ConnectionOptions } from "node:tls";
 import { readFileSync } from "node:fs";
 import { McpError, ErrorCodes} from "./error.ts";
+import { decodeSchemaProfile, type SchemaProfile } from "./schema.ts";
 import { TcpTransport, type Transport } from "./tcp.ts";
 import type {
   FindSimilarParams,
@@ -557,9 +558,10 @@ export class Client {
     return this.callTool("health");
   }
 
-  /** Returns the schema-discovery payload. */
-  async discoverSchema(): Promise<unknown> {
-    return this.callTool("discover_schema");
+  /** Returns the typed schema-discovery profile (SDK-04); the raw payload
+   * stays reachable through `raw`. */
+  async discoverSchema(): Promise<SchemaProfile> {
+    return decodeSchemaProfile(await this.callTool("discover_schema"));
   }
 
   /** Returns the server's metrics. */

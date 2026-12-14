@@ -32,6 +32,7 @@ _stream_notify = _mcp._stream_notify
 _decode_tool_envelope = _mcp.decode_tool_envelope
 _decode_session_identity = _mcp.decode_session_identity
 _decode_tools_page = _mcp.decode_tools_page
+decode_schema_profile = _mcp.decode_schema_profile
 _missing_tools = _mcp.missing_tools
 _parse_frame = _mcp.parse_frame
 
@@ -52,10 +53,12 @@ CASE_IDS = [
     "corp-t13", "corp-p06", "corp-p07", "corp-p08", "corp-p09", "corp-p10", "corp-p11",
     "corp-b01", "corp-b02", "corp-b03", "corp-b04", "corp-b05",
     "corp-b06", "corp-b07", "corp-b08", "corp-b09", "corp-b10",
+    "corp-d01", "corp-d02", "corp-d03", "corp-d04", "corp-d05",
+    "corp-d06", "corp-d07", "corp-d08", "corp-d09", "corp-d10",
 ]
 SURFACES = ["version", "rpc_error", "response_id", "nonfinite", "notify", "correlation",
             "tool_envelope", "rpc_codes", "identity",
-            "tools_page", "preflight"]
+            "tools_page", "preflight", "schema_profile"]
 
 
 def _load():
@@ -143,6 +146,14 @@ def _classify(surface, inp):
             # exception is a crash and fails the pin
             return {"verdict": "malformed"}
         return {"verdict": "ok", "data": data}
+    if surface == "schema_profile":
+        try:
+            p = decode_schema_profile(inp)
+        except McpError:
+            return "error"
+        return {"types": p.types,
+                "type_info": {k: {"count": v.count} for k, v in p.type_info.items()},
+                "total_types": p.total_types}
     raise AssertionError(f"unknown surface {surface}")
 
 

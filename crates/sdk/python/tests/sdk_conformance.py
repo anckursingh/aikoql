@@ -126,7 +126,7 @@ class Runner:
         if name == "trace":
             return self.client.trace(koid), last
         if name == "discover_schema":
-            return self.client.discover_schema(), last
+            return self.client.discover_schema().raw, last
         raise AssertionError(f"op {name!r} has no adapter arm")
 
     def capture(self, op, result, vars_):

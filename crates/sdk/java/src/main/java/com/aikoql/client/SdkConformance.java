@@ -211,7 +211,7 @@ public final class SdkConformance {
                     return mustClient().trace(refKoid(op.fields.get("koid")), "", null);
                 }
                 case "discover_schema" -> {
-                    return mustClient().discoverSchema(null);
+                    return mustClient().discoverSchema(null).raw();
                 }
                 default -> throw new IllegalStateException("op \"" + name + "\" has no adapter arm");
             }
