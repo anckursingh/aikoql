@@ -601,19 +601,19 @@ fn record_sources(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
         .chain([format!("terms/{}", aikoql_ingestion::TERMS_VERSION)])
         .collect();
     // a model run that completed is its own run; one that failed or ran late is the deterministic run
+    // the stored profiles joined onto a copy of each snapshot: they never move a fingerprint,
+    // and the deterministic proposers other than the identity one never see them
+    let profiled: Vec<(String, aikoql_ingestion::ConnectorMetadata)> = snapshots
+        .iter()
+        .map(|(src, meta)| Ok((src.name.clone(), with_profiles(k, src, meta)?)))
+        .collect::<Result<_, String>>()?;
     let asked = match model {
         None => None,
         Some((m, budget)) => {
-            // the stored profiles joined onto a copy of each snapshot: they never move a fingerprint
-            // and the deterministic proposers above never see them
-            let profiled = snapshots
-                .iter()
-                .map(|(src, meta)| with_profiles(k, src, meta))
-                .collect::<Result<Vec<_>, _>>()?;
             let profiled_inputs: Vec<SourceInput> = snapshots
                 .iter()
                 .zip(&profiled)
-                .map(|((s, _), m)| SourceInput {
+                .map(|((s, _), (_, m))| SourceInput {
                     name: &s.name,
                     kind: s.kind.as_str(),
                     meta: m,
@@ -670,6 +670,16 @@ fn record_sources(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
     proposals.extend(class_merge_proposals(&merges, &ctx).map_err(err)?);
     proposals.extend(draft_proposals(&definition_from_sources(&inputs, &[]), &ctx).map_err(err)?);
     proposals.extend(term_proposals(&ctx).map_err(err)?);
+    proposals.extend(
+        aikoql_ingestion::proposal_adapters::identity_overlap_proposals(
+            &ctx,
+            &profiled
+                .iter()
+                .map(|(n, m)| (n.as_str(), m))
+                .collect::<Vec<_>>(),
+        )
+        .map_err(err)?,
+    );
     if let Some((who, gaps, run)) = &asked {
         proposals.extend(
             aikoql_ingestion::proposal_adapters::type_model_proposals(&ctx, gaps, run, who)
