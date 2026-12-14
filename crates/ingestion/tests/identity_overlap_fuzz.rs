@@ -46,7 +46,10 @@ fn hostile_columns_never_panic_and_scores_stay_bounded() {
         };
         let o = overlap(&ca, &cb);
         assert!((0.0..=1.0).contains(&o.score), "score out of bounds: {o:?}");
-        assert!((0.0..=1.0).contains(&o.jaccard), "jaccard out of bounds: {o:?}");
+        assert!(
+            (0.0..=1.0).contains(&o.jaccard),
+            "jaccard out of bounds: {o:?}"
+        );
     }
 }
 

@@ -2841,11 +2841,15 @@ mod identity_real_world_tests {
         );
         let reveal = |name: &str, table: &str| {
             let mut s = sqlite_source(name, None);
-            s.reveal = std::collections::BTreeMap::from([(table.into(), vec!["district_code".into()])]);
+            s.reveal =
+                std::collections::BTreeMap::from([(table.into(), vec!["district_code".into()])]);
             s
         };
         crate::sources::with_test_sources(
-            vec![reveal("lgd", "lgd_district"), reveal("udyam", "udyam_units")],
+            vec![
+                reveal("lgd", "lgd_district"),
+                reveal("udyam", "udyam_units"),
+            ],
             vec![("lgd".into(), conn(&lgd)), ("udyam".into(), conn(&udyam))],
             || {
                 let k = crate::sources::testkit::kernel();
@@ -2886,7 +2890,10 @@ mod identity_real_world_tests {
                                 "PROBE2 {s}.{}.{} code_list={:?}",
                                 c.name,
                                 f.name,
-                                f.profile.as_ref().and_then(|p| p.code_list.as_ref()).map(|l| l.len())
+                                f.profile
+                                    .as_ref()
+                                    .and_then(|p| p.code_list.as_ref())
+                                    .map(|l| l.len())
                             );
                         }
                     }
@@ -2905,14 +2912,19 @@ mod identity_real_world_tests {
                     Some(&Value::Text("identity".into()))
                 );
                 // the endpoints name both sources, and never a measured stat in the candidate
-                let Value::Map(candidate) = ko.properties.get("candidate_definition").unwrap() else {
+                let Value::Map(candidate) = ko.properties.get("candidate_definition").unwrap()
+                else {
                     panic!("the candidate is the endpoint pair");
                 };
                 for key in ["a", "b"] {
                     let Value::Map(e) = candidate.get(key).unwrap() else {
                         panic!("{key} is an endpoint");
                     };
-                    assert!(e.contains_key("source") && e.contains_key("container") && e.contains_key("field"));
+                    assert!(
+                        e.contains_key("source")
+                            && e.contains_key("container")
+                            && e.contains_key("field")
+                    );
                 }
                 let text = format!("{candidate:?}");
                 assert!(text.contains("lgd") && text.contains("udyam"), "{text}");
