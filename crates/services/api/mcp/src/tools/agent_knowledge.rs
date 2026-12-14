@@ -844,8 +844,10 @@ pub(crate) fn tool_discover_ontology(k: &Kernel, args: &J) -> Result<J, String> 
         def.dimensions = head.dimensions;
         def.rules = head.rules;
         def.constraints = head.constraints;
-        // adopted crosswalks are operator-approved joins: rediscovery never drops them
+        // adopted crosswalks are operator-approved joins: rediscovery never drops them, and the
+        // stored version that section requires rides along
         def.crosswalks = head.crosswalks;
+        def.schema_version = head.schema_version;
         if def.validate().is_err() {
             sections_dropped = true;
             def.terms.clear();

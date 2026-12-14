@@ -960,7 +960,16 @@ fn check_adoption(
     let adopts = kind == ADOPT;
     let proposal = match (adopts, batch[d].props.get("proposal")) {
         (false, None) if added.is_empty() => return Ok(()),
-        (false, None) if kind == "rollback" => return Ok(()), // a rollback reinstates a
+        // a rollback names the version it reinstates, and only that path may re-enter published
+        // crosswalks without a fresh adoption
+        (false, None)
+            if kind == "rollback"
+                && batch
+                    .iter()
+                    .any(|s| s.props.contains_key("rolled_back_from")) =>
+        {
+            return Ok(())
+        }
         // version that was published legally: its crosswalks entered through their adoptions
         (false, None) => return Err(gov()), // added crosswalks without an adoption
         (true, Some(Value::Text(t))) => KOID::from_hex(t).map_err(|_| gov())?,

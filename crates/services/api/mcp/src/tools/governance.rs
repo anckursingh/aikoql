@@ -1802,7 +1802,7 @@ mod identity_rediscovery_tests {
             ]))
         };
         let p = ProposalDef {
-            namespace: "sources".into(),
+            namespace: "discovered".into(),
             kind: ProposalKind::Identity,
             candidate: Value::Map(BTreeMap::from([
                 (
@@ -1844,27 +1844,27 @@ mod identity_rediscovery_tests {
     fn rediscovery_keeps_adopted_crosswalks() {
         let k = kernel();
         let mut def = OntologyDef {
-            namespace: "sources".into(),
+            namespace: "discovered".into(),
             version: "1".into(),
             ..Default::default()
         };
         def.classes.insert(
-            "Customer".into(),
+            "Note".into(),
             aikoql_kernel::knowledge::ontology::ClassDef {
-                name: "Customer".into(),
+                name: "Note".into(),
                 ..Default::default()
             },
         );
         def.crosswalks = vec![CrosswalkDef {
             a: CrosswalkEndpoint {
-                class: "Customer".into(),
+                class: "Note".into(),
                 source: "lgd".into(),
                 container: "lgd_district".into(),
                 field: "district_code".into(),
                 extra: Default::default(),
             },
             b: CrosswalkEndpoint {
-                class: "Customer".into(),
+                class: "Note".into(),
                 source: "udyam".into(),
                 container: "udyam_units".into(),
                 field: "district_code".into(),
@@ -1919,8 +1919,20 @@ mod identity_rediscovery_tests {
         )
         .unwrap();
         assert_eq!(before.crosswalks.len(), 1);
+        // a stored object gives discovery something to build from, so the rediscovery path runs
+        k.remember(RememberRequest::create(
+            who("admin", &["admin"]),
+            Metadata {
+                type_name: "Note".into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec![],
+            },
+        ))
+        .unwrap();
         // rediscovery over the auto-discovered ontology must not drop the adopted crosswalk
-        let _ = tool_discover_ontology(&k, &admin(None)).unwrap();
+        let out = tool_discover_ontology(&k, &admin(None)).unwrap();
+        assert_eq!(out["sections_dropped"], json!(false), "{out}");
         let after = crate::http::active_ontology_for(&k, None)
             .map(|(ko, _)| OntologyDef::decode(&ko.properties).unwrap());
         assert_eq!(
