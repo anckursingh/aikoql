@@ -640,6 +640,9 @@ fn two_agents_in_one_tenant_keep_their_memories_apart() {
     let db = std::env::temp_dir().join(format!("aikoql-rbac-{tag}-db-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&db);
     common::register_temp_path(&db);
+    let memory = db.with_extension("memory");
+    let _ = std::fs::remove_dir_all(&memory);
+    common::register_temp_path(&memory);
     let log = std::env::temp_dir().join(format!("aikoql-rbac-{tag}-{}.log", std::process::id()));
     common::register_temp_path(&log);
     let mcp_port = common::free_port();
@@ -647,6 +650,8 @@ fn two_agents_in_one_tenant_keep_their_memories_apart() {
     let extra = [
         "--listen",
         mcp_addr.as_str(),
+        "--memory-dir",
+        memory.to_str().unwrap(),
         "--tcp-token",
         "atok:acme:editor,agent=alice",
         "--tcp-token",
@@ -676,6 +681,10 @@ fn two_agents_in_one_tenant_keep_their_memories_apart() {
         .as_str()
         .unwrap_or_else(|| panic!("memory_store: {stored}"))
         .to_string();
+    assert!(
+        std::path::Path::new(stored["path"].as_str().unwrap()).starts_with(&memory),
+        "memory was written outside the test directory: {stored}"
+    );
     let own = payload(&mcp_call(
         mcp_port,
         "atok",
@@ -738,14 +747,6 @@ fn two_agents_in_one_tenant_keep_their_memories_apart() {
     assert!(
         !alice_reads.to_string().contains("forged-by-bob"),
         "bob wrote into alice's agent memory: {alice_reads}"
-    );
-    // The server's default memory dir is relative to its working directory:
-    // a test must never leave it in the source tree.
-    assert!(
-        !std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("memory")
-            .exists(),
-        "a test server wrote memory/ into the source tree"
     );
 }
 

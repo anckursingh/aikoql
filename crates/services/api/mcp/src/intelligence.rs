@@ -713,6 +713,24 @@ mod tests {
 
     #[test]
     fn studio_ask_keeps_explicit_modes_separate() {
+        const MARKER: &str = "AIKOQL_ISOLATED_STUDIO_ASK_MODES";
+        if std::env::var_os(MARKER).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "intelligence::tests::studio_ask_keeps_explicit_modes_separate",
+                ])
+                .env(MARKER, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
         let kernel = crate::chat::stub::kernel();
         let caller = Subject::scoped("alice".into(), vec![], Some("ask-no-ontology".into()));
         for (request, expected) in [

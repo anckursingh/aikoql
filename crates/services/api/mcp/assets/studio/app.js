@@ -3101,7 +3101,7 @@ async function disconnectChatModel() {
 }
 function renderAskResult(r) {
   if (r.status !== 'completed') {
-    let h = '<div class="card" id="ask-answer"><p>'+esc(r.error?.message || 'No result was produced.')+'</p>';
+    let h = '<div class="card"><p>'+esc(r.error?.message || 'No result was produced.')+'</p>';
     if (r.error?.code === 'UNSUPPORTED_INTENT') h += '<button type="button" class="btn btn-sec" data-click="askInDocuments">Try in Documents</button>';
     if (r.error?.code === 'ONTOLOGY_REQUIRED') h += '<button type="button" class="btn btn-sec" data-click="askOpenOntology">Open Ontology</button>';
     return h + '</div>';
@@ -3110,7 +3110,7 @@ function renderAskResult(r) {
   const entries = isQuery ? r.execution.rows : r.evidence;
   const cell = value => value == null ? '' : typeof value === 'object' ? JSON.stringify(value) : String(value);
   const retrieval = r.execution.retrieval;
-  let h = '<div class="card" id="ask-answer"><h4>'+esc(isQuery ? 'AikoQL query results' : 'Document evidence')+'</h4>';
+  let h = '<div class="card"><h4>'+esc(isQuery ? 'AikoQL query results' : 'Document evidence')+'</h4>';
   if (r.execution.limit_reached) h += '<p>Row limit reached. Narrow the question to see a smaller result.</p>';
   if (r.execution.partial) h += '<p>Access policy limited the visible result.</p>';
   if (r.execution.trimmed) h += '<p>Evidence excerpts were limited to the context budget.</p>';

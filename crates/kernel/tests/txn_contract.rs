@@ -333,22 +333,9 @@ fn tmp_db(name: &str) -> (PathBuf, PathBuf) {
     (db, marker)
 }
 
-/// Hard-kill the child: SIGKILL on Unix, taskkill /F on Windows (the
-/// crash_kill.rs d05 pattern — best-effort; the asserts after the kill fail
-/// loudly if the kill did not happen).
-fn hard_kill(child: &std::process::Child) {
-    #[cfg(windows)]
-    {
-        let _ = std::process::Command::new("taskkill")
-            .args(["/F", "/T", "/PID", &child.id().to_string()])
-            .status();
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = std::process::Command::new("kill")
-            .args(["-9", &child.id().to_string()])
-            .status();
-    }
+/// Hard-kill the child without running its shutdown path.
+fn hard_kill(child: &mut std::process::Child) {
+    child.kill().expect("hard kill transaction crasher");
 }
 
 fn wait_for_marker(marker: &std::path::Path, child: &mut std::process::Child) {
@@ -399,7 +386,7 @@ fn kill_at_stage(name: &str, stage: &str) -> (Kernel, PathBuf, PathBuf) {
         .spawn()
         .expect("spawn txn_crasher");
     wait_for_marker(&marker, &mut child);
-    hard_kill(&child);
+    hard_kill(&mut child);
     let killed = child.wait().expect("reap child");
     assert!(
         !killed.success(),

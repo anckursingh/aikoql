@@ -4267,6 +4267,24 @@ mod tests {
 
     #[test]
     fn intelligence_execute_requires_an_active_ontology() {
+        const MARKER: &str = "AIKOQL_ISOLATED_INTELLIGENCE_EXECUTE";
+        if std::env::var_os(MARKER).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "api_rest::tests::intelligence_execute_requires_an_active_ontology",
+                ])
+                .env(MARKER, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
         let (k, db) = m3_kernel("intelligence-execute-closed");
         let (status, body) = m10_call(
             &k,

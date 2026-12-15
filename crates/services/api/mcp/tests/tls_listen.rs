@@ -34,18 +34,16 @@ fn fixture(name: &str) -> String {
 /// server (a TLS client at a plaintext one).
 fn free_port() -> u16 {
     static GIVEN: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
-    loop {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let mut given = GIVEN.lock().unwrap();
-        if !given.contains(&port) {
+    let mut given = GIVEN.lock().unwrap();
+    let start = 20_000 + (std::process::id() % 10_000) as u16;
+    for offset in 0..10_000u16 {
+        let port = 20_000 + (start - 20_000 + offset) % 10_000;
+        if !given.contains(&port) && TcpListener::bind(("127.0.0.1", port)).is_ok() {
             given.push(port);
             return port;
         }
     }
+    panic!("no free TLS test port");
 }
 
 fn tmp(name: &str) -> PathBuf {
@@ -73,28 +71,39 @@ impl Drop for Server {
 }
 
 fn serve(db: &Path, args: &[&str], env: &[(&str, String)]) -> Server {
+    let models = db.with_extension("test-models");
     let child = Command::new(bin())
         .arg("serve")
         .args(args)
         .args(["--tcp-token", "tls-tok::admin"])
+        .arg("--model-dir")
+        .arg(&models)
         .arg(db)
         .envs(env.iter().map(|(k, v)| (*k, v.as_str())))
+        .env("AIKOQL_MODEL_AUTO_INSTALL", "0")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::inherit())
         .spawn()
         .expect("spawn aikoql serve");
     Server(child)
 }
 
 fn connect(port: u16) -> TcpStream {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
-        if let Ok(s) = TcpStream::connect(("127.0.0.1", port)) {
-            s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-            return s;
+        match TcpStream::connect(("127.0.0.1", port)) {
+            Ok(s) => {
+                s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+                return s;
+            }
+            Err(error) => {
+                assert!(
+                    Instant::now() < deadline,
+                    "server never listened on {port}: {error}"
+                );
+            }
         }
-        assert!(Instant::now() < deadline, "server never listened on {port}");
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -209,6 +218,9 @@ fn tls002_plaintext_client_is_not_served() {
         &[&["--listen", &listen][..], &strs(&cert_args())].concat(),
         &[],
     );
+    let mut verified = tls(port);
+    init(&mut verified);
+    drop(verified);
     let mut s = connect(port);
     s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     writeln!(
