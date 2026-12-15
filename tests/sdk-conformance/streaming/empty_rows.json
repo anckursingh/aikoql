@@ -1,0 +1,8 @@
+{
+  "name": "streaming_empty_rows",
+  "operations": [
+    {"op": "remember", "type": "q_person", "properties": {"name": "cora"}},
+    {"op": "query", "query": "MATCH q_person WHERE name == \"nobody\" RETURN *",
+     "stream": true, "decode": "rows", "assert": {"rows": []}}
+  ]
+}

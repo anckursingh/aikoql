@@ -162,7 +162,7 @@ class WireTest {
     void singleChunkStreamYieldsTheHeadAndEnds() throws Exception {
         try (ServerSocket srv = Scripted.scripted(req -> List.of(new Scripted.Frame(
                 "{\"id\":" + Scripted.num(req.fields.get("id"))
-                        + ",\"result\":{\"stream_id\":\"s1\",\"total_chunks\":1,"
+                        + ",\"result\":{\"stream_id\":\"s1\",\"chunk\":0,\"total_chunks\":1,"
                         + "\"results\":[{\"koid\":\"k1\"}]}}",
                 0)))) {
             try (Connection c = dial(srv)) {
@@ -181,12 +181,12 @@ class WireTest {
         try (ServerSocket srv = Scripted.scripted(req -> List.of(
                 new Scripted.Frame(
                         "{\"id\":" + Scripted.num(req.fields.get("id"))
-                                + ",\"result\":{\"stream_id\":\"s1\",\"total_chunks\":2,"
+                                + ",\"result\":{\"stream_id\":\"s1\",\"chunk\":0,\"total_chunks\":2,"
                                 + "\"results\":[{\"koid\":\"k1\"}]}}",
                         0),
                 new Scripted.Frame(
                         "{\"method\":\"notifications/notify\",\"params\":{\"stream_id\":\"s1\","
-                                + "\"chunk\":2,\"done\":true,\"results\":[{\"koid\":\"k2\"}]}}",
+                                + "\"chunk\":1,\"done\":true,\"results\":[{\"koid\":\"k2\"}]}}",
                         0)))) {
             try (Connection c = dial(srv)) {
                 List<Json.Value> chunks = new ArrayList<>();
@@ -206,7 +206,7 @@ class WireTest {
             if (method.equals("aikoql/stream")) {
                 return List.of(new Scripted.Frame(
                         "{\"id\":" + Scripted.num(req.fields.get("id"))
-                                + ",\"result\":{\"stream_id\":\"s1\",\"total_chunks\":2,"
+                                + ",\"result\":{\"stream_id\":\"s1\",\"chunk\":0,\"total_chunks\":2,"
                                 + "\"results\":[]}}",
                         0));
             }

@@ -44,7 +44,7 @@ func main() {
 	// The pool replaces the one-client-plus-mutex serialization: each HTTP
 	// request borrows a connection; the factory re-dials and re-initializes
 	// (auth reset) on every reconnect.
-	pool := aikoql.NewPool(aikoql.PoolConfig{
+	pool, err := aikoql.NewPool(aikoql.PoolConfig{
 		Factory: func(ctx context.Context) (*aikoql.Client, error) {
 			c, err := aikoql.Dial(ctx, *mcp, aikoql.WithToken(*token), aikoql.WithClientInfo("web-service-example", "0.0.0"))
 			if err != nil {
@@ -58,6 +58,9 @@ func main() {
 		},
 		MaxConns: 8,
 	})
+	if err != nil {
+		log.Fatalf("pool: %v", err)
+	}
 	defer pool.Close()
 	// One warm-up acquire: dial errors surface at startup, not per-request.
 	warmCtx, warmCancel := context.WithTimeout(context.Background(), 10*time.Second)

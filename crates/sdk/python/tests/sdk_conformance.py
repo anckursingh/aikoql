@@ -94,9 +94,21 @@ class Runner:
             r = self.client.forget(koid or last, mode="tombstone")
             return r, r["koid"]
         if name == "query":
+            from aikoql.mcp_client import QueryMode, QueryParams
+            qp = QueryParams(query=op["query"])
+            if "subject" in op:
+                qp.subject = op["subject"]
+            if "mode" in op:
+                qp.mode = QueryMode(op["mode"])
+            if "explain" in op:
+                qp.explain = op["explain"]
+            if "params" in op:
+                qp.params = op["params"]
             if op.get("stream"):
-                return {"chunks": list(self.client.aikoql_stream(op["query"]))}, last
-            return self.client.aikoql(op["query"]), last
+                if op.get("decode") == "rows":
+                    return {"rows": [row.row for row in self.client.query_rows(qp)]}, last
+                return {"chunks": list(self.client.aikoql_stream(qp.query, qp.subject or ""))}, last
+            return self.client.query(qp), last
         if name == "relate":
             r = self.client.relate(resolve(op["from"], vars_),
                                    resolve(op["to"], vars_), op["rel_type"])
@@ -126,7 +138,7 @@ class Runner:
         if name == "trace":
             return self.client.trace(koid), last
         if name == "discover_schema":
-            return self.client.discover_schema(), last
+            return self.client.discover_schema().raw, last
         raise AssertionError(f"op {name!r} has no adapter arm")
 
     def capture(self, op, result, vars_):
@@ -149,6 +161,12 @@ class Runner:
             if got != want:
                 raise AssertionError(
                     f"assert {path}: expected {want!r}, got {got!r}")
+        for path in op.get("assert_absent") or []:
+            try:
+                dot_get(result, path)
+                raise AssertionError(f"assert_absent {path}: key present")
+            except KeyError:
+                pass
         aa = op.get("assert_any")
         if aa:
             items = dot_get(result, aa["path"])

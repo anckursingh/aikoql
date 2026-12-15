@@ -175,3 +175,52 @@ func TestRPCErrorSeededFuzz(t *testing.T) {
 		}
 	}
 }
+
+// SDK-11: every code in protocol/errors.json has an exported constant whose
+// value matches exactly (RED: the taxonomy constants are missing today).
+func TestEverySDK012CodeHasAConstantMatchingProtocolErrorsJSON(t *testing.T) {
+	raw, err := os.ReadFile("../../../protocol/errors.json")
+	if err != nil {
+		t.Fatalf("read protocol/errors.json: %v", err)
+	}
+	var doc struct {
+		Codes []struct {
+			Code string `json:"code"`
+		} `json:"codes"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("protocol/errors.json: %v", err)
+	}
+	byName := map[string]string{
+		"AUTHENTICATION_FAILED":    CodeAuthenticationFailed,
+		"AUTHORIZATION_FAILED":     CodeAuthorizationFailed,
+		"NOT_FOUND":                CodeNotFound,
+		"INVALID_ARGUMENT":         CodeInvalidArgument,
+		"INVALID_QUERY":            CodeInvalidQuery,
+		"CONFLICT":                 CodeConflict,
+		"VERSION_MISMATCH":         CodeVersionMismatch,
+		"TIMEOUT":                  CodeTimeout,
+		"CANCELLED":                CodeCancelled,
+		"RESOURCE_EXHAUSTED":       CodeResourceExhausted,
+		"UNAVAILABLE":              CodeUnavailable,
+		"INTERNAL":                 CodeInternal,
+		"PROTOCOL_ERROR":           CodeProtocolError,
+		"DATA_CORRUPTION":          CodeDataCorruption,
+		"UNKNOWN_ONTOLOGY_CONCEPT": CodeUnknownOntologyConcept,
+	}
+	if len(doc.Codes) != len(byName) {
+		t.Fatalf("protocol/errors.json has %d codes, the map %d — sync them", len(doc.Codes), len(byName))
+	}
+	for _, c := range doc.Codes {
+		v, ok := byName[c.Code]
+		if !ok {
+			t.Fatalf("code %q has no constant mapping in the test", c.Code)
+		}
+		if v != c.Code {
+			t.Fatalf("constant for %q is %q, must match exactly", c.Code, v)
+		}
+	}
+	if CodeNotAProgram != "NOT_A_PROGRAM" || CodeFrameTooLarge != "FRAME_TOO_LARGE" {
+		t.Fatal("client-local CodeNotAProgram/CodeFrameTooLarge must match their strings")
+	}
+}

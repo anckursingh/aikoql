@@ -140,18 +140,48 @@ public final class SdkConformance {
                     return m;
                 }
                 case "query" -> {
+                    QueryParams qp = new QueryParams(Json.jsonStr(op.fields.get("query")));
+                    Json.Value subjectV = op.fields.get("subject");
+                    if (subjectV instanceof Json.Str ss) {
+                        qp = new QueryParams(qp.query(), qp.params(), ss.v(), qp.mode(), qp.explain());
+                    }
+                    Json.Value modeV = op.fields.get("mode");
+                    if (modeV instanceof Json.Str ms) {
+                        qp = new QueryParams(qp.query(), qp.params(), qp.subject(), QueryMode.of(ms.v()), qp.explain());
+                    }
+                    Json.Value explainV = op.fields.get("explain");
+                    if (explainV instanceof Json.Bool eb) {
+                        qp = new QueryParams(qp.query(), qp.params(), qp.subject(), qp.mode(), eb.v());
+                    }
+                    Json.Value paramsV = op.fields.get("params");
+                    if (paramsV instanceof Json.Obj po) {
+                        Map<String, Object> params = new java.util.LinkedHashMap<>();
+                        for (Map.Entry<String, Json.Value> e : po.fields.entrySet()) {
+                            params.put(e.getKey(), e.getValue());
+                        }
+                        qp = new QueryParams(qp.query(), params, qp.subject(), qp.mode(), qp.explain());
+                    }
                     Json.Value streamV = op.fields.get("stream");
                     if (streamV instanceof Json.Bool b && b.v()) {
+                        if ("rows".equals(Json.jsonStr(op.fields.get("decode")))) {
+                            Json.Arr rows = new Json.Arr();
+                            try (StreamRows rs = mustClient().queryRows(qp, null)) {
+                                while (rs.hasNext()) rows.items.add(rs.next().row());
+                            }
+                            Json.Obj out = new Json.Obj();
+                            out.fields.put("rows", rows);
+                            return out;
+                        }
                         Json.Arr chunks = new Json.Arr();
-                        try (ResultSet rs =
-                                mustClient().queryStream(Json.jsonStr(op.fields.get("query")), "", null)) {
+                        try (ResultSet rs = mustClient().queryStream(qp.query(),
+                                qp.subject() == null ? "" : qp.subject(), null)) {
                             while (rs.hasNext()) chunks.items.add(rs.next());
                         }
                         Json.Obj out = new Json.Obj();
                         out.fields.put("chunks", chunks);
                         return out;
                     }
-                    return mustClient().aikoql(Json.jsonStr(op.fields.get("query")), "", null);
+                    return mustClient().query(qp, null);
                 }
                 case "relate" -> {
                     Json.Value m = mustClient().relate(
@@ -211,7 +241,7 @@ public final class SdkConformance {
                     return mustClient().trace(refKoid(op.fields.get("koid")), "", null);
                 }
                 case "discover_schema" -> {
-                    return mustClient().discoverSchema(null);
+                    return mustClient().discoverSchema(null).raw();
                 }
                 default -> throw new IllegalStateException("op \"" + name + "\" has no adapter arm");
             }
@@ -255,6 +285,17 @@ public final class SdkConformance {
                     if (!Json.jsonEq(got, want)) {
                         throw new CheckFailure("assert " + e.getKey() + ": expected "
                                 + Json.stringify(want) + ", got " + Json.stringify(got));
+                    }
+                }
+            }
+            Json.Value absentV = op.fields.get("assert_absent");
+            if (absentV instanceof Json.Arr absent) {
+                for (Json.Value p : absent.items) {
+                    try {
+                        pathGet(result, Json.jsonStr(p));
+                        throw new CheckFailure("assert_absent " + Json.jsonStr(p) + ": key present");
+                    } catch (IllegalStateException ex) {
+                        // missing key: the absence holds
                     }
                 }
             }

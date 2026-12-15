@@ -12,7 +12,10 @@
 import { randomBytes } from "node:crypto";
 import type { ConnectionOptions } from "node:tls";
 import { readFileSync } from "node:fs";
-import { McpError } from "./error.ts";
+import { McpError, ErrorCodes} from "./error.ts";
+import { buildQueryArgs, type QueryParams, type QueryMode } from "./query.ts";
+import { decodeStreamChunk, type StreamRow } from "./stream.ts";
+import { decodeSchemaProfile, type SchemaProfile } from "./schema.ts";
 import { TcpTransport, type Transport } from "./tcp.ts";
 import type {
   FindSimilarParams,
@@ -78,7 +81,7 @@ export function rpcError(error: unknown): McpError {
   const n = protocolNumber(e, e.code);
   // SDK-11: a server that names the application code (data.code) is believed over the number
   const app = isObject(e.data) ? e.data.code : undefined;
-  const code = typeof app === "string" && app !== "" ? app : n === undefined ? "INTERNAL" : String(n);
+  const code = typeof app === "string" && app !== "" ? app : n === undefined ? ErrorCodes.Internal : String(n);
   const err = new McpError(code, typeof e.message === "string" ? e.message : "", false, "");
   if (n !== undefined) err.rpcCode = n;
   return err;
@@ -162,6 +165,9 @@ export class Client {
   // the request id sessionIdentity came from: an initialize sent sets it (and clears the
   // identity), and a reply to an earlier request is late and never replaces it
   private identityId = 0;
+  private queryFeaturesChecked = false;
+  private queryFeaturesSchema: Record<string, unknown> | undefined;
+  private queryFeaturesFlight: Promise<void> | undefined;
   private cfg: ClientConfig = { name: "aikoql-ts-sdk", version: CLIENT_VERSION };
   private chain: Promise<unknown> = Promise.resolve();
   // The open stream's release (null when none): close() cancels a
@@ -261,7 +267,7 @@ export class Client {
           line = await this.transport.readLine(signal);
         } catch (e) {
           // FRAME_TOO_LARGE poisons the stream — latch before rethrowing.
-          if (e instanceof McpError && e.code === "FRAME_TOO_LARGE") this.closed = true;
+          if (e instanceof McpError && e.code === ErrorCodes.FrameTooLarge) this.closed = true;
           throw e;
         }
         if (line === null) {
@@ -331,10 +337,10 @@ export class Client {
       tools.push(...page.tools);
       if (page.next === null) return tools;
       if (seen.has(page.next)) {
-        throw new McpError("INTERNAL", `tools/list repeated the cursor ${JSON.stringify(page.next)}`, false, "");
+        throw new McpError(ErrorCodes.Internal, `tools/list repeated the cursor ${JSON.stringify(page.next)}`, false, "");
       }
       if (pages >= MAX_TOOL_PAGES) {
-        throw new McpError("INTERNAL", `tools/list sent more than ${MAX_TOOL_PAGES} pages`, false, "");
+        throw new McpError(ErrorCodes.Internal, `tools/list sent more than ${MAX_TOOL_PAGES} pages`, false, "");
       }
       seen.add(page.next);
       cursor = page.next;
@@ -377,7 +383,9 @@ export class Client {
     try {
       return await this.callToolOnce(name, args, opts);
     } catch (e) {
-      if (!(e instanceof McpError) || e.code !== "NOT_LEADER" || !e.leader || this.addr === undefined) throw e;
+      if (!(e instanceof McpError) || e.code !== ErrorCodes.NotLeader || !e.leader || this.addr === undefined) throw e;
+      this.queryFeaturesChecked = false; // the new leader may list a different aikoql schema
+      this.queryFeaturesSchema = undefined;
       await this.follow(e.leader, opts.signal);
       return this.callToolOnce(name, args, opts);
     }
@@ -418,6 +426,15 @@ export class Client {
   ): AsyncGenerator<unknown, void, unknown> {
     const params: Record<string, unknown> = { query };
     if (subject !== "") params.subject = subject;
+    yield* this.streamWithArgs(params, opts);
+  }
+
+  /** The stream pump over explicit wire arguments (SDK-10: queryRows
+   * carries params/mode through this). */
+  private async *streamWithArgs(
+    params: Record<string, unknown>,
+    opts: { signal?: AbortSignal } = {},
+  ): AsyncGenerator<unknown, void, unknown> {
     // The stream holds the connection lock for its whole life: wait for
     // the previous holder, then gate the next caller on our return.
     let release!: () => void;
@@ -445,7 +462,7 @@ export class Client {
         try {
           line = await this.transport.readLine(opts.signal);
         } catch (e) {
-          if (e instanceof McpError && e.code === "FRAME_TOO_LARGE") this.closed = true;
+          if (e instanceof McpError && e.code === ErrorCodes.FrameTooLarge) this.closed = true;
           throw e;
         }
         if (line === null) {
@@ -453,34 +470,61 @@ export class Client {
           throw McpError.io("connection closed by the server");
         }
         const resp = parseFrame(line);
-        if (resp === undefined) continue; // non-JSON or non-object noise
+        if (resp === undefined) {
+          if (streamId !== null) {
+            throw new McpError(
+              ErrorCodes.ProtocolError,
+              "aikoql: non-JSON frame while streaming",
+            );
+          }
+          continue; // non-JSON or non-object noise before the response
+        }
         const rid = resp["id"] ?? 0;
         if (typeof rid === "number" && rid === id) {
           if (resp["error"] !== undefined && resp["error"] !== null) {
             throw rpcError(resp["error"]); // a null error is no error
           }
-          const head = (resp["result"] ?? {}) as {
-            stream_id?: string;
-            total_chunks?: number;
-          };
-          streamId = head.stream_id ?? null;
-          total = head.total_chunks ?? 0;
+          const head = decodeStreamChunk(resp["result"] ?? null);
+          if (head.chunk !== 0) {
+            throw new McpError(
+              ErrorCodes.ProtocolError,
+              "aikoql: the stream's first chunk is not 0",
+            );
+          }
+          if (head.totalChunks === undefined) {
+            throw new McpError(
+              ErrorCodes.ProtocolError,
+              "aikoql: the stream head has no total_chunks",
+            );
+          }
+          streamId = head.streamId;
+          total = head.totalChunks;
           // The response frame IS the first chunk (it carries the data;
           // for total_chunks == 1 there is no notify at all) — the Go,
           // Python and Rust SDKs yield it too.
           yield resp["result"] ?? null;
           received += 1;
-          if (total > 0 && received >= total) return;
+          if (total <= 1 || received >= total) return; // total_chunks 0/1: the head is the whole stream
           continue;
         }
         if (streamId === null) continue; // push before the response frame
-        const p = streamNotify(resp, streamId);
-        if (p === null) continue;
-        yield p;
-        received += 1;
-        if (p.done === true || (total > 0 && received >= total)) {
-          return; // the Go exit condition: done, or received == total_chunks
+        if (resp["method"] === "notifications/notify") {
+          const p = decodeStreamChunk(resp["params"] ?? null);
+          if (p.streamId !== streamId) continue; // another stream's frame
+          if (p.chunk !== received) {
+            throw new McpError(
+              ErrorCodes.ProtocolError,
+              "aikoql: stream chunk out of order",
+            );
+          }
+          yield resp["params"];
+          received += 1;
+          if (p.done === true || (total > 0 && received >= total)) {
+            return; // the Go exit condition: done, or received == total_chunks
+          }
+          continue;
         }
+        continue;
       }
     } finally {
       if (this.streamGate === release) this.streamGate = null;
@@ -526,6 +570,136 @@ export class Client {
     if (subject !== "") args.subject = subject;
     return this.callTool("aikoql", args);
   }
+  /** SDK-10: one typed query as decoded StreamRow values, yielded lazily
+   * in chunk order. Explain is refused client-side. */
+  async *queryRows(p: QueryParams, opts: { signal?: AbortSignal } = {}): AsyncGenerator<StreamRow, void, unknown> {
+    if (p === null || p === undefined || typeof p !== "object") {
+      throw new McpError(ErrorCodes.InvalidArgument, "aikoql: queryRows requires QueryParams");
+    }
+    if (p.explain === true) {
+      throw new McpError(
+        ErrorCodes.InvalidArgument,
+        "aikoql: queryRows does not accept explain",
+      );
+    }
+    const args = buildQueryArgs(p); // validation before the probe
+    await this.ensureQueryFeatures(p.mode, false);
+    const stream = this.streamWithArgs(args, opts);
+    let expected = 0;
+    let first = true;
+    for await (const chunk of stream) {
+      const ch = decodeStreamChunk(chunk);
+      if (first) {
+        expected = ch.chunk;
+        first = false;
+      } else if (ch.chunk !== expected) {
+        throw new McpError(ErrorCodes.ProtocolError, "aikoql: stream chunk out of order");
+      }
+      expected = ch.chunk + 1;
+      for (const [index, row] of ch.results.entries()) {
+        yield { chunk: ch.chunk, index, row };
+      }
+    }
+  }
+
+  /** Runs one typed query (SDK-05): canonical semantic rows by default,
+   * raw rows with QueryMode.Raw, a plan-only answer with explain. */
+  async query(p: QueryParams): Promise<Record<string, unknown>> {
+    if (p === null || p === undefined || typeof p !== "object") {
+      throw new McpError(ErrorCodes.InvalidArgument, "aikoql: query requires QueryParams");
+    }
+    const args = buildQueryArgs(p); // client-side validation runs before the probe
+    await this.ensureQueryFeatures(p.mode, p.explain === true);
+    return await this.callTool("aikoql", args) as Record<string, unknown>;
+  }
+
+  /** SDK-06: once per client, verify the server's aikoql tool declares the
+   * requested option fields. An old server (-32601) or a missing
+   * tool/property/schema is VERSION_MISMATCH and no query is sent. Plain
+   * queries never probe. */
+  private async ensureQueryFeatures(mode: QueryMode | undefined, explain: boolean): Promise<void> {
+    if (mode === undefined && !explain) return;
+    if (!this.queryFeaturesChecked) {
+      // one probe per client: concurrent option queries share the flight
+      if (this.queryFeaturesFlight !== undefined) {
+        await this.queryFeaturesFlight;
+        if (!this.queryFeaturesChecked) {
+          throw new McpError(
+            ErrorCodes.VersionMismatch,
+            "the aikoql options could not be verified",
+          );
+        }
+        return this.checkQueryFeatures(mode, explain);
+      }
+      this.queryFeaturesFlight = (async () => {
+        let tools: Array<{ name?: string; inputSchema?: unknown }>;
+        try {
+          tools = await this.listTools() as unknown as Array<{ name?: string; inputSchema?: unknown }>;
+        } catch (e) {
+        if (!(e instanceof McpError)) throw e;
+        if (e.code === "IO" || e.code === ErrorCodes.Timeout || e.code === ErrorCodes.Unavailable) {
+          throw e; // a transport failure is not a schema mismatch
+        }
+        throw new McpError(
+          ErrorCodes.VersionMismatch,
+          `tools/list failed, so the aikoql options cannot be verified: ${e.message}`,
+        );
+      }
+      const tool = tools.find((t) => t.name === "aikoql");
+      const schema = tool?.inputSchema;
+      if (schema === undefined || schema === null || typeof schema !== "object") {
+        throw new McpError(
+          ErrorCodes.VersionMismatch,
+          "the server's aikoql tool lists no inputSchema — the options cannot be verified",
+        );
+      }
+      this.queryFeaturesSchema = schema as Record<string, unknown>;
+      this.queryFeaturesChecked = true;
+      })();
+      await this.queryFeaturesFlight;
+      this.queryFeaturesFlight = undefined;
+    }
+    return this.checkQueryFeatures(mode, explain);
+  }
+
+  /** The schema-shape checks shared by the probe paths (SDK-06). */
+  private checkQueryFeatures(mode: QueryMode | undefined, explain: boolean): void {
+    const props = this.queryFeaturesSchema?.properties;
+    if (props === undefined || props === null || typeof props !== "object" ||
+        Array.isArray(props)) {
+      throw new McpError(
+        ErrorCodes.VersionMismatch,
+        "the server's aikoql inputSchema declares no properties — the options cannot be verified",
+      );
+    }
+    const propsObj = props as Record<string, unknown>;
+    if (mode !== undefined) {
+      const m = propsObj.mode;
+      if (m === undefined || m === null || typeof m !== "object" || Array.isArray(m)) {
+        throw new McpError(
+          ErrorCodes.VersionMismatch,
+          "the server's aikoql tool has no mode option — upgrade the server or omit the mode",
+        );
+      }
+      const enumValues = (m as Record<string, unknown>).enum;
+      if (!Array.isArray(enumValues) || !enumValues.includes(mode)) {
+        throw new McpError(
+          ErrorCodes.VersionMismatch,
+          `the server's aikoql tool has no ${JSON.stringify(mode)} in its mode enum`,
+        );
+      }
+    }
+    if (explain) {
+      const e = propsObj.explain;
+      if (e === undefined || e === null || typeof e !== "object" || Array.isArray(e) ||
+          (e as Record<string, unknown>).type !== "boolean") {
+        throw new McpError(
+          ErrorCodes.VersionMismatch,
+          "the server's aikoql tool declares no boolean explain option — upgrade the server or omit explain",
+        );
+      }
+    }
+  }
 
   /** Links two knowledge objects. */
   async relate(
@@ -557,9 +731,10 @@ export class Client {
     return this.callTool("health");
   }
 
-  /** Returns the schema-discovery payload. */
-  async discoverSchema(): Promise<unknown> {
-    return this.callTool("discover_schema");
+  /** Returns the typed schema-discovery profile (SDK-04); the raw payload
+   * stays reachable through `raw`. */
+  async discoverSchema(): Promise<SchemaProfile> {
+    return decodeSchemaProfile(await this.callTool("discover_schema"));
   }
 
   /** Returns the server's metrics. */
@@ -658,8 +833,8 @@ function toolFailure(name: string, text: string): McpError {
   }
   const str = (v: unknown): string => (typeof v === "string" ? v : "");
   const err = e
-    ? new McpError(str(e.code) || "INTERNAL", str(e.message), e.retryable === true, str(e.suggestion), str(e.leader) || undefined)
-    : new McpError("INTERNAL", `tool ${name} failed without an error envelope`, false, "");
+    ? new McpError(str(e.code) || ErrorCodes.Internal, str(e.message), e.retryable === true, str(e.suggestion), str(e.leader) || undefined)
+    : new McpError(ErrorCodes.Internal, `tool ${name} failed without an error envelope`, false, "");
   err.raw = text;
   return err;
 }
@@ -711,7 +886,7 @@ export interface ToolInfo {
  * next page's cursor (null on the last). A page without a tools array throws McpError INTERNAL. */
 export function decodeToolsPage(result: unknown): { tools: ToolInfo[]; next: string | null } {
   const list = isObject(result) ? result.tools : undefined;
-  if (!Array.isArray(list)) throw new McpError("INTERNAL", "tools/list answered without a tools list", false, "");
+  if (!Array.isArray(list)) throw new McpError(ErrorCodes.Internal, "tools/list answered without a tools list", false, "");
   const tools: ToolInfo[] = [];
   for (const t of list) {
     if (!isObject(t) || typeof t.name !== "string" || t.name === "") continue;
@@ -724,7 +899,7 @@ export function decodeToolsPage(result: unknown): { tools: ToolInfo[]; next: str
   const next = (result as Record<string, unknown>).nextCursor;
   if (next !== undefined && next !== null && typeof next !== "string") {
     // a cursor that is not a string is malformed: ending the listing there would hide tools
-    throw new McpError("INTERNAL", "tools/list answered with a nextCursor that is not a string", false, "");
+    throw new McpError(ErrorCodes.Internal, "tools/list answered with a nextCursor that is not a string", false, "");
   }
   return { tools, next: next ? next : null };
 }

@@ -73,6 +73,9 @@ class Pool:
     def __init__(self, factory, max_connections=10, min_idle=0,
                  acquire_timeout=30.0, idle_timeout=60.0, max_lifetime=3600.0,
                  health_check_interval=30.0):
+        self._validate_config(factory, max_connections, min_idle,
+                              acquire_timeout, idle_timeout, max_lifetime,
+                              health_check_interval)
         self._factory = factory
         self.max_connections = max_connections
         self.min_idle = min_idle
@@ -87,6 +90,34 @@ class Pool:
         self._total = 0
         self._waiters = 0
         self._closed = False
+
+    @staticmethod
+    def _validate_config(factory, max_connections, min_idle, acquire_timeout,
+                         idle_timeout, max_lifetime, health_check_interval):
+        """SDK-09: refuse an unusable config at the constructor with the
+        typed INVALID_ARGUMENT — never a silent retry loop, never a late
+        failure. Zero keeps each argument's documented meaning."""
+        if not callable(factory):
+            raise McpError(code="INVALID_ARGUMENT",
+                           message="aikoql: factory must be callable")
+        if (isinstance(max_connections, bool) or not isinstance(max_connections, int)
+                or max_connections < 1):
+            raise McpError(code="INVALID_ARGUMENT",
+                           message="aikoql: max_connections must be >= 1")
+        if (isinstance(min_idle, bool) or not isinstance(min_idle, int)
+                or min_idle < 0 or min_idle > max_connections):
+            raise McpError(code="INVALID_ARGUMENT",
+                           message="aikoql: min_idle must be >= 0 and <= max_connections")
+        for name, value in (("acquire_timeout", acquire_timeout),
+                            ("idle_timeout", idle_timeout),
+                            ("max_lifetime", max_lifetime),
+                            ("health_check_interval", health_check_interval)):
+            if (isinstance(value, bool) or not isinstance(value, (int, float))
+                    or value < 0 or value != value
+                    or value in (float("inf"), float("-inf"))):
+                raise McpError(
+                    code="INVALID_ARGUMENT",
+                    message=f"aikoql: {name} must be a finite number >= 0")
 
     def acquire(self):
         """Borrow a connection: an idle one (health-checked when due), a

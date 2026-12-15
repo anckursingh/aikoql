@@ -296,11 +296,11 @@ func TestAikoqlStreamChunks(t *testing.T) {
 		}
 		return []rpcFrame{
 			{JSONRPC: "2.0", ID: req.ID,
-				Result: json.RawMessage(`{"stream_id":"s1","total_chunks":2}`)},
+				Result: json.RawMessage(`{"stream_id":"s1","chunk":0,"total_chunks":3,"results":[{"koid":"head"}]}`)},
 			{JSONRPC: "2.0", Method: "notifications/notify",
-				Params: json.RawMessage(`{"stream_id":"s1","results":[{"koid":"a"}],"done":false}`)},
+				Params: json.RawMessage(`{"stream_id":"s1","chunk":1,"results":[{"koid":"a"}],"done":false}`)},
 			{JSONRPC: "2.0", Method: "notifications/notify",
-				Params: json.RawMessage(`{"stream_id":"s1","results":[{"koid":"b"}],"done":true}`)},
+				Params: json.RawMessage(`{"stream_id":"s1","chunk":2,"results":[{"koid":"b"}],"done":true}`)},
 		}
 	})
 	ctx := context.Background()
@@ -316,14 +316,17 @@ func TestAikoqlStreamChunks(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("AikoqlStream: %v", err)
 	}
-	if len(chunks) != 2 {
-		t.Fatalf("expected 2 chunks (head + total_chunks-1 notifies), got %d: %v", len(chunks), chunks)
+	if len(chunks) != 3 {
+		t.Fatalf("expected 3 chunks (head + 2 notifies), got %d: %v", len(chunks), chunks)
 	}
 	if !strings.Contains(chunks[0], `"stream_id":"s1"`) {
 		t.Fatalf("first chunk must be the response frame (the data chunk): %v", chunks[0])
 	}
 	if !strings.Contains(chunks[1], `"results":[{"koid":"a"}]`) {
 		t.Fatalf("second chunk must be the first notify: %v", chunks[1])
+	}
+	if !strings.Contains(chunks[2], `"results":[{"koid":"b"}]`) {
+		t.Fatalf("third chunk must be the done notify: %v", chunks[2])
 	}
 }
 

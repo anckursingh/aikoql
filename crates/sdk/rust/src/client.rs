@@ -8,10 +8,10 @@
 //! to the Client: the D-15 native protocol replacement touches only this
 //! file (the canonical API does not change when the transport changes).
 
-use crate::error::{Error, McpError};
+use crate::error::{codes, Error, McpError};
 use crate::fuzz::{
-    decode_notify, decode_response, decode_tool_envelope, map_native_error, parse_response,
-    parse_version, version_less,
+    decode_response, decode_tool_envelope, map_native_error, parse_response, parse_version,
+    version_less,
 };
 use aikoql_native as nat;
 use rustls::pki_types::{pem::PemObject, CertificateDer, ServerName};
@@ -142,6 +142,13 @@ struct Inner {
     /// With it, the request id it came from: an initialize sent sets that id (and clears the
     /// identity), and a reply to an earlier request is late and never replaces it.
     identity: std::sync::Mutex<(Option<crate::fuzz::SessionIdentity>, u64)>,
+    /// SDK-06: the cached tools/list probe (query.rs).
+    query_features: std::sync::Mutex<QueryFeatures>,
+}
+
+pub(crate) struct QueryFeatures {
+    pub(crate) checked: bool,
+    pub(crate) schema: Option<serde_json::Value>,
 }
 
 /// One MCP JSON-RPC connection to an aikoql server. Clone shares the
@@ -150,6 +157,16 @@ struct Inner {
 #[derive(Clone)]
 pub struct Client {
     inner: Arc<Inner>,
+}
+
+impl Client {
+    pub(crate) fn is_native(&self) -> bool {
+        self.inner.native.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub(crate) fn query_features(&self) -> &std::sync::Mutex<QueryFeatures> {
+        &self.inner.query_features
+    }
 }
 
 impl std::fmt::Debug for Client {
@@ -189,6 +206,10 @@ impl Client {
                 addr: std::sync::Mutex::new(addr.to_string()),
                 tls,
                 identity: std::sync::Mutex::new((None, 0)),
+                query_features: std::sync::Mutex::new(QueryFeatures {
+                    checked: false,
+                    schema: None,
+                }),
             }),
         })
     }
@@ -443,7 +464,7 @@ impl Client {
                     return Err(Error::Mcp(m));
                 }
                 return Err(Error::Mcp(McpError {
-                    code: "INTERNAL".into(),
+                    code: codes::INTERNAL.into(),
                     message: format!("tool {method} failed without an error envelope"),
                     retryable: false,
                     suggestion: String::new(),
@@ -596,7 +617,7 @@ impl Client {
     pub async fn call_tool(&self, name: &str, arguments: Option<Value>) -> Result<Value, Error> {
         match self.call_tool_once(name, arguments.clone()).await {
             Err(Error::Mcp(e))
-                if e.code == "NOT_LEADER" && !self.inner.native.load(Ordering::Relaxed) =>
+                if e.code == codes::NOT_LEADER && !self.inner.native.load(Ordering::Relaxed) =>
             {
                 let Some(leader) = e.leader.clone() else {
                     return Err(Error::Mcp(e));
@@ -614,7 +635,13 @@ impl Client {
         let io = open(addr, self.inner.tls.as_ref()).await?;
         *self.inner.io.lock().await = Some(io);
         *self.inner.addr.lock().unwrap() = addr.to_string();
-        self.initialize().await
+        self.initialize().await?;
+        // the new leader may list a different aikoql schema (SDK-06)
+        *self.inner.query_features.lock().unwrap() = QueryFeatures {
+            checked: false,
+            schema: None,
+        };
+        Ok(())
     }
 
     async fn call_tool_once(&self, name: &str, arguments: Option<Value>) -> Result<Value, Error> {
@@ -644,39 +671,52 @@ impl Client {
         query: &str,
         subject: &str,
     ) -> Result<ReceiverStream<Result<Value, Error>>, Error> {
-        if self.inner.native.load(Ordering::Relaxed) {
-            return self.native_stream(query, subject).await;
-        }
         let mut params = Map::new();
         params.insert("query".into(), Value::String(query.into()));
         if !subject.is_empty() {
             params.insert("subject".into(), Value::String(subject.into()));
         }
+        self.stream_with_args(Value::Object(params)).await
+    }
+
+    /// The stream pump over explicit wire arguments (SDK-10: query_rows
+    /// carries params/mode through this).
+    pub(crate) async fn stream_with_args(
+        &self,
+        args: Value,
+    ) -> Result<ReceiverStream<Result<Value, Error>>, Error> {
+        if self.inner.native.load(Ordering::Relaxed) {
+            return self.native_stream_with_args(args).await;
+        }
         let (tx, rx) = mpsc::channel(16);
         let inner = self.inner.clone();
         tokio::spawn(async move {
-            if let Err(e) = stream_call(inner, Value::Object(params), &tx).await {
+            if let Err(e) = stream_call(inner, args, &tx).await {
                 let _ = tx.send(Err(e)).await;
             }
         });
         Ok(ReceiverStream::new(rx))
     }
 
-    /// The native streaming query: a QUERY frame with stream:true, then the
-    /// head chunk (QUERY) and each QUERY_CHUNK yielded as they arrive,
-    /// ending on QUERY_END. Dropping the stream cancels the read — the
-    /// connection is released, and the server's pump observes the cancel on
-    /// its next send (§6 invariant 10).
-    async fn native_stream(
+    /// The native stream pump over explicit wire arguments.
+    async fn native_stream_with_args(
         &self,
-        query: &str,
-        subject: &str,
+        args: Value,
     ) -> Result<ReceiverStream<Result<Value, Error>>, Error> {
-        let mut params = Map::new();
-        params.insert("query".into(), Value::String(query.into()));
-        if !subject.is_empty() {
-            params.insert("subject".into(), Value::String(subject.into()));
-        }
+        let mut params = match args {
+            Value::Object(m) => m,
+            other => {
+                return Err(Error::Mcp(McpError {
+                    code: crate::codes::INVALID_ARGUMENT.into(),
+                    message: format!("aikoql: stream args are not an object: {other}"),
+                    retryable: false,
+                    suggestion: String::new(),
+                    leader: None,
+                    rpc_code: 0,
+                    raw: None,
+                }))
+            }
+        };
         params.insert("stream".into(), serde_json::json!(true));
         let payload = serde_json::to_vec(&Value::Object(params)).map_err(Error::Json)?;
         // A 2-slot channel bounds the read-ahead: the pump can buffer at most
@@ -704,7 +744,7 @@ async fn native_send(
 ) -> Result<(), Error> {
     if payload.len() > nat::MAX_PAYLOAD {
         return Err(Error::Mcp(McpError {
-            code: "FRAME_TOO_LARGE".into(),
+            code: codes::FRAME_TOO_LARGE.into(),
             message: format!(
                 "payload of {} bytes exceeds the {} byte frame cap — use a stream",
                 payload.len(),
@@ -752,7 +792,7 @@ async fn native_recv(io: &mut Io) -> Result<(u16, u64, Vec<u8>), Error> {
         })?;
         let h = nat::parse_header(&header).map_err(|e| match e {
             nat::DecodeError::Oversized { claimed } => Error::Mcp(McpError {
-                code: "FRAME_TOO_LARGE".into(),
+                code: codes::FRAME_TOO_LARGE.into(),
                 message: format!(
                     "server claimed a {claimed} byte payload — exceeds the {} byte frame cap",
                     nat::MAX_PAYLOAD
@@ -877,6 +917,12 @@ async fn stream_call(
             )));
         }
         let Some(resp) = parse_response(line.trim()) else {
+            if stream_id.is_some() {
+                // non-JSON while a stream is open is a protocol violation
+                return Err(crate::tools::malformed_stream_for_loop(
+                    "non-JSON frame while streaming",
+                ));
+            }
             continue;
         };
         let rid = resp.id.unwrap_or(0);
@@ -884,38 +930,50 @@ async fn stream_call(
             if let Some(e) = resp.error {
                 return Err(Error::Mcp(e.mcp_error()));
             }
-            let head: StreamHead =
-                serde_json::from_value(resp.result.clone().unwrap_or(Value::Null))
-                    .map_err(Error::Json)?;
+            let head =
+                crate::tools::decode_stream_chunk(&resp.result.clone().unwrap_or(Value::Null))?; // a malformed head is PROTOCOL_ERROR, never skipped
+            if head.chunk != 0 {
+                return Err(crate::tools::malformed_stream_for_loop(
+                    "the stream's first chunk is not 0",
+                ));
+            }
+            let total_chunks = head.total_chunks.ok_or_else(|| {
+                crate::tools::malformed_stream_for_loop("the stream head has no total_chunks")
+            })?;
             stream_id = Some(head.stream_id.clone());
-            total = head.total_chunks;
+            total = total_chunks;
             // The response frame IS the first chunk (it carries the data;
             // for total_chunks == 1 there is no notify at all) — the Go
             // and Python SDKs yield it too.
             let _ = tx.send(Ok(resp.result.unwrap_or(Value::Null))).await;
             received += 1;
-            if total > 0 && received >= total {
-                return Ok(());
+            if total <= 1 || received >= total {
+                return Ok(()); // total_chunks 0/1: the head is the whole stream
             }
             continue;
         }
         let Some(sid) = stream_id.as_ref() else {
             continue; // push before the response frame
         };
-        // The shared pure notify decode (method + chunk shape + defaults);
-        // an unrelated event while streaming is never an error.
-        let Some((nsid, done)) = decode_notify(&resp) else {
-            continue;
-        };
-        if nsid != *sid {
-            continue;
+        if resp.method.as_deref() == Some("notifications/notify") {
+            let ch =
+                crate::tools::decode_stream_chunk(&resp.params.clone().unwrap_or(Value::Null))?; // a malformed notify while streaming is never skipped
+            if ch.stream_id != *sid {
+                continue; // another stream's frame — not ours
+            }
+            if ch.chunk != received {
+                return Err(crate::tools::malformed_stream_for_loop(
+                    "stream chunk out of order",
+                ));
+            }
+            let params = resp.params.clone().unwrap_or(Value::Null);
+            let _ = tx.send(Ok(params)).await;
+            received += 1;
+            if ch.done || (total > 0 && received >= total) {
+                return Ok(()); // the Go exit condition: done, or received == total_chunks
+            }
         }
-        let params = resp.params.clone().unwrap_or(Value::Null);
-        let _ = tx.send(Ok(params)).await;
-        received += 1;
-        if done || (total > 0 && received >= total) {
-            return Ok(()); // the Go exit condition: done, or received == total_chunks
-        }
+        // an unrelated event while streaming is never an error
     }
 }
 
@@ -929,13 +987,6 @@ struct InitResponse {
 struct ServerInfo {
     #[serde(default)]
     version: String,
-}
-
-#[derive(Deserialize)]
-struct StreamHead {
-    stream_id: String,
-    #[serde(default)]
-    total_chunks: usize,
 }
 
 /// SessionParams establishes session identity (MRFC-0040).
@@ -1197,7 +1248,7 @@ mod tests {
             vec![(
                 serde_json::json!({
                     "id": req["id"],
-                    "result": {"stream_id": "s1", "total_chunks": 1,
+                    "result": {"stream_id": "s1", "chunk": 0, "total_chunks": 1,
                                 "results": [{"koid": "k1"}]},
                 })
                 .to_string(),
@@ -1219,7 +1270,7 @@ mod tests {
                 (
                     serde_json::json!({
                         "id": req["id"],
-                        "result": {"stream_id": "s1", "total_chunks": 2,
+                        "result": {"stream_id": "s1", "chunk": 0, "total_chunks": 2,
                                     "results": [{"koid": "k1"}]},
                     })
                     .to_string(),
@@ -1228,7 +1279,7 @@ mod tests {
                 (
                     serde_json::json!({
                         "method": "notifications/notify",
-                        "params": {"stream_id": "s1", "chunk": 2, "done": true,
+                        "params": {"stream_id": "s1", "chunk": 1, "done": true,
                                     "results": [{"koid": "k2"}]},
                     })
                     .to_string(),
@@ -1251,7 +1302,7 @@ mod tests {
                 vec![(
                     serde_json::json!({
                         "id": req["id"],
-                        "result": {"stream_id": "s1", "total_chunks": 2, "results": []},
+                        "result": {"stream_id": "s1", "chunk": 0, "total_chunks": 2, "results": []},
                     })
                     .to_string(),
                     Duration::ZERO,

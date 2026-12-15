@@ -117,12 +117,16 @@ func (c *Client) FindSimilar(ctx context.Context, p FindSimilarParams) ([]Scored
 
 // Aikoql runs an AikoQL query ("MATCH person WHERE name == \"ada\" RETURN *")
 // and returns the raw result rows for the caller to unmarshal.
+//
+// Deprecated: use Query with QueryParams (SDK-05).
 func (c *Client) Aikoql(ctx context.Context, query, subject string) (json.RawMessage, error) {
 	return c.AikoqlParams(ctx, query, subject, nil)
 }
 
 // AikoqlParams runs a query whose ":name" placeholders the server binds from
 // params. A value is data: the server refuses one that would change the query.
+//
+// Deprecated: use Query with QueryParams (SDK-05).
 func (c *Client) AikoqlParams(ctx context.Context, query, subject string, params map[string]any) (json.RawMessage, error) {
 	args := map[string]any{"query": query}
 	if subject != "" {
@@ -176,9 +180,14 @@ func (c *Client) Health(ctx context.Context) (json.RawMessage, error) {
 	return c.CallTool(ctx, "health", nil)
 }
 
-// DiscoverSchema returns the schema-discovery payload.
-func (c *Client) DiscoverSchema(ctx context.Context) (json.RawMessage, error) {
-	return c.CallTool(ctx, "discover_schema", nil)
+// DiscoverSchema returns the typed schema-discovery profile (SDK-04);
+// the raw payload stays reachable through Raw.
+func (c *Client) DiscoverSchema(ctx context.Context) (*SchemaProfile, error) {
+	raw, err := c.CallTool(ctx, "discover_schema", nil)
+	if err != nil {
+		return nil, err
+	}
+	return decodeSchemaProfile(raw)
 }
 
 // Decide records a decision on a KO.

@@ -140,7 +140,7 @@ public final class Connection implements AutoCloseable {
                 return result == null ? Json.Null.NULL : result;
             }
         } catch (AikoqlException e) {
-            if ("FRAME_TOO_LARGE".equals(e.getCode())) {
+            if (ErrorCodes.FRAME_TOO_LARGE.equals(e.getCode())) {
                 closed = true; // the stream is desynced — latch
             }
             throw e;
@@ -170,7 +170,7 @@ public final class Connection implements AutoCloseable {
                 code = app.v();
             }
         }
-        return new AikoqlException(code.isEmpty() ? "INTERNAL" : code, message).withRpcCode(rpc);
+        return new AikoqlException(code.isEmpty() ? ErrorCodes.INTERNAL : code, message).withRpcCode(rpc);
     }
 
     /** error.code as the protocol number, in decimal: only a JSON integer literal (no fraction,
@@ -280,11 +280,11 @@ public final class Connection implements AutoCloseable {
                 tools.addAll(page.tools());
                 if (page.next() == null) return List.copyOf(tools);
                 if (!seen.add(page.next())) {
-                    throw new AikoqlException("INTERNAL",
+                    throw new AikoqlException(ErrorCodes.INTERNAL,
                             "tools/list repeated the cursor \"" + page.next() + "\"");
                 }
                 if (pages >= MAX_TOOL_PAGES) {
-                    throw new AikoqlException("INTERNAL",
+                    throw new AikoqlException(ErrorCodes.INTERNAL,
                             "tools/list sent more than " + MAX_TOOL_PAGES + " pages");
                 }
                 cursor = page.next();
@@ -311,7 +311,7 @@ public final class Connection implements AutoCloseable {
      * without a tools array throws INTERNAL. (corpus surface tools_page) */
     static ToolsPage decodeToolsPage(Json.Value result) throws AikoqlException {
         if (!(Json.dotGet(result, "tools") instanceof Json.Arr list)) {
-            throw new AikoqlException("INTERNAL", "tools/list answered without a tools list");
+            throw new AikoqlException(ErrorCodes.INTERNAL, "tools/list answered without a tools list");
         }
         List<ToolInfo> tools = new ArrayList<>();
         for (Json.Value t : list.items) {
@@ -326,7 +326,7 @@ public final class Connection implements AutoCloseable {
         Json.Value cursor = Json.dotGet(result, "nextCursor");
         if (cursor != null && !(cursor instanceof Json.Null) && !(cursor instanceof Json.Str)) {
             // a cursor that is not a string is malformed: ending the listing there would hide tools
-            throw new AikoqlException("INTERNAL",
+            throw new AikoqlException(ErrorCodes.INTERNAL,
                     "tools/list answered with a nextCursor that is not a string");
         }
         String next = cursor instanceof Json.Str c && !c.v().isEmpty() ? c.v() : null;
@@ -400,6 +400,9 @@ public final class Connection implements AutoCloseable {
             lock.unlock();
         }
         initialize(dl);
+        // the new leader may list a different aikoql schema (SDK-06)
+        queryFeaturesChecked = false;
+        queryFeaturesSchema = null;
     }
 
     private Json.Value callToolOnce(String name, Map<String, Object> args, Deadline dl)
@@ -509,7 +512,7 @@ public final class Connection implements AutoCloseable {
         }
         String code = text(o, "code", "");
         String leader = text(o, "leader", "");
-        return new AikoqlException(code.isEmpty() ? "INTERNAL" : code, text(o, "message", ""),
+        return new AikoqlException(code.isEmpty() ? ErrorCodes.INTERNAL : code, text(o, "message", ""),
                 o.fields.get("retryable") instanceof Json.Bool rb && rb.v(),
                 text(o, "suggestion", ""), null, leader.isEmpty() ? null : leader).withRaw(text);
     }
@@ -525,6 +528,13 @@ public final class Connection implements AutoCloseable {
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("query", query);
         if (!subject.isEmpty()) params.put("subject", subject);
+        return streamWithArgs(params, dl);
+    }
+
+    /** The stream pump over explicit wire arguments (SDK-10: queryRows
+     * carries params/mode through this). */
+    private ResultSet streamWithArgs(Map<String, Object> params, Deadline dl)
+            throws AikoqlException {
         lock.lock();
         try {
             if (closed) throw AikoqlException.unavailable();
@@ -633,9 +643,230 @@ public final class Connection implements AutoCloseable {
         return callTool("health", null, dl);
     }
 
-    /** Returns the schema-discovery payload. */
-    public Json.Value discoverSchema(Deadline dl) throws AikoqlException {
-        return callTool("discover_schema", null, dl);
+    /** SDK-10: one typed query as decoded StreamRow(chunk, index, row)
+     * values, iterated lazily in chunk order. Explain is refused
+     * client-side. */
+    public StreamRows queryRows(QueryParams p, Deadline dl) throws AikoqlException {
+        if (p == null) {
+            throw AikoqlException.invalidArgument("aikoql: queryRows requires QueryParams");
+        }
+        if (p.explain()) {
+            throw AikoqlException.invalidArgument("aikoql: queryRows does not accept explain");
+        }
+        Map<String, Object> args = buildQueryArgs(p); // validation before the probe
+        ensureQueryFeatures(p.mode(), false, dl);
+        ResultSet rs = streamWithArgs(args, dl);
+        return new StreamRows(rs);
+    }
+
+    /** SDK-05: runs one typed query — canonical semantic rows by default,
+     * raw rows with QueryMode.RAW, a plan-only answer with explain. */
+    public Json.Value query(QueryParams p, Deadline dl) throws AikoqlException {
+        Map<String, Object> args = buildQueryArgs(p); // validation before the probe
+        ensureQueryFeatures(p.mode(), p.explain(), dl);
+        return callTool("aikoql", args, dl);
+    }
+
+    /** Renders the wire arguments for one query; an invalid value is
+     * INVALID_ARGUMENT before any wire call. */
+    public static Map<String, Object> buildQueryArgs(QueryParams p) throws AikoqlException {
+        if (p == null || p.query() == null || p.query().isEmpty()) {
+            throw AikoqlException.invalidArgument("aikoql: query must be a non-empty string");
+        }
+        if (p.subject() != null && !(p.subject() instanceof String)) {
+            throw AikoqlException.invalidArgument("aikoql: subject must be a string");
+        }
+        Map<String, Object> args = new java.util.LinkedHashMap<>();
+        args.put("query", p.query());
+        if (p.params() != null) args.put("params", p.params());
+        if (p.subject() != null && !p.subject().isEmpty()) args.put("subject", p.subject());
+        if (p.mode() != null) args.put("mode", p.mode().wire);
+        if (p.explain()) args.put("explain", true);
+        return args;
+    }
+
+    /** SDK-06: once per connection, verify the server's aikoql tool
+     * declares the requested option fields. An old server (-32601) or a
+     * missing tool/property/schema is VERSION_MISMATCH and no query is
+     * sent. Plain queries never probe. */
+    private void ensureQueryFeatures(QueryMode mode, boolean explain, Deadline dl)
+            throws AikoqlException {
+        if (mode == null && !explain) return;
+        synchronized (queryFeaturesLock) {
+            if (!queryFeaturesChecked) {
+                try {
+                    for (ToolInfo tool : listTools(dl)) {
+                        if (tool.name().equals("aikoql")) {
+                            queryFeaturesSchema = tool.inputSchema();
+                            break;
+                        }
+                    }
+                } catch (AikoqlException e) {
+                    // a transport failure is not a schema mismatch — it
+                    // must surface as itself, never as VERSION_MISMATCH
+                    if (e.getCode().equals("IO") || e.getCode().equals(ErrorCodes.TIMEOUT)
+                            || e.getCode().equals(ErrorCodes.UNAVAILABLE)) {
+                        throw e;
+                    }
+                    throw new AikoqlException(ErrorCodes.VERSION_MISMATCH,
+                            "tools/list failed, so the aikoql options cannot be verified: "
+                                    + e.getMessage());
+                }
+                if (queryFeaturesSchema == null) {
+                    throw new AikoqlException(ErrorCodes.VERSION_MISMATCH,
+                            "the server does not list the aikoql tool — the options cannot be verified");
+                }
+                queryFeaturesChecked = true;
+            }
+        }
+        Json.Value props = Json.dotGet(queryFeaturesSchema, "properties");
+        if (!(props instanceof Json.Obj propsObj)) {
+            throw new AikoqlException(ErrorCodes.VERSION_MISMATCH,
+                    "the server's aikoql inputSchema declares no properties — the options cannot be verified");
+        }
+        if (mode != null) {
+            Json.Value m = propsObj.fields.get("mode");
+            if (!(m instanceof Json.Obj modeObj)) {
+                throw new AikoqlException(ErrorCodes.VERSION_MISMATCH,
+                        "the server's aikoql tool has no mode option — upgrade the server or omit the mode");
+            }
+            Json.Value enumV = modeObj.fields.get("enum");
+            boolean found = false;
+            if (enumV instanceof Json.Arr arr) {
+                for (Json.Value v : arr.items) {
+                    if (v instanceof Json.Str vs && vs.v().equals(mode.wire)) {
+                        found = true;
+                        break;
+                    }
+                }
+            }
+            if (!found) {
+                throw new AikoqlException(ErrorCodes.VERSION_MISMATCH,
+                        "the server's aikoql tool has no \"" + mode.wire + "\" in its mode enum");
+            }
+        }
+        if (explain) {
+            Json.Value e = propsObj.fields.get("explain");
+            boolean isBoolean = false;
+            if (e instanceof Json.Obj eObj) {
+                Json.Value t = eObj.fields.get("type");
+                if (t instanceof Json.Str ts && ts.v().equals("boolean")) isBoolean = true;
+            }
+            if (!isBoolean) {
+                throw new AikoqlException(ErrorCodes.VERSION_MISMATCH,
+                        "the server's aikoql tool declares no boolean explain option — upgrade the server or omit explain");
+            }
+        }
+    }
+
+    private final Object queryFeaturesLock = new Object();
+    private boolean queryFeaturesChecked = false;
+    private Json.Value queryFeaturesSchema = null;
+
+    /** SDK-10: decodes one stream frame strictly: malformed is
+     * PROTOCOL_ERROR, never skipped. */
+    public static StreamChunk decodeStreamChunk(Json.Value payload) throws AikoqlException {
+        if (!(payload instanceof Json.Obj doc)) {
+            throw new AikoqlException(ErrorCodes.PROTOCOL_ERROR,
+                    "aikoql: stream frame is not an object");
+        }
+        Json.Value sidV = doc.fields.get("stream_id");
+        if (!(sidV instanceof Json.Str sid) || sid.v().isEmpty()) {
+            throw new AikoqlException(ErrorCodes.PROTOCOL_ERROR,
+                    "aikoql: stream frame stream_id is not a non-empty string");
+        }
+        Json.Value chunkV = doc.fields.get("chunk");
+        if (!(chunkV instanceof Json.Num num) || !isIntegerLiteral(num) || num.v() < 0
+                || num.v() > Integer.MAX_VALUE) {
+            throw new AikoqlException(ErrorCodes.PROTOCOL_ERROR,
+                    "aikoql: stream frame chunk is not a non-negative integer");
+        }
+        int chunk = (int) ((Json.Num) chunkV).v();
+        Json.Value resultsV = doc.fields.get("results");
+        if (!(resultsV instanceof Json.Arr arr)) {
+            throw new AikoqlException(ErrorCodes.PROTOCOL_ERROR,
+                    "aikoql: stream frame results is not an array");
+        }
+        boolean done = false;
+        Json.Value doneV = doc.fields.get("done");
+        if (doneV != null) {
+            if (!(doneV instanceof Json.Bool b)) {
+                throw new AikoqlException(ErrorCodes.PROTOCOL_ERROR,
+                        "aikoql: stream frame done is not a boolean");
+            }
+            done = b.v();
+        }
+        Integer total = null;
+        Json.Value totalV = doc.fields.get("total_chunks");
+        if (totalV != null) {
+            if (!(totalV instanceof Json.Num tNum) || !isIntegerLiteral(tNum) || tNum.v() < 0
+                    || tNum.v() > Integer.MAX_VALUE) {
+                throw new AikoqlException(ErrorCodes.PROTOCOL_ERROR,
+                        "aikoql: stream frame total_chunks is not a non-negative integer");
+            }
+            total = (int) tNum.v();
+        }
+        return new StreamChunk(sid.v(), chunk, done, total, arr.items);
+    }
+
+    /** Returns the typed schema-discovery profile (SDK-04); the raw payload
+     * stays reachable through {@link SchemaProfile#raw()}. */
+    public SchemaProfile discoverSchema(Deadline dl) throws AikoqlException {
+        return decodeSchemaProfile(callTool("discover_schema", null, dl));
+    }
+
+    /** Decodes the server shape strictly: a malformed payload is an
+     * AikoqlException, never a partial or empty success. */
+    public static SchemaProfile decodeSchemaProfile(Json.Value payload) throws AikoqlException {
+        if (!(payload instanceof Json.Obj doc)) {
+            throw AikoqlException.internal("discover_schema answered a malformed payload: the payload is not an object");
+        }
+        Json.Value typesV = doc.fields.get("types");
+        if (!(typesV instanceof Json.Arr arr) || !arr.items.stream().allMatch(Json.Str.class::isInstance)) {
+            throw AikoqlException.internal("discover_schema answered a malformed payload: types is not an array of strings");
+        }
+        java.util.List<String> types = new java.util.ArrayList<>();
+        for (Json.Value item : arr.items) {
+            types.add(((Json.Str) item).v());
+        }
+        java.util.Map<String, SchemaTypeInfo> typeInfo = new java.util.LinkedHashMap<>();
+        Json.Value tiV = doc.fields.get("type_info");
+        if (tiV != null) {
+            if (!(tiV instanceof Json.Obj ti)) {
+                throw AikoqlException.internal("discover_schema answered a malformed payload: type_info is not an object");
+            }
+            for (java.util.Map.Entry<String, Json.Value> e : ti.fields.entrySet()) {
+                if (!(e.getValue() instanceof Json.Obj entry)) {
+                    throw AikoqlException.internal("discover_schema answered a malformed payload: a type_info entry is not an object");
+                }
+                Json.Value countV = entry.fields.get("count");
+                if (!(countV instanceof Json.Num num) || !isIntegerLiteral(num) || num.v() < 0) {
+                    throw AikoqlException.internal("discover_schema answered a malformed payload: a type_info count is not a non-negative integer");
+                }
+                typeInfo.put(e.getKey(), new SchemaTypeInfo((long) num.v()));
+            }
+        }
+        int totalTypes;
+        Json.Value ttV = doc.fields.get("total_types");
+        if (ttV != null) {
+            if (!(ttV instanceof Json.Num num) || !isIntegerLiteral(num) || num.v() < 0 || num.v() > Integer.MAX_VALUE) {
+                throw AikoqlException.internal("discover_schema answered a malformed payload: total_types is not a non-negative integer");
+            }
+            totalTypes = (int) num.v();
+        } else {
+            totalTypes = types.size();
+        }
+        return new SchemaProfile(java.util.List.copyOf(types), typeInfo, totalTypes, payload);
+    }
+
+    private static boolean isIntegerLiteral(Json.Num num) {
+        if (num.literal() != null) {
+            // a wire literal with a fraction, exponent or sign is not an
+            // integer, however it rounds; null literal (built in code)
+            // falls back to the value check
+            return num.literal().matches("[0-9]+");
+        }
+        return num.v() == Math.rint(num.v()) && !Double.isInfinite(num.v());
     }
 
     /** Returns the server's metrics. */
