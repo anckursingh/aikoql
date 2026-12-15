@@ -12,20 +12,25 @@ Run the reproducible small case with:
 cargo test -p aikoql-storage-v2 --test scale01_lookup -- --nocapture
 ```
 
-On an eight-segment database with compaction disabled, one direct read of an
-object placed in the newest segment performs eight segment-ID comparisons and
-no fallback probes. A missing key on that object probes eight segments after
-its direct anchor misses. One generic read of a key in the oldest segment
-considers eight segments. The directory's three map capacities accounted for
-1,216 bytes in the observed run (printed dynamically by the test). These are structural observations, not latency or memory
-forecasts for a large database.
+At the SCALE-01 commit, on an eight-segment database with compaction disabled,
+one direct read of an object placed in the newest segment performed eight
+segment-ID comparisons and no fallback probes. A missing key on that object
+probed eight segments after its direct anchor missed. One generic read of a
+key in the oldest segment considered eight segments. The directory's three
+map capacities accounted for 1,216 bytes in the observed run (printed
+dynamically by the test). These are structural observations, not latency or
+memory forecasts for a large database.
 
-The direct path resolves ObjectId → LogicalId → ReplicaId in resident maps,
-then searches `segment_records` linearly for the placement's segment ID. Its
+SCALE-02 replaces the segment-ID scan with a resident lookup table. The same
+fixture now expects zero segment-ID comparisons while keeping the historical
+SCALE-01 observation above for comparison.
+
+At the SCALE-01 commit, the direct path resolved ObjectId → LogicalId →
+ReplicaId in resident maps, then searched `segment_records` linearly for the
+placement's segment ID. SCALE-02 now resolves the segment through a table. Its
 direct block anchor bounds entry decoding once the segment is found. The
 generic path considers segments newest first and can skip work using ranges
-and blooms. A future segment-ID table can remove the direct path's linear
-comparison count. A future shard router must preserve identity, placement,
+and blooms. A future shard router must preserve identity, placement,
 version, and authorization semantics while bounding the segments examined
 per read.
 
