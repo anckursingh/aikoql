@@ -405,7 +405,7 @@ impl Runner {
         if let Some(absent) = op.get("assert_absent").and_then(|a| a.as_array()) {
             for path in absent {
                 let p = path.as_str().ok_or("assert_absent: non-string path")?;
-                if dot_get(&result, p).is_ok() {
+                if dot_get(result, p).is_ok() {
                     return Err(format!("assert_absent {p}: key present"));
                 }
             }
