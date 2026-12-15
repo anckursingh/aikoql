@@ -741,10 +741,20 @@ impl Exec<'_> {
         for (_, a) in &answers {
             for (order, g) in a {
                 if g.facts > 0 || ungrouped {
+                    if !keys.contains_key(order) {
+                        if keys.len() >= self.limits.max_groups {
+                            return Err(ExecError::Groups {
+                                limit: self.limits.max_groups,
+                            });
+                        }
+                        // the union's keys are held like a base grouping's
+                        self.r.hold(order.iter().map(|(_, b)| b.len() + 1).sum())?;
+                    }
                     keys.entry(order.clone()).or_insert_with(|| g.key.clone());
                 }
             }
         }
+        self.groups = self.groups.max(keys.len());
         let mut out = BTreeMap::new();
         for (order, key) in keys {
             self.r.timer.check(self.limits.deadline_ms)?;
@@ -771,6 +781,7 @@ impl Exec<'_> {
                 warnings.extend(w);
                 v
             };
+            self.r.hold(value.to_string().len())?;
             out.insert(
                 order,
                 GroupResult {
