@@ -525,6 +525,13 @@ public final class Connection implements AutoCloseable {
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("query", query);
         if (!subject.isEmpty()) params.put("subject", subject);
+        return streamWithArgs(params, dl);
+    }
+
+    /** The stream pump over explicit wire arguments (SDK-10: queryRows
+     * carries params/mode through this). */
+    private ResultSet streamWithArgs(Map<String, Object> params, Deadline dl)
+            throws AikoqlException {
         lock.lock();
         try {
             if (closed) throw AikoqlException.unavailable();
@@ -637,19 +644,24 @@ public final class Connection implements AutoCloseable {
      * values, iterated lazily in chunk order. Explain is refused
      * client-side. */
     public StreamRows queryRows(QueryParams p, Deadline dl) throws AikoqlException {
+        if (p == null) {
+            throw AikoqlException.invalidArgument("aikoql: queryRows requires QueryParams");
+        }
         if (p.explain()) {
             throw AikoqlException.invalidArgument("aikoql: queryRows does not accept explain");
         }
+        Map<String, Object> args = buildQueryArgs(p); // validation before the probe
         ensureQueryFeatures(p.mode(), false, dl);
-        ResultSet rs = queryStream(p.query(), p.subject() == null ? "" : p.subject(), dl);
+        ResultSet rs = streamWithArgs(args, dl);
         return new StreamRows(rs);
     }
 
     /** SDK-05: runs one typed query — canonical semantic rows by default,
      * raw rows with QueryMode.RAW, a plan-only answer with explain. */
     public Json.Value query(QueryParams p, Deadline dl) throws AikoqlException {
+        Map<String, Object> args = buildQueryArgs(p); // validation before the probe
         ensureQueryFeatures(p.mode(), p.explain(), dl);
-        return callTool("aikoql", buildQueryArgs(p), dl);
+        return callTool("aikoql", args, dl);
     }
 
     /** Renders the wire arguments for one query; an invalid value is
@@ -705,14 +717,36 @@ public final class Connection implements AutoCloseable {
         }
         if (mode != null) {
             Json.Value m = propsObj.fields.get("mode");
-            if (!(m instanceof Json.Obj)) {
+            if (!(m instanceof Json.Obj modeObj)) {
                 throw new AikoqlException(ErrorCodes.VERSION_MISMATCH,
                         "the server's aikoql tool has no mode option — upgrade the server or omit the mode");
             }
+            Json.Value enumV = modeObj.fields.get("enum");
+            boolean found = false;
+            if (enumV instanceof Json.Arr arr) {
+                for (Json.Value v : arr.items) {
+                    if (v instanceof Json.Str vs && vs.v().equals(mode.wire)) {
+                        found = true;
+                        break;
+                    }
+                }
+            }
+            if (!found) {
+                throw new AikoqlException(ErrorCodes.VERSION_MISMATCH,
+                        "the server's aikoql tool has no \"" + mode.wire + "\" in its mode enum");
+            }
         }
-        if (explain && !propsObj.fields.containsKey("explain")) {
-            throw new AikoqlException(ErrorCodes.VERSION_MISMATCH,
-                    "the server's aikoql tool has no explain option — upgrade the server or omit explain");
+        if (explain) {
+            Json.Value e = propsObj.fields.get("explain");
+            boolean isBoolean = false;
+            if (e instanceof Json.Obj eObj) {
+                Json.Value t = eObj.fields.get("type");
+                if (t instanceof Json.Str ts && ts.v().equals("boolean")) isBoolean = true;
+            }
+            if (!isBoolean) {
+                throw new AikoqlException(ErrorCodes.VERSION_MISMATCH,
+                        "the server's aikoql tool declares no boolean explain option — upgrade the server or omit explain");
+            }
         }
     }
 
@@ -733,7 +767,8 @@ public final class Connection implements AutoCloseable {
                     "aikoql: stream frame stream_id is not a non-empty string");
         }
         Json.Value chunkV = doc.fields.get("chunk");
-        if (!(chunkV instanceof Json.Num num) || !isIntegerLiteral(num) || num.v() < 0) {
+        if (!(chunkV instanceof Json.Num num) || !isIntegerLiteral(num) || num.v() < 0
+                || num.v() > Integer.MAX_VALUE) {
             throw new AikoqlException(ErrorCodes.PROTOCOL_ERROR,
                     "aikoql: stream frame chunk is not a non-negative integer");
         }

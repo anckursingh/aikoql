@@ -88,7 +88,7 @@ test("a single-chunk stream (total_chunks 1) yields the head and ends", async (t
     [
       JSON.stringify({
         id: req["id"],
-        result: { stream_id: "s1", total_chunks: 1, results: [{ koid: "k1" }] },
+        result: { stream_id: "s1", chunk: 0, total_chunks: 1, results: [{ koid: "k1" }] },
       }),
       0,
     ],
@@ -106,14 +106,14 @@ test("a multi-chunk stream ends on done", async (t) => {
     [
       JSON.stringify({
         id: req["id"],
-        result: { stream_id: "s1", total_chunks: 2, results: [{ koid: "k1" }] },
+        result: { stream_id: "s1", chunk: 0, total_chunks: 2, results: [{ koid: "k1" }] },
       }),
       0,
     ],
     [
       JSON.stringify({
         method: "notifications/notify",
-        params: { stream_id: "s1", chunk: 2, done: true, results: [{ koid: "k2" }] },
+        params: { stream_id: "s1", chunk: 1, done: true, results: [{ koid: "k2" }] },
       }),
       0,
     ],
@@ -130,7 +130,7 @@ test("an aborted stream releases the connection", async (t) => {
   const addr = await scripted(t, (req) => {
     if (req["method"] === "aikoql/stream") {
       return [
-        [JSON.stringify({ id: req["id"], result: { stream_id: "s1", total_chunks: 2, results: [] } }), 0],
+        [JSON.stringify({ id: req["id"], result: { stream_id: "s1", chunk: 0, total_chunks: 2, results: [] } }), 0],
       ];
     }
     return [[toolResult(req["id"], { status: "healthy" }), 0]];

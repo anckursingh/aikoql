@@ -3,10 +3,6 @@ package com.aikoql.client;
 import java.util.List;
 import java.util.Map;
 
-/** SDK-04: one type_info entry — the stored row count. */
-record SchemaTypeInfo(long count) {
-}
-
 /**
  * SDK-04: the typed discoverSchema answer. The server shape is
  * {@code {types, type_info?: {type: {count}}, total_types?}}; absent

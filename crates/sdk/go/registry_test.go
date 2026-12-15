@@ -7,6 +7,7 @@ package aikoql
 // digest holds — a stale artifact is a RED pin.
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -46,10 +47,16 @@ func canonicalTools(tools []ToolInfo) []registryTool {
 		if schema == nil {
 			schema = json.RawMessage(`{}`)
 		}
-		// the same canonicalization as the generator: compact, sorted keys
+		// the same canonicalization as the generator: compact, sorted
+		// keys, no HTML escaping
 		var v any
 		if err := json.Unmarshal(schema, &v); err == nil {
-			schema, _ = json.Marshal(v)
+			var b bytes.Buffer
+			enc := json.NewEncoder(&b)
+			enc.SetEscapeHTML(false)
+			if err := enc.Encode(v); err == nil {
+				schema = bytes.TrimSuffix(b.Bytes(), []byte("\n"))
+			}
 		}
 		out = append(out, registryTool{Name: t.Name, Description: t.Description, InputSchema: schema})
 	}
@@ -69,6 +76,9 @@ func TestToolRegistryArtifact(t *testing.T) {
 	var art registryArtifact
 	if err := json.Unmarshal(raw, &art); err != nil {
 		t.Fatalf("protocol/tools.json does not parse: %v", err)
+	}
+	if art.RegistryVersion != 1 || art.APIMajor != 1 {
+		t.Fatalf("the registry artifact's version fields must be 1/1: %+v", art)
 	}
 	addr, stop := startRealServer(t, bin)
 	defer stop()
@@ -120,9 +130,15 @@ func TestToolRegistryArtifact(t *testing.T) {
 			t.Fatalf("tool %s: inputSchema drift — server %s, artifact %s", got[i].Name, got[i].InputSchema, want[i].InputSchema)
 		}
 	}
-	// the digest: sha256 over the canonical tools list (the server's
-	// compact schemas — the same bytes the generator hashed)
-	canon, err := json.Marshal(got)
+	// the digest: sha256 over the canonical tools list (the same bytes
+	// the generator hashed — compact, sorted keys, no HTML escaping)
+	var canonBuf bytes.Buffer
+	cenc := json.NewEncoder(&canonBuf)
+	cenc.SetEscapeHTML(false)
+	if err := cenc.Encode(got); err != nil {
+		t.Fatalf("canonical: %v", err)
+	}
+	canon := bytes.TrimSuffix(canonBuf.Bytes(), []byte("\n"))
 	if err != nil {
 		t.Fatalf("canonical: %v", err)
 	}

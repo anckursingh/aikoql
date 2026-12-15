@@ -63,7 +63,12 @@ func TestQueryRowsEmptyStreamEnds(t *testing.T) {
 	if err := c.Initialize(ctx); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
-	rows, err := c.QueryRows(ctx, QueryParams{Query: "MATCH person WHERE name == \"nobody\" RETURN *"})
+	var rows []StreamRow
+	err = c.QueryRows(ctx, QueryParams{Query: "MATCH person WHERE name == \"nobody\" RETURN *"},
+		func(row StreamRow) error {
+			rows = append(rows, row)
+			return nil
+		})
 	if err != nil {
 		t.Fatalf("QueryRows: %v", err)
 	}

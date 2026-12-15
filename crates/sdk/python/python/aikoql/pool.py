@@ -100,11 +100,11 @@ class Pool:
         if not callable(factory):
             raise McpError(code="INVALID_ARGUMENT",
                            message="aikoql: factory must be callable")
-        if (isinstance(max_connections, bool) or not isinstance(max_connections, (int, float))
+        if (isinstance(max_connections, bool) or not isinstance(max_connections, int)
                 or max_connections < 1):
             raise McpError(code="INVALID_ARGUMENT",
                            message="aikoql: max_connections must be >= 1")
-        if (isinstance(min_idle, bool) or not isinstance(min_idle, (int, float))
+        if (isinstance(min_idle, bool) or not isinstance(min_idle, int)
                 or min_idle < 0 or min_idle > max_connections):
             raise McpError(code="INVALID_ARGUMENT",
                            message="aikoql: min_idle must be >= 0 and <= max_connections")

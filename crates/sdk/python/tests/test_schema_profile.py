@@ -63,3 +63,14 @@ def test_real_server_typed_discover_schema(mcp_server):
         assert p.raw
     finally:
         c.close()
+
+
+def test_null_fields_rejected():
+    from aikoql.mcp_client import decode_schema_profile
+    for bad in [
+        {"types": None},
+        {"types": ["t"], "type_info": None},
+        {"types": ["t"], "total_types": None},
+    ]:
+        with pytest.raises(McpError):
+            decode_schema_profile(bad)

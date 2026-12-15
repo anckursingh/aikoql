@@ -383,6 +383,8 @@ export class Client {
       return await this.callToolOnce(name, args, opts);
     } catch (e) {
       if (!(e instanceof McpError) || e.code !== ErrorCodes.NotLeader || !e.leader || this.addr === undefined) throw e;
+      this.queryFeaturesChecked = false; // the new leader may list a different aikoql schema
+      this.queryFeaturesSchema = undefined;
       await this.follow(e.leader, opts.signal);
       return this.callToolOnce(name, args, opts);
     }
@@ -423,6 +425,15 @@ export class Client {
   ): AsyncGenerator<unknown, void, unknown> {
     const params: Record<string, unknown> = { query };
     if (subject !== "") params.subject = subject;
+    yield* this.streamWithArgs(params, opts);
+  }
+
+  /** The stream pump over explicit wire arguments (SDK-10: queryRows
+   * carries params/mode through this). */
+  private async *streamWithArgs(
+    params: Record<string, unknown>,
+    opts: { signal?: AbortSignal } = {},
+  ): AsyncGenerator<unknown, void, unknown> {
     // The stream holds the connection lock for its whole life: wait for
     // the previous holder, then gate the next caller on our return.
     let release!: () => void;
@@ -458,18 +469,35 @@ export class Client {
           throw McpError.io("connection closed by the server");
         }
         const resp = parseFrame(line);
-        if (resp === undefined) continue; // non-JSON or non-object noise
+        if (resp === undefined) {
+          if (streamId !== null) {
+            throw new McpError(
+              ErrorCodes.ProtocolError,
+              "aikoql: non-JSON frame while streaming",
+            );
+          }
+          continue; // non-JSON or non-object noise before the response
+        }
         const rid = resp["id"] ?? 0;
         if (typeof rid === "number" && rid === id) {
           if (resp["error"] !== undefined && resp["error"] !== null) {
             throw rpcError(resp["error"]); // a null error is no error
           }
-          const head = (resp["result"] ?? {}) as {
-            stream_id?: string;
-            total_chunks?: number;
-          };
-          streamId = head.stream_id ?? null;
-          total = head.total_chunks ?? 0;
+          const head = decodeStreamChunk(resp["result"] ?? null);
+          if (head.chunk !== 0) {
+            throw new McpError(
+              ErrorCodes.ProtocolError,
+              "aikoql: the stream's first chunk is not 0",
+            );
+          }
+          if (head.totalChunks === undefined) {
+            throw new McpError(
+              ErrorCodes.ProtocolError,
+              "aikoql: the stream head has no total_chunks",
+            );
+          }
+          streamId = head.streamId;
+          total = head.totalChunks;
           // The response frame IS the first chunk (it carries the data;
           // for total_chunks == 1 there is no notify at all) — the Go,
           // Python and Rust SDKs yield it too.
@@ -479,13 +507,23 @@ export class Client {
           continue;
         }
         if (streamId === null) continue; // push before the response frame
-        const p = streamNotify(resp, streamId);
-        if (p === null) continue;
-        yield p;
-        received += 1;
-        if (p.done === true || (total > 0 && received >= total)) {
-          return; // the Go exit condition: done, or received == total_chunks
+        if (resp["method"] === "notifications/notify") {
+          const p = decodeStreamChunk(resp["params"] ?? null);
+          if (p.streamId !== streamId) continue; // another stream's frame
+          if (p.chunk !== received) {
+            throw new McpError(
+              ErrorCodes.ProtocolError,
+              "aikoql: stream chunk out of order",
+            );
+          }
+          yield resp["params"];
+          received += 1;
+          if (p.done === true || (total > 0 && received >= total)) {
+            return; // the Go exit condition: done, or received == total_chunks
+          }
+          continue;
         }
+        continue;
       }
     } finally {
       if (this.streamGate === release) this.streamGate = null;
@@ -534,14 +572,18 @@ export class Client {
   /** SDK-10: one typed query as decoded StreamRow values, yielded lazily
    * in chunk order. Explain is refused client-side. */
   async *queryRows(p: QueryParams, opts: { signal?: AbortSignal } = {}): AsyncGenerator<StreamRow, void, unknown> {
+    if (p === null || p === undefined || typeof p !== "object") {
+      throw new McpError(ErrorCodes.InvalidArgument, "aikoql: queryRows requires QueryParams");
+    }
     if (p.explain === true) {
       throw new McpError(
         ErrorCodes.InvalidArgument,
         "aikoql: queryRows does not accept explain",
       );
     }
+    const args = buildQueryArgs(p); // validation before the probe
     await this.ensureQueryFeatures(p.mode, false);
-    const stream = this.queryStream(p.query, p.subject ?? "", opts);
+    const stream = this.streamWithArgs(args, opts);
     let expected = 0;
     let first = true;
     for await (const chunk of stream) {
@@ -562,8 +604,12 @@ export class Client {
   /** Runs one typed query (SDK-05): canonical semantic rows by default,
    * raw rows with QueryMode.Raw, a plan-only answer with explain. */
   async query(p: QueryParams): Promise<Record<string, unknown>> {
+    if (p === null || p === undefined || typeof p !== "object") {
+      throw new McpError(ErrorCodes.InvalidArgument, "aikoql: query requires QueryParams");
+    }
+    const args = buildQueryArgs(p); // client-side validation runs before the probe
     await this.ensureQueryFeatures(p.mode, p.explain === true);
-    return await this.callTool("aikoql", buildQueryArgs(p)) as Record<string, unknown>;
+    return await this.callTool("aikoql", args) as Record<string, unknown>;
   }
 
   /** SDK-06: once per client, verify the server's aikoql tool declares the
@@ -594,27 +640,40 @@ export class Client {
       this.queryFeaturesSchema = schema as Record<string, unknown>;
       this.queryFeaturesChecked = true;
     }
-    const props = (this.queryFeaturesSchema?.properties ?? {}) as Record<string, unknown>;
+    const props = this.queryFeaturesSchema?.properties;
+    if (props === undefined || props === null || typeof props !== "object" ||
+        Array.isArray(props)) {
+      throw new McpError(
+        ErrorCodes.VersionMismatch,
+        "the server's aikoql inputSchema declares no properties — the options cannot be verified",
+      );
+    }
+    const propsObj = props as Record<string, unknown>;
     if (mode !== undefined) {
-      const m = props.mode as Record<string, unknown> | undefined;
-      if (m === undefined || typeof m !== "object") {
+      const m = propsObj.mode;
+      if (m === undefined || m === null || typeof m !== "object" || Array.isArray(m)) {
         throw new McpError(
           ErrorCodes.VersionMismatch,
           "the server's aikoql tool has no mode option — upgrade the server or omit the mode",
         );
       }
-      if (Array.isArray(m.enum) && !m.enum.includes(mode)) {
+      const enumValues = (m as Record<string, unknown>).enum;
+      if (!Array.isArray(enumValues) || !enumValues.includes(mode)) {
         throw new McpError(
           ErrorCodes.VersionMismatch,
           `the server's aikoql tool has no ${JSON.stringify(mode)} in its mode enum`,
         );
       }
     }
-    if (explain && !("explain" in props)) {
-      throw new McpError(
-        ErrorCodes.VersionMismatch,
-        "the server's aikoql tool has no explain option — upgrade the server or omit explain",
-      );
+    if (explain) {
+      const e = propsObj.explain;
+      if (e === undefined || e === null || typeof e !== "object" || Array.isArray(e) ||
+          (e as Record<string, unknown>).type !== "boolean") {
+        throw new McpError(
+          ErrorCodes.VersionMismatch,
+          "the server's aikoql tool declares no boolean explain option — upgrade the server or omit explain",
+        );
+      }
     }
   }
 

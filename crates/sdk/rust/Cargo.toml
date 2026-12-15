@@ -19,3 +19,6 @@ getrandom = "0.2"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 webpki-roots = "0.26"
+
+[dev-dependencies]
+sha256 = "1"

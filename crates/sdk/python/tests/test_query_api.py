@@ -104,3 +104,41 @@ def test_real_server_typed_query(mcp_server):
             assert typed == generic
     finally:
         c.close()
+
+
+@pytest.mark.parametrize("weak", [
+    {"type": "object", "properties": {
+        "query": {"type": "string"},
+        "mode": {"type": "string"}}},           # mode without an enum
+    {"type": "object", "properties": {
+        "query": {"type": "string"},
+        "mode": {"type": "string", "enum": ["semantic"]}}},  # enum without raw
+    {"type": "object", "properties": {
+        "query": {"type": "string"},
+        "explain": {"type": "string"}}},         # explain not boolean
+])
+def test_query_options_fail_closed_on_weak_schemas(weak):
+    calls = []
+
+    def respond(req):
+        calls.append(req["method"])
+        if req.get("method") == "initialize":
+            return [{"jsonrpc": "2.0", "id": req["id"],
+                     "result": {"serverInfo": {"version": "0.5.2"}}}]
+        if req.get("method") == "tools/list":
+            return [{"jsonrpc": "2.0", "id": req["id"],
+                     "result": {"tools": [{"name": "aikoql", "description": "q",
+                                           "inputSchema": weak}]}}]
+        return [{"jsonrpc": "2.0", "id": req["id"],
+                 "result": tool_result({"ok": True, "data": {"results": []}})}]
+
+    with ScriptedServer(respond=respond) as srv:
+        c = McpClient("127.0.0.1", srv.port).connect()
+        try:
+            c.initialize()
+            with pytest.raises(McpError) as e:
+                c.query(QueryParams(query="q", mode=QueryMode.RAW, explain=True))
+            assert e.value.code == "VERSION_MISMATCH"
+            assert "tools/call" not in calls
+        finally:
+            c.close()

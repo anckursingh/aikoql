@@ -26,26 +26,23 @@ public final class StreamRows implements Iterator<StreamRow>, AutoCloseable {
         if (!pending.isEmpty()) return true;
         if (exhausted) return false;
         try {
-            if (!inner.hasNext()) {
-                exhausted = true;
-                return false;
+            while (pending.isEmpty() && !exhausted) {
+                if (!inner.hasNext()) {
+                    exhausted = true;
+                    return false;
+                }
+                StreamChunk nch = Connection.decodeStreamChunk(inner.next());
+                if (nch.chunk() != chunk) {
+                    throw new AikoqlException(ErrorCodes.PROTOCOL_ERROR,
+                            "aikoql: stream chunk out of order");
+                }
+                chunk++;
+                index = 0;
+                for (Json.Value row : nch.results()) {
+                    pending.add(new StreamRow(nch.chunk(), index++, row));
+                }
             }
-            StreamChunk ch = Connection.decodeStreamChunk(inner.next());
-            if (ch.chunk() != chunk) {
-                throw new AikoqlException(ErrorCodes.PROTOCOL_ERROR,
-                        "aikoql: stream chunk out of order");
-            }
-            chunk++;
-            index = 0;
-            for (Json.Value row : ch.results()) {
-                pending.add(new StreamRow(ch.chunk(), index++, row));
-            }
-            if (pending.isEmpty()) {
-                // an empty chunk: move on (the server's own framing never
-                // sends one, but a well-formed empty chunk is not an error)
-                return hasNext();
-            }
-            return true;
+            return !pending.isEmpty();
         } catch (AikoqlException e) {
             throw e;
         }

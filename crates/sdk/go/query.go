@@ -102,23 +102,27 @@ func (c *Client) ensureQueryFeatures(ctx context.Context, mode QueryMode, explai
 			return &McpError{Code: CodeVersionMismatch,
 				Message: "the server's aikoql tool has no mode option — upgrade the server or omit the mode"}
 		}
-		if enum, ok := m["enum"].([]any); ok {
-			found := false
-			for _, v := range enum {
-				if v == string(mode) {
-					found = true
-				}
+		enum, ok := m["enum"].([]any)
+		if !ok {
+			return &McpError{Code: CodeVersionMismatch,
+				Message: "the server's aikoql tool declares no mode enum — the options cannot be verified"}
+		}
+		found := false
+		for _, v := range enum {
+			if v == string(mode) {
+				found = true
 			}
-			if !found {
-				return &McpError{Code: CodeVersionMismatch,
-					Message: fmt.Sprintf("the server's aikoql tool has no %q in its mode enum", mode)}
-			}
+		}
+		if !found {
+			return &McpError{Code: CodeVersionMismatch,
+				Message: fmt.Sprintf("the server's aikoql tool has no %q in its mode enum", mode)}
 		}
 	}
 	if explain {
-		if _, ok := props["explain"]; !ok {
+		e, ok := props["explain"].(map[string]any)
+		if !ok || e["type"] != "boolean" {
 			return &McpError{Code: CodeVersionMismatch,
-				Message: "the server's aikoql tool has no explain option — upgrade the server or omit explain"}
+				Message: "the server's aikoql tool declares no boolean explain option — upgrade the server or omit explain"}
 		}
 	}
 	return nil
@@ -153,11 +157,11 @@ func (c *Client) queryToolSchema(ctx context.Context) (map[string]any, error) {
 // Query runs one typed query (SDK-05): canonical semantic rows by default,
 // raw rows with Mode == QueryModeRaw, a plan-only answer with Explain.
 func (c *Client) Query(ctx context.Context, p QueryParams) (json.RawMessage, error) {
-	if err := c.ensureQueryFeatures(ctx, p.Mode, p.Explain); err != nil {
-		return nil, err
-	}
 	args, err := buildQueryArgs(p)
 	if err != nil {
+		return nil, err // client-side validation runs before the probe
+	}
+	if err := c.ensureQueryFeatures(ctx, p.Mode, p.Explain); err != nil {
 		return nil, err
 	}
 	return c.CallTool(ctx, "aikoql", args)

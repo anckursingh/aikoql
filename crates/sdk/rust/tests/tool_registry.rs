@@ -15,6 +15,8 @@ fn registry_artifact_matches_live_list_tools() {
         &std::fs::read_to_string(art_path).expect("protocol/tools.json exists"),
     )
     .expect("protocol/tools.json parses");
+    assert_eq!(art["registry_version"], 1);
+    assert_eq!(art["api_major"], 1);
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .expect("free port")
         .local_addr()
@@ -59,6 +61,28 @@ fn registry_artifact_matches_live_list_tools() {
             tools.len(),
             "artifact tool count differs from the server"
         );
+        // the digest: sha256 over the canonical tools list — compact JSON
+        // of [{name, description, inputSchema}] sorted by name, each schema
+        // serialized with alphabetically sorted keys (serde_json's Map is
+        // BTreeMap-backed, so Value serializes with sorted keys)
+        #[derive(serde::Serialize)]
+        struct CanonicalTool {
+            name: String,
+            description: String,
+            #[serde(rename = "inputSchema")]
+            input_schema: Value,
+        }
+        let canonical_list: Vec<CanonicalTool> = tools
+            .iter()
+            .map(|t| CanonicalTool {
+                name: t.name.clone(),
+                description: t.description.clone(),
+                input_schema: t.input_schema.clone(),
+            })
+            .collect();
+        let bytes = serde_json::to_vec(&canonical_list).expect("canonical serializes");
+        let computed = format!("sha256:{}", sha256::digest(&bytes));
+        assert_eq!(art["digest"], computed, "registry digest is stale");
         for (i, t) in tools.iter().enumerate() {
             assert_eq!(want[i]["name"], t.name);
             assert_eq!(want[i]["description"], t.description);

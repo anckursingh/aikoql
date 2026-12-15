@@ -6,6 +6,7 @@ package aikoql
 // QueryRows yields StreamRow{chunk, index, row} lazily in chunk order.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 )
@@ -44,8 +45,10 @@ func decodeStreamChunk(params json.RawMessage) (*StreamChunk, error) {
 		return nil, &McpError{Code: CodeProtocolError,
 			Message: "aikoql: stream frame stream_id is not a non-empty string"}
 	}
+	// pointer decodes: JSON null is rejected, not read as the zero value
 	var chunk int
-	if err := json.Unmarshal(doc["chunk"], &chunk); err != nil || chunk < 0 {
+	if err := json.Unmarshal(doc["chunk"], &chunk); err != nil ||
+		bytes.Equal(bytes.TrimSpace(doc["chunk"]), []byte("null")) || chunk < 0 {
 		return nil, &McpError{Code: CodeProtocolError,
 			Message: "aikoql: stream frame chunk is not a non-negative integer"}
 	}
@@ -54,6 +57,10 @@ func decodeStreamChunk(params json.RawMessage) (*StreamChunk, error) {
 		return nil, &McpError{Code: CodeProtocolError,
 			Message: "aikoql: stream frame has no results"}
 	}
+	if bytes.Equal(bytes.TrimSpace(resultsRaw), []byte("null")) {
+		return nil, &McpError{Code: CodeProtocolError,
+			Message: "aikoql: stream frame results is not an array"}
+	}
 	var results []json.RawMessage
 	if err := json.Unmarshal(resultsRaw, &results); err != nil {
 		return nil, &McpError{Code: CodeProtocolError,
@@ -61,6 +68,10 @@ func decodeStreamChunk(params json.RawMessage) (*StreamChunk, error) {
 	}
 	ch := &StreamChunk{StreamID: sid, Chunk: chunk, Results: results}
 	if doneRaw, ok := doc["done"]; ok {
+		if bytes.Equal(bytes.TrimSpace(doneRaw), []byte("null")) {
+			return nil, &McpError{Code: CodeProtocolError,
+				Message: "aikoql: stream frame done is not a boolean"}
+		}
 		var done bool
 		if err := json.Unmarshal(doneRaw, &done); err != nil {
 			return nil, &McpError{Code: CodeProtocolError,
@@ -69,6 +80,10 @@ func decodeStreamChunk(params json.RawMessage) (*StreamChunk, error) {
 		ch.Done = done
 	}
 	if totalRaw, ok := doc["total_chunks"]; ok {
+		if bytes.Equal(bytes.TrimSpace(totalRaw), []byte("null")) {
+			return nil, &McpError{Code: CodeProtocolError,
+				Message: "aikoql: stream frame total_chunks is not a non-negative integer"}
+		}
 		var total int
 		if err := json.Unmarshal(totalRaw, &total); err != nil || total < 0 {
 			return nil, &McpError{Code: CodeProtocolError,
@@ -79,39 +94,43 @@ func decodeStreamChunk(params json.RawMessage) (*StreamChunk, error) {
 	return ch, nil
 }
 
-// QueryRows runs one typed query and returns its decoded rows (SDK-10):
-// StreamRow{chunk, index, row} in arrival order. Explain is refused
-// client-side.
-func (c *Client) QueryRows(ctx context.Context, p QueryParams) ([]StreamRow, error) {
+// QueryRows runs one typed query and yields its decoded rows (SDK-10):
+// StreamRow{chunk, index, row} lazily, in arrival order — nothing is
+// buffered beyond the current chunk. Explain is refused client-side.
+func (c *Client) QueryRows(ctx context.Context, p QueryParams, yieldFn func(StreamRow) error) error {
 	if p.Explain {
-		return nil, &McpError{Code: CodeInvalidArgument,
+		return &McpError{Code: CodeInvalidArgument,
 			Message: "aikoql: QueryRows does not accept Explain"}
-	}
-	if err := c.ensureQueryFeatures(ctx, p.Mode, false); err != nil {
-		return nil, err
 	}
 	args, err := buildQueryArgs(p)
 	if err != nil {
-		return nil, err
+		return err // client-side validation runs before the probe
 	}
-	var rows []StreamRow
+	if err := c.ensureQueryFeatures(ctx, p.Mode, false); err != nil {
+		return err
+	}
 	expected := -1
-	err = c.stream(ctx, "aikoql/stream", args, func(frame json.RawMessage) error {
+	return c.stream(ctx, "aikoql/stream", args, func(frame json.RawMessage) error {
 		ch, derr := decodeStreamChunk(frame)
 		if derr != nil {
 			return derr
 		}
 		if expected == -1 {
-			expected = ch.Chunk
+			if ch.Chunk != 0 {
+				return &McpError{Code: CodeProtocolError,
+					Message: "aikoql: the stream's first chunk is not 0"}
+			}
+			expected = 0
 		} else if ch.Chunk != expected {
 			return &McpError{Code: CodeProtocolError,
 				Message: "aikoql: stream chunk out of order"}
 		}
 		expected++
 		for i, row := range ch.Results {
-			rows = append(rows, StreamRow{Chunk: ch.Chunk, Index: i, Row: row})
+			if err := yieldFn(StreamRow{Chunk: ch.Chunk, Index: i, Row: row}); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
-	return rows, err
 }

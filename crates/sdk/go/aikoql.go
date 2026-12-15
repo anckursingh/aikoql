@@ -420,13 +420,24 @@ func (c *Client) applyDeadline(ctx context.Context) (clear func() error, err err
 			Suggestion: "Connect again."}
 	}
 	var d time.Time
+	stop := func() bool { return false }
 	if dl, ok := ctx.Deadline(); ok {
 		d = dl
+	} else {
+		// a cancellation-only context still interrupts a blocked read:
+		// trip the deadline the moment the context is done
+		stop = context.AfterFunc(ctx, func() {
+			_ = c.tr.SetDeadline(time.Unix(1, 0))
+		})
 	}
 	if err := c.tr.SetDeadline(d); err != nil {
+		stop()
 		return nil, fmt.Errorf("aikoql: set deadline: %w", err)
 	}
-	return func() error { return c.tr.SetDeadline(time.Time{}) }, nil
+	return func() error {
+		stop()
+		return c.tr.SetDeadline(time.Time{})
+	}, nil
 }
 
 // The frozen §3.3 response-id correlation rules: a smaller id is skipped
@@ -564,6 +575,9 @@ func (c *Client) stream(ctx context.Context, method string, params any, yieldFn 
 	for {
 		line, err := c.readLine()
 		if err != nil {
+			if cerr := ctx.Err(); cerr != nil {
+				return cerr // the caller cancelled — never a TIMEOUT
+			}
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) ||
 				errors.Is(err, os.ErrDeadlineExceeded) {
 				return &McpError{
@@ -583,21 +597,31 @@ func (c *Client) stream(ctx context.Context, method string, params any, yieldFn 
 		}
 		var resp rpcResponse
 		if err := json.Unmarshal([]byte(line), &resp); err != nil {
-			continue
+			if streamID != "" {
+				// non-JSON while a stream is open is a protocol violation
+				return &McpError{Code: CodeProtocolError,
+					Message: fmt.Sprintf("aikoql: %s: non-JSON frame while streaming", method)}
+			}
+			continue // pre-response noise, as the request loop skips it
 		}
 		if resp.ID == id {
 			if resp.Error != nil {
 				return resp.Error.mcpError()
 			}
-			var head struct {
-				StreamID    string `json:"stream_id"`
-				TotalChunks int    `json:"total_chunks"`
+			head, herr := decodeStreamChunk(resp.Result)
+			if herr != nil {
+				return herr // a malformed head is PROTOCOL_ERROR, never skipped
 			}
-			if err := json.Unmarshal(resp.Result, &head); err != nil {
-				return fmt.Errorf("aikoql: %s stream head: %w", method, err)
+			if head.Chunk != 0 {
+				return &McpError{Code: CodeProtocolError,
+					Message: "aikoql: the stream's first chunk is not 0"}
 			}
 			streamID = head.StreamID
-			total = head.TotalChunks
+			if head.TotalChunks == nil {
+				return &McpError{Code: CodeProtocolError,
+					Message: "aikoql: the stream head has no total_chunks"}
+			}
+			total = *head.TotalChunks
 			// The response frame IS the first chunk (it carries the data;
 			// for total_chunks == 1 there is no notify at all) — the Python
 			// SDK yields it too, and the conformance transcript must match.
@@ -613,18 +637,22 @@ func (c *Client) stream(ctx context.Context, method string, params any, yieldFn 
 		if streamID == "" || resp.Method != "notifications/notify" {
 			continue // push before the response, or an unrelated event
 		}
-		pStreamID, done, err := decodeStreamNotify(resp.Params)
-		if err != nil {
-			continue
+		ch, cerr := decodeStreamChunk(resp.Params)
+		if cerr != nil {
+			return cerr // a malformed notify while streaming is never skipped
 		}
-		if pStreamID != streamID {
-			continue
+		if ch.StreamID != streamID {
+			continue // another stream's frame — not ours
+		}
+		if ch.Chunk != received {
+			return &McpError{Code: CodeProtocolError,
+				Message: "aikoql: stream chunk out of order"}
 		}
 		if err := yieldFn(resp.Params); err != nil {
 			return fmt.Errorf("aikoql: %s consumer: %w", method, err)
 		}
 		received++
-		if done || (total > 0 && received >= total) {
+		if ch.Done || (total > 0 && received >= total) {
 			return nil // Python's exit condition: received == total_chunks, or done
 		}
 	}
@@ -791,6 +819,7 @@ func (c *Client) CallTool(ctx context.Context, name string, arguments any) (json
 	raw, err := c.callTool(ctx, name, arguments)
 	var me *McpError
 	if errors.As(err, &me) && me.Code == CodeNotLeader && me.Leader != "" && c.addr != "" {
+		c.qf = queryFeatures{} // the new leader may list a different aikoql schema
 		if ferr := c.follow(ctx, me.Leader); ferr != nil {
 			return nil, errors.Join(err, ferr)
 		}

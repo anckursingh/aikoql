@@ -179,3 +179,74 @@ func TestRealServerTypedQueryExplainModeSubject(t *testing.T) {
 		}
 	}
 }
+
+// review round: the probe must fail closed on every schema shape that
+// does not truly support the option
+func TestTypedQueryProbeFailsClosedOnWeakSchemas(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		schema map[string]any
+		bad    QueryParams
+	}{
+		{"mode without enum", map[string]any{"type": "object", "properties": map[string]any{
+			"query": map[string]any{"type": "string"},
+			"mode":  map[string]any{"type": "string"},
+		}}, QueryParams{Query: "q", Mode: QueryModeRaw}},
+		{"enum without the value", map[string]any{"type": "object", "properties": map[string]any{
+			"query": map[string]any{"type": "string"},
+			"mode":  map[string]any{"type": "string", "enum": []any{"semantic"}},
+		}}, QueryParams{Query: "q", Mode: QueryModeRaw}},
+		{"explain not boolean", map[string]any{"type": "object", "properties": map[string]any{
+			"query":   map[string]any{"type": "string"},
+			"explain": map[string]any{"type": "string"},
+		}}, QueryParams{Query: "q", Explain: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			aikoqlCalls := 0
+			addr := fakeServer(t, func(t *testing.T, req rpcFrame) []rpcFrame {
+				if req.Method == "initialize" {
+					return []rpcFrame{{JSONRPC: "2.0", ID: req.ID,
+						Result: json.RawMessage(fmt.Sprintf(`{"serverInfo":{"version":%q}}`, MIN_SERVER_VERSION))}}
+				}
+				if req.Method == "tools/list" {
+					return []rpcFrame{{JSONRPC: "2.0", ID: req.ID,
+						Result: json.RawMessage(fmt.Sprintf(`{"tools":[{"name":"aikoql","description":"q","inputSchema":%s}]}`,
+							mustJSONBytes(t, tc.schema)))}}
+				}
+				aikoqlCalls++
+				return []rpcFrame{{JSONRPC: "2.0", ID: req.ID,
+					Result: json.RawMessage(`{"results":[]}`)}}
+			})
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			c, err := Dial(ctx, addr, WithToken("s3cret"))
+			if err != nil {
+				t.Fatalf("Dial: %v", err)
+			}
+			defer c.Close()
+			if err := c.Initialize(ctx); err != nil {
+				t.Fatalf("Initialize: %v", err)
+			}
+			if _, err := c.Query(ctx, tc.bad); err == nil {
+				t.Fatal("a weak schema must be VERSION_MISMATCH")
+			} else {
+				var me *McpError
+				if !errors.As(err, &me) || me.Code != CodeVersionMismatch {
+					t.Fatalf("want VERSION_MISMATCH, got %v", err)
+				}
+			}
+			if aikoqlCalls != 0 {
+				t.Fatalf("no aikoql call may reach a weak server, got %d", aikoqlCalls)
+			}
+		})
+	}
+}
+
+func mustJSONBytes(t *testing.T, v any) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	return string(b)
+}

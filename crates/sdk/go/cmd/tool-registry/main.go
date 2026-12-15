@@ -8,6 +8,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -110,15 +111,26 @@ func generate(bin string) ([]byte, error) {
 		Description string          `json:"description"`
 		InputSchema json.RawMessage `json:"inputSchema"`
 	}
-	// canonicalSchema re-marshals a schema compactly with sorted keys, so
-	// the digest is reproducible from either the generator or a pin's live
-	// ListTools (whose raw bytes may differ in key order/whitespace).
+	// canonicalJSON marshals compactly with sorted keys and NO HTML
+	// escaping — the frozen canonical form every SDK's digest pin uses.
+	canonicalJSON := func(v any) ([]byte, error) {
+		var b bytes.Buffer
+		enc := json.NewEncoder(&b)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(v); err != nil {
+			return nil, err
+		}
+		return bytes.TrimSuffix(b.Bytes(), []byte("\n")), nil
+	}
+	// canonicalSchema re-marshals a schema canonically, so the digest is
+	// reproducible from either the generator or a pin's live ListTools
+	// (whose raw bytes may differ in key order/whitespace).
 	canonicalSchema := func(raw json.RawMessage) (json.RawMessage, error) {
 		var v any
 		if err := json.Unmarshal(raw, &v); err != nil {
 			return nil, err
 		}
-		return json.Marshal(v)
+		return canonicalJSON(v)
 	}
 	list := make([]tool, 0, len(tools))
 	for _, t := range tools {
@@ -133,7 +145,7 @@ func generate(bin string) ([]byte, error) {
 		list = append(list, tool{Name: t.Name, Description: t.Description, InputSchema: canon})
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
-	canonical, err := json.Marshal(list)
+	canonical, err := canonicalJSON(list)
 	if err != nil {
 		return nil, err
 	}
@@ -153,7 +165,14 @@ func generate(bin string) ([]byte, error) {
 		Digest:          "sha256:" + hex.EncodeToString(sum[:]),
 		Tools:           list,
 	}
-	out, err := json.MarshalIndent(artifact, "", " ")
+	var outBuf bytes.Buffer
+	enc := json.NewEncoder(&outBuf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", " ")
+	if err := enc.Encode(artifact); err != nil {
+		return nil, err
+	}
+	out := outBuf.Bytes()
 	if err != nil {
 		return nil, err
 	}

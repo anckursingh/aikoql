@@ -3,7 +3,7 @@
  "api_major": 1,
  "minimum_server_version": "0.5.2",
  "server_version": "0.5.2",
- "digest": "sha256:b1fe98ac03468b32e5a2b31d8460e717559696e1fb4c2feb3de5368637f79f98",
+ "digest": "sha256:7648da47691c02fa5dfce530636eed6eab195f45df7fbccfa8bd0d9199367ce3",
  "tools": [
   {
    "name": "abi_version",
@@ -85,7 +85,7 @@
   },
   {
    "name": "aikoql",
-   "description": "Execute an aikoql query (text-based knowledge query language). Supports MATCH, WHERE, SIMILAR TO, TRAVERSE, AS_OF, BETWEEN, HISTORICAL, EPISTEMIC, RETURN, CREATE, UPDATE, DELETE. Answers carry row-set provenance. Write: CREATE \u003cType\u003e \u003cproperty\u003e == \u003cvalue\u003e, ..., e.g. CREATE Vacancy title == \"Analyst\"",
+   "description": "Execute an aikoql query (text-based knowledge query language). Supports MATCH, WHERE, SIMILAR TO, TRAVERSE, AS_OF, BETWEEN, HISTORICAL, EPISTEMIC, RETURN, CREATE, UPDATE, DELETE. Answers carry row-set provenance. Write: CREATE <Type> <property> == <value>, ..., e.g. CREATE Vacancy title == \"Analyst\"",
    "inputSchema": {
     "properties": {
      "explain": {
@@ -1101,7 +1101,7 @@
   },
   {
    "name": "evolve",
-   "description": "Transition a knowledge object along its lifecycle (draft-\u003eactive-\u003everified-\u003earchived-\u003edeleted).",
+   "description": "Transition a knowledge object along its lifecycle (draft->active->verified->archived->deleted).",
    "inputSchema": {
     "properties": {
      "koid": {
@@ -1881,10 +1881,10 @@
          "enum": [
           "=",
           "!=",
-          "\u003c",
-          "\u003c=",
-          "\u003e",
-          "\u003e="
+          "<",
+          "<=",
+          ">",
+          ">="
          ],
          "type": "string"
         },
@@ -1993,10 +1993,10 @@
          "enum": [
           "=",
           "!=",
-          "\u003c",
-          "\u003c=",
-          "\u003e",
-          "\u003e="
+          "<",
+          "<=",
+          ">",
+          ">="
          ],
          "type": "string"
         },
@@ -2521,7 +2521,7 @@
   },
   {
    "name": "register_schema",
-   "description": "Register a constraint-bearing type schema (MRFC-0060). Properties: [{name, value_type, required?, nullable?, provenance_required?}]; uniques: [{properties[], scope(Type|Tenant|Global), timing(Immediate|Deferred), mode(Enforced|Validated|Advisory|Disabled), severity(Error|Warning|Info)}]; checks: [{name, expr, timing?, mode?, severity?}] with expr parsed by CheckExpression::parse (e.g. \"age \u003e= 18\"); cardinality: [{name, relationship_type, min?, max?, mode?, severity?}]; temporal: [{name, start, end, mode?, severity?}].",
+   "description": "Register a constraint-bearing type schema (MRFC-0060). Properties: [{name, value_type, required?, nullable?, provenance_required?}]; uniques: [{properties[], scope(Type|Tenant|Global), timing(Immediate|Deferred), mode(Enforced|Validated|Advisory|Disabled), severity(Error|Warning|Info)}]; checks: [{name, expr, timing?, mode?, severity?}] with expr parsed by CheckExpression::parse (e.g. \"age >= 18\"); cardinality: [{name, relationship_type, min?, max?, mode?, severity?}]; temporal: [{name, start, end, mode?, severity?}].",
    "inputSchema": {
     "properties": {
      "cardinality": {
@@ -3375,3 +3375,4 @@
   }
  ]
 }
+

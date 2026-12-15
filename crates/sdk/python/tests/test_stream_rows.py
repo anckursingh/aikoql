@@ -48,3 +48,35 @@ def test_query_rows_empty_stream_ends(mcp_server):
         assert list(rows) == []
     finally:
         c.close()
+
+
+def test_malformed_notify_while_streaming_is_protocol_error():
+    from scripted import ScriptedServer
+
+    seq = []
+
+    def respond(req):
+        if req.get("method") == "initialize":
+            return [{"jsonrpc": "2.0", "id": req["id"],
+                     "result": {"serverInfo": {"version": "0.5.2"}}}]
+        if req.get("method") == "aikoql/stream":
+            seq.append("head")
+            return [{"jsonrpc": "2.0", "id": req["id"],
+                     "result": {"stream_id": "s", "chunk": 0, "total_chunks": 2,
+                                "results": [{"a": 1}]}},
+                    # a notify whose params have no stream_id
+                    {"jsonrpc": "2.0", "method": "notifications/notify",
+                     "params": {"chunk": 1, "done": True, "results": []}}]
+        return []
+
+    from aikoql import McpClient
+
+    with ScriptedServer(respond=respond) as srv:
+        c = McpClient("127.0.0.1", srv.port).connect()
+        try:
+            c.initialize()
+            with pytest.raises(McpError) as e:
+                list(c.query_rows(QueryParams(query="q")))
+            assert e.value.code == "PROTOCOL_ERROR"
+        finally:
+            c.close()

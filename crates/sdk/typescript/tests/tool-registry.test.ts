@@ -37,6 +37,8 @@ test("registry artifact matches live listTools", async (t) => {
   const artPath = path.join(import.meta.dirname, "..", "..", "..", "..", "protocol", "tools.json");
   assert.ok(fs.existsSync(artPath), "protocol/tools.json is missing — regenerate it");
   const art = JSON.parse(fs.readFileSync(artPath, "utf8"));
+  assert.equal(art.registry_version, 1);
+  assert.equal(art.api_major, 1);
   const { Client } = await import("../src/index.ts");
   const c = (await Client.dial(`127.0.0.1:${port}`)).withToken("s3cret");
   t.after(() => void c.close());
@@ -44,6 +46,24 @@ test("registry artifact matches live listTools", async (t) => {
   const tools = await c.listTools() as unknown as Array<{ name: string; description: string; inputSchema: unknown }>;
   const got = canonical(tools);
   assert.equal(got.length, art.tools.length, "artifact tool count differs from the server");
+  // the digest: sha256 over the canonical tools list — compact JSON of
+  // [{name, description, inputSchema}] sorted by name, each schema
+  // serialized with alphabetically sorted keys
+  const sortedKeys = (v: unknown): unknown => {
+    if (v !== null && typeof v === "object" && !Array.isArray(v)) {
+      return Object.fromEntries(
+        Object.keys(v as Record<string, unknown>).sort().map((k) => [k, sortedKeys((v as Record<string, unknown>)[k])]),
+      );
+    }
+    if (Array.isArray(v)) return v.map(sortedKeys);
+    return v;
+  };
+  const { createHash } = await import("node:crypto");
+  const canonicalList = [...tools]
+    .sort((a, b) => (a.name < b.name ? -1 : 1))
+    .map((t) => ({ name: t.name, description: t.description, inputSchema: sortedKeys(t.inputSchema) }));
+  const computed = "sha256:" + createHash("sha256").update(JSON.stringify(canonicalList)).digest("hex");
+  assert.equal(art.digest, computed, "registry digest is stale");
   for (let i = 0; i < got.length; i++) {
     const want = art.tools[i]!;
     const have = got[i]!;

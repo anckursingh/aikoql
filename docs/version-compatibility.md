@@ -65,8 +65,9 @@ boolean). A missing tool, missing property, malformed schema, or an old
 server's `-32601` is `VERSION_MISMATCH` and **no `aikoql` call is sent**.
 Plain queries never probe, so old servers keep working; restricted
 profiles that do not list `aikoql` fail closed with `VERSION_MISMATCH`.
-Rust's native transport sends `Mode` on the native QUERY frame (gated by
-the native handshake) and refuses `Explain` (no native explain frame).
+Rust's native transport carries `Mode` in the tool args (`query()` sends
+it on the EXECUTE frame; `query_rows` streams it on the QUERY frame) and
+refuses `Explain` (no native explain frame).
 Client-side validation (invalid mode string, non-bool explain) runs before
 the probe and is `INVALID_ARGUMENT` — the server remains authoritative for
 anything the probe accepts.

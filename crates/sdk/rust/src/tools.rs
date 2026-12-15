@@ -177,8 +177,9 @@ impl Client {
     /// Runs one typed query (SDK-05): canonical semantic rows by default,
     /// raw rows with `QueryMode::Raw`, a plan-only answer with `explain`.
     pub async fn query(&self, p: QueryParams) -> Result<Value, Error> {
+        let args = query_args(&p)?; // client-side validation runs before the probe
         self.ensure_query_features(p.mode, p.explain).await?;
-        self.call_tool("aikoql", Some(query_args(&p)?)).await
+        self.call_tool("aikoql", Some(args)).await
     }
 
     /// SDK-10: one typed query as decoded StreamRow values, streamed
@@ -191,15 +192,23 @@ impl Client {
         if p.explain {
             return Err(bad_query_args("query_rows does not accept explain"));
         }
+        let args = query_args(&p)?; // validation before the probe
         self.ensure_query_features(p.mode, false).await?;
         let (tx, rx) = tokio::sync::mpsc::channel(2);
-        let raw = self
-            .query_stream(&p.query, p.subject.as_deref().unwrap_or(""))
-            .await?;
+        let raw = self.stream_with_args(args).await?;
         let task = tokio::spawn(async move {
             let mut expected: Option<usize> = None;
+            let mut first = true;
             let mut rows = raw;
-            while let Some(frame) = rows.next().await {
+            loop {
+                // the consumer dropping the stream must release the
+                // connection: select on the outer channel's close, so the
+                // inner pump observes its own receiver dropping too
+                let frame = tokio::select! {
+                    f = rows.next() => f,
+                    _ = tx.closed() => return,
+                };
+                let Some(frame) = frame else { return };
                 let frame = match frame {
                     Ok(f) => f,
                     Err(e) => {
@@ -209,6 +218,18 @@ impl Client {
                 };
                 match decode_stream_chunk(&frame) {
                     Ok(ch) => {
+                        if first {
+                            if ch.chunk != 0 {
+                                let _ = tx
+                                    .send(Err(malformed_stream(
+                                        "the stream's first chunk is not 0",
+                                    )))
+                                    .await;
+                                return;
+                            }
+                            first = false;
+                            expected = Some(0);
+                        }
                         if let Some(exp) = expected {
                             if ch.chunk != exp {
                                 let _ = tx.send(Err(malformed_stream("chunk out of order"))).await;
@@ -292,20 +313,42 @@ impl Client {
                 }
             }
         };
-        let props = schema.get("properties");
-        if mode.is_some()
-            && !props
-                .and_then(|p| p.get("mode"))
-                .is_some_and(|m| m.is_object())
-        {
-            return Err(version_mismatch(
-                "the server's aikoql tool has no mode option — upgrade the server or omit the mode",
-            ));
+        let props = schema
+            .get("properties")
+            .and_then(|p| p.as_object())
+            .ok_or_else(|| {
+                version_mismatch(
+                    "the server's aikoql inputSchema declares no properties — the options cannot be verified",
+                )
+            })?;
+        if let Some(mode) = mode {
+            let m = props.get("mode").and_then(|m| m.as_object()).ok_or_else(|| {
+                version_mismatch(
+                    "the server's aikoql tool has no mode option — upgrade the server or omit the mode",
+                )
+            })?;
+            let found = m.get("enum").and_then(|e| e.as_array()).is_some_and(|arr| {
+                arr.iter()
+                    .any(|v| v.as_str() == Some(mode.to_string().as_str()))
+            });
+            if !found {
+                return Err(version_mismatch(&format!(
+                    "the server's aikoql tool has no {:?} in its mode enum",
+                    mode.to_string()
+                )));
+            }
         }
-        if explain && !props.and_then(|p| p.get("explain")).is_some() {
-            return Err(version_mismatch(
-                "the server's aikoql tool has no explain option — upgrade the server or omit explain",
-            ));
+        if explain {
+            let e = props.get("explain").and_then(|e| e.as_object()).ok_or_else(|| {
+                version_mismatch(
+                    "the server's aikoql tool declares no boolean explain option — upgrade the server or omit explain",
+                )
+            })?;
+            if e.get("type").and_then(|t| t.as_str()) != Some("boolean") {
+                return Err(version_mismatch(
+                    "the server's aikoql tool declares no boolean explain option — upgrade the server or omit explain",
+                ));
+            }
         }
         Ok(())
     }
@@ -413,6 +456,10 @@ pub struct StreamChunk {
     pub done: bool,
     pub total_chunks: Option<usize>,
     pub results: Vec<Value>,
+}
+
+pub(crate) fn malformed_stream_for_loop(field: &str) -> Error {
+    malformed_stream(field)
 }
 
 fn malformed_stream(field: &str) -> Error {

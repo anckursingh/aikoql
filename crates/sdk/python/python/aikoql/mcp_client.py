@@ -97,7 +97,9 @@ def _stream_notify(frame: dict, stream_id: str):
     and the §16 corpus pin share it)."""
     if frame.get("method") != "notifications/notify":
         return None
-    p = frame.get("params", {})
+    p = frame.get("params")
+    if not isinstance(p, dict):
+        return None  # the caller treats an unreadable notify as PROTOCOL_ERROR
     if p.get("stream_id") != stream_id:
         return None
     return p
@@ -167,26 +169,27 @@ def decode_stream_chunk(payload) -> StreamChunk:
         raise McpError(code=CODE_PROTOCOL_ERROR,
                        message="aikoql: stream frame is not an object")
     sid = payload.get("stream_id")
-    if not isinstance(sid, str) or sid == "":
+    if sid is None or not isinstance(sid, str) or sid == "":
         raise McpError(code=CODE_PROTOCOL_ERROR,
                        message="aikoql: stream frame stream_id is not a non-empty string")
     chunk = payload.get("chunk")
-    if isinstance(chunk, bool) or not isinstance(chunk, int) or chunk < 0:
+    if chunk is None or isinstance(chunk, bool) or not isinstance(chunk, int) or chunk < 0:
         raise McpError(code=CODE_PROTOCOL_ERROR,
                        message="aikoql: stream frame chunk is not a non-negative integer")
     if "results" not in payload:
         raise McpError(code=CODE_PROTOCOL_ERROR,
                        message="aikoql: stream frame has no results")
     results = payload["results"]
-    if not isinstance(results, list):
+    if results is None or not isinstance(results, list):
         raise McpError(code=CODE_PROTOCOL_ERROR,
                        message="aikoql: stream frame results is not an array")
     done = payload.get("done", False)
-    if not isinstance(done, bool):
+    if done is None or not isinstance(done, bool):
         raise McpError(code=CODE_PROTOCOL_ERROR,
                        message="aikoql: stream frame done is not a boolean")
     total = payload.get("total_chunks")
-    if total is not None and (isinstance(total, bool) or not isinstance(total, int) or total < 0):
+    if "total_chunks" in payload and (total is None or isinstance(total, bool)
+                                      or not isinstance(total, int) or total < 0):
         raise McpError(code=CODE_PROTOCOL_ERROR,
                        message="aikoql: stream frame total_chunks is not a non-negative integer")
     return StreamChunk(stream_id=sid, chunk=chunk, done=done,
@@ -282,12 +285,15 @@ def decode_schema_profile(payload):
         raise McpError(CODE_INTERNAL,
                        "discover_schema answered a malformed payload: types is missing")
     types = payload["types"]
-    if not isinstance(types, list) or not all(isinstance(t, str) for t in types):
+    if types is None or not isinstance(types, list) or not all(isinstance(t, str) for t in types):
         raise McpError(CODE_INTERNAL,
                        "discover_schema answered a malformed payload: types is not an array of strings")
     type_info = {}
-    ti = payload.get("type_info")
-    if ti is not None:
+    if "type_info" in payload:
+        ti = payload["type_info"]
+        if ti is None:
+            raise McpError(CODE_INTERNAL,
+                           "discover_schema answered a malformed payload: type_info is null")
         if not isinstance(ti, dict):
             raise McpError(CODE_INTERNAL,
                            "discover_schema answered a malformed payload: type_info is not an object")
@@ -300,6 +306,9 @@ def decode_schema_profile(payload):
             type_info[name] = SchemaTypeInfo(count=entry["count"])
     if "total_types" in payload:
         tt = payload["total_types"]
+        if tt is None:
+            raise McpError(CODE_INTERNAL,
+                           "discover_schema answered a malformed payload: total_types is null")
         if (isinstance(tt, bool) or not isinstance(tt, int) or tt < 0):
             raise McpError(
                 CODE_INTERNAL,
@@ -902,8 +911,9 @@ class McpClient:
         """Run one typed query (SDK-05): canonical semantic rows by
         default, raw rows with mode=QueryMode.RAW, a plan-only answer with
         explain=True."""
+        args = build_query_args(p)  # client-side validation runs before the probe
         self._ensure_query_features(p.mode, p.explain)
-        return self.call_tool("aikoql", build_query_args(p))
+        return self.call_tool("aikoql", args)
 
     def _ensure_query_features(self, mode, explain):
         """SDK-06: once per client, verify the server's aikoql tool
@@ -932,19 +942,24 @@ class McpClient:
                                    message="the server does not list the aikoql tool — the options cannot be verified")
                 self._query_features_schema = schema
                 self._query_features_checked = True
-        props = schema.get("properties", {}) if isinstance(schema, dict) else {}
+        if not isinstance(schema, dict) or not isinstance(schema.get("properties"), dict):
+            raise McpError(code=CODE_VERSION_MISMATCH,
+                           message="the server's aikoql inputSchema declares no properties — the options cannot be verified")
+        props = schema["properties"]
         if mode is not None:
             m = props.get("mode")
             if not isinstance(m, dict):
                 raise McpError(code=CODE_VERSION_MISMATCH,
                                message="the server's aikoql tool has no mode option — upgrade the server or omit the mode")
             enum_values = m.get("enum")
-            if isinstance(enum_values, list) and mode.value not in enum_values:
+            if not isinstance(enum_values, list) or mode.value not in enum_values:
                 raise McpError(code=CODE_VERSION_MISMATCH,
                                message=f"the server's aikoql tool has no {mode.value!r} in its mode enum")
-        if explain and "explain" not in props:
-            raise McpError(code=CODE_VERSION_MISMATCH,
-                           message="the server's aikoql tool has no explain option — upgrade the server or omit explain")
+        if explain:
+            e = props.get("explain")
+            if not isinstance(e, dict) or e.get("type") != "boolean":
+                raise McpError(code=CODE_VERSION_MISMATCH,
+                               message="the server's aikoql tool declares no boolean explain option — upgrade the server or omit explain")
 
     def prepare(self, query: str) -> "PreparedStatement":
         """Prepare a statement (§3.6): validates the query client-side and
@@ -1032,31 +1047,46 @@ class McpClient:
         """SDK-10: one typed query as decoded StreamRow(chunk, index, row)
         values, yielded lazily in chunk order. Explain is refused
         client-side."""
+        if not isinstance(p, QueryParams):
+            raise McpError(code=CODE_INVALID_ARGUMENT,
+                           message="aikoql: query_rows requires QueryParams")
+        args = build_query_args(p)  # validation before the probe
         if p.explain:
             raise McpError(code=CODE_INVALID_ARGUMENT,
                            message="aikoql: query_rows does not accept explain")
         self._ensure_query_features(p.mode, False)
-        args = build_query_args(p)
         resp = self._rpc("aikoql/stream", args)
         head = decode_stream_chunk(resp)
-        if head.stream_id == "":
+        if head.chunk != 0:
             raise McpError(code=CODE_PROTOCOL_ERROR,
-                           message="aikoql: stream head has no stream_id")
-        expected = head.chunk + 1
+                           message="aikoql: the stream's first chunk is not 0")
+        if head.total_chunks is None:
+            raise McpError(code=CODE_PROTOCOL_ERROR,
+                           message="aikoql: the stream head has no total_chunks")
+        expected = 1
+        received = 1
         for i, row in enumerate(head.results):
             yield StreamRow(chunk=head.chunk, index=i, row=row)
-        if (head.total_chunks or 1) <= 1:
+        if head.total_chunks <= 1:
             return
-        while True:
-            frame = self._recv()
+        while received < head.total_chunks:
+            try:
+                frame = self._recv()
+            except (ValueError, json.JSONDecodeError):
+                raise McpError(code=CODE_PROTOCOL_ERROR,
+                               message="aikoql: non-JSON frame while streaming")
             p = _stream_notify(frame, head.stream_id)
             if p is None:
+                if frame.get("method") == "notifications/notify":
+                    raise McpError(code=CODE_PROTOCOL_ERROR,
+                                   message="aikoql: malformed notify while streaming")
                 continue
             ch = decode_stream_chunk(p)
             if ch.chunk != expected:
                 raise McpError(code=CODE_PROTOCOL_ERROR,
                                message="aikoql: stream chunk out of order")
             expected += 1
+            received += 1
             for i, row in enumerate(ch.results):
                 yield StreamRow(chunk=ch.chunk, index=i, row=row)
             if ch.done:
