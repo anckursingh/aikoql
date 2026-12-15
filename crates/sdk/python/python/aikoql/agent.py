@@ -182,7 +182,10 @@ class Agent:
                subject: Optional[str] = None) -> dict:
         if self._mode == "mcp":
             return self._backend.forget(koid, mode, subject)
-        return self._backend.forget(koid, mode, subject)
+        # the native forget is (subject, koid): the wrapper's koid must
+        # never land in the subject slot, and the embedded surface has no
+        # mode (tombstone is the only native mode)
+        return self._backend.forget(subject or "owner", koid)
 
     def health(self) -> dict:
         if self._mode == "mcp":

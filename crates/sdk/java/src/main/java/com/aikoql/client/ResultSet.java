@@ -32,7 +32,7 @@ public final class ResultSet implements Iterator<Json.Value>, AutoCloseable {
         // A buffered chunk (including a final head/notify that also set
         // eof) is yielded first; the stream ends on the next call.
         if (next != null) return true;
-        if (eof) {
+        if (finished || eof) {
             finish();
             return false;
         }
@@ -70,34 +70,59 @@ public final class ResultSet implements Iterator<Json.Value>, AutoCloseable {
             try {
                 resp = Json.parse(line);
             } catch (AikoqlException e) {
+                if (streamId != null && !streamId.isEmpty()) {
+                    // non-JSON while a stream is open is a protocol violation
+                    throw new AikoqlException(ErrorCodes.PROTOCOL_ERROR,
+                            "aikoql: non-JSON frame while streaming");
+                }
                 continue;
+            }
+            if (streamId != null && !streamId.isEmpty() && !(resp instanceof Json.Obj)) {
+                // a valid-JSON non-object while a stream is open is a
+                // protocol violation, never noise
+                throw new AikoqlException(ErrorCodes.PROTOCOL_ERROR,
+                        "aikoql: non-object frame while streaming");
             }
             Json.Value ridV = Json.dotGet(resp, "id");
             if (ridV instanceof Json.Num n && (long) n.v() == id) {
                 Json.Value err = Json.dotGet(resp, "error");
                 if (Connection.isError(err)) throw Connection.rpcError(err);
-                Json.Value head = Json.dotGet(resp, "result");
-                streamId = Json.jsonStr(Json.dotGet(head, "stream_id"));
-                total = numVal(Json.dotGet(head, "total_chunks"));
+                StreamChunk head = Connection.decodeStreamChunk(Json.dotGet(resp, "result"));
+                if (head.chunk() != 0) {
+                    throw new AikoqlException(ErrorCodes.PROTOCOL_ERROR,
+                            "aikoql: the stream's first chunk is not 0");
+                }
+                if (head.totalChunks() == null) {
+                    throw new AikoqlException(ErrorCodes.PROTOCOL_ERROR,
+                            "aikoql: the stream head has no total_chunks");
+                }
+                streamId = head.streamId();
+                total = head.totalChunks();
                 // The response frame IS the first chunk (it carries the
                 // data; for total_chunks == 1 there is no notify at all) —
                 // the Go, Python, Rust and TS SDKs yield it too.
-                next = head == null ? Json.Null.NULL : head;
+                next = Json.dotGet(resp, "result");
                 received++;
-                if (total > 0 && received >= total) eof = true;
+                if (total <= 1 || received >= total) eof = true; // total_chunks 0/1: the head is the whole stream
                 return true;
             }
             if (streamId == null || streamId.isEmpty()) continue; // push before the response frame
-            StreamNotify sn = decodeStreamNotify(resp);
-            if (sn == null || !sn.streamId().equals(streamId)) continue; // unrelated event
             Json.Value p = Json.dotGet(resp, "params");
-            next = p == null ? Json.Null.NULL : p;
-            received++;
-            // The Go exit condition: done, or received == total_chunks.
-            if (sn.done() || (total > 0 && received >= total)) {
-                eof = true;
+            if ("notifications/notify".equals(Json.jsonStr(Json.dotGet(resp, "method")))) {
+                StreamChunk ch = Connection.decodeStreamChunk(p);
+                if (!ch.streamId().equals(streamId)) continue; // another stream's frame
+                if (ch.chunk() != received) {
+                    throw new AikoqlException(ErrorCodes.PROTOCOL_ERROR,
+                            "aikoql: stream chunk out of order");
+                }
+                next = p;
+                received++;
+                if (ch.done() || (total > 0 && received >= total)) {
+                    eof = true;
+                }
+                return true;
             }
-            return true;
+            continue; // unrelated event
         }
     }
 

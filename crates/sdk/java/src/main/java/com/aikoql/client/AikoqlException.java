@@ -87,7 +87,7 @@ public class AikoqlException extends RuntimeException {
     /** The frozen TIMEOUT (retryable): a deadline elapsed before a response. */
     static AikoqlException deadline() {
         return new AikoqlException(
-                "TIMEOUT",
+                ErrorCodes.TIMEOUT,
                 "no response within the deadline",
                 true,
                 "Retry with backoff; the request may have committed.");
@@ -96,12 +96,12 @@ public class AikoqlException extends RuntimeException {
     /** A call on a closed client fails observably (§7 principle 11): a dead
      * connection never deadlocks the caller, and a fresh dial recovers it. */
     static AikoqlException unavailable() {
-        return new AikoqlException("UNAVAILABLE", "the client is closed", false, "Connect again.");
+        return new AikoqlException(ErrorCodes.UNAVAILABLE, "the client is closed", false, "Connect again.");
     }
 
     static AikoqlException protocolError(long requestId, long responseId) {
         return new AikoqlException(
-                "PROTOCOL_ERROR",
+                ErrorCodes.PROTOCOL_ERROR,
                 "response id " + responseId + " does not match request " + requestId,
                 false,
                 "Check SDK/server version pairing.");
@@ -109,7 +109,7 @@ public class AikoqlException extends RuntimeException {
 
     static AikoqlException versionMismatch(String server) {
         return new AikoqlException(
-                "VERSION_MISMATCH",
+                ErrorCodes.VERSION_MISMATCH,
                 "server version " + server + " is older than the SDK minimum "
                         + AikoqlClient.MIN_SERVER_VERSION,
                 false,
@@ -117,7 +117,11 @@ public class AikoqlException extends RuntimeException {
     }
 
     static AikoqlException invalidArgument(String message) {
-        return new AikoqlException("INVALID_ARGUMENT", message);
+        return new AikoqlException(ErrorCodes.INVALID_ARGUMENT, message);
+    }
+
+    static AikoqlException internal(String message) {
+        return new AikoqlException(ErrorCodes.INTERNAL, message);
     }
 
     static AikoqlException io(String message) {
@@ -132,7 +136,7 @@ public class AikoqlException extends RuntimeException {
      * stream is desynced, the transport is poisoned. */
     static AikoqlException frameTooLarge() {
         return new AikoqlException(
-                "FRAME_TOO_LARGE",
+                ErrorCodes.FRAME_TOO_LARGE,
                 "response frame exceeds the 1 MiB cap",
                 false,
                 "The server sent an over-cap frame; reconnect.");

@@ -193,3 +193,31 @@ def test_pool_reconnects_after_server_restart():
         assert rows["results"]  # the db survived the restart
         pc2.release()
         pool.close()
+
+
+def test_pool_constructor_validates_config():
+    """SDK-09: unusable configs raise McpError(INVALID_ARGUMENT) at the
+    constructor — never a silent 30s retry loop, never a late failure."""
+
+    def valid_factory():
+        raise AssertionError("a validated constructor must not dial")
+
+    for bad in [
+        None,  # not callable
+        "x",  # not callable
+    ]:
+        with pytest.raises(McpError) as e:
+            Pool(bad)
+        assert e.value.code == "INVALID_ARGUMENT", e.value
+    for kwargs in [
+        {"max_connections": 0},
+        {"max_connections": -3},
+        {"acquire_timeout": -1.0},
+        {"idle_timeout": float("nan")},
+        {"max_lifetime": float("inf")},
+        {"health_check_interval": -0.5},
+        {"max_connections": 2, "min_idle": 3},
+    ]:
+        with pytest.raises(McpError) as e:
+            Pool(valid_factory, **kwargs)
+        assert e.value.code == "INVALID_ARGUMENT", e.value

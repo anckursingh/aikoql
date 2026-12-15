@@ -67,7 +67,10 @@ func poolFactory(t *testing.T, respond func(t *testing.T, req rpcFrame) []rpcFra
 func TestPoolExhaustionWaitsThenResourceExhausted(t *testing.T) {
 	var log []txnCall
 	factory, dials := poolFactory(t, poolResponder(t, &log))
-	p := NewPool(PoolConfig{Factory: factory, MaxConns: 2, AcquireTimeout: 200 * time.Millisecond})
+	p, err := NewPool(PoolConfig{Factory: factory, MaxConns: 2, AcquireTimeout: 200 * time.Millisecond})
+	if err != nil {
+		t.Fatalf("NewPool: %v", err)
+	}
 	defer p.Close()
 	ctx := context.Background()
 
@@ -131,7 +134,10 @@ func TestPoolExhaustionWaitsThenResourceExhausted(t *testing.T) {
 func TestPoolReleaseResetsOpenTransaction(t *testing.T) {
 	var log []txnCall
 	factory, dials := poolFactory(t, poolResponder(t, &log))
-	p := NewPool(PoolConfig{Factory: factory, MaxConns: 1})
+	p, err := NewPool(PoolConfig{Factory: factory, MaxConns: 1})
+	if err != nil {
+		t.Fatalf("NewPool: %v", err)
+	}
 	defer p.Close()
 	ctx := context.Background()
 
@@ -186,7 +192,10 @@ func TestPoolReleaseResetsOpenTransaction(t *testing.T) {
 func TestPoolConnectionReusableAfterCancelledCall(t *testing.T) {
 	var log []txnCall
 	factory, dials := poolFactory(t, poolResponder(t, &log))
-	p := NewPool(PoolConfig{Factory: factory, MaxConns: 1})
+	p, err := NewPool(PoolConfig{Factory: factory, MaxConns: 1})
+	if err != nil {
+		t.Fatalf("NewPool: %v", err)
+	}
 	defer p.Close()
 
 	pc, err := p.Acquire(context.Background())
@@ -220,7 +229,10 @@ func TestPoolConnectionReusableAfterCancelledCall(t *testing.T) {
 func TestPoolFillMinIdle(t *testing.T) {
 	var log []txnCall
 	factory, dials := poolFactory(t, poolResponder(t, &log))
-	p := NewPool(PoolConfig{Factory: factory, MaxConns: 3, MinIdle: 2})
+	p, err := NewPool(PoolConfig{Factory: factory, MaxConns: 3, MinIdle: 2})
+	if err != nil {
+		t.Fatalf("NewPool: %v", err)
+	}
 	defer p.Close()
 
 	if err := p.FillMinIdle(context.Background()); err != nil {
@@ -313,8 +325,11 @@ func TestPoolReconnectsAfterServerRestart(t *testing.T) {
 	}
 	// A near-zero health-check interval: every borrow pings, so a dead
 	// connection is caught and replaced at checkout.
-	p := NewPool(PoolConfig{Factory: factory, MaxConns: 1,
+	p, err := NewPool(PoolConfig{Factory: factory, MaxConns: 1,
 		AcquireTimeout: 10 * time.Second, HealthCheckInterval: time.Nanosecond})
+	if err != nil {
+		t.Fatalf("NewPool: %v", err)
+	}
 	defer p.Close()
 
 	pc, err := p.Acquire(ctx)
@@ -366,5 +381,53 @@ func TestPoolReconnectsAfterServerRestart(t *testing.T) {
 		}
 	case <-time.After(15 * time.Second):
 		t.Fatal("acquire never completed after the restart")
+	}
+}
+
+// SDK-09: the constructor must return a typed error for an unusable
+// config instead of panicking (nil Factory) or silently repairing it
+// (negative bounds), and zero values must stay the documented defaults.
+func TestNewPoolRejectsNilFactoryAndInvalidOptions(t *testing.T) {
+	okFactory := func(ctx context.Context) (*Client, error) {
+		return nil, nil
+	}
+	for _, tc := range []struct {
+		name string
+		cfg  PoolConfig
+	}{
+		{"nil factory", PoolConfig{}},
+		{"negative MaxConns", PoolConfig{Factory: okFactory, MaxConns: -1}},
+		{"MinIdle above MaxConns", PoolConfig{Factory: okFactory, MaxConns: 2, MinIdle: 3}},
+		{"negative MinIdle", PoolConfig{Factory: okFactory, MaxConns: 2, MinIdle: -1}},
+		{"negative AcquireTimeout", PoolConfig{Factory: okFactory, AcquireTimeout: -time.Second}},
+		{"negative IdleTimeout", PoolConfig{Factory: okFactory, IdleTimeout: -time.Second}},
+		{"negative MaxLifetime", PoolConfig{Factory: okFactory, MaxLifetime: -time.Second}},
+		{"negative HealthCheckInterval", PoolConfig{Factory: okFactory, HealthCheckInterval: -time.Second}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, err := NewPool(tc.cfg)
+			if err == nil {
+				t.Fatal("NewPool accepted an unusable config")
+			}
+			var me *McpError
+			if !errors.As(err, &me) || me.Code != CodeInvalidArgument {
+				t.Fatalf("expected *McpError CodeInvalidArgument, got %v", err)
+			}
+			if p != nil {
+				t.Fatal("NewPool returned a pool alongside the error")
+			}
+		})
+	}
+	factory, _ := poolFactory(t, poolResponder(t, &[]txnCall{}))
+	p, err := NewPool(PoolConfig{Factory: factory})
+	if err != nil || p == nil {
+		t.Fatalf("zero values must build a pool with defaults: %v", err)
+	}
+	pc, err := p.Acquire(context.Background())
+	if err != nil {
+		t.Fatalf("Acquire on a default pool: %v", err)
+	}
+	if err := pc.Release(); err != nil {
+		t.Fatalf("Release on a default pool: %v", err)
 	}
 }
