@@ -252,6 +252,9 @@ pub(crate) struct State {
     /// compaction — snapshot semantics by construction.
     segments: Arc<Vec<Arc<SegmentReader>>>,
     segment_records: Vec<SegmentRecord>,
+    /// Segment ID → position in `segments`, updated in the same publication
+    /// lock as the reader vector. Direct object reads avoid an O(segments) scan.
+    segment_positions: HashMap<u64, usize>,
     /// P5-M40 — the authoritative L0/L1 backlog (updated at open/flush/
     /// compaction; the write trigger reads these in O(1) instead of
     /// rescanning segment_records). Parity with the scan_l0 debug
@@ -884,6 +887,12 @@ impl Db {
             immutables: vec![],
             flush_broken: None,
             segments: Arc::new(segments),
+            segment_positions: manifest
+                .segments
+                .iter()
+                .enumerate()
+                .map(|(i, rec)| (rec.segment_id, i))
+                .collect(),
             segment_records: manifest.segments,
             l0_count,
             l0_bytes,
@@ -1707,20 +1716,18 @@ impl Db {
         // hide in a memtable. An anchor that doesn't answer (pre-v4
         // segment, stale, or another key of a multi-key object) falls back
         // to the rid-filtered scan, which answers every case.
-        let (mem_hit, segments, direct, segment_id_checks) = {
+        let (mem_hit, segments, direct, index_lookups) = {
             let state = self.state.read().unwrap();
-            let mut segment_id_checks = 0;
-            let direct = match state.placements.get(&rid) {
-                Some(Placement::Segment(loc)) => state
-                    .segment_records
-                    .iter()
-                    .position(|r| {
-                        segment_id_checks += 1;
-                        r.segment_id == loc.segment_id.0
-                    })
-                    .and_then(|i| state.segments.get(i).cloned())
-                    .map(|seg| (seg, *loc)),
-                _ => None,
+            let (direct, index_lookups) = match state.placements.get(&rid) {
+                Some(Placement::Segment(loc)) => (
+                    state
+                        .segment_positions
+                        .get(&loc.segment_id.0)
+                        .and_then(|i| state.segments.get(*i).cloned())
+                        .map(|seg| (seg, *loc)),
+                    1,
+                ),
+                _ => (None, 0),
             };
             // A Segment placement means no newer row can hide in a
             // memtable; otherwise probe both — a hit (a tombstone too)
@@ -1736,16 +1743,11 @@ impl Db {
                     .rev()
                     .find_map(|mem| mem.get_by_rid(key, rid).map(|e| e.value.clone()))
             };
-            (
-                mem_hit,
-                Arc::clone(&state.segments),
-                direct,
-                segment_id_checks,
-            )
+            (mem_hit, Arc::clone(&state.segments), direct, index_lookups)
         };
         self.stats
-            .object_segment_id_checks
-            .fetch_add(segment_id_checks, Ordering::Relaxed);
+            .object_segment_index_lookups
+            .fetch_add(index_lookups, Ordering::Relaxed);
         if let Some(v) = mem_hit {
             return Ok(v);
         }
@@ -1860,6 +1862,14 @@ impl Db {
                 std::mem::size_of::<(ReplicaId, Placement)>(),
             ),
         )
+    }
+
+    /// Resident bytes used by the segment-ID routing table (allocator
+    /// overhead excluded), using the same capacity estimate as directories.
+    pub fn segment_index_resident_bytes(&self) -> usize {
+        let s = self.state.read().unwrap();
+        let cap = s.segment_positions.capacity();
+        cap * std::mem::size_of::<(u64, usize)>() + (cap / 14 + 1) * 16
     }
 
     /// Newest layer wins: active → immutables → segments (all newest
@@ -2511,6 +2521,7 @@ impl Db {
         // authoritative backlog (O(flushed), never O(all segments)).
         state.l0_count += records.len();
         state.l0_bytes += records.iter().map(|r| r.file_size).sum::<u64>();
+        let previous_segment_count = state.segment_records.len();
         state.segment_records.extend(records);
         // SE2-M34 — every flushed replica publishes its Segment placement
         // in the SAME window as its segment (the §23 order): the anchor is
@@ -2656,6 +2667,10 @@ impl Db {
         // make_mut: in-flight gets holding a clone keep their snapshot —
         // the new segments land in the fresh vec only.
         Arc::make_mut(&mut state.segments).extend(new_segments);
+        for i in previous_segment_count..state.segment_records.len() {
+            let segment_id = state.segment_records[i].segment_id;
+            state.segment_positions.insert(segment_id, i);
+        }
         // in the same lock as the attach: the flushed memtables leave only now (a rotate behind them stays)
         state
             .immutables
@@ -3156,6 +3171,11 @@ fn compact_impl(
     // references an obsolete segment keeps its data alive (the
     // Arc<Segment> lifetime guarantee, via the OS).
     st.segments = Arc::new(new_segments);
+    st.segment_positions = new_records
+        .iter()
+        .enumerate()
+        .map(|(i, rec)| (rec.segment_id, i))
+        .collect();
     st.segment_records = new_records;
     // P5-M40 — recompute the authoritative backlog (O(segments) once per
     // merge, never per write). Same scan_l0 code the debug validator

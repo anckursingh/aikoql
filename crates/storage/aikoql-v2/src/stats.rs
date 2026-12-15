@@ -80,7 +80,11 @@ pub struct ReadPathStats {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ObjectLookupStats {
     pub calls: u64,
+    /// Linear segment-ID comparisons. Zero while the direct path uses only
+    /// the routing table; any future scan must account for its comparisons.
     pub segment_id_checks: u64,
+    /// Hash-table probes resolving a segment placement to its reader.
+    pub segment_index_lookups: u64,
     pub fallback_segment_checks: u64,
 }
 
@@ -89,6 +93,7 @@ pub struct ObjectLookupStats {
 pub(crate) struct Stats {
     pub(crate) object_lookup_calls: AtomicU64,
     pub(crate) object_segment_id_checks: AtomicU64,
+    pub(crate) object_segment_index_lookups: AtomicU64,
     pub(crate) object_fallback_segment_checks: AtomicU64,
     pub(crate) lookups: AtomicU64,
     pub(crate) memtable_lookup_ns: AtomicU64,
@@ -119,6 +124,7 @@ impl Stats {
         ObjectLookupStats {
             calls: self.object_lookup_calls.load(Ordering::Relaxed),
             segment_id_checks: self.object_segment_id_checks.load(Ordering::Relaxed),
+            segment_index_lookups: self.object_segment_index_lookups.load(Ordering::Relaxed),
             fallback_segment_checks: self.object_fallback_segment_checks.load(Ordering::Relaxed),
         }
     }

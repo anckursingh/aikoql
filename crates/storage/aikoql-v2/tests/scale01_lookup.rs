@@ -34,7 +34,11 @@ fn direct_and_generic_reads_report_their_segment_work() {
     assert_eq!(db.get_object(newest, b"key-7").unwrap(), Some(vec![7]));
     let after = db.object_lookup_stats();
     assert_eq!(after.calls - before.calls, 1);
-    assert_eq!(after.segment_id_checks - before.segment_id_checks, 8);
+    assert_eq!(after.segment_id_checks - before.segment_id_checks, 0);
+    assert_eq!(
+        after.segment_index_lookups - before.segment_index_lookups,
+        1
+    );
     assert_eq!(
         after.fallback_segment_checks - before.fallback_segment_checks,
         0
@@ -59,7 +63,8 @@ fn direct_and_generic_reads_report_their_segment_work() {
     );
     let (identity, replica, placement) = db.directory_resident_bytes();
     eprintln!(
-        "SCALE01 segments=8 direct_segment_checks=8 generic_segments_considered=8 directory_bytes={}",
-        identity + replica + placement
+        "SCALE01 segments=8 direct_segment_checks=0 direct_index_lookups=1 generic_segments_considered=8 directory_bytes={} segment_index_bytes={}",
+        identity + replica + placement,
+        db.segment_index_resident_bytes()
     );
 }
