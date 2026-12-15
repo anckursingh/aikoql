@@ -255,6 +255,9 @@ pub(crate) struct State {
     /// Segment ID → position in `segments`, updated in the same publication
     /// lock as the reader vector. Direct object reads avoid an O(segments) scan.
     segment_positions: HashMap<u64, usize>,
+    /// Validated sorted L1 prefix length. None keeps the legacy full scan
+    /// for a manifest whose levels or key ranges cannot be routed safely.
+    l1_routed_prefix: Option<usize>,
     /// P5-M40 — the authoritative L0/L1 backlog (updated at open/flush/
     /// compaction; the write trigger reads these in O(1) instead of
     /// rescanning segment_records). Parity with the scan_l0 debug
@@ -893,6 +896,7 @@ impl Db {
                 .enumerate()
                 .map(|(i, rec)| (rec.segment_id, i))
                 .collect(),
+            l1_routed_prefix: routed_l1_prefix(&manifest.segments),
             segment_records: manifest.segments,
             l0_count,
             l0_bytes,
@@ -1945,7 +1949,7 @@ impl Db {
         // per-resolution O(B) retain (O(B²) worst case per segment pass)
         // becomes one O(B) compaction at the end of each pass.
         let mut resolved: Vec<bool> = vec![false; keys.len()];
-        let (mut remaining, segments) = {
+        let (mut remaining, segments, l1_routed_prefix) = {
             let t_lock = Instant::now();
             let state = self.state.read().unwrap();
             self.stats
@@ -1968,14 +1972,20 @@ impl Db {
             self.stats
                 .memtable_lookup_ns
                 .fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
-            (remaining, Arc::clone(&state.segments))
+            (
+                remaining,
+                Arc::clone(&state.segments),
+                state.l1_routed_prefix,
+            )
         };
         // SE2-M22 parity — one key hash per unique key, shared by every
         // segment's bloom probe. R4-P2-02 — the cache is positional: a
         // dense input position indexes a Vec directly (one allocation,
         // no per-probe hashing), the same shape as `resolved`.
         let mut bloom_hashes: Vec<Option<(u64, u64)>> = vec![None; keys.len()];
-        for seg in segments.iter().rev() {
+        let segment_indices = batch_segment_indices(&segments, l1_routed_prefix, keys, &remaining);
+        for segment_index in segment_indices.into_iter().rev() {
+            let seg = &segments[segment_index];
             self.stats
                 .segments_considered
                 .fetch_add(1, Ordering::Relaxed);
@@ -2043,7 +2053,7 @@ impl Db {
 
     fn get_inner(&self, key: &[u8]) -> Result<Option<Vec<u8>>, FormatError> {
         self.stats.lookups.fetch_add(1, Ordering::Relaxed);
-        let segments = {
+        let (segments, l1_routed_prefix) = {
             let t_lock = Instant::now();
             let state = self.state.read().unwrap();
             self.stats
@@ -2084,14 +2094,22 @@ impl Db {
             self.stats
                 .lock_hold_ns
                 .fetch_add(t_hold.elapsed().as_nanos() as u64, Ordering::Relaxed);
-            Arc::clone(&state.segments)
+            (Arc::clone(&state.segments), state.l1_routed_prefix)
         };
         // SE2-M22 — one key hash per get, shared by every segment's bloom
         // probe (the per-segment re-hash was ~5-7 sha256s per get). Computed
         // inside the first segment's probe timer so the bloom row keeps
         // meaning "all bloom work for this get" (the M21 accounting pins).
         let mut bloom_hash: Option<(u64, u64)> = None;
-        for seg in segments.iter().rev() {
+        let (l0, l1) = match l1_routed_prefix {
+            Some(prefix) if prefix <= segments.len() => {
+                let (l1, l0) = segments.split_at(prefix);
+                let (start, end) = l1_candidate_bounds(l1, key);
+                (l0, &l1[start..end])
+            }
+            _ => (&segments[..], &segments[..0]),
+        };
+        for seg in l0.iter().rev().chain(l1.iter().rev()) {
             self.stats
                 .segments_considered
                 .fetch_add(1, Ordering::Relaxed);
@@ -3176,6 +3194,7 @@ fn compact_impl(
         .enumerate()
         .map(|(i, rec)| (rec.segment_id, i))
         .collect();
+    st.l1_routed_prefix = routed_l1_prefix(&new_records);
     st.segment_records = new_records;
     // P5-M40 — recompute the authoritative backlog (O(segments) once per
     // merge, never per write). Same scan_l0 code the debug validator
@@ -3239,6 +3258,75 @@ fn compact_impl(
         .compact_publish_ns
         .fetch_add(publish, Ordering::Relaxed);
     Ok(stats)
+}
+
+/// Route only a sorted L1 prefix whose ranges never overlap beyond an
+/// equal-key boundary. Older or unusual manifests use the full scan.
+fn routed_l1_prefix(records: &[SegmentRecord]) -> Option<usize> {
+    let prefix = records.iter().take_while(|r| r.level == 1).count();
+    let l1 = &records[..prefix];
+    let ordered = l1.iter().all(|r| r.key_min <= r.key_max)
+        && l1.windows(2).all(|pair| pair[0].key_max <= pair[1].key_min);
+    (ordered && records[prefix..].iter().all(|r| r.level == 0)).then_some(prefix)
+}
+
+fn l1_candidate_bounds(l1: &[Arc<SegmentReader>], key: &[u8]) -> (usize, usize) {
+    let end = l1.partition_point(|seg| seg.key_min() <= key);
+    let start = l1[..end].partition_point(|seg| seg.key_max() < key);
+    (start, end)
+}
+
+fn batch_segment_indices(
+    segments: &[Arc<SegmentReader>],
+    l1_routed_prefix: Option<usize>,
+    keys: &[&[u8]],
+    remaining: &[usize],
+) -> Vec<usize> {
+    let Some(prefix) = l1_routed_prefix.filter(|&p| p <= segments.len()) else {
+        return (0..segments.len()).collect();
+    };
+    let l1 = &segments[..prefix];
+    let mut candidates = Vec::new();
+    for &pos in remaining {
+        let (start, end) = l1_candidate_bounds(l1, keys[pos]);
+        candidates.extend(start..end);
+    }
+    candidates.sort_unstable();
+    candidates.dedup();
+    candidates.extend(prefix..segments.len());
+    candidates
+}
+
+#[cfg(test)]
+mod l1_router_tests {
+    use super::{routed_l1_prefix, SegmentRecord};
+
+    fn record(level: u8, min: &[u8], max: &[u8]) -> SegmentRecord {
+        SegmentRecord {
+            segment_id: 0,
+            level,
+            key_min: min.to_vec(),
+            key_max: max.to_vec(),
+            seq_lo: 0,
+            seq_hi: 0,
+            record_count: 0,
+            file_size: 0,
+            checksum: 0,
+        }
+    }
+
+    #[test]
+    fn routing_falls_back_for_overlap_or_interleaved_levels() {
+        let a = record(1, b"a", b"c");
+        let b = record(1, b"c", b"e");
+        let l0 = record(0, b"a", b"z");
+        assert_eq!(
+            routed_l1_prefix(&[a.clone(), b.clone(), l0.clone()]),
+            Some(2)
+        );
+        assert_eq!(routed_l1_prefix(&[a.clone(), record(1, b"b", b"d")]), None);
+        assert_eq!(routed_l1_prefix(&[a, l0, b]), None);
+    }
 }
 
 /// P5-M40 — the backlog recomputation, now the DEBUG VALIDATOR (the
