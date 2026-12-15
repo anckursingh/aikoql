@@ -56,8 +56,8 @@ use crate::segment::{
     SegmentAttach, SegmentEntry, SegmentReader, SegmentWriter, FLAG_DELETE, FLAG_PUT,
 };
 use crate::stats::{
-    record_latency_us, ControlStats, DbStats, ReadPathStats, ReadTraceRecord, SegmentStats, Stats,
-    WriteStats,
+    record_latency_us, ControlStats, DbStats, ObjectLookupStats, ReadPathStats, ReadTraceRecord,
+    SegmentStats, Stats, WriteStats,
 };
 use crate::wal::{encode_frame, replay_frames, replay_reader, Op, WalFrame};
 use aikoql_kernel::knowledge::kom::sha256;
@@ -1012,6 +1012,7 @@ impl Db {
         drop(state);
         DbStats {
             read: self.stats.snapshot(),
+            object_lookup: self.stats.object_lookup_snapshot(),
             write: self.wstats.snapshot(self.fsyncs.load(Ordering::SeqCst)),
             segments: SegmentStats {
                 count,
@@ -1688,6 +1689,9 @@ impl Db {
     /// rid-filtered bounded probe, newest-first; the object's own tombstone
     /// on disk shadows (None), and v1/v2 segments hold no rid rows.
     pub fn get_object(&self, oid: ObjectId, key: &[u8]) -> Result<Option<Vec<u8>>, FormatError> {
+        self.stats
+            .object_lookup_calls
+            .fetch_add(1, Ordering::Relaxed);
         let Some(lid) = LocalIdentityDirectory::new(self).resolve(oid)? else {
             return Ok(None); // never created — not a read error
         };
@@ -1703,13 +1707,17 @@ impl Db {
         // hide in a memtable. An anchor that doesn't answer (pre-v4
         // segment, stale, or another key of a multi-key object) falls back
         // to the rid-filtered scan, which answers every case.
-        let (mem_hit, segments, direct) = {
+        let (mem_hit, segments, direct, segment_id_checks) = {
             let state = self.state.read().unwrap();
+            let mut segment_id_checks = 0;
             let direct = match state.placements.get(&rid) {
                 Some(Placement::Segment(loc)) => state
                     .segment_records
                     .iter()
-                    .position(|r| r.segment_id == loc.segment_id.0)
+                    .position(|r| {
+                        segment_id_checks += 1;
+                        r.segment_id == loc.segment_id.0
+                    })
                     .and_then(|i| state.segments.get(i).cloned())
                     .map(|seg| (seg, *loc)),
                 _ => None,
@@ -1728,8 +1736,16 @@ impl Db {
                     .rev()
                     .find_map(|mem| mem.get_by_rid(key, rid).map(|e| e.value.clone()))
             };
-            (mem_hit, Arc::clone(&state.segments), direct)
+            (
+                mem_hit,
+                Arc::clone(&state.segments),
+                direct,
+                segment_id_checks,
+            )
         };
+        self.stats
+            .object_segment_id_checks
+            .fetch_add(segment_id_checks, Ordering::Relaxed);
         if let Some(v) = mem_hit {
             return Ok(v);
         }
@@ -1742,16 +1758,24 @@ impl Db {
                 });
             }
         }
-        for seg in segments.iter().rev() {
-            if let Some(e) = seg.get_by_rid(key, rid)? {
-                return Ok(if e.flags & FLAG_DELETE != 0 {
-                    None
-                } else {
-                    Some(e.value)
-                });
+        let mut fallback_checks = 0;
+        let result = (|| {
+            for seg in segments.iter().rev() {
+                fallback_checks += 1;
+                if let Some(e) = seg.get_by_rid(key, rid)? {
+                    return Ok(if e.flags & FLAG_DELETE != 0 {
+                        None
+                    } else {
+                        Some(e.value)
+                    });
+                }
             }
-        }
-        Ok(None)
+            Ok(None)
+        })();
+        self.stats
+            .object_fallback_segment_checks
+            .fetch_add(fallback_checks, Ordering::Relaxed);
+        result
     }
 
     /// SE2-M30 — ObjectId → LogicalId (spec §9.1, the Db-level surface;
@@ -2106,6 +2130,11 @@ impl Db {
     /// included — a compaction's I/O is not a point read).
     pub fn read_path_stats(&self) -> ReadPathStats {
         self.stats.snapshot()
+    }
+
+    /// Structural work performed by direct object reads since open.
+    pub fn object_lookup_stats(&self) -> ObjectLookupStats {
+        self.stats.object_lookup_snapshot()
     }
 
     /// P4-M5 — records currently held by the read trace (0 while disabled).
