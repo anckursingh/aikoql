@@ -2109,13 +2109,13 @@ mod tests {
         let _serial = crate::http::ontology_serial();
         let (k, db) = m3_kernel("newer-schema");
         let canary = "canary-9d2a-stored-text";
-        // A newer server stores a version-2 discovered ontology: no save here targets that object.
+        // A newer server stores a version-3 discovered ontology: no save here targets that object.
         let newer = k
             .clone_handle()
-            .with_known_ontology_schema(2)
+            .with_known_ontology_schema(3)
             .with_ungoverned_ontology_writes(true);
         let mut def = m3_def("newer-ns", "NewerClass");
-        def["schema_version"] = serde_json::json!(2);
+        def["schema_version"] = serde_json::json!(3);
         def["classes"][0]["description"] = serde_json::json!(canary);
         crate::tools::tool_remember(
             &newer,

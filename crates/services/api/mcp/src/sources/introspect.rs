@@ -1185,6 +1185,21 @@ fn profile_containers(
                             named(&a.reveal, &c.name, name),
                         );
                         fp.method = Some(method.into());
+                        // the sampler cut values to PROFILE_CHARS: a value at the cut may be a
+                        // truncated longer one, so its code list would merge distinct codes — the
+                        // profile skips it with the reason rather than store a maybe-cut list.
+                        // Revealed only: an unrevealed column keeps its privacy reason, and the
+                        // length of its values is no caller's business.
+                        if named(&a.reveal, &c.name, name)
+                            && values
+                                .iter()
+                                .flatten()
+                                .any(|v| v.chars().count() >= PROFILE_CHARS)
+                        {
+                            fp.code_list = None;
+                            fp.unknown
+                                .insert("code_list".into(), aikoql_ingestion::Unknown::TooLarge);
+                        }
                         let info = c.fields.iter().find(|f| same(&f.name, name));
                         fp.semantic_types = Some(aikoql_ingestion::semantic_types_of(
                             name,
@@ -5258,5 +5273,76 @@ mod tests {
         }
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(g.stuck(), 0, "racing finishes must not strand the counter");
+    }
+}
+
+#[cfg(test)]
+mod code_list_cut_tests {
+    use super::*;
+    use crate::sources::testkit::{make, tmp_db};
+
+    fn src(name: &str, reveal: bool) -> SourceConfig {
+        let mut s = SourceConfig {
+            name: name.into(),
+            kind: SourceKind::Sqlite,
+            url_env: "PATH".into(),
+            database: None,
+            tenant: None,
+            sample_limit: 100,
+            max_containers: 500,
+            timeout_secs: 3,
+            import_max_rows: 100_000,
+            profile_max_bytes: 1 << 20,
+            exclude: Default::default(),
+            reveal: Default::default(),
+            admit_reserved: Default::default(),
+        };
+        if reveal {
+            s.reveal = BTreeMap::from([("codes".into(), vec!["v".into()])]);
+        }
+        s
+    }
+
+    /// PR 12: the sampler cuts values to 64 chars — a revealed column holding one at the cut
+    /// marks its code list TooLarge (never a truncated list), and an unrevealed column keeps its
+    /// privacy reason and learns nothing.
+    #[test]
+    fn a_value_at_the_cut_marks_the_code_list_and_unrevealed_keeps_privacy() {
+        let p = tmp_db("codelist-cut");
+        make(
+            &p,
+            &format!(
+                "CREATE TABLE codes (v TEXT);
+                 INSERT INTO codes VALUES ('ok1'), ('ok2'), ('{}');",
+                "x".repeat(70)
+            ),
+        );
+        // revealed: the long value reaches the cut, so the code list is refused with the reason
+        let (_, pr) = profile_with(&src("crm", true), p.to_str().unwrap()).unwrap();
+        let fp = &pr.containers["codes"].fields["v"];
+        assert_eq!(fp.code_list, None);
+        assert_eq!(
+            fp.unknown.get("code_list"),
+            Some(&aikoql_ingestion::Unknown::TooLarge),
+            "{fp:?}"
+        );
+        // unrevealed: the privacy reason stands, and no length fact leaks
+        let p2 = tmp_db("codelist-cut-hidden");
+        make(
+            &p2,
+            &format!(
+                "CREATE TABLE codes (v TEXT);
+                 INSERT INTO codes VALUES ('ok1'), ('ok2'), ('{}');",
+                "x".repeat(70)
+            ),
+        );
+        let (_, pr) = profile_with(&src("crm", false), p2.to_str().unwrap()).unwrap();
+        let fp = &pr.containers["codes"].fields["v"];
+        assert_eq!(fp.code_list, None);
+        assert_eq!(
+            fp.unknown.get("code_list"),
+            Some(&aikoql_ingestion::Unknown::Privacy),
+            "{fp:?}"
+        );
     }
 }

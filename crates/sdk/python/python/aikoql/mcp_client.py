@@ -3,12 +3,15 @@
 Talks to a aikoql server over TCP. No native dependencies.
 """
 
+import dataclasses
+import enum
 import itertools
 import json
 import math
 import re
 import socket
 import ssl
+import threading
 import time
 import uuid
 from importlib import metadata as _importlib_metadata
@@ -94,10 +97,227 @@ def _stream_notify(frame: dict, stream_id: str):
     and the §16 corpus pin share it)."""
     if frame.get("method") != "notifications/notify":
         return None
-    p = frame.get("params", {})
+    p = frame.get("params")
+    if not isinstance(p, dict):
+        return None  # the caller treats an unreadable notify as PROTOCOL_ERROR
     if p.get("stream_id") != stream_id:
         return None
     return p
+
+
+# SDK-11: the protocol/errors.json taxonomy plus the SDK-local codes,
+# each exported as a constant matching its string exactly. Branch on these,
+# never on message text.
+CODE_AUTHENTICATION_FAILED = "AUTHENTICATION_FAILED"
+CODE_AUTHORIZATION_FAILED = "AUTHORIZATION_FAILED"
+CODE_NOT_FOUND = "NOT_FOUND"
+CODE_INVALID_ARGUMENT = "INVALID_ARGUMENT"
+CODE_INVALID_QUERY = "INVALID_QUERY"
+CODE_CONFLICT = "CONFLICT"
+CODE_VERSION_MISMATCH = "VERSION_MISMATCH"
+CODE_TIMEOUT = "TIMEOUT"
+CODE_CANCELLED = "CANCELLED"
+CODE_RESOURCE_EXHAUSTED = "RESOURCE_EXHAUSTED"
+CODE_UNAVAILABLE = "UNAVAILABLE"
+CODE_INTERNAL = "INTERNAL"
+CODE_PROTOCOL_ERROR = "PROTOCOL_ERROR"
+CODE_DATA_CORRUPTION = "DATA_CORRUPTION"
+CODE_UNKNOWN_ONTOLOGY_CONCEPT = "UNKNOWN_ONTOLOGY_CONCEPT"
+CODE_UNKNOWN_TOOL = "UNKNOWN_TOOL"
+CODE_ACCESS_DENIED = "ACCESS_DENIED"
+CODE_VALIDATION_ERROR = "VALIDATION_ERROR"
+CODE_VERSION_CONFLICT = "VERSION_CONFLICT"
+CODE_RATE_LIMITED = "RATE_LIMITED"
+CODE_RETRYABLE = "RETRYABLE"
+CODE_NOT_LEADER = "NOT_LEADER"
+CODE_COMPILE_ERROR = "COMPILE_ERROR"
+CODE_NOT_A_PROGRAM = "NOT_A_PROGRAM"
+CODE_FRAME_TOO_LARGE = "FRAME_TOO_LARGE"
+
+
+class StreamRow:
+    """SDK-10: one decoded row with its position (chunk order, then row
+    order)."""
+    __slots__ = ("chunk", "index", "row")
+
+    def __init__(self, chunk: int, index: int, row):
+        self.chunk = chunk
+        self.index = index
+        self.row = row
+
+    def __repr__(self):
+        return f"StreamRow(chunk={self.chunk}, index={self.index}, row={self.row!r})"
+
+
+class StreamChunk:
+    """SDK-10: one decoded stream frame."""
+    __slots__ = ("stream_id", "chunk", "done", "total_chunks", "results")
+
+    def __init__(self, stream_id: str, chunk: int, done: bool,
+                 total_chunks, results: list):
+        self.stream_id = stream_id
+        self.chunk = chunk
+        self.done = done
+        self.total_chunks = total_chunks
+        self.results = results
+
+
+def decode_stream_chunk(payload) -> StreamChunk:
+    """Decode one head/notify frame strictly: malformed raises
+    McpError(PROTOCOL_ERROR), never skipped."""
+    if not isinstance(payload, dict):
+        raise McpError(code=CODE_PROTOCOL_ERROR,
+                       message="aikoql: stream frame is not an object")
+    sid = payload.get("stream_id")
+    if sid is None or not isinstance(sid, str) or sid == "":
+        raise McpError(code=CODE_PROTOCOL_ERROR,
+                       message="aikoql: stream frame stream_id is not a non-empty string")
+    chunk = payload.get("chunk")
+    if chunk is None or isinstance(chunk, bool) or not isinstance(chunk, int) or chunk < 0:
+        raise McpError(code=CODE_PROTOCOL_ERROR,
+                       message="aikoql: stream frame chunk is not a non-negative integer")
+    if "results" not in payload:
+        raise McpError(code=CODE_PROTOCOL_ERROR,
+                       message="aikoql: stream frame has no results")
+    results = payload["results"]
+    if results is None or not isinstance(results, list):
+        raise McpError(code=CODE_PROTOCOL_ERROR,
+                       message="aikoql: stream frame results is not an array")
+    done = payload.get("done", False)
+    if done is None or not isinstance(done, bool):
+        raise McpError(code=CODE_PROTOCOL_ERROR,
+                       message="aikoql: stream frame done is not a boolean")
+    total = payload.get("total_chunks")
+    if "total_chunks" in payload and (total is None or isinstance(total, bool)
+                                      or not isinstance(total, int) or total < 0):
+        raise McpError(code=CODE_PROTOCOL_ERROR,
+                       message="aikoql: stream frame total_chunks is not a non-negative integer")
+    return StreamChunk(stream_id=sid, chunk=chunk, done=done,
+                       total_chunks=total, results=results)
+
+
+class QueryMode(enum.Enum):
+    """SDK-05: the query projection — semantic (canonical names) or raw
+    (physical names)."""
+    SEMANTIC = "semantic"
+    RAW = "raw"
+
+
+@dataclasses.dataclass
+class QueryParams:
+    """SDK-05/06: one typed query. ``None`` values are omitted on the wire."""
+    query: str
+    params: Optional[Dict[str, Any]] = None
+    subject: Optional[str] = None
+    mode: Optional[QueryMode] = None
+    explain: bool = False
+
+
+def build_query_args(p: QueryParams) -> Dict[str, Any]:
+    """Render the wire arguments for one query; an invalid value raises
+    McpError(INVALID_ARGUMENT) before any wire call."""
+    if not isinstance(p, QueryParams) or not isinstance(p.query, str) or not p.query:
+        raise McpError(code=CODE_INVALID_ARGUMENT,
+                       message="aikoql: query must be a non-empty string")
+    if p.params is not None and not isinstance(p.params, dict):
+        raise McpError(code=CODE_INVALID_ARGUMENT,
+                       message="aikoql: params must be an object")
+    if p.subject is not None and not isinstance(p.subject, str):
+        raise McpError(code=CODE_INVALID_ARGUMENT,
+                       message="aikoql: subject must be a string")
+    if p.mode is not None and p.mode not in (QueryMode.SEMANTIC, QueryMode.RAW):
+        raise McpError(code=CODE_INVALID_ARGUMENT,
+                       message="aikoql: mode must be QueryMode.SEMANTIC or QueryMode.RAW")
+    if not isinstance(p.explain, bool):
+        raise McpError(code=CODE_INVALID_ARGUMENT,
+                       message="aikoql: explain must be a bool")
+    args: Dict[str, Any] = {"query": p.query}
+    if p.params is not None:
+        args["params"] = p.params
+    if p.subject:
+        args["subject"] = p.subject
+    if p.mode is not None:
+        args["mode"] = p.mode.value
+    if p.explain:
+        args["explain"] = True
+    return args
+
+
+class SchemaTypeInfo:
+    """SDK-04: one type_info entry — the stored row count."""
+
+    def __init__(self, count: int):
+        self.count = count
+
+    def __eq__(self, other):
+        return isinstance(other, SchemaTypeInfo) and self.count == other.count
+
+    def __repr__(self):
+        return f"SchemaTypeInfo(count={self.count})"
+
+
+class SchemaProfile:
+    """SDK-04: the typed discover_schema answer.
+
+    The server shape is {types, type_info?: {type: {count}},
+    total_types?}; absent type_info means empty, absent total_types means
+    len(types), and unknown fields stay reachable only through raw.
+    """
+
+    def __init__(self, types, type_info, total_types, raw):
+        self.types = types
+        self.type_info = type_info
+        self.total_types = total_types
+        self.raw = raw
+
+    def __repr__(self):
+        return (f"SchemaProfile(types={self.types!r}, "
+                f"type_info={self.type_info!r}, total_types={self.total_types})")
+
+
+def decode_schema_profile(payload):
+    """Decode the server shape strictly: a malformed payload raises
+    McpError(INTERNAL), never a partial or empty success."""
+    if not isinstance(payload, dict):
+        raise McpError(CODE_INTERNAL,
+                       "discover_schema answered a malformed payload: not an object")
+    if "types" not in payload:
+        raise McpError(CODE_INTERNAL,
+                       "discover_schema answered a malformed payload: types is missing")
+    types = payload["types"]
+    if types is None or not isinstance(types, list) or not all(isinstance(t, str) for t in types):
+        raise McpError(CODE_INTERNAL,
+                       "discover_schema answered a malformed payload: types is not an array of strings")
+    type_info = {}
+    if "type_info" in payload:
+        ti = payload["type_info"]
+        if ti is None:
+            raise McpError(CODE_INTERNAL,
+                           "discover_schema answered a malformed payload: type_info is null")
+        if not isinstance(ti, dict):
+            raise McpError(CODE_INTERNAL,
+                           "discover_schema answered a malformed payload: type_info is not an object")
+        for name, entry in ti.items():
+            if not isinstance(entry, dict) or not isinstance(entry.get("count"), int) \
+                    or isinstance(entry.get("count"), bool) or entry.get("count") < 0:
+                raise McpError(
+                    CODE_INTERNAL,
+                    "discover_schema answered a malformed payload: a type_info count is not a non-negative integer")
+            type_info[name] = SchemaTypeInfo(count=entry["count"])
+    if "total_types" in payload:
+        tt = payload["total_types"]
+        if tt is None:
+            raise McpError(CODE_INTERNAL,
+                           "discover_schema answered a malformed payload: total_types is null")
+        if (isinstance(tt, bool) or not isinstance(tt, int) or tt < 0):
+            raise McpError(
+                CODE_INTERNAL,
+                "discover_schema answered a malformed payload: total_types is not a non-negative integer")
+        total_types = tt
+    else:
+        total_types = len(types)
+    return SchemaProfile(types=types, type_info=type_info,
+                         total_types=total_types, raw=payload)
 
 
 class McpError(Exception):
@@ -126,12 +346,12 @@ class McpError(Exception):
         always a string, as in the other SDKs. An error member that is not an object is
         INTERNAL."""
         if not isinstance(err, dict):
-            return cls(code="INTERNAL", message="")
+            return cls(code=CODE_INTERNAL, message="")
         code = err.get("code")
         number = code if type(code) is int and abs(code) <= 2**53 - 1 else None
         data = err.get("data")
         app = data.get("code") if isinstance(data, dict) else None
-        e = cls(code=app if isinstance(app, str) and app else ("INTERNAL" if number is None else str(number)),
+        e = cls(code=app if isinstance(app, str) and app else (CODE_INTERNAL if number is None else str(number)),
                 message=err.get("message") if isinstance(err.get("message"), str) else "")
         e.rpc_code = 0 if number is None else number
         return e
@@ -139,7 +359,7 @@ class McpError(Exception):
     @classmethod
     def from_response(cls, err: dict) -> "McpError":
         return cls(
-            code=err.get("code", "INTERNAL"),
+            code=err.get("code", CODE_INTERNAL),
             message=err.get("message", "unknown error"),
             retryable=err.get("retryable", False),
             suggestion=err.get("suggestion", ""),
@@ -161,7 +381,7 @@ class Transaction:
     def _guard(self):
         if self._done:
             raise McpError(
-                code="INVALID_ARGUMENT",
+                code=CODE_INVALID_ARGUMENT,
                 message=f"transaction {self.txn_id} is closed",
                 suggestion="Begin a new transaction.",
             )
@@ -209,11 +429,11 @@ def decode_tools_page(result: dict):
     is None on the last page. A page without a tools list raises McpError INTERNAL."""
     tools = result.get("tools") if isinstance(result, dict) else None
     if not isinstance(tools, list):
-        raise McpError("INTERNAL", "tools/list answered without a tools list")
+        raise McpError(CODE_INTERNAL, "tools/list answered without a tools list")
     nxt = result.get("nextCursor")
     if nxt is not None and not isinstance(nxt, str):
         # a cursor that is not a string is malformed: ending the listing there would hide tools
-        raise McpError("INTERNAL", "tools/list answered with a nextCursor that is not a string")
+        raise McpError(CODE_INTERNAL, "tools/list answered with a nextCursor that is not a string")
     page = [
         {"name": t["name"],
          "description": t["description"] if isinstance(t.get("description"), str) else "",
@@ -295,10 +515,10 @@ def _tool_failure(name: str, text: str) -> McpError:
     if isinstance(err, dict):
         def s(k):
             return err[k] if isinstance(err.get(k), str) else ""
-        e = McpError(s("code") or "INTERNAL", s("message"), err.get("retryable") is True,
+        e = McpError(s("code") or CODE_INTERNAL, s("message"), err.get("retryable") is True,
                      s("suggestion"), s("leader") or None)
     else:
-        e = McpError("INTERNAL", f"tool {name} failed without an error envelope")
+        e = McpError(CODE_INTERNAL, f"tool {name} failed without an error envelope")
     e.raw = text
     return e
 
@@ -308,6 +528,9 @@ class McpClient:
 
     def __init__(self, host: str = "127.0.0.1", port: int = 9090, token: Optional[str] = None,
                  tls: Optional[ssl.SSLContext] = None):
+        self._query_features_lock = threading.Lock()
+        self._query_features_checked = False
+        self._query_features_schema = None
         self.host = host
         self.port = port
         # SDK-07: the session identity the server last reported (initialize, session_init)
@@ -370,7 +593,7 @@ class McpClient:
         frame = json.dumps(payload, default=str) + "\n"
         self._sock.sendall(frame.encode("utf-8"))
 
-    def _recv(self) -> dict:
+    def _recv(self, strict: bool = False) -> dict:
         while True:
             # Check if we already have a full line in buffer.
             if b"\n" in self._buf:
@@ -380,6 +603,11 @@ class McpClient:
                     continue
                 frame = parse_frame(text)
                 if not isinstance(frame, dict):
+                    if strict:
+                        # a valid-JSON non-object while a stream is open is a
+                        # protocol violation, never noise
+                        raise McpError(code=CODE_PROTOCOL_ERROR,
+                                       message="aikoql: non-object frame while streaming")
                     # valid JSON but not an object (a number, string, array,
                     # null): malformed — never a response, never a notify
                     continue
@@ -390,7 +618,7 @@ class McpClient:
                 # later call fails fast instead of reading a dead socket.
                 self._dead = True
                 raise McpError(
-                    code="UNAVAILABLE",
+                    code=CODE_UNAVAILABLE,
                     message="the server closed the connection",
                     suggestion="Connect again.",
                 )
@@ -401,7 +629,7 @@ class McpClient:
                 # The stream is desynced — latch.
                 self._dead = True
                 raise McpError(
-                    code="FRAME_TOO_LARGE",
+                    code=CODE_FRAME_TOO_LARGE,
                     message="response frame exceeds the 1 MiB cap",
                     suggestion="The server sent an over-cap frame; reconnect.",
                 )
@@ -418,7 +646,7 @@ class McpClient:
             # observably (§7 principle 11: a dead connection never
             # deadlocks the caller) and a fresh connect() recovers it.
             raise McpError(
-                code="UNAVAILABLE",
+                code=CODE_UNAVAILABLE,
                 message="the client is closed",
                 suggestion="Connect again.",
             )
@@ -447,7 +675,7 @@ class McpClient:
     @staticmethod
     def _deadline_error(expected_id: int, timeout: float) -> McpError:
         return McpError(
-            code="TIMEOUT",
+            code=CODE_TIMEOUT,
             message=f"no response for request {expected_id} within {timeout}s",
             retryable=True,
             suggestion="Retry with backoff; the request may have "
@@ -486,7 +714,7 @@ class McpClient:
                 continue  # notification / id-less frame
             if not isinstance(rid, int):
                 raise McpError(
-                    code="PROTOCOL_ERROR",
+                    code=CODE_PROTOCOL_ERROR,
                     message=f"response id {rid!r} is not an integer",
                     suggestion="Check SDK/server version pairing.",
                 )
@@ -494,7 +722,7 @@ class McpClient:
                 continue  # stale: duplicate or late response
             if rid > expected_id:
                 raise McpError(
-                    code="PROTOCOL_ERROR",
+                    code=CODE_PROTOCOL_ERROR,
                     message=f"response id {rid} does not match request "
                             f"{expected_id}",
                     suggestion="Check SDK/server version pairing.",
@@ -525,7 +753,7 @@ class McpClient:
         ).get("version", "")
         if _parse_version(server_version) < _parse_version(MIN_SERVER_VERSION):
             raise McpError(
-                code="VERSION_MISMATCH",
+                code=CODE_VERSION_MISMATCH,
                 message=(
                     f"server version {server_version!r} is older than the SDK "
                     f"minimum {MIN_SERVER_VERSION}"
@@ -548,9 +776,9 @@ class McpClient:
             if nxt is None:
                 return tools
             if nxt in seen:
-                raise McpError("INTERNAL", f"tools/list repeated the cursor {nxt!r}")
+                raise McpError(CODE_INTERNAL, f"tools/list repeated the cursor {nxt!r}")
             if pages >= MAX_TOOL_PAGES:
-                raise McpError("INTERNAL", f"tools/list sent more than {MAX_TOOL_PAGES} pages")
+                raise McpError(CODE_INTERNAL, f"tools/list sent more than {MAX_TOOL_PAGES} pages")
             seen.add(nxt)
             cursor = nxt
 
@@ -598,7 +826,7 @@ class McpClient:
         try:
             return self._call_tool_once(name, arguments)
         except McpError as e:
-            if e.code != "NOT_LEADER" or not e.leader:
+            if e.code != CODE_NOT_LEADER or not e.leader:
                 raise
             self._follow(e.leader)
             return self._call_tool_once(name, arguments)
@@ -609,6 +837,9 @@ class McpClient:
         self.host, self.port = host.strip("[]"), int(port)
         self.connect(self._timeout)
         self.initialize(*self._init_args)
+        # the new leader may list a different aikoql schema (SDK-06)
+        self._query_features_checked = False
+        self._query_features_schema = None
 
     def _call_tool_once(self, name: str, arguments: Optional[dict] = None) -> dict:
         params: Dict[str, Any] = {"name": name}
@@ -681,12 +912,66 @@ class McpClient:
 
     def aikoql(self, query: str, subject: Optional[str] = None,
                params: Optional[Dict[str, Any]] = None) -> dict:
-        args: Dict[str, Any] = {"query": query}
-        if params is not None:
-            args["params"] = params  # bound by the server, never inlined here
-        if subject:
-            args["subject"] = subject
+        """Deprecated: use query(QueryParams(...)) (SDK-05)."""
+        return self.query(QueryParams(query=query, subject=subject, params=params))
+
+    def query(self, p: QueryParams) -> dict:
+        """Run one typed query (SDK-05): canonical semantic rows by
+        default, raw rows with mode=QueryMode.RAW, a plan-only answer with
+        explain=True."""
+        args = build_query_args(p)  # client-side validation runs before the probe
+        self._ensure_query_features(p.mode, p.explain)
         return self.call_tool("aikoql", args)
+
+    def _ensure_query_features(self, mode, explain):
+        """SDK-06: once per client, verify the server's aikoql tool
+        declares the requested option fields. An old server (-32601) or a
+        missing tool/property/schema is VERSION_MISMATCH and no query is
+        sent. Plain queries never probe."""
+        if mode is None and not explain:
+            return
+        with self._query_features_lock:
+            if self._query_features_checked:
+                schema = self._query_features_schema
+            else:
+                try:
+                    tools = self.list_tools()
+                except McpError as e:
+                    # a transport failure is not a schema mismatch — it
+                    # must surface as itself, never as VERSION_MISMATCH
+                    if e.code in ("IO", CODE_TIMEOUT, CODE_UNAVAILABLE):
+                        raise
+                    raise McpError(
+                        code=CODE_VERSION_MISMATCH,
+                        message=f"tools/list failed, so the aikoql options cannot be verified: {e.message}")
+                schema = None
+                for tool in tools:
+                    if tool.get("name") == "aikoql":
+                        schema = tool.get("inputSchema")
+                        break
+                if schema is None:
+                    raise McpError(code=CODE_VERSION_MISMATCH,
+                                   message="the server does not list the aikoql tool — the options cannot be verified")
+                self._query_features_schema = schema
+                self._query_features_checked = True
+        if not isinstance(schema, dict) or not isinstance(schema.get("properties"), dict):
+            raise McpError(code=CODE_VERSION_MISMATCH,
+                           message="the server's aikoql inputSchema declares no properties — the options cannot be verified")
+        props = schema["properties"]
+        if mode is not None:
+            m = props.get("mode")
+            if not isinstance(m, dict):
+                raise McpError(code=CODE_VERSION_MISMATCH,
+                               message="the server's aikoql tool has no mode option — upgrade the server or omit the mode")
+            enum_values = m.get("enum")
+            if not isinstance(enum_values, list) or mode.value not in enum_values:
+                raise McpError(code=CODE_VERSION_MISMATCH,
+                               message=f"the server's aikoql tool has no {mode.value!r} in its mode enum")
+        if explain:
+            e = props.get("explain")
+            if not isinstance(e, dict) or e.get("type") != "boolean":
+                raise McpError(code=CODE_VERSION_MISMATCH,
+                               message="the server's aikoql tool declares no boolean explain option — upgrade the server or omit explain")
 
     def prepare(self, query: str) -> "PreparedStatement":
         """Prepare a statement (§3.6): validates the query client-side and
@@ -696,7 +981,7 @@ class McpClient:
 
         if not query.strip():
             raise McpError(
-                code="INVALID_ARGUMENT",
+                code=CODE_INVALID_ARGUMENT,
                 message="prepared statement query is empty",
                 suggestion="Pass a non-empty AikoQL query.",
             )
@@ -730,8 +1015,10 @@ class McpClient:
     def health(self) -> dict:
         return self.call_tool("health", {})
 
-    def discover_schema(self) -> dict:
-        return self.call_tool("discover_schema", {})
+    def discover_schema(self):
+        """SDK-04: the typed discover_schema profile; the raw payload
+        stays reachable through ``raw``."""
+        return decode_schema_profile(self.call_tool("discover_schema", {}))
 
     def decide(self, koid: str, decision: str, rationale: str = "",
                confidence: float = 1.0) -> dict:
@@ -768,6 +1055,62 @@ class McpClient:
             args["subject"] = subject
         return self.call_tool("explain", args)
 
+    def query_rows(self, p: QueryParams):
+        """SDK-10: one typed query as decoded StreamRow(chunk, index, row)
+        values, yielded lazily in chunk order. Explain is refused
+        client-side."""
+        if not isinstance(p, QueryParams):
+            raise McpError(code=CODE_INVALID_ARGUMENT,
+                           message="aikoql: query_rows requires QueryParams")
+        args = build_query_args(p)  # validation before the probe
+        if p.explain:
+            raise McpError(code=CODE_INVALID_ARGUMENT,
+                           message="aikoql: query_rows does not accept explain")
+        self._ensure_query_features(p.mode, False)
+        resp = self._rpc("aikoql/stream", args)
+        head = decode_stream_chunk(resp)
+        if head.chunk != 0:
+            raise McpError(code=CODE_PROTOCOL_ERROR,
+                           message="aikoql: the stream's first chunk is not 0")
+        if head.total_chunks is None:
+            raise McpError(code=CODE_PROTOCOL_ERROR,
+                           message="aikoql: the stream head has no total_chunks")
+        expected = 1
+        received = 1
+        for i, row in enumerate(head.results):
+            yield StreamRow(chunk=head.chunk, index=i, row=row)
+        if head.total_chunks <= 1:
+            return
+        while received < head.total_chunks:
+            try:
+                frame = self._recv(strict=True)
+            except socket.timeout:
+                raise McpError(code=CODE_TIMEOUT,
+                               message="no response within the deadline",
+                               retryable=True,
+                               suggestion="Retry with backoff; the request may have committed.")
+            except (ValueError, json.JSONDecodeError):
+                raise McpError(code=CODE_PROTOCOL_ERROR,
+                               message="aikoql: non-JSON frame while streaming")
+            if frame.get("method") != "notifications/notify":
+                continue  # an unrelated event while streaming is never an error
+            p = frame.get("params")
+            if not isinstance(p, dict):
+                raise McpError(code=CODE_PROTOCOL_ERROR,
+                               message="aikoql: malformed notify while streaming")
+            ch = decode_stream_chunk(p)
+            if ch.stream_id != head.stream_id:
+                continue  # another stream's frame — not ours
+            if ch.chunk != expected:
+                raise McpError(code=CODE_PROTOCOL_ERROR,
+                               message="aikoql: stream chunk out of order")
+            expected += 1
+            received += 1
+            for i, row in enumerate(ch.results):
+                yield StreamRow(chunk=ch.chunk, index=i, row=row)
+            if ch.done:
+                break
+
     def aikoql_stream(self, query: str, subject: Optional[str] = None):
         """Streaming query — yields result chunks incrementally (MRFC-0040 #5).
 
@@ -788,7 +1131,16 @@ class McpClient:
         total = resp.get("total_chunks", 1)
         received = 1
         while received < total:
-            frame = self._recv()
+            try:
+                frame = self._recv(strict=True)
+            except socket.timeout:
+                raise McpError(code=CODE_TIMEOUT,
+                               message="no response within the deadline",
+                               retryable=True,
+                               suggestion="Retry with backoff; the request may have committed.")
+            except (ValueError, json.JSONDecodeError):
+                raise McpError(code=CODE_PROTOCOL_ERROR,
+                               message="aikoql: non-JSON frame while streaming")
             p = _stream_notify(frame, stream_id)
             if p is None:
                 continue

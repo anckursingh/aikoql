@@ -458,8 +458,11 @@ func TestPreparedRecompilesAfterServerRestart(t *testing.T) {
 		}
 		return c, nil
 	}
-	p := NewPool(PoolConfig{Factory: factory, MaxConns: 1,
+	p, err := NewPool(PoolConfig{Factory: factory, MaxConns: 1,
 		AcquireTimeout: 10 * time.Second, HealthCheckInterval: time.Nanosecond})
+	if err != nil {
+		t.Fatalf("NewPool: %v", err)
+	}
 	defer p.Close()
 	pc, err := p.Acquire(ctx)
 	if err != nil {

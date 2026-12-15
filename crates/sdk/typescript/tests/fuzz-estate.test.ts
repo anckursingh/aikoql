@@ -404,7 +404,7 @@ const COMMANDS: Cmd[] = [
     w.script = (req) => [
       JSON.stringify({
         id: req["id"],
-        result: { stream_id: "s", total_chunks: 2, results: [] },
+        result: { stream_id: "s", chunk: 0, total_chunks: 2, results: [] },
       }),
     ];
     w.ctrl = new AbortController();
@@ -419,7 +419,7 @@ const COMMANDS: Cmd[] = [
       Buffer.from(
         JSON.stringify({
           method: "notifications/notify",
-          params: { stream_id: "s", done: true },
+          params: { stream_id: "s", chunk: 1, done: true, results: [] },
         }) + "\n",
       ),
     );

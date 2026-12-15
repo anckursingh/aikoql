@@ -7,6 +7,37 @@
 
 import { MIN_SERVER_VERSION } from "./client.ts";
 
+// SDK-11: the protocol/errors.json taxonomy plus the SDK-local codes,
+// each exported as a constant matching its string exactly. Branch on
+// these, never on message text.
+export const ErrorCodes = {
+  AuthenticationFailed: "AUTHENTICATION_FAILED",
+  AuthorizationFailed: "AUTHORIZATION_FAILED",
+  NotFound: "NOT_FOUND",
+  InvalidArgument: "INVALID_ARGUMENT",
+  InvalidQuery: "INVALID_QUERY",
+  Conflict: "CONFLICT",
+  VersionMismatch: "VERSION_MISMATCH",
+  Timeout: "TIMEOUT",
+  Cancelled: "CANCELLED",
+  ResourceExhausted: "RESOURCE_EXHAUSTED",
+  Unavailable: "UNAVAILABLE",
+  Internal: "INTERNAL",
+  ProtocolError: "PROTOCOL_ERROR",
+  DataCorruption: "DATA_CORRUPTION",
+  UnknownOntologyConcept: "UNKNOWN_ONTOLOGY_CONCEPT",
+  UnknownTool: "UNKNOWN_TOOL",
+  AccessDenied: "ACCESS_DENIED",
+  ValidationError: "VALIDATION_ERROR",
+  VersionConflict: "VERSION_CONFLICT",
+  RateLimited: "RATE_LIMITED",
+  Retryable: "RETRYABLE",
+  NotLeader: "NOT_LEADER",
+  CompileError: "COMPILE_ERROR",
+  NotAProgram: "NOT_A_PROGRAM",
+  FrameTooLarge: "FRAME_TOO_LARGE",
+} as const;
+
 /**
  * A structured error from the MCP server: the tool-level ok/error envelope
  * and RPC-level failures both carry it. Transport failures fold into the
@@ -37,7 +68,7 @@ export class McpError extends Error {
   /** The frozen TIMEOUT (retryable): a deadline elapsed before a response. */
   static deadline(): McpError {
     return new McpError(
-      "TIMEOUT",
+      ErrorCodes.Timeout,
       "no response within the deadline",
       true,
       "Retry with backoff; the request may have committed.",
@@ -48,7 +79,7 @@ export class McpError extends Error {
    * connection never deadlocks the caller, and a fresh dial recovers it. */
   static unavailable(): McpError {
     return new McpError(
-      "UNAVAILABLE",
+      ErrorCodes.Unavailable,
       "the client is closed",
       false,
       "Connect again.",
@@ -57,7 +88,7 @@ export class McpError extends Error {
 
   static protocolError(requestId: number, responseId: number): McpError {
     return new McpError(
-      "PROTOCOL_ERROR",
+      ErrorCodes.ProtocolError,
       `response id ${responseId} does not match request ${requestId}`,
       false,
       "Check SDK/server version pairing.",
@@ -66,7 +97,7 @@ export class McpError extends Error {
 
   static versionMismatch(server: string): McpError {
     return new McpError(
-      "VERSION_MISMATCH",
+      ErrorCodes.VersionMismatch,
       `server version ${JSON.stringify(server)} is older than the SDK minimum ${MIN_SERVER_VERSION}`,
       false,
       "Upgrade the aikoql server to a supported version",
@@ -74,7 +105,7 @@ export class McpError extends Error {
   }
 
   static invalidArgument(message: string): McpError {
-    return new McpError("INVALID_ARGUMENT", message, false, "");
+    return new McpError(ErrorCodes.InvalidArgument, message, false, "");
   }
 
   /** A transport failure, folded to the "IO" code. */
@@ -91,7 +122,7 @@ export class McpError extends Error {
    * stream is desynced, the transport is poisoned. */
   static frameTooLarge(): McpError {
     return new McpError(
-      "FRAME_TOO_LARGE",
+      ErrorCodes.FrameTooLarge,
       "response frame exceeds the 1 MiB cap",
       false,
       "The server sent an over-cap frame; reconnect.",

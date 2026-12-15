@@ -11,8 +11,10 @@ cd "$(dirname "$0")"
 # Maven Central rate-limits shared runner IPs (HTTP 429): retry only a download failure.
 MVNR="$PWD/../../../scripts/mvn-retry.sh"
 bash "$MVNR" -q test-compile
-bash "$MVNR" -q dependency:get -Dartifact=com.code-intelligence:jazzer:0.24.0
-bash "$MVNR" -q dependency:get -Dartifact=com.code-intelligence:jazzer-api:0.24.0
+# full plugin coordinates: a prefix (`dependency:`) needs the plugin-groups metadata fetch,
+# which shared runners' rate limits can refuse; the explicit form never resolves a prefix
+bash "$MVNR" -q org.apache.maven.plugins:maven-dependency-plugin:3.8.1:get -Dartifact=com.code-intelligence:jazzer:0.24.0
+bash "$MVNR" -q org.apache.maven.plugins:maven-dependency-plugin:3.8.1:get -Dartifact=com.code-intelligence:jazzer-api:0.24.0
 
 if [[ "$(uname -s)" == MINGW* || "$(uname -s)" == MSYS* ]]; then
     SEP=';'

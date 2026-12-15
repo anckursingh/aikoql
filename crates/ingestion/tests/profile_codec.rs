@@ -159,6 +159,7 @@ fn every_statistic_survives_a_round_trip() {
         Unknown::Excluded,
         Unknown::NotPermitted,
         Unknown::Privacy,
+        Unknown::TooLarge,
     ];
     for seed in 1..=500u64 {
         let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
@@ -181,6 +182,7 @@ fn every_statistic_survives_a_round_trip() {
                     })
                     .collect()
             }),
+            code_list: r.maybe(|r| (0..r.next() % 5).map(|_| r.text()).collect()),
             patterns: r.maybe(|r| {
                 (0..r.next() % 4)
                     .map(|_| ValueCount {
@@ -191,7 +193,12 @@ fn every_statistic_survives_a_round_trip() {
             }),
             outliers: r.maybe(|r| r.next() % 50),
             unknown: (0..r.next() % 3)
-                .map(|_| (r.text(), reasons[(r.next() % 5) as usize]))
+                .map(|_| {
+                    (
+                        r.text(),
+                        reasons[(r.next() % reasons.len() as u64) as usize],
+                    )
+                })
                 .collect(),
             // a known name, or any text (a newer server's name), each read back as written
             semantic_types: r.maybe(|r| {
@@ -238,6 +245,7 @@ fn reasons_are_stable_lower_snake_case_words() {
         Unknown::Excluded,
         Unknown::NotPermitted,
         Unknown::Privacy,
+        Unknown::TooLarge,
     ]
     .iter()
     .map(|u| serde_json::to_string(u).unwrap())
@@ -249,7 +257,8 @@ fn reasons_are_stable_lower_snake_case_words() {
             "\"budget\"",
             "\"excluded\"",
             "\"not_permitted\"",
-            "\"privacy\""
+            "\"privacy\"",
+            "\"too_large\""
         ]
     );
 }

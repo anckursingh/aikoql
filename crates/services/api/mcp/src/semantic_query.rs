@@ -107,12 +107,18 @@ pub(crate) struct Shape {
 pub(crate) struct Answer {
     pub rows: Vec<J>,
     pub warnings: Vec<QueryWarning>,
+    /// Row-set provenance of the executed plans (PR 13, AIKOQL-002): present only when a
+    /// mapping was used; `ontology` inside is null for a bare registry.
+    pub provenance: Option<J>,
 }
 
 impl Answer {
-    /// `{"results": rows}`, plus `"warnings"` when there are any.
+    /// `{"results": rows}`, plus `"warnings"` and `"provenance"` when there are any.
     pub(crate) fn to_json(&self) -> J {
         let mut out = json!({ "results": self.rows });
+        if let Some(p) = &self.provenance {
+            out["provenance"] = p.clone();
+        }
         if !self.warnings.is_empty() {
             out["warnings"] = self
                 .warnings
@@ -172,6 +178,7 @@ pub(crate) fn compile_at(
                     plan,
                     mapping: None,
                     joined: vec![],
+                    join: None,
                 }],
                 class: None,
                 warnings: vec![],
@@ -249,6 +256,7 @@ fn run_inner(
     let mut answer = Answer {
         rows: vec![],
         warnings: c.warnings.clone(),
+        provenance: row_set_provenance(c, mode),
     };
     // (row, its values in canonical names for the merge)
     let mut rows: Vec<(J, PropertyMap)> = vec![];
@@ -426,6 +434,63 @@ fn canonical_group(
     out
 }
 
+/// PR 13 (AIKOQL-002): the row-set provenance of the plans a query executes — the granularity
+/// label, the response shape's version, the ontology that supplied the mappings (null for a
+/// bare registry), and every mapping a plan reads, in plan order. Omitted entirely when no
+/// mapping was used (raw, physical type, TRAVERSE, a class with no mappings): nothing is ever
+/// fabricated.
+fn row_set_provenance(c: &SemanticCompile, mode: Mode) -> Option<J> {
+    // a raw query applies no mappings: its response stays exactly as it always was
+    if mode == Mode::Raw {
+        return None;
+    }
+    let mut mappings: Vec<J> = Vec::new();
+    let mut joins: Vec<J> = Vec::new();
+    for p in &c.plans {
+        if let Some(m) = &p.mapping {
+            mappings.push(mapping_json(m));
+        }
+        if let Some(j) = &p.join {
+            if !p.joined.is_empty() {
+                let record = json!({
+                    "kind": match j.kind {
+                        aikoql_compiler::parser::ast::JoinKind::Inner => "inner",
+                        aikoql_compiler::parser::ast::JoinKind::Left => "left",
+                    },
+                    "on_left": j.on_left,
+                    "on_right": j.on_right,
+                    "joined": p.joined.iter().map(mapping_json).collect::<Vec<_>>(),
+                });
+                // one join clause, however many left plans execute it: the record is emitted once
+                if !joins.contains(&record) {
+                    joins.push(record);
+                }
+            }
+        }
+    }
+    // no MappingUsed anywhere — not on the left plans, not under a join — means no provenance
+    if mappings.is_empty() && joins.is_empty() {
+        return None;
+    }
+    let ontology = c.ontology.as_ref().map_or(J::Null, |id| {
+        json!({
+            "koid": id.koid.to_hex(),
+            "version": id.version,
+            "semantic_version": id.semantic_version,
+        })
+    });
+    let mut block = json!({
+        "schema_version": 1,
+        "granularity": "row_set",
+        "ontology": ontology,
+        "mappings": mappings,
+    });
+    if !joins.is_empty() {
+        block["joins"] = json!(joins);
+    }
+    Some(block)
+}
+
 fn mapping_json(m: &MappingUsed) -> J {
     json!({
         "source": m.source,
@@ -469,4 +534,138 @@ pub(crate) fn explain(c: &SemanticCompile) -> J {
         })),
         "warnings": c.warnings.iter().map(|w| json!({"code": w.code, "message": w.message})).collect::<Vec<_>>(),
     })
+}
+
+#[cfg(test)]
+mod provenance_fuzz_tests {
+    use super::*;
+    use aikoql_compiler::resolve::JoinUsed;
+    use aikoql_kernel::ir::IrPlan;
+    use aikoql_kernel::knowledge::ontology::OntologyIdentity;
+    use aikoql_kernel::KOID;
+    use std::collections::BTreeMap;
+
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            self.0 >> 11
+        }
+    }
+
+    fn mapping(r: &mut Rng) -> MappingUsed {
+        MappingUsed {
+            source: format!("s{}", r.next() % 3),
+            physical_type: format!("t{}", r.next() % 5),
+            class: format!("c{}", r.next() % 4),
+            physical_of: BTreeMap::new(),
+        }
+    }
+
+    /// PR 13 C5: any compile output — hostile or not — yields either no block or a well-formed
+    /// one: schema_version 1, the row_set label, mappings only from the plans, and the ontology
+    /// only from the identity. Never a panic, never an invented id.
+    #[test]
+    fn any_compile_output_builds_a_well_formed_block_or_none() {
+        let mut r = Rng(0xC4_13);
+        for _ in 0..20_000 {
+            let plans = (0..r.next() % 5)
+                .map(|_| SemanticPlan {
+                    plan: IrPlan {
+                        description: None,
+                        version: 1,
+                        operators: vec![],
+                    },
+                    mapping: (r.next().is_multiple_of(2)).then(|| mapping(&mut r)),
+                    join: (r.next().is_multiple_of(2)).then(|| JoinUsed {
+                        kind: if r.next().is_multiple_of(2) {
+                            aikoql_compiler::parser::ast::JoinKind::Inner
+                        } else {
+                            aikoql_compiler::parser::ast::JoinKind::Left
+                        },
+                        on_left: format!("l{}", r.next() % 9),
+                        on_right: format!("r{}", r.next() % 9),
+                    }),
+                    // the resolver's invariant: a joined list rides a join clause only
+                    joined: Vec::new(),
+                })
+                .collect::<Vec<_>>();
+            let plans = plans
+                .into_iter()
+                .map(|mut p| {
+                    if p.join.is_some() {
+                        p.joined = vec![mapping(&mut r), mapping(&mut r)];
+                    }
+                    p
+                })
+                .collect();
+            let c = SemanticCompile {
+                plans,
+                class: None,
+                warnings: vec![],
+                ontology: (!r.next().is_multiple_of(3)).then(|| OntologyIdentity {
+                    koid: KOID([7; 16]),
+                    version: r.next(),
+                    semantic_version: Some("1.0.0".into()),
+                }),
+                merge: None,
+                aggregates: vec![],
+            };
+            for mode in [Mode::Semantic, Mode::Raw] {
+                let p = row_set_provenance(&c, mode);
+                match p {
+                    None => {
+                        let any_mapping = c
+                            .plans
+                            .iter()
+                            .any(|p| p.mapping.is_some() || !p.joined.is_empty());
+                        assert!(
+                            mode == Mode::Raw || !any_mapping,
+                            "a mapping somewhere demands a block: {c:?}"
+                        );
+                    }
+                    Some(block) => {
+                        assert_ne!(mode, Mode::Raw, "raw never carries provenance");
+                        assert_eq!(block["schema_version"], json!(1), "{block}");
+                        assert_eq!(block["granularity"], json!("row_set"), "{block}");
+                        let mappings = block["mappings"].as_array().unwrap();
+                        let planned: usize = c
+                            .plans
+                            .iter()
+                            .map(|p| usize::from(p.mapping.is_some()))
+                            .sum();
+                        assert_eq!(mappings.len(), planned, "{block}");
+                        match &c.ontology {
+                            Some(id) => {
+                                assert_eq!(block["ontology"]["koid"], json!(id.koid.to_hex()));
+                                assert_eq!(block["ontology"]["version"], json!(id.version));
+                            }
+                            None => assert!(block["ontology"].is_null(), "{block}"),
+                        }
+                        // the mapping fields are exactly the compiled ones, never invented
+                        let mut planned: Vec<&MappingUsed> = c
+                            .plans
+                            .iter()
+                            .flat_map(|p| p.mapping.iter().chain(p.joined.iter()))
+                            .collect();
+                        planned.dedup_by(|a, b| {
+                            (a.source.as_str(), a.physical_type.as_str())
+                                == (b.source.as_str(), b.physical_type.as_str())
+                        });
+                        for m in block["mappings"].as_array().unwrap() {
+                            assert!(
+                                planned.iter().any(|p| {
+                                    p.source == m["source"] && p.physical_type == m["physical_type"]
+                                }),
+                                "an invented mapping: {block}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

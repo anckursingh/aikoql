@@ -88,3 +88,14 @@ def test_close_releases_store_lock_for_immediate_reopen(tmp_path):
     a2 = Agent.connect(p)
     assert a2.remember("note", {"body": "second"})["koid"]
     a2.close()
+
+
+def test_embedded_forget_passes_koid_in_the_native_order(db):
+    """The native forget is (subject, koid); the wrapper must map its
+    (koid, mode, subject) onto it, not shift koid into the subject slot."""
+    r = db.remember("note", {"topic": "pet", "body": "cats"})
+    koid = r["koid"]
+    db.forget(koid)  # default mode "tombstone", default subject
+    gone = db.get(koid)
+    assert gone is None or gone.get("lifecycle") == "deleted", \
+        f"forget must tombstone {koid}: {gone}"

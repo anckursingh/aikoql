@@ -17,10 +17,12 @@ pub mod tx;
 
 pub use client::{Client, SessionParams, Tls, MIN_SERVER_VERSION};
 pub use embedded::Embedded;
-pub use error::{Error, McpError};
+pub use error::{codes, Error, McpError};
 pub use fuzz::{SessionIdentity, ToolInfo};
 pub use tools::{
-    FindSimilarParams, KnowledgeObject, Metrics, RememberParams, Remembered, ScoredKO,
+    decode_schema_profile, decode_stream_chunk, query_args, FindSimilarParams, KnowledgeObject,
+    Metrics, QueryMode, QueryParams, RememberParams, Remembered, SchemaProfile, SchemaTypeInfo,
+    ScoredKO, StreamChunk, StreamRow,
 };
 pub use tx::{CommitResult, StagedOp, Tx};
 

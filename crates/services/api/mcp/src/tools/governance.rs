@@ -1706,3 +1706,240 @@ mod tests {
         assert_eq!(h["versions"][0]["decision"]["kind"], "rediscover", "{h}");
     }
 }
+
+#[cfg(test)]
+mod identity_crosswalk_tests {
+    use crate::sources::testkit::kernel;
+    use crate::tools::tool_save_ontology;
+    use serde_json::json;
+
+    fn admin(tenant: Option<&str>) -> serde_json::Value {
+        let mut a = json!({"subject": "admin", "roles": ["admin"]});
+        if let Some(t) = tenant {
+            a["tenant"] = json!(t);
+        }
+        a
+    }
+
+    fn crosswalk() -> serde_json::Value {
+        json!({"a": {"class": "Customer", "source": "lgd", "container": "lgd_district", "field": "district_code"},
+               "b": {"class": "Customer", "source": "udyam", "container": "udyam_units", "field": "district_code"}})
+    }
+
+    /// PR 12 C5: a save carrying a crosswalk is stamped to schema_version 2 by the server (the
+    /// decode passes), and the kernel's adoption gate then refuses it — a crosswalk enters only
+    /// through an approved identity adoption, which the save tool cannot carry.
+    #[test]
+    fn a_crosswalk_save_is_stamped_and_the_adoption_gate_refuses_it() {
+        let k = kernel();
+        let a = {
+            let mut a = admin(None);
+            a["definition"] = json!({"namespace": "shop", "version": "1",
+                "classes": [{"name": "Customer"}],
+                "crosswalks": [crosswalk()]});
+            a
+        };
+        let r = tool_save_ontology(&k, &a);
+        let e = r.expect_err("the adoption gate refuses a crosswalk save");
+        assert!(
+            e.contains("ONT-GOV-008"),
+            "the refusal is the governance code, not a version error: {e}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod identity_rediscovery_tests {
+    use crate::sources::testkit::kernel;
+    use crate::tools::tool_discover_ontology;
+    use aikoql_kernel::knowledge::governance::{
+        DecisionInput, Publication, Review, ReviewKind, DIRECT_POLICY,
+    };
+    use aikoql_kernel::knowledge::ontology::{
+        CrosswalkDef, CrosswalkEndpoint, ONTOLOGY_TYPE, SCHEMA_VERSION,
+    };
+    use aikoql_kernel::knowledge::proposal::{ProposalDef, ProposalKind, RunDef, PROPOSAL_TYPE};
+    use aikoql_kernel::*;
+    use serde_json::json;
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    fn admin(tenant: Option<&str>) -> serde_json::Value {
+        let mut a = json!({"subject": "admin", "roles": ["admin"]});
+        if let Some(t) = tenant {
+            a["tenant"] = json!(t);
+        }
+        a
+    }
+
+    fn who(name: &str, roles: &[&str]) -> Subject {
+        Subject::with_roles(name, roles)
+    }
+
+    fn everyone() -> Option<SecurityDescriptor> {
+        Some(SecurityDescriptor {
+            owner: "admin".into(),
+            acl: vec![AclEntry {
+                principal: "*".into(),
+                action: Action::Read,
+                effect: Effect::Allow,
+            }],
+            classification: None,
+        })
+    }
+
+    fn identity_proposal(k: &Kernel) -> KOID {
+        let run = RunDef {
+            created_at: 1_000,
+            proposal_count: 1,
+            ..Default::default()
+        };
+        let endpoint = |source: &str, container: &str, field: &str| {
+            Value::Map(BTreeMap::from([
+                ("source".to_string(), Value::Text(source.into())),
+                ("container".to_string(), Value::Text(container.into())),
+                ("field".to_string(), Value::Text(field.into())),
+            ]))
+        };
+        let p = ProposalDef {
+            namespace: "discovered".into(),
+            kind: ProposalKind::Identity,
+            candidate: Value::Map(BTreeMap::from([
+                (
+                    "a".to_string(),
+                    endpoint("lgd", "lgd_district", "district_code"),
+                ),
+                (
+                    "b".to_string(),
+                    endpoint("udyam", "udyam_units", "district_code"),
+                ),
+            ])),
+            method: "identity_overlap".into(),
+            method_version: "1".into(),
+            policy_version: "identity_overlap/1".into(),
+            created_at: 1_000,
+            run: run.id(None),
+            ..Default::default()
+        };
+        let id = p.id(None).unwrap();
+        let mut r = RememberRequest::create(
+            who("admin", &["admin"]),
+            Metadata {
+                type_name: PROPOSAL_TYPE.into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec![],
+            },
+        );
+        r.koid = Some(id);
+        r.properties = p.to_property_map();
+        r.security = everyone();
+        k.transact_records(vec![TransactionOp::new(r.context.clone(), r)])
+            .unwrap();
+        id
+    }
+
+    /// PR 12: rediscovery keeps adopted crosswalks (the reviewer's drop hole).
+    #[test]
+    fn rediscovery_keeps_adopted_crosswalks() {
+        let k = kernel();
+        let mut def = OntologyDef {
+            namespace: "discovered".into(),
+            version: "1".into(),
+            ..Default::default()
+        };
+        def.classes.insert(
+            "Note".into(),
+            aikoql_kernel::knowledge::ontology::ClassDef {
+                name: "Note".into(),
+                ..Default::default()
+            },
+        );
+        def.crosswalks = vec![CrosswalkDef {
+            a: CrosswalkEndpoint {
+                class: "Note".into(),
+                source: "lgd".into(),
+                container: "lgd_district".into(),
+                field: "district_code".into(),
+                extra: Default::default(),
+            },
+            b: CrosswalkEndpoint {
+                class: "Note".into(),
+                source: "udyam".into(),
+                container: "udyam_units".into(),
+                field: "district_code".into(),
+                extra: Default::default(),
+            },
+            extra: Default::default(),
+        }];
+        def.schema_version = Some(SCHEMA_VERSION);
+        let p = identity_proposal(&k);
+        k.review(Review {
+            context: who("bob", &["ontology-reviewer"]).into(),
+            target: p,
+            kind: ReviewKind::Approve,
+            rationale: Some("checked".into()),
+            evidence: vec![],
+        })
+        .unwrap();
+        let first = k
+            .publish_ontology(Publication {
+                context: who("alice", &["admin"]).into(),
+                koid: None,
+                expected_version: 0,
+                metadata: Metadata {
+                    type_name: ONTOLOGY_TYPE.into(),
+                    tenant: None,
+                    schema_version: 1,
+                    tags: vec!["auto-discovered".into()],
+                },
+                properties: def.to_property_map(),
+                security: everyone(),
+                note: None,
+                decision: DecisionInput {
+                    kind: "adopt".into(),
+                    policy: DIRECT_POLICY.into(),
+                    policy_version: 1,
+                    rationale: None,
+                    evidence: vec![],
+                    evidence_versions: Default::default(),
+                    expected_policy_generation: None,
+                    proposal: Some(p),
+                },
+                dependents: vec![],
+                dependents_truncated: false,
+                rolled_back_from: None,
+                idempotency_key: None,
+            })
+            .unwrap();
+        let before = OntologyDef::decode(
+            &k.get(who("admin", &["admin"]), &first.koid)
+                .unwrap()
+                .properties,
+        )
+        .unwrap();
+        assert_eq!(before.crosswalks.len(), 1);
+        // a stored object gives discovery something to build from, so the rediscovery path runs
+        k.remember(RememberRequest::create(
+            who("admin", &["admin"]),
+            Metadata {
+                type_name: "Note".into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec![],
+            },
+        ))
+        .unwrap();
+        // rediscovery over the auto-discovered ontology must not drop the adopted crosswalk
+        let out = tool_discover_ontology(&k, &admin(None)).unwrap();
+        assert_eq!(out["sections_dropped"], json!(false), "{out}");
+        let after = crate::http::active_ontology_for(&k, None)
+            .map(|(ko, _)| OntologyDef::decode(&ko.properties).unwrap());
+        assert_eq!(
+            after.map(|d| d.crosswalks.len()),
+            Some(1),
+            "rediscovery keeps adopted crosswalks"
+        );
+        let _ = Arc::new(());
+    }
+}

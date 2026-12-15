@@ -6,6 +6,38 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
+/// SDK-11: the protocol/errors.json taxonomy plus the SDK-local codes, each
+/// exported as a constant matching its string exactly. Branch on these,
+/// never on message text. A server may send a code not listed here; it is
+/// kept exactly as sent.
+pub mod codes {
+    pub const AUTHENTICATION_FAILED: &str = "AUTHENTICATION_FAILED";
+    pub const AUTHORIZATION_FAILED: &str = "AUTHORIZATION_FAILED";
+    pub const NOT_FOUND: &str = "NOT_FOUND";
+    pub const INVALID_ARGUMENT: &str = "INVALID_ARGUMENT";
+    pub const INVALID_QUERY: &str = "INVALID_QUERY";
+    pub const CONFLICT: &str = "CONFLICT";
+    pub const VERSION_MISMATCH: &str = "VERSION_MISMATCH";
+    pub const TIMEOUT: &str = "TIMEOUT";
+    pub const CANCELLED: &str = "CANCELLED";
+    pub const RESOURCE_EXHAUSTED: &str = "RESOURCE_EXHAUSTED";
+    pub const UNAVAILABLE: &str = "UNAVAILABLE";
+    pub const INTERNAL: &str = "INTERNAL";
+    pub const PROTOCOL_ERROR: &str = "PROTOCOL_ERROR";
+    pub const DATA_CORRUPTION: &str = "DATA_CORRUPTION";
+    pub const UNKNOWN_ONTOLOGY_CONCEPT: &str = "UNKNOWN_ONTOLOGY_CONCEPT";
+    pub const UNKNOWN_TOOL: &str = "UNKNOWN_TOOL";
+    pub const ACCESS_DENIED: &str = "ACCESS_DENIED";
+    pub const VALIDATION_ERROR: &str = "VALIDATION_ERROR";
+    pub const VERSION_CONFLICT: &str = "VERSION_CONFLICT";
+    pub const RATE_LIMITED: &str = "RATE_LIMITED";
+    pub const RETRYABLE: &str = "RETRYABLE";
+    pub const NOT_LEADER: &str = "NOT_LEADER";
+    pub const COMPILE_ERROR: &str = "COMPILE_ERROR";
+    pub const NOT_A_PROGRAM: &str = "NOT_A_PROGRAM";
+    pub const FRAME_TOO_LARGE: &str = "FRAME_TOO_LARGE";
+}
+
 /// A structured error from the MCP server (MRFC-0040 error codes): the
 /// tool-level ok/error envelope and RPC-level failures both carry it.
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -202,5 +202,13 @@ then
   fail=1
 fi
 
+# 5. the tool-registry artifact is current (SDK-01): the generator's
+# -check regenerates and compares; needs the built server binary
+if [ -x "$root/target/debug/aikoql" ] && command -v go >/dev/null 2>&1; then
+  if ! (cd "$root/crates/sdk/go" && go run ./cmd/tool-registry -bin "$root/target/debug/aikoql" -check -out "$root/protocol/tools.json"); then
+    fail=1
+  fi
+fi
+
 [ "$fail" -eq 0 ] && echo "SDK COMPAT: workspace/go/python all pinned to $min"
 exit "$fail"

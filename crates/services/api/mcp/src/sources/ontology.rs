@@ -1838,14 +1838,14 @@ mod tests {
             // a newer server stored the active ontology with a schema version this build can't write
             let newer = k
                 .clone_handle()
-                .with_known_ontology_schema(2)
+                .with_known_ontology_schema(3)
                 .with_ungoverned_ontology_writes(true);
             crate::tools::tool_remember(
                 &newer,
                 &json!({
                     "subject": "admin", "roles": ["admin"], "type_name": "Ontology",
                     "tags": ["auto-discovered"],
-                    "properties": {"namespace": "n", "version": "1.0", "schema_version": 2,
+                    "properties": {"namespace": "n", "version": "1.0", "schema_version": 3,
                                    "classes": [{"name": "Legacy"}]},
                 }),
             )

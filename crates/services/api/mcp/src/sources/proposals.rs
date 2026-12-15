@@ -28,6 +28,8 @@ pub(crate) struct RunInput {
     pub policies: Vec<String>,
     pub created_at: u64,
     pub proposals: Vec<Proposed>,
+    /// What the run skipped and why (bounded, no source values).
+    pub warnings: Vec<String>,
 }
 
 /// What recording a run did.
@@ -121,6 +123,7 @@ pub(crate) fn plan_run(
         sources: input.sources.clone(),
         policies: input.policies.clone(),
         created_at: input.created_at,
+        warnings: input.warnings.clone(),
         ..Default::default()
     };
     let run_id = run.id(tenant);
@@ -364,6 +367,7 @@ pub(crate) fn record_drift(
         policies,
         created_at,
         proposals,
+        warnings: Vec::new(),
     };
     let r = record_run(k, ctx, &input)?;
     reply["run"] = serde_json::json!(r.run.to_hex());
@@ -599,26 +603,44 @@ fn record_sources(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
     let mut policies: Vec<String> = POLICIES
         .iter()
         .map(|p| p.to_string())
-        .chain([format!("terms/{}", aikoql_ingestion::TERMS_VERSION)])
+        .chain([
+            format!("terms/{}", aikoql_ingestion::TERMS_VERSION),
+            "identity_overlap/1".to_string(),
+        ])
         .collect();
     // a model run that completed is its own run; one that failed or ran late is the deterministic run
+    // the stored profiles joined onto a copy of each snapshot: they never move a fingerprint,
+    // and the deterministic proposers other than the identity one never see them
+    let mut identity_warnings: Vec<String> = Vec::new();
+    let mut profiled: Vec<(String, aikoql_ingestion::ConnectorMetadata)> = Vec::new();
+    for (src, meta) in &snapshots {
+        match with_profiles(k, src, meta) {
+            Ok(p) => profiled.push((src.name.clone(), p)),
+            Err(e) => identity_warnings.push(format!(
+                "identity_overlap: source {} profiles unreadable; the source is not compared ({e})",
+                src.name
+            )),
+        }
+    }
     let asked = match model {
         None => None,
         Some((m, budget)) => {
-            // the stored profiles joined onto a copy of each snapshot: they never move a fingerprint
-            // and the deterministic proposers above never see them
-            let profiled = snapshots
-                .iter()
-                .map(|(src, meta)| with_profiles(k, src, meta))
-                .collect::<Result<Vec<_>, _>>()?;
+            // paired by NAME, never by position: a source whose profiles failed to load is
+            // absent from `profiled`, and a zip would hand its schema to its neighbor
             let profiled_inputs: Vec<SourceInput> = snapshots
                 .iter()
-                .zip(&profiled)
-                .map(|((s, _), m)| SourceInput {
-                    name: &s.name,
-                    kind: s.kind.as_str(),
-                    meta: m,
-                    admit: &s.admit_reserved,
+                .map(|(s, meta)| {
+                    let m = profiled
+                        .iter()
+                        .find(|(n, _)| *n == s.name)
+                        .map(|(_, p)| p)
+                        .unwrap_or(meta);
+                    SourceInput {
+                        name: &s.name,
+                        kind: s.kind.as_str(),
+                        meta: m,
+                        admit: &s.admit_reserved,
+                    }
                 })
                 .collect();
             let gaps = aikoql_ingestion::model_columns(&profiled_inputs);
@@ -671,6 +693,17 @@ fn record_sources(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
     proposals.extend(class_merge_proposals(&merges, &ctx).map_err(err)?);
     proposals.extend(draft_proposals(&definition_from_sources(&inputs, &[]), &ctx).map_err(err)?);
     proposals.extend(term_proposals(&ctx).map_err(err)?);
+    proposals.extend(
+        aikoql_ingestion::proposal_adapters::identity_overlap_proposals(
+            &ctx,
+            &profiled
+                .iter()
+                .map(|(n, m)| (n.as_str(), m))
+                .collect::<Vec<_>>(),
+            &mut identity_warnings,
+        )
+        .map_err(err)?,
+    );
     if let Some((who, gaps, run)) = &asked {
         proposals.extend(
             aikoql_ingestion::proposal_adapters::type_model_proposals(&ctx, gaps, run, who)
@@ -699,22 +732,28 @@ fn record_sources(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
         let c = &p.proposal.candidate;
         p.proposal.impact = match p.proposal.kind {
             ProposalKind::Identity => {
-                let held = &published["identities"][text(c, "container")];
-                let columns: Vec<crate::J> = match c {
-                    Value::Map(m) => match m.get("columns") {
-                        Some(Value::List(l)) => {
-                            l.iter().map(crate::helpers::value_to_json).collect()
-                        }
-                        _ => Vec::new(),
-                    },
-                    _ => Vec::new(),
-                };
-                if held.is_null() {
+                // the naming shapes keep the identity view; the cross-source pair shape (a/b
+                // endpoints) is New until the published crosswalks view lands (PR 12 C5)
+                if matches!(c, Value::Map(m) if m.contains_key("a") && m.contains_key("b")) {
                     CompatibilityImpact::New
-                } else if *held == crate::J::Array(columns) {
-                    CompatibilityImpact::AlreadyPublished
                 } else {
-                    CompatibilityImpact::ConflictsWithPublished
+                    let held = &published["identities"][text(c, "container")];
+                    let columns: Vec<crate::J> = match c {
+                        Value::Map(m) => match m.get("columns") {
+                            Some(Value::List(l)) => {
+                                l.iter().map(crate::helpers::value_to_json).collect()
+                            }
+                            _ => Vec::new(),
+                        },
+                        _ => Vec::new(),
+                    };
+                    if held.is_null() {
+                        CompatibilityImpact::New
+                    } else if *held == crate::J::Array(columns) {
+                        CompatibilityImpact::AlreadyPublished
+                    } else {
+                        CompatibilityImpact::ConflictsWithPublished
+                    }
                 }
             }
             ProposalKind::Relationship if !text(c, "from").is_empty() => {
@@ -743,10 +782,19 @@ fn record_sources(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
         policies,
         created_at,
         proposals,
+        warnings: identity_warnings.clone(),
     };
     let ctx = KnowledgeContext::new(crate::session::subject_of(args));
     let r = record_run(k, &ctx, &input)?;
     let mut warnings: Vec<String> = super::merges_cut_warning(merges_cut).into_iter().collect();
+    // bounded: whatever a hostile schema triggers, the reply and the run record stay small
+    const WARNINGS_MAX: usize = 64;
+    if identity_warnings.len() > WARNINGS_MAX {
+        let cut = identity_warnings.len() - WARNINGS_MAX;
+        identity_warnings.truncate(WARNINGS_MAX);
+        identity_warnings.push(format!("... and {cut} more"));
+    }
+    warnings.extend(identity_warnings);
     let mut reply = serde_json::json!({
         "run": r.run.to_hex(), "proposals": r.proposals, "evidence": r.evidence,
         "written": r.written, "already_recorded": r.already_recorded,
@@ -873,6 +921,7 @@ mod tests {
             policies,
             created_at,
             proposals,
+            warnings: Vec::new(),
         }
     }
 
@@ -1421,6 +1470,7 @@ mod tests {
             policies,
             created_at: 1,
             proposals,
+            warnings: Vec::new(),
         };
         let k = kernel();
         let report = record_run(&k, &ctx(None), &run).unwrap();
@@ -2778,5 +2828,124 @@ mod tests {
                 );
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod identity_real_world_tests {
+    use super::*;
+
+    /// PR 12 C6: the lgd/udyam shape end to end — two sqlite sources whose district-code columns
+    /// share a code list, profiled with the columns revealed, yield one identity_overlap proposal
+    /// naming both endpoints, through the real proposals tool.
+    #[test]
+    fn lgd_and_udyam_district_codes_propose_one_identity() {
+        use crate::sources::testkit::{conn, make, sqlite_source, tmp_db};
+        let lgd = tmp_db("lgd-identity");
+        make(
+            &lgd,
+            "CREATE TABLE lgd_district (district_code TEXT PRIMARY KEY, name TEXT);
+             INSERT INTO lgd_district VALUES
+               ('101','A'),('102','B'),('103','C'),('104','D'),('105','E'),('106','F'),('107','G'),('108','H');",
+        );
+        let udyam = tmp_db("udyam-identity");
+        make(
+            &udyam,
+            "CREATE TABLE udyam_units (unit_id INTEGER PRIMARY KEY, district_code TEXT);
+             INSERT INTO udyam_units VALUES
+               (1,'102'),(2,'103'),(3,'104'),(4,'105'),(5,'106'),(6,'107'),(7,'108'),(8,'109');",
+        );
+        let reveal = |name: &str, table: &str| {
+            let mut s = sqlite_source(name, None);
+            s.reveal =
+                std::collections::BTreeMap::from([(table.into(), vec!["district_code".into()])]);
+            s
+        };
+        crate::sources::with_test_sources(
+            vec![
+                reveal("lgd", "lgd_district"),
+                reveal("udyam", "udyam_units"),
+            ],
+            vec![("lgd".into(), conn(&lgd)), ("udyam".into(), conn(&udyam))],
+            || {
+                let k = crate::sources::testkit::kernel();
+                for s in ["lgd", "udyam"] {
+                    crate::sources::service::tool_sources_discover(
+                        &k,
+                        &serde_json::json!({"source": s, "mode": "profile"}),
+                        "x",
+                    )
+                    .unwrap();
+                }
+                let out = super::tool_sources_proposals(
+                    &k,
+                    &serde_json::json!({"sources": ["lgd", "udyam"], "subject": "admin", "roles": ["admin"]}),
+                    "x",
+                )
+                .unwrap();
+                let written = out["written"].as_u64().unwrap();
+                assert!(written >= 1, "{out}");
+                let proposals = k
+                    .scan_by_type(
+                        &crate::Subject::with_roles("admin", &["admin"]),
+                        aikoql_kernel::knowledge::proposal::PROPOSAL_TYPE,
+                    )
+                    .unwrap();
+                for s in ["lgd", "udyam"] {
+                    let src = crate::sources::configured()
+                        .into_iter()
+                        .find(|c| c.name == s)
+                        .unwrap();
+                    let meta = crate::sources::store::latest_snapshot(&k, &src)
+                        .unwrap()
+                        .unwrap();
+                    let profiled = super::with_profiles(&k, &src, &meta).unwrap();
+                    for c in &profiled.containers {
+                        for f in &c.fields {
+                            eprintln!(
+                                "PROBE2 {s}.{}.{} code_list={:?}",
+                                c.name,
+                                f.name,
+                                f.profile
+                                    .as_ref()
+                                    .and_then(|p| p.code_list.as_ref())
+                                    .map(|l| l.len())
+                            );
+                        }
+                    }
+                }
+                let identity: Vec<_> = proposals
+                    .iter()
+                    .filter(|ko| {
+                        ko.properties.get("inference_method")
+                            == Some(&Value::Text("identity_overlap".into()))
+                    })
+                    .collect();
+                assert_eq!(identity.len(), 1, "one identity proposal");
+                let ko = identity[0];
+                assert_eq!(
+                    ko.properties.get("kind"),
+                    Some(&Value::Text("identity".into()))
+                );
+                // the endpoints name both sources, and never a measured stat in the candidate
+                let Value::Map(candidate) = ko.properties.get("candidate_definition").unwrap()
+                else {
+                    panic!("the candidate is the endpoint pair");
+                };
+                for key in ["a", "b"] {
+                    let Value::Map(e) = candidate.get(key).unwrap() else {
+                        panic!("{key} is an endpoint");
+                    };
+                    assert!(
+                        e.contains_key("source")
+                            && e.contains_key("container")
+                            && e.contains_key("field")
+                    );
+                }
+                let text = format!("{candidate:?}");
+                assert!(text.contains("lgd") && text.contains("udyam"), "{text}");
+                assert!(!text.contains("jaccard"), "stats never enter the candidate");
+            },
+        )
     }
 }

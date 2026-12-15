@@ -337,8 +337,10 @@ class ProtocolMachine(RuleBasedStateMachine):
             {"id": req.get("id"), "result": head}]
         gen = self.client.aikoql_stream("MATCH x")
         assert next(gen) == head
-        with pytest.raises(socket.timeout):
+        # SDK-10: a stalled stream read is the frozen TIMEOUT classification
+        with pytest.raises(McpError) as e:
             next(gen)
+        assert e.value.code == "TIMEOUT" and e.value.retryable
         self.state = "INITIALIZED"  # the generator died, the client lives
 
     @rule()
