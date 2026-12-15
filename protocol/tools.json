@@ -1543,72 +1543,72 @@
    "name": "intelligence_query",
    "description": "Generate and preflight a governed, read-only KOQL query. MCP supports preview only. Requires the configured [chat] model.",
    "inputSchema": {
-    "type": "object",
     "additionalProperties": false,
     "properties": {
-     "schema_version": {
-      "type": "string",
-      "enum": [
-       "2.0.0"
-      ]
-     },
-     "question": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 8000
-     },
-     "mode": {
-      "type": "string",
-      "enum": [
-       "preview"
-      ]
-     },
-     "conversation_ref": {
-      "type": "string",
-      "maxLength": 256
-     },
-     "clarification_token": {
-      "type": "string",
-      "maxLength": 512
-     },
      "clarification_answers": {
       "type": "object"
      },
-     "locale": {
-      "type": "string",
-      "maxLength": 35
+     "clarification_token": {
+      "maxLength": 512,
+      "type": "string"
      },
-     "time_zone": {
-      "type": "string",
-      "maxLength": 64
+     "client_request_id": {
+      "maxLength": 128,
+      "type": "string"
      },
-     "max_rows": {
-      "type": "integer",
-      "minimum": 1,
-      "maximum": 1000
-     },
-     "include_query": {
-      "type": "boolean"
+     "conversation_ref": {
+      "maxLength": 256,
+      "type": "string"
      },
      "include_explain": {
       "type": "boolean"
      },
+     "include_query": {
+      "type": "boolean"
+     },
+     "locale": {
+      "maxLength": 35,
+      "type": "string"
+     },
+     "max_rows": {
+      "maximum": 1000,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "mode": {
+      "enum": [
+       "preview"
+      ],
+      "type": "string"
+     },
+     "question": {
+      "maxLength": 8000,
+      "minLength": 1,
+      "type": "string"
+     },
      "response_format": {
-      "type": "string",
       "enum": [
        "structured"
-      ]
+      ],
+      "type": "string"
      },
-     "client_request_id": {
-      "type": "string",
-      "maxLength": 128
+     "schema_version": {
+      "enum": [
+       "2.0.0"
+      ],
+      "type": "string"
+     },
+     "time_zone": {
+      "maxLength": 64,
+      "type": "string"
      }
     },
     "required": [
      "schema_version",
      "question",
      "mode"
-    ]
+    ],
+    "type": "object"
    }
   },
   {
