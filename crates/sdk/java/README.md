@@ -9,7 +9,7 @@ import com.aikoql.client.Connection;
 Connection conn = AikoqlClient.dial("127.0.0.1:9090").withToken("s3cret");
 // a server started with --tls-cert/--tls-key (SSLContext.getDefault() for a public CA):
 // AikoqlClient.dial("db.internal:9090", sslContextTrustingYourCa).withToken("s3cret");
-ResultSet rows = conn.query(new QueryParams("MATCH person RETURN *"), dl);
+Json.Value rows = conn.query(new QueryParams("MATCH person RETURN *"), dl);
 ```
 
 ```xml

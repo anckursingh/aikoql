@@ -635,7 +635,13 @@ impl Client {
         let io = open(addr, self.inner.tls.as_ref()).await?;
         *self.inner.io.lock().await = Some(io);
         *self.inner.addr.lock().unwrap() = addr.to_string();
-        self.initialize().await
+        self.initialize().await?;
+        // the new leader may list a different aikoql schema (SDK-06)
+        *self.inner.query_features.lock().unwrap() = QueryFeatures {
+            checked: false,
+            schema: None,
+        };
+        Ok(())
     }
 
     async fn call_tool_once(&self, name: &str, arguments: Option<Value>) -> Result<Value, Error> {

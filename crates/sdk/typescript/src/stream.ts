@@ -48,7 +48,8 @@ export function decodeStreamChunk(payload: unknown): StreamChunk {
   if (typeof doc.stream_id !== "string" || doc.stream_id === "") {
     throw malformedStream("stream_id is not a non-empty string");
   }
-  if (typeof doc.chunk !== "number" || !Number.isInteger(doc.chunk) || doc.chunk < 0) {
+  if (typeof doc.chunk !== "number" || !Number.isInteger(doc.chunk) ||
+      !Number.isSafeInteger(doc.chunk) || doc.chunk < 0) {
     throw malformedStream("chunk is not a non-negative integer");
   }
   if (!("results" in doc)) throw malformedStream("has no results");
@@ -61,7 +62,8 @@ export function decodeStreamChunk(payload: unknown): StreamChunk {
   let totalChunks: number | undefined;
   if ("total_chunks" in doc && doc.total_chunks !== undefined) {
     const tt = doc.total_chunks;
-    if (typeof tt !== "number" || !Number.isInteger(tt) || tt < 0) {
+    if (typeof tt !== "number" || !Number.isInteger(tt) ||
+        !Number.isSafeInteger(tt) || tt < 0) {
       throw malformedStream("total_chunks is not a non-negative integer");
     }
     totalChunks = tt;

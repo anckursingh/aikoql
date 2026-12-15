@@ -593,7 +593,7 @@ class McpClient:
         frame = json.dumps(payload, default=str) + "\n"
         self._sock.sendall(frame.encode("utf-8"))
 
-    def _recv(self) -> dict:
+    def _recv(self, strict: bool = False) -> dict:
         while True:
             # Check if we already have a full line in buffer.
             if b"\n" in self._buf:
@@ -603,6 +603,11 @@ class McpClient:
                     continue
                 frame = parse_frame(text)
                 if not isinstance(frame, dict):
+                    if strict:
+                        # a valid-JSON non-object while a stream is open is a
+                        # protocol violation, never noise
+                        raise McpError(code=CODE_PROTOCOL_ERROR,
+                                       message="aikoql: non-object frame while streaming")
                     # valid JSON but not an object (a number, string, array,
                     # null): malformed — never a response, never a notify
                     continue
@@ -832,6 +837,9 @@ class McpClient:
         self.host, self.port = host.strip("[]"), int(port)
         self.connect(self._timeout)
         self.initialize(*self._init_args)
+        # the new leader may list a different aikoql schema (SDK-06)
+        self._query_features_checked = False
+        self._query_features_schema = None
 
     def _call_tool_once(self, name: str, arguments: Optional[dict] = None) -> dict:
         params: Dict[str, Any] = {"name": name}
@@ -929,6 +937,10 @@ class McpClient:
                 try:
                     tools = self.list_tools()
                 except McpError as e:
+                    # a transport failure is not a schema mismatch — it
+                    # must surface as itself, never as VERSION_MISMATCH
+                    if e.code in ("IO", CODE_TIMEOUT, CODE_UNAVAILABLE):
+                        raise
                     raise McpError(
                         code=CODE_VERSION_MISMATCH,
                         message=f"tools/list failed, so the aikoql options cannot be verified: {e.message}")
@@ -1071,17 +1083,24 @@ class McpClient:
             return
         while received < head.total_chunks:
             try:
-                frame = self._recv()
+                frame = self._recv(strict=True)
+            except socket.timeout:
+                raise McpError(code=CODE_TIMEOUT,
+                               message="no response within the deadline",
+                               retryable=True,
+                               suggestion="Retry with backoff; the request may have committed.")
             except (ValueError, json.JSONDecodeError):
                 raise McpError(code=CODE_PROTOCOL_ERROR,
                                message="aikoql: non-JSON frame while streaming")
-            p = _stream_notify(frame, head.stream_id)
-            if p is None:
-                if frame.get("method") == "notifications/notify":
-                    raise McpError(code=CODE_PROTOCOL_ERROR,
-                                   message="aikoql: malformed notify while streaming")
-                continue
+            if frame.get("method") != "notifications/notify":
+                continue  # an unrelated event while streaming is never an error
+            p = frame.get("params")
+            if not isinstance(p, dict):
+                raise McpError(code=CODE_PROTOCOL_ERROR,
+                               message="aikoql: malformed notify while streaming")
             ch = decode_stream_chunk(p)
+            if ch.stream_id != head.stream_id:
+                continue  # another stream's frame — not ours
             if ch.chunk != expected:
                 raise McpError(code=CODE_PROTOCOL_ERROR,
                                message="aikoql: stream chunk out of order")
@@ -1112,7 +1131,16 @@ class McpClient:
         total = resp.get("total_chunks", 1)
         received = 1
         while received < total:
-            frame = self._recv()
+            try:
+                frame = self._recv(strict=True)
+            except socket.timeout:
+                raise McpError(code=CODE_TIMEOUT,
+                               message="no response within the deadline",
+                               retryable=True,
+                               suggestion="Retry with backoff; the request may have committed.")
+            except (ValueError, json.JSONDecodeError):
+                raise McpError(code=CODE_PROTOCOL_ERROR,
+                               message="aikoql: non-JSON frame while streaming")
             p = _stream_notify(frame, stream_id)
             if p is None:
                 continue

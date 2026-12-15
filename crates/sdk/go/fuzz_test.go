@@ -125,30 +125,61 @@ func FuzzDecodeToolEnvelope(f *testing.F) {
 	})
 }
 
-// FuzzDecodeStreamChunk — a successful params decode must re-round-trip to
-// the same stream id and done flag.
+// FuzzDecodeStreamChunk (SDK-10) — a successful decode must re-round-trip:
+// the strict decoder rejects anything it cannot decode back identically,
+// and a decode that succeeds is stable under re-encoding.
 func FuzzDecodeStreamChunk(f *testing.F) {
-	f.Add([]byte(`{"stream_id":"s1","done":true}`))
+	f.Add([]byte(`{"stream_id":"s1","chunk":0,"total_chunks":1,"results":[]}`))
+	f.Add([]byte(`{"stream_id":"s1","chunk":1,"done":true,"results":[{"a":1}]}`))
 	f.Add([]byte(`{"stream_id":"s1"}`))
-	f.Add([]byte(`{"stream_id":"s1","done":false}`))
-	f.Add([]byte(`{}`))
+	f.Add([]byte(`{"stream_id":"s1","chunk":0,"results":null}`))
 	f.Add([]byte(`null`))
+	f.Add([]byte(`[]`))
+	f.Add([]byte(`{"stream_id":"","chunk":-1,"results":"x"}`))
 	f.Fuzz(func(t *testing.T, data []byte) {
-		id, done, err := decodeStreamNotify(data)
+		ch, err := decodeStreamChunk(data)
 		if err != nil {
 			return
 		}
-		round, rerr := json.Marshal(struct {
-			StreamID string `json:"stream_id"`
-			Done     bool   `json:"done"`
-		}{id, done})
+		round, rerr := json.Marshal(map[string]any{
+			"stream_id": ch.StreamID, "chunk": ch.Chunk, "done": ch.Done, "results": ch.Results,
+		})
 		if rerr != nil {
 			t.Fatalf("re-marshal: %v", rerr)
 		}
-		id2, done2, err2 := decodeStreamNotify(round)
-		if err2 != nil || id2 != id || done2 != done {
-			t.Fatalf("round-trip drifted: (%q,%v,%v) vs (%q,%v,%v)",
-				id, done, err, id2, done2, err2)
+		ch2, err2 := decodeStreamChunk(round)
+		if err2 != nil || ch2.StreamID != ch.StreamID || ch2.Chunk != ch.Chunk ||
+			ch2.Done != ch.Done || len(ch2.Results) != len(ch.Results) {
+			t.Fatalf("round-trip drifted: %+v (%v) vs %+v (%v)", ch, err, ch2, err2)
+		}
+	})
+}
+
+// FuzzBuildQueryArgs (SDK-05) — the wire builder never panics on hostile
+// params, and a valid params object renders the same args twice.
+func FuzzBuildQueryArgs(f *testing.F) {
+	f.Add([]byte(`{"query":"MATCH x RETURN *"}`))
+	f.Add([]byte(`{"query":"q","mode":"raw","explain":true,"subject":"alice"}`))
+	f.Add([]byte(`{"query":"q","mode":"BOGUS"}`))
+	f.Add([]byte(`{"query":"q","params":[1]}`))
+	f.Add([]byte(`{}`))
+	f.Add([]byte(`null`))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		var p QueryParams
+		if json.Unmarshal(data, &p) != nil {
+			return
+		}
+		a1, err1 := buildQueryArgs(p)
+		a2, err2 := buildQueryArgs(p)
+		if (err1 == nil) != (err2 == nil) {
+			t.Fatalf("nondeterministic validation: %v vs %v", err1, err2)
+		}
+		if err1 == nil {
+			b1, _ := json.Marshal(a1)
+			b2, _ := json.Marshal(a2)
+			if string(b1) != string(b2) {
+				t.Fatalf("nondeterministic args: %s vs %s", b1, b2)
+			}
 		}
 	})
 }

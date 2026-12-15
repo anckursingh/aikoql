@@ -161,9 +161,10 @@ func generate(bin string) ([]byte, error) {
 		RegistryVersion: 1,
 		APIMajor:        1,
 		MinServer:       aikoql.MIN_SERVER_VERSION,
-		ServerVersion:   aikoql.MIN_SERVER_VERSION, // the workspace version the server reports
-		Digest:          "sha256:" + hex.EncodeToString(sum[:]),
-		Tools:           list,
+		// the binary was built from this workspace, whose version the server reports
+		ServerVersion: aikoql.MIN_SERVER_VERSION,
+		Digest:        "sha256:" + hex.EncodeToString(sum[:]),
+		Tools:         list,
 	}
 	var outBuf bytes.Buffer
 	enc := json.NewEncoder(&outBuf)
@@ -173,9 +174,6 @@ func generate(bin string) ([]byte, error) {
 		return nil, err
 	}
 	out := outBuf.Bytes()
-	if err != nil {
-		return nil, err
-	}
 	return append(out, '\n'), nil
 }
 

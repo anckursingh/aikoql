@@ -9,7 +9,7 @@ const client = (await Client.dial("127.0.0.1:9090")).withToken("s3cret");
 // a server started with --tls-cert/--tls-key ({} for a public CA):
 // await Client.dial("db.internal:9090", { tls: { ca: readFileSync("ca.pem") } })
 await client.remember({ type_name: "person", properties: { name: "ada" } });
-for await (const row of client.queryStream("MATCH person RETURN *")) { /* ... */ }
+for await (const row of client.queryStream("MATCH person RETURN *", "")) { /* ... */ }
 await client.close();
 ```
 
@@ -30,7 +30,7 @@ npm install @aikoql/client
 **Stream.** `queryRows(p, {signal})` is an async generator of `StreamRow {chunk, index, row}` in chunk order; an empty stream ends immediately; malformed frames throw `McpError(PROTOCOL_ERROR)`; `AbortSignal` cancels.
 
 
-**Typed helpers vs `callTool`.** The curated typed methods (remember/get/query/queryRows/discoverSchema/agent …) cover the canonical Database API; every other tool is called through `callTool` with `protocol/tools.json` (the versioned registry artifact generated from the live server).
+**Typed helpers vs `callTool`.** The curated typed methods (remember/get/query/queryRows/discoverSchema …) cover the canonical Database API; every other tool is called through `callTool` with `protocol/tools.json` (the versioned registry artifact generated from the live server).
 
 
 **Retries and idempotency.** Only `retryable` errors may be retried (with backoff); the one automatic retry the SDK performs is the NOT_LEADER redirect re-dial. Generic `callTool` calls have no idempotency key — the server keys only `remember`, `supersede`, `split_entity`, batch per-op and transaction ids — so an unkeyed write must not be retried blindly (SDK-08 boundary).

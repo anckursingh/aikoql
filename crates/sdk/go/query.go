@@ -10,6 +10,7 @@ package aikoql
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 )
@@ -133,6 +134,12 @@ func (c *Client) ensureQueryFeatures(ctx context.Context, mode QueryMode, explai
 func (c *Client) queryToolSchema(ctx context.Context) (map[string]any, error) {
 	tools, err := c.ListTools(ctx)
 	if err != nil {
+		// a transport failure is not a schema mismatch — it must surface
+		// as itself, never as VERSION_MISMATCH
+		var me *McpError
+		if errors.As(err, &me) && (me.Code == CodeUnavailable || me.Code == CodeTimeout) {
+			return nil, err
+		}
 		return nil, &McpError{Code: CodeVersionMismatch,
 			Message: fmt.Sprintf("tools/list failed, so the aikoql options cannot be verified: %s", err.Error())}
 	}

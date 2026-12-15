@@ -29,6 +29,7 @@ package aikoql
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -575,7 +576,7 @@ func (c *Client) stream(ctx context.Context, method string, params any, yieldFn 
 	for {
 		line, err := c.readLine()
 		if err != nil {
-			if cerr := ctx.Err(); cerr != nil {
+			if cerr := ctx.Err(); cerr != nil && !errors.Is(cerr, context.DeadlineExceeded) {
 				return cerr // the caller cancelled — never a TIMEOUT
 			}
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) ||
@@ -603,6 +604,12 @@ func (c *Client) stream(ctx context.Context, method string, params any, yieldFn 
 					Message: fmt.Sprintf("aikoql: %s: non-JSON frame while streaming", method)}
 			}
 			continue // pre-response noise, as the request loop skips it
+		}
+		if streamID != "" && !isJSONObject([]byte(line)) {
+			// a valid-JSON non-object (null, an array, a scalar) while a
+			// stream is open is a protocol violation, never noise
+			return &McpError{Code: CodeProtocolError,
+				Message: fmt.Sprintf("aikoql: %s: non-object frame while streaming", method)}
 		}
 		if resp.ID == id {
 			if resp.Error != nil {
@@ -819,7 +826,10 @@ func (c *Client) CallTool(ctx context.Context, name string, arguments any) (json
 	raw, err := c.callTool(ctx, name, arguments)
 	var me *McpError
 	if errors.As(err, &me) && me.Code == CodeNotLeader && me.Leader != "" && c.addr != "" {
-		c.qf = queryFeatures{} // the new leader may list a different aikoql schema
+		c.qf.mu.Lock()
+		c.qf.checked = false // the new leader may list a different aikoql schema
+		c.qf.schema = nil
+		c.qf.mu.Unlock()
 		if ferr := c.follow(ctx, me.Leader); ferr != nil {
 			return nil, errors.Join(err, ferr)
 		}
@@ -967,4 +977,11 @@ func versionLess(a, b []int) bool {
 		}
 	}
 	return len(a) < len(b)
+}
+
+// isJSONObject reports whether the first non-whitespace byte is '{' —
+// a frame that does not start an object is noise before the response and
+// a protocol violation while a stream is open.
+func isJSONObject(b []byte) bool {
+	return len(bytes.TrimLeft(b, " \t\r\n")) > 0 && bytes.TrimLeft(b, " \t\r\n")[0] == '{'
 }

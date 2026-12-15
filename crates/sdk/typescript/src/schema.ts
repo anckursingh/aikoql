@@ -60,7 +60,10 @@ export function decodeSchemaProfile(payload: unknown): SchemaProfile {
         throw malformed("a type_info entry is not an object");
       }
       const count = (entry as Record<string, unknown>).count;
-      if (typeof count !== "number" || !Number.isInteger(count) || count < 0) {
+      // JSON.parse cannot tell 1.0/1e3 from 1 (a JS platform property,
+      // documented); values beyond the safe-integer range are rejected
+      if (typeof count !== "number" || !Number.isInteger(count) ||
+          !Number.isSafeInteger(count) || count < 0) {
         throw malformed("a type_info count is not a non-negative integer");
       }
       typeInfo[name] = { count };
@@ -69,7 +72,8 @@ export function decodeSchemaProfile(payload: unknown): SchemaProfile {
   let totalTypes: number;
   if ("total_types" in doc && doc.total_types !== undefined) {
     const tt = doc.total_types;
-    if (typeof tt !== "number" || !Number.isInteger(tt) || tt < 0) {
+    if (typeof tt !== "number" || !Number.isInteger(tt) ||
+        !Number.isSafeInteger(tt) || tt < 0) {
       throw malformed("total_types is not a non-negative integer");
     }
     totalTypes = tt;

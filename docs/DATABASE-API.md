@@ -62,21 +62,26 @@ the canonical API, not an SDK-specific extension.
 ### Stream framing contract (PR 14, SDK-10)
 
 The MCP head result and every notify params share one shape:
-`{stream_id: string, chunk: int >= 0, done?: bool, total_chunks?: int >= 0,
-results: array}`. The head is the first chunk; `total_chunks` of 0 or 1
-means the head is the whole stream (no notify follows); otherwise notifies
-continue until `done` or the count. Rows are JSON values, chunked by the
-server (up to 100 per chunk).
+`{stream_id: string, chunk: int >= 0, total_chunks: int >= 0, done?: bool,
+results: array}`. The head is the first chunk and carries `chunk: 0` plus
+`total_chunks`; `total_chunks` of 0 or 1 means the head is the whole
+stream (no notify follows); otherwise notifies continue until `done` or
+the count. Rows are JSON values, chunked by the server (up to 100 per
+chunk).
 
 Every SDK decodes a frame strictly: a non-object frame, a missing or empty
 `stream_id`, a non-integer/negative `chunk` or `total_chunks`, a non-array
 `results`, or a non-bool `done` is `PROTOCOL_ERROR` — never skipped, never
 an empty success. Chunks must arrive in order 0, 1, 2, … (an out-of-order
-chunk is `PROTOCOL_ERROR`); frames of other streams are ignored; non-JSON
-bytes while streaming are `PROTOCOL_ERROR`; transport EOF is a transport
-error. `QueryRows`/`query_rows`/`queryRows` yields `StreamRow
+chunk is `PROTOCOL_ERROR`); frames of other streams are ignored (their
+decoder verdicts stay skip-only); non-JSON bytes — and valid-JSON
+non-objects — while streaming are `PROTOCOL_ERROR`; transport EOF is a
+transport error. `QueryRows`/`query_rows`/`queryRows` yields `StreamRow
 {chunk, index, row}` lazily per chunk (no whole-stream buffering) and
-refuses `explain` client-side with `INVALID_ARGUMENT`.
+refuses `explain` client-side with `INVALID_ARGUMENT`. The typed params
+carry `params` on the wire, but the server's stream executor does not
+bind `:name` placeholders yet (server-side follow-up); non-streamed
+queries bind them.
 
 ## Tool registry (SDK-01)
 
@@ -84,7 +89,7 @@ refuses `explain` client-side with `INVALID_ARGUMENT`.
 server's full-profile `tools/list` (names, descriptions, input schemas,
 sorted by name) with a `sha256` digest over the canonical tools list.
 It is generated, never hand-edited:
-`go run crates/sdk/go/cmd/tool-registry -bin <aikoql> -out protocol/tools.json`
+`(cd crates/sdk/go && go run ./cmd/tool-registry -bin ../../../target/debug/aikoql -out ../../../protocol/tools.json)`
 (the `-check` mode fails when the file is stale). Every SDK pins it: a
 real-server test compares its own `ListTools` with the artifact and fails
 CI when the artifact drifts. SDKs ship curated typed methods for the

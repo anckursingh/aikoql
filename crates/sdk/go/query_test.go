@@ -92,7 +92,8 @@ func TestTypedQueryRejectsAServerWhoseSchemaLacksModeExplain(t *testing.T) {
 		}
 		if req.Method == "tools/list" {
 			return []rpcFrame{{JSONRPC: "2.0", ID: req.ID,
-				Result: toolResult(map[string]any{"ok": true, "data": map[string]any{"tools": []any{oldSchema}}})}}
+				Result: json.RawMessage(fmt.Sprintf(`{"tools":[{"name":"aikoql","description":"q","inputSchema":%s}]}`,
+					mustJSONBytes(t, oldSchema)))}}
 		}
 		return []rpcFrame{{JSONRPC: "2.0", ID: req.ID,
 			Result: toolResult(map[string]any{"ok": true, "data": map[string]any{"results": []any{}}})}}

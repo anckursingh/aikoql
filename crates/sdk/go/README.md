@@ -31,10 +31,10 @@ defer client.Close()
 **Query.** `Query(QueryParams{Query, Params, Subject, Mode, Explain})` is the canonical typed query (SDK-05/06): `Mode` is `QueryModeSemantic`/`QueryModeRaw`, `Explain` returns a plan with no rows. Invalid values are `CodeInvalidArgument` client-side. When `Mode`/`Explain` is used, the SDK probes `tools/list` once per client and refuses a server whose `aikoql` schema lacks the option with `CodeVersionMismatch` — no query is sent; plain queries never probe (old servers keep working). `Subject` is the ACL calling principal only; the SDK never sends tenant/roles/agent_id (over TCP the token's identity is forced).
 
 
-**Stream.** `QueryRows(QueryParams)` returns decoded `[]StreamRow{Chunk, Index, Row}` in chunk order; an empty stream completes with zero rows; malformed frames are `CodeProtocolError`, never skipped.
+**Stream.** `QueryRows(ctx, QueryParams, func(StreamRow) error)` yields decoded `StreamRow{Chunk, Index, Row}` lazily in chunk order (nothing buffered beyond the current chunk); an empty stream yields nothing; malformed frames are `CodeProtocolError`, never skipped.
 
 
-**Typed helpers vs `CallTool`.** The curated typed methods (remember/get/query/QueryRows/traverse/hybrid search/prepare/DiscoverSchema/Relate/Decide/health/metrics/ListTools/Preflight/Identity …) cover the canonical Database API; every other tool is called through `CallTool` with `protocol/tools.json` (the versioned registry artifact generated from the live server — see `go run ./cmd/tool-registry -check -out ../../../protocol/tools.json`).
+**Typed helpers vs `CallTool`.** The curated typed methods (remember/get/query/QueryRows/traverse/hybrid search/prepare/DiscoverSchema/Relate/Decide/health/metrics/ListTools/Preflight/Identity …) cover the canonical Database API; every other tool is called through `CallTool` with `protocol/tools.json` (the versioned registry artifact generated from the live server — see `go run ./cmd/tool-registry -bin ../../../target/debug/aikoql -check -out ../../../protocol/tools.json`).
 
 
 **Retries and idempotency.** Only `Retryable` errors may be retried (with backoff); the one automatic retry the SDK performs is the NOT_LEADER redirect re-dial. Generic `CallTool` calls have no idempotency key — the server keys only `remember`, `supersede`, `split_entity`, batch per-op and transaction ids — so an unkeyed write must not be retried blindly (SDK-08 boundary).

@@ -295,9 +295,16 @@ impl Client {
                         .find(|t| t.name == "aikoql")
                         .map(|t| t.input_schema.clone()),
                     Err(e) => {
+                        // a transport failure is not a schema mismatch —
+                        // it must surface as itself
+                        if matches!(&e, Error::Mcp(m) if m.code == crate::codes::UNAVAILABLE
+                            || m.code == crate::codes::TIMEOUT)
+                        {
+                            return Err(e);
+                        }
                         return Err(version_mismatch(&format!(
                             "tools/list failed, so the aikoql options cannot be verified: {e}"
-                        )))
+                        )));
                     }
                 };
                 match fresh {

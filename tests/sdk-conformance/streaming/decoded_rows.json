@@ -1,0 +1,8 @@
+{
+  "name": "streaming_decoded_rows",
+  "operations": [
+    {"op": "remember", "type": "q_person", "properties": {"name": "cora"}},
+    {"op": "query", "query": "MATCH q_person RETURN *", "stream": true, "decode": "rows",
+     "assert": {"rows.0.properties.name": "cora"}}
+  ]
+}

@@ -172,6 +172,11 @@ impl Runner {
     }
 
     async fn run_op(&mut self, op: &Map<String, Value>) -> Result<Value, Error> {
+        // an op tagged "transport": "mcp" is skipped on the native arm
+        // (D-15: the native protocol has no explain frame)
+        if self.native && op.get("transport").and_then(|t| t.as_str()) == Some("mcp") {
+            return Ok(serde_json::json!({}));
+        }
         match op["op"].as_str().unwrap_or("") {
             "connect" => {
                 let tok = op
@@ -230,10 +235,42 @@ impl Runner {
                 Ok(m)
             }
             "query" => {
+                use aikoql_sdk::QueryMode;
+                let mut qp = aikoql_sdk::QueryParams {
+                    query: op["query"].as_str().unwrap_or("").to_string(),
+                    ..Default::default()
+                };
+                if let Some(subject) = op.get("subject").and_then(|s| s.as_str()) {
+                    qp.subject = Some(subject.to_string());
+                }
+                if let Some(mode) = op.get("mode").and_then(|m| m.as_str()) {
+                    qp.mode = Some(match mode {
+                        "raw" => QueryMode::Raw,
+                        _ => QueryMode::Semantic,
+                    });
+                }
+                if let Some(explain) = op.get("explain").and_then(|e| e.as_bool()) {
+                    qp.explain = explain;
+                }
+                if let Some(params) = op.get("params").cloned() {
+                    qp.params = Some(params);
+                }
                 if op.get("stream").and_then(|s| s.as_bool()).unwrap_or(false) {
+                    if op.get("decode").and_then(|d| d.as_str()) == Some("rows") {
+                        let stream = self.client().query_rows(qp).await?;
+                        let mut rows = Vec::new();
+                        let mut stream = stream;
+                        while let Some(row) = stream.next().await {
+                            rows.push(row?.row);
+                        }
+                        return Ok(serde_json::json!({"rows": rows}));
+                    }
                     let stream = self
                         .client()
-                        .query_stream(op["query"].as_str().unwrap_or(""), "")
+                        .query_stream(
+                            op["query"].as_str().unwrap_or(""),
+                            qp.subject.as_deref().unwrap_or(""),
+                        )
                         .await?;
                     let mut chunks = Vec::new();
                     let mut stream = stream;
@@ -242,9 +279,7 @@ impl Runner {
                     }
                     Ok(serde_json::json!({"chunks": chunks}))
                 } else {
-                    self.client()
-                        .aikoql(op["query"].as_str().unwrap_or(""), "")
-                        .await
+                    self.client().query(qp).await
                 }
             }
             "relate" => {
@@ -367,6 +402,14 @@ impl Runner {
                 }
             }
         }
+        if let Some(absent) = op.get("assert_absent").and_then(|a| a.as_array()) {
+            for path in absent {
+                let p = path.as_str().ok_or("assert_absent: non-string path")?;
+                if dot_get(&result, p).is_ok() {
+                    return Err(format!("assert_absent {p}: key present"));
+                }
+            }
+        }
         if let Some(aa) = op.get("assert_any").and_then(|a| a.as_object()) {
             let path = aa.get("path").and_then(|p| p.as_str()).unwrap_or("");
             let items = dot_get(result, path)?
@@ -419,6 +462,11 @@ impl Runner {
                 .get("expect_error")
                 .and_then(|e| e.as_str())
                 .unwrap_or("");
+            // an op tagged "transport": "mcp" is skipped on the native arm
+            // (D-15: the native protocol has no explain frame)
+            if self.native && op.get("transport").and_then(|t| t.as_str()) == Some("mcp") {
+                continue;
+            }
             match self.run_op(op).await {
                 Err(e) => {
                     let code = match &e {

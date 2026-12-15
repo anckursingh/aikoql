@@ -17,7 +17,7 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { Client, McpError, Tx, type StagedOp } from "./index.ts";
+import { Client, McpError, QueryMode, Tx, type QueryParams, type StagedOp } from "./index.ts";
 
 interface VectorFile {
   name: string;
@@ -194,13 +194,26 @@ class Runner {
         return m;
       }
       case "query": {
+        const qp: QueryParams = { query: (op["query"] as string) ?? "" };
+        if (typeof op["subject"] === "string") qp.subject = op["subject"];
+        if (typeof op["mode"] === "string") qp.mode = op["mode"] as QueryMode;
+        if (typeof op["explain"] === "boolean") qp.explain = op["explain"];
+        if (op["params"] !== undefined && op["params"] !== null &&
+            typeof op["params"] === "object" && !Array.isArray(op["params"])) {
+          qp.params = op["params"] as Record<string, unknown>;
+        }
         if (op["stream"] === true) {
-          const stream = this.current().queryStream((op["query"] as string) ?? "", "");
+          if (op["decode"] === "rows") {
+            const rows: unknown[] = [];
+            for await (const row of this.current().queryRows(qp)) rows.push(row.row);
+            return { rows };
+          }
+          const stream = this.current().queryStream(qp.query, qp.subject ?? "", {});
           const chunks: unknown[] = [];
           for await (const chunk of stream) chunks.push(chunk);
           return { chunks };
         }
-        return this.current().aikoql((op["query"] as string) ?? "", "");
+        return this.current().query(qp);
       }
       case "relate": {
         const m = (await this.current().relate(
@@ -300,6 +313,18 @@ class Runner {
         const wantD = this.deref(want);
         if (!jsonEq(got, wantD)) {
           throw new Error(`assert ${pathName}: expected ${JSON.stringify(wantD)}, got ${JSON.stringify(got)}`);
+        }
+      }
+    }
+    const absent = props(op["assert_absent"]) as string[] | undefined;
+    if (absent !== undefined) {
+      for (const pathName of absent) {
+        try {
+          dotGet(result, pathName);
+          throw new Error(`assert_absent ${pathName}: key present`);
+        } catch (e) {
+          if (e instanceof Error && e.message.startsWith("assert_absent")) throw e;
+          // missing key: the absence holds
         }
       }
     }

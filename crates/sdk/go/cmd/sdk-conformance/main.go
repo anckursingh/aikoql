@@ -168,9 +168,33 @@ func (r *runner) runOp(op map[string]any) (map[string]any, error) {
 		r.last, _ = m["koid"].(string)
 		return m, nil
 	case "query":
+		qp := aikoql.QueryParams{Query: op["query"].(string)}
+		if subject, ok := op["subject"].(string); ok {
+			qp.Subject = subject
+		}
+		if mode, ok := op["mode"].(string); ok {
+			qp.Mode = aikoql.QueryMode(mode)
+		}
+		if explain, ok := op["explain"].(bool); ok {
+			qp.Explain = explain
+		}
+		if params, ok := op["params"].(map[string]any); ok {
+			qp.Params = params
+		}
 		if stream, _ := op["stream"].(bool); stream {
+			if decode, _ := op["decode"].(string); decode == "rows" {
+				rows := make([]any, 0)
+				err := r.client.QueryRows(ctx, qp, func(row aikoql.StreamRow) error {
+					rows = append(rows, rawMap(row.Row))
+					return nil
+				})
+				if err != nil {
+					return nil, err
+				}
+				return map[string]any{"rows": rows}, nil
+			}
 			var chunks []any
-			err := r.client.AikoqlStream(ctx, op["query"].(string), "",
+			err := r.client.AikoqlStream(ctx, qp.Query, qp.Subject,
 				func(chunk json.RawMessage) error {
 					chunks = append(chunks, rawMap(chunk))
 					return nil
@@ -180,7 +204,7 @@ func (r *runner) runOp(op map[string]any) (map[string]any, error) {
 			}
 			return map[string]any{"chunks": chunks}, nil
 		}
-		raw, err := r.client.Aikoql(ctx, op["query"].(string), "")
+		raw, err := r.client.Query(ctx, qp)
 		if err != nil {
 			return nil, err
 		}
@@ -314,6 +338,13 @@ func (r *runner) check(op map[string]any, result map[string]any) error {
 			// []any/map[string]any on both sides.
 			if !reflect.DeepEqual(got, want) {
 				return fmt.Errorf("assert %s: expected %v, got %v", path, want, got)
+			}
+		}
+	}
+	if absent, ok := op["assert_absent"].([]any); ok {
+		for _, p := range absent {
+			if _, err := dotGet(result, p.(string)); err == nil {
+				return fmt.Errorf("assert_absent %s: key present", p)
 			}
 		}
 	}

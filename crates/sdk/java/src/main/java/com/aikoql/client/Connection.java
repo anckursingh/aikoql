@@ -400,6 +400,9 @@ public final class Connection implements AutoCloseable {
             lock.unlock();
         }
         initialize(dl);
+        // the new leader may list a different aikoql schema (SDK-06)
+        queryFeaturesChecked = false;
+        queryFeaturesSchema = null;
     }
 
     private Json.Value callToolOnce(String name, Map<String, Object> args, Deadline dl)
@@ -699,6 +702,12 @@ public final class Connection implements AutoCloseable {
                         }
                     }
                 } catch (AikoqlException e) {
+                    // a transport failure is not a schema mismatch — it
+                    // must surface as itself, never as VERSION_MISMATCH
+                    if (e.getCode().equals("IO") || e.getCode().equals(ErrorCodes.TIMEOUT)
+                            || e.getCode().equals(ErrorCodes.UNAVAILABLE)) {
+                        throw e;
+                    }
                     throw new AikoqlException(ErrorCodes.VERSION_MISMATCH,
                             "tools/list failed, so the aikoql options cannot be verified: "
                                     + e.getMessage());
@@ -851,6 +860,12 @@ public final class Connection implements AutoCloseable {
     }
 
     private static boolean isIntegerLiteral(Json.Num num) {
+        if (num.literal() != null) {
+            // a wire literal with a fraction, exponent or sign is not an
+            // integer, however it rounds; null literal (built in code)
+            // falls back to the value check
+            return num.literal().matches("[0-9]+");
+        }
         return num.v() == Math.rint(num.v()) && !Double.isInfinite(num.v());
     }
 

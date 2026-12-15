@@ -32,7 +32,7 @@ public final class ResultSet implements Iterator<Json.Value>, AutoCloseable {
         // A buffered chunk (including a final head/notify that also set
         // eof) is yielded first; the stream ends on the next call.
         if (next != null) return true;
-        if (eof) {
+        if (finished || eof) {
             finish();
             return false;
         }
@@ -76,6 +76,12 @@ public final class ResultSet implements Iterator<Json.Value>, AutoCloseable {
                             "aikoql: non-JSON frame while streaming");
                 }
                 continue;
+            }
+            if (streamId != null && !streamId.isEmpty() && !(resp instanceof Json.Obj)) {
+                // a valid-JSON non-object while a stream is open is a
+                // protocol violation, never noise
+                throw new AikoqlException(ErrorCodes.PROTOCOL_ERROR,
+                        "aikoql: non-object frame while streaming");
             }
             Json.Value ridV = Json.dotGet(resp, "id");
             if (ridV instanceof Json.Num n && (long) n.v() == id) {

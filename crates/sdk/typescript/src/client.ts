@@ -167,6 +167,7 @@ export class Client {
   private identityId = 0;
   private queryFeaturesChecked = false;
   private queryFeaturesSchema: Record<string, unknown> | undefined;
+  private queryFeaturesFlight: Promise<void> | undefined;
   private cfg: ClientConfig = { name: "aikoql-ts-sdk", version: CLIENT_VERSION };
   private chain: Promise<unknown> = Promise.resolve();
   // The open stream's release (null when none): close() cancels a
@@ -619,11 +620,26 @@ export class Client {
   private async ensureQueryFeatures(mode: QueryMode | undefined, explain: boolean): Promise<void> {
     if (mode === undefined && !explain) return;
     if (!this.queryFeaturesChecked) {
-      let tools: Array<{ name?: string; inputSchema?: unknown }>;
-      try {
-        tools = await this.listTools() as unknown as Array<{ name?: string; inputSchema?: unknown }>;
-      } catch (e) {
+      // one probe per client: concurrent option queries share the flight
+      if (this.queryFeaturesFlight !== undefined) {
+        await this.queryFeaturesFlight;
+        if (!this.queryFeaturesChecked) {
+          throw new McpError(
+            ErrorCodes.VersionMismatch,
+            "the aikoql options could not be verified",
+          );
+        }
+        return this.checkQueryFeatures(mode, explain);
+      }
+      this.queryFeaturesFlight = (async () => {
+        let tools: Array<{ name?: string; inputSchema?: unknown }>;
+        try {
+          tools = await this.listTools() as unknown as Array<{ name?: string; inputSchema?: unknown }>;
+        } catch (e) {
         if (!(e instanceof McpError)) throw e;
+        if (e.code === "IO" || e.code === ErrorCodes.Timeout || e.code === ErrorCodes.Unavailable) {
+          throw e; // a transport failure is not a schema mismatch
+        }
         throw new McpError(
           ErrorCodes.VersionMismatch,
           `tools/list failed, so the aikoql options cannot be verified: ${e.message}`,
@@ -639,7 +655,15 @@ export class Client {
       }
       this.queryFeaturesSchema = schema as Record<string, unknown>;
       this.queryFeaturesChecked = true;
+      })();
+      await this.queryFeaturesFlight;
+      this.queryFeaturesFlight = undefined;
     }
+    return this.checkQueryFeatures(mode, explain);
+  }
+
+  /** The schema-shape checks shared by the probe paths (SDK-06). */
+  private checkQueryFeatures(mode: QueryMode | undefined, explain: boolean): void {
     const props = this.queryFeaturesSchema?.properties;
     if (props === undefined || props === null || typeof props !== "object" ||
         Array.isArray(props)) {
