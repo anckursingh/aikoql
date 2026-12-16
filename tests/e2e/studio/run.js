@@ -345,6 +345,20 @@ async function main() {
     ok('Discover reports the container count', /2 containers/.test(await page.innerText('#sources-result').catch(() => '')), await page.innerText('#sources-result').catch(() => 'no panel'));
     await runMode('shop', 'schema');
     await runMode('weird', 'schema');
+    await page.locator('.src-pick[data-name="crm"]').check();
+    await page.locator('.src-pick[data-name="shop"]').check();
+    await tryClick('[data-click="recordSourceProposals"]');
+    const recordedRun = await page.locator('#ontology-review-run').inputValue({timeout: 1000}).catch(() => '');
+    ok('Discovery Center records proposals and opens a reviewable run', /^[0-9a-f]{32,64}$/.test(recordedRun), recordedRun);
+    await tryClick('button[data-panel="ontology"]');
+    await tryClick('[data-click="loadReviewRun"]');
+    ok('review workbench pages the run instead of loading every proposal', await page.locator('#ontology-review-list [data-click="viewReviewProposal"]').count() > 0);
+    await tryClick('#ontology-review-list [data-click="viewReviewProposal"]');
+    const reviewText = await page.innerText('#ontology-review-detail', {timeout: 1000}).catch(() => '');
+    ok('review workbench shows the candidate and evidence with versions', /Candidate/.test(reviewText) && /Evidence/.test(reviewText) && /revision/.test(reviewText), reviewText.slice(0, 400));
+    await tryClick('#ontology-review-detail [data-click="decideReviewProposal"][data-kind="approve"]');
+    ok('a version-pinned review decision reports the approved state', /approved/.test(await page.innerText('#ontology-review-detail', {timeout: 1000}).catch(() => '')));
+    await tryClick('button[data-panel="sources"]');
     ok('the Data Sources intro explains Profile', /Profile<\/b> also reads a bounded sample/.test(await page.innerHTML('#panel-sources').catch(() => '')), 'intro');
     ok('a one-table discovery says "1 container"', /weird: 1 container, /.test(await page.innerText('#sources-result').catch(() => '')), await page.innerText('#sources-result').catch(() => 'no panel'));
     // ---- profiles: what was read, and unknown never shown as a number ----

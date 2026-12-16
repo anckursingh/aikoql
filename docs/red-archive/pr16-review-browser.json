@@ -1,0 +1,8 @@
+{
+  "id": "pr16-review-browser",
+  "pre_fix_commit": "e9925c41",
+  "command": "node tests/e2e/studio/run.js",
+  "captured_at": "2026-12-16T19:45:13Z",
+  "captured_head": "e9925c41d482972a56f7fbf03fe4f471c0479b58",
+  "exit_code": 1
+}
