@@ -2431,6 +2431,7 @@ models:
                 &auth,
                 None,
                 None,
+                None,
             );
             assert!(
                 String::from_utf8_lossy(&stream.reply).starts_with("HTTP/1.0 422"),

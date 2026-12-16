@@ -13,7 +13,42 @@ use crate::{
 };
 use std::net::IpAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::RwLock;
+use std::time::Duration;
+
+const MAX_ACTIVE_HTTP_CONNECTIONS: usize = 32;
+const HTTP_READ_TIMEOUT: Duration = Duration::from_secs(5);
+const HTTP_REQUEST_DEADLINE: Duration = Duration::from_secs(30);
+const HTTP_READ_CHUNK: usize = 8192;
+
+pub(crate) struct HttpConnectionPermit(Arc<AtomicUsize>);
+
+impl HttpConnectionPermit {
+    fn acquire(counter: &Arc<AtomicUsize>, limit: usize) -> Option<Self> {
+        let mut count = counter.load(Ordering::Acquire);
+        loop {
+            if count >= limit {
+                return None;
+            }
+            match counter.compare_exchange_weak(
+                count,
+                count + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Some(Self(counter.clone())),
+                Err(current) => count = current,
+            }
+        }
+    }
+}
+
+impl Drop for HttpConnectionPermit {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 use aikoql_kernel::metric_exec::{ExecError, IndexBudget};
 
@@ -360,9 +395,30 @@ pub(crate) fn serve_metrics(
     // in spawn_metrics precedes the bind, so it cannot gate a client.
     info!(addr = %addr, "metrics HTTP server listening");
     let sessions: Arc<Mutex<HashMap<String, HttpSession>>> = Arc::new(Mutex::new(HashMap::new()));
+    let active = Arc::new(AtomicUsize::new(0));
+    let active_streams = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
         match stream {
             Ok(mut s) => {
+                let Some(permit) =
+                    HttpConnectionPermit::acquire(&active, MAX_ACTIVE_HTTP_CONNECTIONS)
+                else {
+                    if tls.is_none() {
+                        let _ = s.set_write_timeout(Some(HTTP_READ_TIMEOUT));
+                        crate::mcp_http::write_reply(
+                            &mut s,
+                            (
+                                "503 Service Unavailable",
+                                vec![],
+                                "text/plain; charset=utf-8",
+                                "too many active HTTP connections".into(),
+                            ),
+                        );
+                    }
+                    continue;
+                };
+                let _ = s.set_read_timeout(Some(HTTP_READ_TIMEOUT));
+                let _ = s.set_write_timeout(Some(HTTP_READ_TIMEOUT));
                 let k = kernel.clone();
                 let sess = sessions.clone();
                 let db = db_path.clone();
@@ -372,31 +428,18 @@ pub(crate) fn serve_metrics(
                 let admin = admin.clone();
                 let tls = tls.clone();
                 let mcp = mcp.clone();
+                let stream_slots = active_streams.clone();
                 // AG-52: the peer for the login per-IP layer (before the
                 // TLS wrap consumes the stream).
                 let peer_ip = s
                     .peer_addr()
                     .map(|a| a.ip())
                     .unwrap_or(IpAddr::from([0, 0, 0, 0]));
-                std::thread::spawn(move || match tls {
-                    None => handle_http(
-                        &mut s,
-                        peer_ip,
-                        &k,
-                        &sess,
-                        &db,
-                        &ont,
-                        &rl,
-                        &auth,
-                        admin.as_deref(),
-                        mcp.as_deref(),
-                    ),
-                    Some(cfg) => {
-                        let Some(mut t) = https_accept(s, cfg) else {
-                            return;
-                        };
-                        handle_http(
-                            &mut t,
+                std::thread::spawn(move || {
+                    let mut permit = Some(permit);
+                    match tls {
+                        None => handle_http(
+                            &mut s,
                             peer_ip,
                             &k,
                             &sess,
@@ -406,9 +449,28 @@ pub(crate) fn serve_metrics(
                             &auth,
                             admin.as_deref(),
                             mcp.as_deref(),
-                        );
-                        t.conn.send_close_notify();
-                        let _ = t.flush();
+                            Some((&mut permit, &stream_slots)),
+                        ),
+                        Some(cfg) => {
+                            let Some(mut t) = https_accept(s, cfg) else {
+                                return;
+                            };
+                            handle_http(
+                                &mut t,
+                                peer_ip,
+                                &k,
+                                &sess,
+                                &db,
+                                &ont,
+                                &rl,
+                                &auth,
+                                admin.as_deref(),
+                                mcp.as_deref(),
+                                Some((&mut permit, &stream_slots)),
+                            );
+                            t.conn.send_close_notify();
+                            let _ = t.flush();
+                        }
                     }
                 });
             }
@@ -431,7 +493,11 @@ fn https_accept(
     let mut conn = rustls::ServerConnection::new(cfg).ok()?;
     let mut s = s;
     let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(10)));
+    let handshake_started = Instant::now();
     while conn.is_handshaking() {
+        if handshake_started.elapsed() >= HTTP_REQUEST_DEADLINE {
+            return None;
+        }
         if let Err(e) = conn.complete_io(&mut s) {
             if cfg!(debug_assertions) {
                 eprintln!("https handshake: {e}");
@@ -439,7 +505,7 @@ fn https_accept(
             return None;
         }
     }
-    let _ = s.set_read_timeout(None);
+    let _ = s.set_read_timeout(Some(HTTP_READ_TIMEOUT));
     Some(rustls::StreamOwned::new(conn, s))
 }
 
@@ -1511,6 +1577,22 @@ pub(crate) fn explain_endpoint(
     Ok(out.to_string())
 }
 
+fn write_incomplete_body(stream: &mut impl Write, timed_out: bool) {
+    crate::mcp_http::write_reply(
+        stream,
+        (
+            if timed_out {
+                "408 Request Timeout"
+            } else {
+                "400 Bad Request"
+            },
+            vec![],
+            "text/plain; charset=utf-8",
+            "incomplete request body".into(),
+        ),
+    );
+}
+
 pub(crate) fn handle_http(
     stream: &mut (impl Read + Write),
     peer_ip: IpAddr,
@@ -1522,13 +1604,18 @@ pub(crate) fn handle_http(
     auth: &AuthResolver,
     admin: Option<&dyn aikoql_storage_v2::engine::StorageAdminApi>,
     mcp: Option<&crate::mcp_http::McpHttp>,
+    stream_handoff: Option<(&mut Option<HttpConnectionPermit>, &Arc<AtomicUsize>)>,
 ) {
+    let request_started = Instant::now();
     // Headers can span reads (a slow client, or past one TCP segment): read
     // until the blank line. shortcut: headers past 64 KB are cut, raise the
     // buffer if a client ever needs more.
     let mut buf = [0u8; 65536];
     let mut n = 0;
     while n < buf.len() && !buf[..n].windows(4).any(|w| w == b"\r\n\r\n") {
+        if request_started.elapsed() >= HTTP_REQUEST_DEADLINE {
+            return;
+        }
         match stream.read(&mut buf[n..]) {
             Ok(0) | Err(_) if n == 0 => return,
             Ok(0) | Err(_) => break,
@@ -1614,15 +1701,34 @@ pub(crate) fn handle_http(
         return;
     }
     if let Some(cl) = content_len {
+        let mut rest = [0u8; HTTP_READ_CHUNK];
         while body_bytes.len() < cl {
-            let needed = cl - body_bytes.len();
-            let extra = needed.max(4096);
-            let mut rest = vec![0u8; extra];
-            match stream.read(&mut rest) {
-                Ok(0) => break,
-                Ok(n) => body_bytes.extend_from_slice(&rest[..n]),
-                Err(_) => break,
+            if request_started.elapsed() >= HTTP_REQUEST_DEADLINE {
+                write_incomplete_body(stream, true);
+                return;
             }
+            let extra = (cl - body_bytes.len()).min(rest.len());
+            match stream.read(&mut rest[..extra]) {
+                Ok(0) => {
+                    write_incomplete_body(stream, false);
+                    return;
+                }
+                Ok(n) => body_bytes.extend_from_slice(&rest[..n]),
+                Err(e) => {
+                    write_incomplete_body(
+                        stream,
+                        matches!(
+                            e.kind(),
+                            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                        ),
+                    );
+                    return;
+                }
+            }
+        }
+        if request_started.elapsed() >= HTTP_REQUEST_DEADLINE {
+            write_incomplete_body(stream, true);
+            return;
         }
         body_bytes.truncate(cl);
     }
@@ -1656,6 +1762,25 @@ pub(crate) fn handle_http(
 
     if route == "/mcp" {
         if let (Some(m), "GET") = (mcp, method) {
+            if let Some((permit, stream_slots)) = stream_handoff {
+                let Some(stream_permit) =
+                    HttpConnectionPermit::acquire(stream_slots, crate::mcp_http::MAX_STREAMS)
+                else {
+                    crate::mcp_http::write_reply(
+                        stream,
+                        (
+                            "503 Service Unavailable",
+                            vec![],
+                            "text/plain; charset=utf-8",
+                            "too many MCP event streams".into(),
+                        ),
+                    );
+                    return;
+                };
+                // Only an authenticated long-lived event stream may retain this
+                // slot; ordinary HTTP capacity is released before it starts.
+                *permit = Some(stream_permit);
+            }
             m.stream(hdr_part, stream); // the session's event stream, held open
             return;
         }
