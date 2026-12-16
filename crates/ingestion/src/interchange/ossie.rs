@@ -1625,6 +1625,31 @@ mod tests {
     }
 
     #[test]
+    fn ossie_extension_inventory_counts_many_duplicate_occurrences() {
+        let out = export(&mapped().to_property_map(), false, false).unwrap();
+        let mut document = out.document;
+        let extensions = document["nonportable_extensions"].as_array_mut().unwrap();
+        for _ in 0..1_000 {
+            extensions.push(json!({"vendor_name": "OTHER", "data": {"canary": true}}));
+        }
+        let parsed =
+            super::super::preflight_import(Format::Ossie03, &document.to_string()).unwrap();
+        let dataset = document["datasets"][0]["name"].as_str().unwrap();
+        let bindings = BTreeMap::from([(dataset.to_owned(), "pg".to_owned())]);
+        let imported = import(&parsed, &bindings, true, true).unwrap();
+        let occurrences = imported
+            .report
+            .losses
+            .iter()
+            .filter(|entry| {
+                entry.reason_code == "VENDOR_EXTENSION_UNSUPPORTED"
+                    && entry.path.starts_with("/nonportable_extensions/")
+            })
+            .count();
+        assert_eq!(occurrences, 1_000);
+    }
+
+    #[test]
     fn ossie_unsupported_source_still_reports_nested_constructs() {
         let document = json!({
             "version": "0.3.0.dev0", "name": "shop",

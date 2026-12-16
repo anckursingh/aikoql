@@ -2585,6 +2585,386 @@ models:
     }
 
     #[test]
+    fn interchange_adoption_preserves_mapping_precedence_after_restart() {
+        use aikoql_kernel::knowledge::governance::{Review, ReviewKind};
+        let _serial = crate::http::ontology_serial();
+        for (case, names) in [["current", "archived"], ["archived", "current"]]
+            .into_iter()
+            .enumerate()
+        {
+            let (k, db) = m3_kernel(&format!("interchange-order-{case}"));
+            let sources = vec![
+                crate::sources::testkit::sqlite_source("crm", None),
+                crate::sources::testkit::sqlite_source("warehouse", None),
+            ];
+            crate::sources::with_test_sources(sources, vec![], || {
+                let datasets: Vec<_> = names.into_iter().map(|name| serde_json::json!({
+                    "name": name, "source": "orders",
+                    "fields": [{"name": "id", "expression": {"sql": "\"id\""}, "datatype": "Integer"}]
+                })).collect();
+                let document = serde_json::json!({"version": "0.3.0.dev0", "name": "shop", "datasets": datasets});
+                let bindings = serde_json::json!({"current": "crm", "archived": "warehouse"});
+                let (status, imported) = m3_call(
+                    &k,
+                    &db,
+                    "POST",
+                    "/api/v1/ontology/interchange/import",
+                    serde_json::json!({"format": "ossie_0_3", "document": document.to_string(),
+                        "source_bindings": bindings, "persist_proposals": true}),
+                );
+                assert_eq!(status, "200 OK", "{imported}");
+                let admin = crate::Subject::with_roles("admin", &["admin"]);
+                let ids: Vec<_> = k
+                    .scan_by_type(&admin, aikoql_kernel::knowledge::proposal::PROPOSAL_TYPE)
+                    .unwrap()
+                    .iter()
+                    .map(|record| record.koid)
+                    .collect();
+                for id in &ids {
+                    for (actor, kind) in [
+                        ("requester", ReviewKind::RequestReview),
+                        ("reviewer", ReviewKind::Approve),
+                    ] {
+                        k.review(Review {
+                            context: crate::Subject::with_roles(actor, &["admin"]).into(),
+                            target: *id,
+                            kind,
+                            rationale: None,
+                            evidence: Vec::new(),
+                        })
+                        .unwrap();
+                    }
+                }
+                let (status, adopted) = m3_call(
+                    &k,
+                    &db,
+                    "POST",
+                    "/api/v1/ontology/interchange/adopt",
+                    serde_json::json!({"namespace": "shop", "version": "1", "expected_version": 0,
+                        "proposals": ids.iter().rev().map(|id| id.to_hex()).collect::<Vec<_>>()}),
+                );
+                assert_eq!(status, "200 OK", "{adopted}");
+                let (head, _) = crate::http::active_ontology_for(&k, None).unwrap();
+                let def = aikoql_kernel::OntologyDef::from_property_map(&head.properties).unwrap();
+                let preview = &imported["data"]["definition"]["mappings"];
+                let published = &serde_json::to_value(
+                    aikoql_ingestion::interchange::LosslessPropertyMap(&head.properties),
+                )
+                .unwrap()["mappings"];
+                assert_eq!(published, preview);
+                let expected_source = if names[0] == "current" {
+                    "crm"
+                } else {
+                    "warehouse"
+                };
+                assert_eq!(
+                    aikoql_kernel::knowledge::ontology::OntologyRegistry::new(def)
+                        .unwrap()
+                        .mapping_for_physical("orders")
+                        .unwrap()
+                        .source,
+                    expected_source
+                );
+                drop(k);
+                let reopened = b_open(&db);
+                let (head, _) = crate::http::active_ontology_for(&reopened, None).unwrap();
+                let def = aikoql_kernel::OntologyDef::from_property_map(&head.properties).unwrap();
+                assert_eq!(
+                    aikoql_kernel::knowledge::ontology::OntologyRegistry::new(def)
+                        .unwrap()
+                        .mapping_for_physical("orders")
+                        .unwrap()
+                        .source,
+                    expected_source
+                );
+                m3_cleanup(reopened, db);
+            });
+        }
+    }
+
+    #[test]
+    fn interchange_legacy_import_run_without_order_adopts_after_restart() {
+        use aikoql_kernel::knowledge::governance::{Review, ReviewKind};
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("interchange-legacy-order-source");
+        let source = crate::sources::testkit::sqlite_source("crm", None);
+        let imported = crate::sources::with_test_sources(vec![source], vec![], || {
+            let document = serde_json::json!({"version": "0.3.0.dev0", "name": "shop",
+                "datasets": [{"name": "orders", "source": "orders",
+                    "fields": [{"name": "id", "expression": {"sql": "\"id\""}, "datatype": "Integer"}]}]});
+            let (status, imported) = m3_call(
+                &k,
+                &db,
+                "POST",
+                "/api/v1/ontology/interchange/import",
+                serde_json::json!({"format": "ossie_0_3", "document": document.to_string(),
+                    "source_bindings": {"orders": "crm"}, "persist_proposals": true}),
+            );
+            assert_eq!(status, "200 OK", "{imported}");
+            imported
+        });
+        let context: crate::KnowledgeContext =
+            crate::Subject::with_roles("admin", &["admin"]).into();
+        let run_id =
+            aikoql_kernel::KOID::from_hex(imported["data"]["recorded"]["run"].as_str().unwrap())
+                .unwrap();
+        let run_head = k.get(context.clone(), &run_id).unwrap();
+        let run =
+            aikoql_kernel::knowledge::proposal::RunDef::from_property_map(&run_head.properties)
+                .unwrap();
+        assert!(run.proposal_order.len() > 1);
+        let proposals = run
+            .proposal_order
+            .iter()
+            .map(|id| {
+                let head = k.get(context.clone(), id).unwrap();
+                let proposal = aikoql_kernel::knowledge::proposal::ProposalDef::from_property_map(
+                    &head.properties,
+                )
+                .unwrap();
+                let evidence = proposal
+                    .evidence_refs
+                    .iter()
+                    .map(|id| {
+                        let head = k.get(context.clone(), id).unwrap();
+                        aikoql_kernel::knowledge::proposal::EvidenceDef::from_property_map(
+                            &head.properties,
+                        )
+                        .unwrap()
+                    })
+                    .collect();
+                aikoql_ingestion::proposal_adapters::Proposed { proposal, evidence }
+            })
+            .collect();
+        // Build a previous-release fixture by committing the old run shape at
+        // creation time. The kernel correctly forbids stripping a live seal.
+        let input = crate::sources::proposals::RunInput {
+            tenant: None,
+            sources: run.sources,
+            policies: run.policies,
+            created_at: run.created_at,
+            proposals,
+            warnings: run.warnings,
+        };
+        let (legacy, legacy_db) = m3_kernel("interchange-legacy-order-fixture");
+        let mut plan = crate::sources::proposals::plan_run(
+            &legacy,
+            &context,
+            &input,
+            crate::sources::proposals::MAX_RUN_PROPOSALS,
+        )
+        .unwrap();
+        for op in &mut plan.ops {
+            if op.request.metadata.type_name == aikoql_kernel::knowledge::proposal::RUN_TYPE {
+                assert!(op.request.properties.remove("proposal_order").is_some());
+            }
+        }
+        legacy.transact_records(plan.ops).unwrap();
+        m3_cleanup(k, db);
+        drop(legacy);
+        let reopened = b_open(&legacy_db);
+        let admin = crate::Subject::with_roles("admin", &["admin"]);
+        let ids: Vec<_> = reopened
+            .scan_by_type(&admin, aikoql_kernel::knowledge::proposal::PROPOSAL_TYPE)
+            .unwrap()
+            .iter()
+            .map(|record| record.koid)
+            .collect();
+        assert!(ids.len() > 1);
+        for id in &ids {
+            for (actor, kind) in [
+                ("requester", ReviewKind::RequestReview),
+                ("reviewer", ReviewKind::Approve),
+            ] {
+                reopened
+                    .review(Review {
+                        context: crate::Subject::with_roles(actor, &["admin"]).into(),
+                        target: *id,
+                        kind,
+                        rationale: None,
+                        evidence: Vec::new(),
+                    })
+                    .unwrap();
+            }
+        }
+        let (status, adopted) = m3_call(
+            &reopened,
+            &legacy_db,
+            "POST",
+            "/api/v1/ontology/interchange/adopt",
+            serde_json::json!({"namespace": "shop", "version": "1", "expected_version": 0,
+                "proposals": ids.iter().rev().map(|id| id.to_hex()).collect::<Vec<_>>()}),
+        );
+        assert_eq!(status, "200 OK", "{adopted}");
+        let (head, _) = crate::http::active_ontology_for(&reopened, None).unwrap();
+        assert_eq!(head.version, 1);
+        m3_cleanup(reopened, legacy_db);
+    }
+
+    #[test]
+    fn interchange_extension_refuses_existing_mapping_key_and_keeps_registry_after_restart() {
+        use aikoql_kernel::knowledge::governance::{Review, ReviewKind};
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("interchange-mapping-key");
+        let mut original = m3_def("shop", "Order");
+        original["mappings"] =
+            serde_json::json!([{"source": "crm", "physical_type": "orders", "class": "Order"}]);
+        let (status, body) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/ontology",
+            serde_json::json!({"definition": original}),
+        );
+        assert_eq!(status, "200 OK", "{body}");
+        let (head, _) = crate::http::active_ontology_for(&k, None).unwrap();
+        let source = crate::sources::testkit::sqlite_source("crm", None);
+        crate::sources::with_test_sources(vec![source], vec![], || {
+            let document = serde_json::json!({"version": "0.3.0.dev0", "name": "shop",
+                "datasets": [{"name": "archived_orders", "source": "orders",
+                    "fields": [{"name": "id", "expression": {"sql": "\"id\""}, "datatype": "Integer"}]}]});
+            let (status, imported) = m3_call(
+                &k,
+                &db,
+                "POST",
+                "/api/v1/ontology/interchange/import",
+                serde_json::json!({"format": "ossie_0_3", "document": document.to_string(),
+                    "source_bindings": {"archived_orders": "crm"}, "persist_proposals": true}),
+            );
+            assert_eq!(status, "200 OK", "{imported}");
+            let admin = crate::Subject::with_roles("admin", &["admin"]);
+            let ids: Vec<_> = k
+                .scan_by_type(&admin, aikoql_kernel::knowledge::proposal::PROPOSAL_TYPE)
+                .unwrap()
+                .iter()
+                .map(|record| record.koid)
+                .collect();
+            for id in &ids {
+                for (actor, kind) in [
+                    ("requester", ReviewKind::RequestReview),
+                    ("reviewer", ReviewKind::Approve),
+                ] {
+                    k.review(Review {
+                        context: crate::Subject::with_roles(actor, &["admin"]).into(),
+                        target: *id,
+                        kind,
+                        rationale: None,
+                        evidence: Vec::new(),
+                    })
+                    .unwrap();
+                }
+            }
+            let (status, rejected) = m3_call(
+                &k,
+                &db,
+                "POST",
+                "/api/v1/ontology/interchange/adopt",
+                serde_json::json!({"namespace": "shop", "version": "2", "ontology": head.koid.to_hex(),
+                    "expected_version": head.version, "proposals": ids.iter().map(|id| id.to_hex()).collect::<Vec<_>>()}),
+            );
+            assert_eq!(status, "403 Forbidden", "{rejected}");
+            let (after, _) = crate::http::active_ontology_for(&k, None).unwrap();
+            assert_eq!(after.version, head.version);
+        });
+        drop(k);
+        let reopened = b_open(&db);
+        let (head, _) = crate::http::active_ontology_for(&reopened, None).unwrap();
+        let def = aikoql_kernel::OntologyDef::from_property_map(&head.properties).unwrap();
+        assert_eq!(
+            aikoql_kernel::knowledge::ontology::OntologyRegistry::new(def)
+                .unwrap()
+                .map_external("crm", "orders")
+                .unwrap()
+                .class,
+            "Order"
+        );
+        m3_cleanup(reopened, db);
+    }
+
+    #[test]
+    fn interchange_preview_and_persistence_refuse_duplicate_registry_keys() {
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("interchange-duplicate-registry-key");
+        let source = crate::sources::testkit::sqlite_source("crm", None);
+        crate::sources::with_test_sources(vec![source], vec![], || {
+            for names in [["active", "archived"], ["archived", "active"]] {
+                let datasets: Vec<_> = names.into_iter().map(|name| serde_json::json!({
+                    "name": name, "source": "orders",
+                    "fields": [{"name": "id", "expression": {"sql": "\"id\""}, "datatype": "Integer"}]
+                })).collect();
+                let document = serde_json::json!({"version": "0.3.0.dev0", "name": "shop", "datasets": datasets});
+                let bindings = serde_json::json!({"active": "crm", "archived": "crm"});
+                for persist in [false, true] {
+                    let (status, body) = m3_call(
+                        &k,
+                        &db,
+                        "POST",
+                        "/api/v1/ontology/interchange/import",
+                        serde_json::json!({"format": "ossie_0_3", "document": document.to_string(),
+                            "source_bindings": bindings, "persist_proposals": persist}),
+                    );
+                    assert_eq!(status, "400 Bad Request", "{body}");
+                    assert_eq!(body["error"]["code"], "INTERCHANGE_MAPPING_COLLISION");
+                }
+            }
+            let admin = crate::Subject::with_roles("admin", &["admin"]);
+            for kind in [
+                aikoql_kernel::knowledge::proposal::RUN_TYPE,
+                aikoql_kernel::knowledge::proposal::PROPOSAL_TYPE,
+                aikoql_kernel::knowledge::proposal::EVIDENCE_TYPE,
+            ] {
+                assert!(
+                    k.scan_by_type(&admin, kind).unwrap().is_empty(),
+                    "wrote {kind}"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn interchange_rejects_repeated_namespace_expansion_before_recording() {
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("interchange-expanded-proposal-budget");
+        let source = crate::sources::testkit::sqlite_source("pg", None);
+        crate::sources::with_test_sources(vec![source], vec![], || {
+            let fields: Vec<_> = (0..100)
+                .map(|index| {
+                    serde_json::json!({"name": format!("f{index}"),
+                    "expression": {"sql": format!("\"f{index}\"")},
+                    "datatype": "Integer"})
+                })
+                .collect();
+            let document = serde_json::json!({"version": "0.3.0.dev0",
+                "name": "x".repeat(128 * 1024), "datasets": [{"name": "orders",
+                "source": "orders", "fields": fields}]})
+            .to_string();
+            assert!(document.len() < aikoql_ingestion::interchange::MAX_DOCUMENT_BYTES);
+            let (status, body) = m3_call(
+                &k,
+                &db,
+                "POST",
+                "/api/v1/ontology/interchange/import",
+                serde_json::json!({
+                    "format": "ossie_0_3", "document": document,
+                    "source_bindings": {"orders": "pg"}, "persist_proposals": true}),
+            );
+            assert_eq!(status, "413 Content Too Large", "{body}");
+            assert_eq!(body["error"]["code"], "INTERCHANGE_PROPOSAL_TOO_LARGE");
+            let admin = crate::Subject::with_roles("admin", &["admin"]);
+            for kind in [
+                aikoql_kernel::knowledge::proposal::RUN_TYPE,
+                aikoql_kernel::knowledge::proposal::PROPOSAL_TYPE,
+                aikoql_kernel::knowledge::proposal::EVIDENCE_TYPE,
+            ] {
+                assert!(
+                    k.scan_by_type(&admin, kind).unwrap().is_empty(),
+                    "wrote {kind}"
+                );
+            }
+        });
+    }
+
+    #[test]
     fn interchange_ossie_duplicate_physical_alias_is_refused_in_both_orders() {
         let _serial = crate::http::ontology_serial();
         let (k, db) = m3_kernel("interchange-alias-conflict");
@@ -3556,6 +3936,82 @@ models:
             !text.contains("437573746f6d6572"),
             "new Customer class leaked: {text}"
         );
+    }
+
+    #[test]
+    fn interchange_export_uses_activated_version_when_head_is_newer() {
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("interchange-older-activation");
+        let (status, body) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/ontology",
+            serde_json::json!({"definition": m3_def("shop", "Order")}),
+        );
+        assert_eq!(status, "200 OK", "{body}");
+        let (active, _) = crate::http::active_ontology_for(&k, None).unwrap();
+        // A restored store can have an ontology edit newer than its last
+        // activation. Only the activation's version may be exported.
+        let raw = k.clone_handle().with_ungoverned_ontology_writes(true);
+        crate::tools::tool_remember(
+            &raw,
+            &serde_json::json!({
+                "subject": "admin", "roles": ["admin"], "type_name": "Ontology",
+                "koid": active.koid.to_hex(),
+                "properties": {"namespace": "shop", "version": "2", "classes": [{"name": "Later"}]}
+            }),
+        )
+        .unwrap();
+        let (status, exported) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/ontology/interchange/export",
+            serde_json::json!({"format": "jsonld", "allow_approximation": true, "allow_drop": true}),
+        );
+        assert_eq!(status, "200 OK", "{exported}");
+        let text = exported["data"]["document"].to_string();
+        assert!(
+            text.contains("4f72646572"),
+            "activated Order missing: {text}"
+        );
+        assert!(
+            !text.contains("4c61746572"),
+            "unactivated Later leaked: {text}"
+        );
+        let export = serde_json::json!({"format": "jsonld", "allow_approximation": true, "allow_drop": true});
+        let (status, viewer) = m3_call_as(
+            &k,
+            &db,
+            &["viewer"],
+            "POST",
+            "/api/v1/ontology/interchange/export",
+            export.clone(),
+        );
+        assert_eq!(status, "200 OK", "{viewer}");
+        let context: crate::KnowledgeContext =
+            crate::Subject::with_roles("admin", &["admin"]).into();
+        let head = raw.get(context.clone(), &active.koid).unwrap();
+        let mut update =
+            aikoql_kernel::RememberRequest::update(context, head.koid, head.metadata.clone());
+        update.expected_version = Some(head.version);
+        update.properties = head.properties.clone();
+        update.security = Some(aikoql_kernel::SecurityDescriptor {
+            owner: "admin".into(),
+            acl: Vec::new(),
+            classification: None,
+        });
+        raw.remember(update).unwrap();
+        let (status, denied) = m3_call_as(
+            &k,
+            &db,
+            &["viewer"],
+            "POST",
+            "/api/v1/ontology/interchange/export",
+            export,
+        );
+        assert_eq!(status, "403 Forbidden", "{denied}");
     }
 
     #[test]

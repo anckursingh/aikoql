@@ -1,0 +1,5 @@
+HEAD=117374a3
+COMMAND=cargo test -p aikoql --bin aikoql new_import_run_refuses_reused_evidence_with_changed_review_material
+With only the new evidence equality guard disabled, the second run was accepted; assertion record_run(...).is_err() failed.
+Test result: FAILED
+EXIT=101

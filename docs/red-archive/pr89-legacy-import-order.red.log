@@ -1,0 +1,10 @@
+running 1 test
+test api_rest::tests::interchange_legacy_import_run_without_order_adopts_after_restart ... FAILED
+
+assertion `left == right` failed: {"error":{"code":"INTERCHANGE_ADOPTION_DENIED"}}
+  left: "403 Forbidden"
+ right: "200 OK"
+
+test result: FAILED. 0 passed; 1 failed
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

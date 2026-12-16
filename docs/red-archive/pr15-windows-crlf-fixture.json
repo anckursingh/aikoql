@@ -1,0 +1,8 @@
+{
+  "id": "pr15-windows-crlf-fixture",
+  "pre_fix_commit": "117374a3ecd85f92ff8407c29a0ef1769a037816",
+  "command": "GitHub Actions CI run 49804085019, Windows job 153443478260: cargo test --workspace -- $(bash scripts/skip-list.sh)",
+  "captured_at": "2026-12-16T13:33:06Z",
+  "captured_head": "117374a3ecd85f92ff8407c29a0ef1769a037816",
+  "exit_code": 101
+}

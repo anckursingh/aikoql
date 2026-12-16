@@ -1,0 +1,5 @@
+HEAD=117374a3
+COMMAND=cargo test -p aikoql --bin aikoql interchange_rejects_repeated_namespace_expansion_before_recording
+With only the new cumulative budget guard disabled, public REST persistence returned 200 OK and recorded 102 proposals / 102 evidence; expected 413 and zero records.
+Test result: FAILED
+EXIT=101

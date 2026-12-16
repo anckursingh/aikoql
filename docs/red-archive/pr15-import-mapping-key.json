@@ -1,0 +1,8 @@
+{
+  "id": "pr15-import-mapping-key",
+  "pre_fix_commit": "working tree before imported mapping collision fix on branch feat/ontology-interchange",
+  "command": "cargo test -p aikoql-kernel --lib imported_mapping_cannot_redirect_a_registered_source_key",
+  "captured_at": "2026-12-16T14:28:00Z",
+  "captured_head": "117374a3",
+  "exit_code": 101
+}

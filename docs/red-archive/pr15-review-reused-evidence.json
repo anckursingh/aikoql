@@ -1,0 +1,8 @@
+{
+  "id": "pr15-review-reused-evidence",
+  "pre_fix_commit": "working tree before corresponding PR 15 review fix on feat/ontology-interchange",
+  "command": "cargo test -p aikoql --bin aikoql new_import_run_refuses_reused_evidence_with_changed_review_material",
+  "captured_at": "2026-12-16T14:29:45.208332+00:00",
+  "captured_head": "117374a3",
+  "exit_code": 101
+}

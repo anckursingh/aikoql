@@ -1,0 +1,20 @@
+Source: https://github.com/anckursingh/aikoql/actions/runs/49804085019/job/153443478260
+Test: interchange::dbt::tests::optional_descriptions_reject_wrong_types_at_every_level
+thread panicked at crates\ingestion\src\interchange\dbt.rs:1068:13:
+accepted wrong description type: # Self-authored fixture for the dbt Core 1.12 model-embedded semantic layout.
+version: 2
+models:
+  - name: orders
+    semantic_model: true
+    columns:
+      - name: id
+        data_type: integer
+        entity: {type: primary}
+metrics:
+  - name: order_count
+    type: simple
+    agg: count
+    expr: id
+test result: FAILED. 603 passed; 1 failed
+error: test failed, to rerun pass `-p aikoql-ingestion --lib`
+EXIT=101

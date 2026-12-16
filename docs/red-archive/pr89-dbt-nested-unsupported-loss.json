@@ -1,0 +1,9 @@
+{
+  "id": "pr89-dbt-nested-unsupported-loss",
+  "pre_fix_commit": "117374a3ecd85f92ff8407c29a0ef1769a037816",
+  "command": "cargo test -p aikoql-ingestion --test interchange_redteam dbt_unsupported_time_dimension_reports_nested_semantics -- --nocapture",
+  "captured_at": "2026-12-16T14:33:23Z",
+  "captured_head": "117374a3ecd85f92ff8407c29a0ef1769a037816",
+  "exit_code": 101,
+  "note": "Unsupported dbt time dimension reported only the parent loss, omitting nested type_params.time_granularity semantics."
+}
