@@ -1154,6 +1154,8 @@ fn check_import_batch(
             || approval.metadata.tenant.as_deref() != batch[o].tenant
             || approval.properties.get("policy_generation")
                 != Some(&Value::Int(policy.generation as i64))
+            || !matches!(approval.properties.get("target_version"),
+                Some(Value::Int(version)) if *version >= 0 && *version as u64 == head.version)
         {
             return Err(gov());
         }

@@ -134,21 +134,6 @@ pub(crate) fn plan_run(
     if input.proposals.iter().any(|p| p.proposal.run != run_id) {
         return Err("a proposal names another discovery run than the one recorded".into());
     }
-    if let Some(ko) = existing(k, ctx, &run_id, RUN_TYPE)? {
-        let stored = RunDef::from_property_map(&ko.properties).map_err(|e| e.to_string())?;
-        let report = RunReport {
-            run: run_id,
-            proposals: stored.proposal_count,
-            evidence: stored.evidence_count,
-            written: 0,
-            already_recorded: true,
-        };
-        return Ok(Plan {
-            ops: Vec::new(),
-            report,
-        });
-    }
-
     let err = |e: KError| e.to_string();
     let mut set = ProposalSet::new(tenant);
     let mut evidence: BTreeMap<KOID, &EvidenceDef> = BTreeMap::new();
@@ -157,6 +142,61 @@ pub(crate) fn plan_run(
         for e in &p.evidence {
             evidence.insert(e.id(tenant).map_err(err)?, e);
         }
+    }
+    run.proposal_count = set.len() as u64;
+    run.proposal_ids = set.iter().map(|(id, _)| *id).collect();
+    run.evidence_count = evidence.len() as u64;
+    if let Some(ko) = existing(k, ctx, &run_id, RUN_TYPE)? {
+        let stored = RunDef::from_property_map(&ko.properties).map_err(|e| e.to_string())?;
+        if stored.sources != run.sources
+            || stored.policies != run.policies
+            || stored.proposal_count != run.proposal_count
+            || stored.proposal_ids != run.proposal_ids
+            || stored.evidence_count != run.evidence_count
+        {
+            return Err("existing discovery run does not match the planned proposal batch".into());
+        }
+        if set
+            .iter()
+            .any(|(_, proposed)| proposed.method.ends_with("_import"))
+        {
+            for (id, proposed) in set.iter() {
+                let Some(record) = existing(k, ctx, id, PROPOSAL_TYPE)? else {
+                    return Err("existing import run is missing a proposal".into());
+                };
+                let saved = ProposalDef::from_property_map(&record.properties).map_err(err)?;
+                if saved.run != run_id
+                    || saved.kind != proposed.kind
+                    || saved.candidate != proposed.candidate
+                    || saved.namespace != proposed.namespace
+                    || saved.policy_version != proposed.policy_version
+                    || saved.basis != proposed.basis
+                    || saved.method != proposed.method
+                    || saved.method_version != proposed.method_version
+                    || saved.source_refs != proposed.source_refs
+                    || saved.evidence_refs != proposed.evidence_refs
+                {
+                    return Err(
+                        "existing import proposal differs from the planned candidate".into(),
+                    );
+                }
+            }
+            for id in evidence.keys() {
+                if existing(k, ctx, id, EVIDENCE_TYPE)?.is_none() {
+                    return Err("existing import run is missing evidence".into());
+                }
+            }
+        }
+        return Ok(Plan {
+            ops: Vec::new(),
+            report: RunReport {
+                run: run_id,
+                proposals: stored.proposal_count,
+                evidence: stored.evidence_count,
+                written: 0,
+                already_recorded: true,
+            },
+        });
     }
     let mut ops = Vec::new();
     for (id, e) in &evidence {
@@ -205,9 +245,6 @@ pub(crate) fn plan_run(
         };
         ops.push(TransactionOp::new(ctx.clone(), r));
     }
-    run.proposal_count = set.len() as u64;
-    run.proposal_ids = set.iter().map(|(id, _)| *id).collect();
-    run.evidence_count = evidence.len() as u64;
     let mut r = create(ctx, RUN_TYPE, tenant, run_id);
     r.properties = run.to_property_map();
     ops.push(TransactionOp::new(ctx.clone(), r));
@@ -1000,6 +1037,32 @@ mod tests {
         }
     }
 
+    #[test]
+    fn existing_run_with_different_manifest_cannot_suppress_import_proposals() {
+        let k = kernel();
+        let input = input(None, "fp-crm", 1_000);
+        let context = ctx(None);
+        let mut run = RunDef {
+            sources: input.sources.clone(),
+            policies: input.policies.clone(),
+            created_at: input.created_at,
+            proposal_count: 1,
+            ..RunDef::default()
+        };
+        run.proposal_ids = vec![input.proposals[0].proposal.id(None).unwrap()];
+        let run_id = run.id(None);
+        let mut request = create(&context, RUN_TYPE, None, run_id);
+        request.properties = run.to_property_map();
+        k.transact_records(vec![TransactionOp::new(context.clone(), request)])
+            .unwrap();
+
+        assert!(
+            record_run(&k, &context, &input).is_err(),
+            "same-ID run with a different manifest must not claim the import was recorded"
+        );
+        assert!(stored(&k, None, PROPOSAL_TYPE).is_empty());
+    }
+
     /// Nobody approved what discovery proposes: its records are machine-derived, never stamped as
     /// a person's assertion, and a later run's merge keeps that. Evidence records what was seen.
     #[test]
@@ -1037,32 +1100,6 @@ mod tests {
             Some(Value::Text(t)) => t.clone(),
             other => panic!("{key}: {other:?}"),
         };
-    #[test]
-    fn existing_run_with_different_manifest_cannot_suppress_import_proposals() {
-        let k = kernel();
-        let input = input(None, "fp-crm", 1_000);
-        let context = ctx(None);
-        let mut run = RunDef {
-            sources: input.sources.clone(),
-            policies: input.policies.clone(),
-            created_at: input.created_at,
-            proposal_count: 1,
-            ..RunDef::default()
-        };
-        run.proposal_ids = vec![input.proposals[0].proposal.id(None).unwrap()];
-        let run_id = run.id(None);
-        let mut request = create(&context, RUN_TYPE, None, run_id);
-        request.properties = run.to_property_map();
-        k.transact_records(vec![TransactionOp::new(context.clone(), request)])
-            .unwrap();
-
-        assert!(
-            record_run(&k, &context, &input).is_err(),
-            "same-ID run with a different manifest must not claim the import was recorded"
-        );
-        assert!(stored(&k, None, PROPOSAL_TYPE).is_empty());
-    }
-
         for (ty, status) in [
             (PROPOSAL_TYPE, "inferred"),
             (RUN_TYPE, "inferred"),
