@@ -68,11 +68,11 @@ verified_at = "2026-12-16 local; CI gate pending"
 [[gated]]
 test = "interchange_sqlite_100k_rows_import_after_reviewed_adoption"
 reason = "100k-row source import is a load gate and is too large for the quick laptop test cell"
-ungated_by = "PR 15 interchange load gate"
+ungated_by = "scripts/pr15-interchange-load.sh with isolated AIKOQL_PR15_PG_DSN"
 verified_at = "2026-12-16 local 416.01s"
 
 [[gated]]
 test = "interchange_postgres_100k_rows_and_disconnected_concurrent_retry"
 reason = "requires isolated live PostgreSQL DSN and 100k-row load"
-ungated_by = "PR 15 Docker PostgreSQL load and disconnect gate"
+ungated_by = "scripts/pr15-interchange-load.sh with isolated AIKOQL_PR15_PG_DSN"
 verified_at = "2026-12-16 local 406.48s"

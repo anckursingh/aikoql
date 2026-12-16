@@ -116,7 +116,9 @@ extension.
 The BIRD dev `card_games.cards` and Spider `coffee_shop` tests run against
 prepared SQLite datasets in place. The 100,000-row SQLite and PostgreSQL
 tests discover a live source, review and adopt the resulting proposals, then
-exercise the existing source importer. The separate million-row SQLite test
+exercise the existing source importer. Run both with
+`AIKOQL_PR15_PG_DSN=<isolated PostgreSQL DSN> bash scripts/pr15-interchange-load.sh`.
+The separate million-row SQLite test
 locks its source after discovery and requires proposal import to succeed while
 any source read is blocked; CI runs that test on Linux. Tests also check that
 the secret tenant canary is absent from another tenant's response, logs and
