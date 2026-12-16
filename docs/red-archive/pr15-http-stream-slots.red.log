@@ -1,0 +1,10 @@
+test h008_event_streams_do_not_exhaust_ordinary_http_slots ... FAILED
+
+thread 'h008_event_streams_do_not_exhaust_ordinary_http_slots' panicked at crates/services/api/mcp/tests/mcp_http.rs:657:5:
+assertion `left == right` failed: event streams must leave HTTP slots available
+  left: 503
+ right: 200
+
+test result: FAILED. 0 passed; 1 failed
+error: test failed, to rerun pass `-p aikoql --test mcp_http`
+EXIT=101
