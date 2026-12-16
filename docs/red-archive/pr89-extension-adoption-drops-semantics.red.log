@@ -1,0 +1,27 @@
+   Compiling aikoql v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/feature+enterprise-tiers/crates/services/api/mcp)
+warning: linker stderr: ld: __eh_frame section too large (max 16MB) to encode dwarf unwind offsets in compact unwind table, performance of exception handling might be affected
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `aikoql` (bin "aikoql") generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.79s
+     Running unittests src/main.rs (target/debug/deps/aikoql-461e0098ad19d890)
+
+running 1 test
+
+thread 'api_rest::tests::interchange_extension_adoption_keeps_reviewed_semantics_after_restart' (55372512) panicked at crates/services/api/mcp/src/api_rest.rs:2586:13:
+assertion `left == right` failed
+  left: 0
+ right: 1
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test api_rest::tests::interchange_extension_adoption_keeps_reviewed_semantics_after_restart ... FAILED
+
+failures:
+
+failures:
+    api_rest::tests::interchange_extension_adoption_keeps_reviewed_semantics_after_restart
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 980 filtered out; finished in 0.15s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

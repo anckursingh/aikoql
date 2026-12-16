@@ -1,0 +1,21 @@
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/feature+enterprise-tiers/crates/kernel)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.42s
+     Running tests/ontology_proposal_store.rs (target/debug/deps/ontology_proposal_store-f50dcf746055eba7)
+
+running 1 test
+
+thread 'a_record_a_newer_server_stored_is_not_overwritten' (55804018) panicked at crates/kernel/tests/ontology_proposal_store.rs:126:5:
+ONT-CODEC-001: INVALID_OBJECT: ONT-STRUCT-001 (error) record a31d67b758272072ee101f706327ae51: a proposal, evidence or discovery run record does not decode; write these records through discovery, which builds them whole
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test a_record_a_newer_server_stored_is_not_overwritten ... FAILED
+
+failures:
+
+failures:
+    a_record_a_newer_server_stored_is_not_overwritten
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test ontology_proposal_store`
+
+EXIT=101

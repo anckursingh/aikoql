@@ -3656,7 +3656,8 @@ impl Kernel {
         &self,
         r: crate::knowledge::governance::Review,
     ) -> KResult<crate::knowledge::governance::Reviewed> {
-        use crate::knowledge::governance::{DECIDES, DECISION_TYPE};
+        use crate::knowledge::governance::{ReviewKind, DECIDES, DECISION_TYPE};
+        use crate::knowledge::proposal::{Basis, ProposalDef, PROPOSAL_TYPE};
         let target = self
             .head_object(&r.target)?
             .ok_or(KError::NotFound(r.target))?;
@@ -3664,9 +3665,18 @@ impl Kernel {
             .read()
             .unwrap()
             .authorize(&r.context.subject, &target, Action::Read)?;
+        let mut evidence = r.evidence.clone();
+        if r.kind == ReviewKind::Approve && target.metadata.type_name == PROPOSAL_TYPE {
+            let proposal = ProposalDef::from_property_map(&target.properties)?;
+            if proposal.basis == Basis::ImportedDeclaration {
+                evidence.extend(proposal.evidence_refs);
+                evidence.sort();
+                evidence.dedup();
+            }
+        }
         let pins = self.check_evidence(
             &r.context.subject,
-            &r.evidence,
+            &evidence,
             target.metadata.tenant.as_deref(),
             &BTreeMap::new(),
         )?;
@@ -3679,7 +3689,7 @@ impl Kernel {
         }
         props.insert(
             "evidence".into(),
-            Value::List(r.evidence.iter().map(|e| Value::Text(e.to_hex())).collect()),
+            Value::List(evidence.iter().map(|e| Value::Text(e.to_hex())).collect()),
         );
         let mut req = RememberRequest::create(
             r.context.clone(),
@@ -3806,6 +3816,213 @@ impl Kernel {
         })
     }
 
+    /// Adopt a reviewed imported declaration batch in one CAS publication.
+    /// The sealing gate rechecks every approval and the exact candidate set
+    /// under the publication write lock.
+    pub fn adopt_import_batch(
+        &self,
+        mut a: crate::knowledge::governance::ImportBatchAdoption,
+    ) -> KResult<crate::knowledge::governance::Published> {
+        use crate::knowledge::governance::{
+            import_batch_definition, DecisionInput, Publication, REVIEW_POLICY,
+        };
+        use crate::knowledge::ontology::{OntologyDef, ONTOLOGY_TYPE};
+        use crate::knowledge::proposal::{
+            legacy_import_rank, EvidenceDef, ProposalDef, RunDef, EVIDENCE_TYPE, PROPOSAL_TYPE,
+            RUN_TYPE,
+        };
+        use sha2::{Digest, Sha256};
+        if a.proposals.is_empty()
+            || a.proposals.len() > 10_000
+            || a.namespace.is_empty()
+            || a.version.is_empty()
+        {
+            return Err(KError::InvalidObject("invalid import batch".into()));
+        }
+        // The request is a set of approvals, not a way to choose mapping
+        // precedence. Restore the importer's sealed order before computing
+        // the retry identity or building the ontology.
+        let first = self.get(a.context.clone(), &a.proposals[0])?;
+        if first.metadata.type_name != PROPOSAL_TYPE {
+            return Err(KError::InvalidObject("invalid import proposal".into()));
+        }
+        let first = ProposalDef::from_property_map(&first.properties)?;
+        let run = self.get(a.context.clone(), &first.run)?;
+        if run.metadata.type_name != RUN_TYPE {
+            return Err(KError::InvalidObject("invalid import run".into()));
+        }
+        let run = RunDef::from_property_map(&run.properties)?;
+        let ordered = if run.proposal_order.is_empty() {
+            let mut ranked = Vec::with_capacity(a.proposals.len());
+            for id in &a.proposals {
+                let head = self.get(a.context.clone(), id)?;
+                if head.metadata.type_name != PROPOSAL_TYPE
+                    || head.metadata.tenant != a.context.subject.tenant
+                {
+                    return Err(KError::InvalidObject(
+                        "invalid legacy import proposal".into(),
+                    ));
+                }
+                let proposal = ProposalDef::from_property_map(&head.properties)?;
+                if proposal.run != first.run || proposal.evidence_refs.len() != 1 {
+                    return Err(KError::InvalidObject(
+                        "invalid legacy import evidence".into(),
+                    ));
+                }
+                let evidence_head = self.get(a.context.clone(), &proposal.evidence_refs[0])?;
+                if evidence_head.metadata.type_name != EVIDENCE_TYPE
+                    || evidence_head.metadata.tenant != a.context.subject.tenant
+                {
+                    return Err(KError::InvalidObject(
+                        "invalid legacy import evidence".into(),
+                    ));
+                }
+                let evidence = EvidenceDef::from_property_map(&evidence_head.properties)?;
+                let rank =
+                    legacy_import_rank(&proposal.kind, &evidence.subject).ok_or_else(|| {
+                        KError::InvalidObject("legacy import order is invalid".into())
+                    })?;
+                ranked.push((rank, *id));
+            }
+            ranked.sort_by_key(|(rank, _)| *rank);
+            if ranked.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+                return Err(KError::InvalidObject(
+                    "legacy import order is invalid".into(),
+                ));
+            }
+            ranked.into_iter().map(|(_, id)| id).collect()
+        } else {
+            run.proposal_order
+        };
+        let supplied: std::collections::BTreeSet<_> = a.proposals.iter().copied().collect();
+        let recorded: std::collections::BTreeSet<_> = ordered.iter().copied().collect();
+        if ordered.len() != a.proposals.len()
+            || supplied.len() != a.proposals.len()
+            || supplied != recorded
+        {
+            return Err(KError::InvalidObject(
+                "import proposal order is invalid".into(),
+            ));
+        }
+        a.proposals = ordered;
+        let mut digest = Sha256::new();
+        for value in [&a.namespace, &a.version] {
+            digest.update((value.len() as u64).to_le_bytes());
+            digest.update(value.as_bytes());
+        }
+        digest.update(a.expected_version.to_le_bytes());
+        digest.update(
+            a.ontology
+                .map_or_else(|| "new".into(), |id| id.to_hex())
+                .as_bytes(),
+        );
+        for id in &a.proposals {
+            digest.update(id.to_hex().as_bytes());
+        }
+        let retry_key = format!("import_batch:{:x}", digest.finalize());
+        let current = if let Some(id) = a.ontology {
+            let head = self.get(a.context.clone(), &id)?;
+            let stale = || KError::VersionConflict {
+                koid: id,
+                expected: a.expected_version,
+                found: head.version,
+            };
+            if head.metadata.type_name != ONTOLOGY_TYPE {
+                return Err(KError::InvalidObject("ontology version changed".into()));
+            }
+            if head.version == a.expected_version {
+                Some(head)
+            } else if head.version > a.expected_version && a.expected_version > 0 {
+                // A committed retry must rebuild the original transaction body.
+                // Read one indexed historical version only when its transaction
+                // record exists; the writer still compares the full body hash.
+                let scope = a.context.subject.tenant.as_deref().unwrap_or("");
+                let retry_id = format!("publication:{}:{scope}{retry_key}", scope.len());
+                if self.repo.txn_record(&retry_id)?.is_none() {
+                    return Err(stale());
+                }
+                let index = usize::try_from(a.expected_version - 1)
+                    .map_err(|_| KError::InvalidObject("ontology version changed".into()))?;
+                let timestamp = head
+                    .event_refs
+                    .get(index)
+                    .ok_or_else(|| KError::InvalidObject("ontology version changed".into()))?
+                    .commit_ts;
+                let previous = self.get_at(a.context.clone(), &id, timestamp)?;
+                if previous.version != a.expected_version {
+                    return Err(KError::InvalidObject("ontology version changed".into()));
+                }
+                Some(previous)
+            } else {
+                return Err(stale());
+            }
+        } else {
+            if a.expected_version != 0 {
+                return Err(KError::InvalidObject(
+                    "new ontology expects version zero".into(),
+                ));
+            }
+            None
+        };
+        let base = if let Some(head) = &current {
+            let def = OntologyDef::from_property_map(&head.properties)?;
+            if def.namespace != a.namespace {
+                return Err(KError::InvalidObject("ontology namespace changed".into()));
+            }
+            def
+        } else {
+            OntologyDef {
+                namespace: a.namespace.clone(),
+                version: a.version.clone(),
+                ..OntologyDef::default()
+            }
+        };
+        let mut proposals = Vec::with_capacity(a.proposals.len());
+        for id in &a.proposals {
+            let head = self.get(a.context.clone(), id)?;
+            if head.metadata.type_name != PROPOSAL_TYPE
+                || head.metadata.tenant != a.context.subject.tenant
+            {
+                return Err(KError::InvalidObject(
+                    "import proposal is out of scope".into(),
+                ));
+            }
+            proposals.push(ProposalDef::from_property_map(&head.properties)?);
+        }
+        let def = import_batch_definition(base, &proposals, &a.version, current.is_some())?;
+        let metadata = current.as_ref().map_or_else(
+            || Metadata {
+                type_name: ONTOLOGY_TYPE.into(),
+                tenant: a.context.subject.tenant.clone(),
+                schema_version: 1,
+                tags: Vec::new(),
+            },
+            |head| head.metadata.clone(),
+        );
+        let mut publication = Publication::direct(
+            a.context,
+            a.ontology,
+            a.expected_version,
+            metadata,
+            def.to_property_map(),
+        );
+        publication.idempotency_key = Some(retry_key);
+        if let Some(head) = current {
+            publication.security = Some(head.security);
+        }
+        publication.decision = DecisionInput {
+            kind: "import_batch".into(),
+            policy: REVIEW_POLICY.into(),
+            policy_version: 1,
+            rationale: a.rationale,
+            evidence: a.proposals,
+            evidence_versions: BTreeMap::new(),
+            expected_policy_generation: None,
+            proposal: None,
+        };
+        self.publish_ontology(publication)
+    }
+
     /// Adopt an approved term proposal: publish the ontology's next version with the term added.
     ///
     /// The kernel builds the term from the proposal (its label, spellings and evidence) and the
@@ -3853,6 +4070,10 @@ impl Kernel {
         };
         let mut def =
             crate::knowledge::ontology::OntologyDef::from_property_map(&ontology.properties)?;
+        if def.origin == Some(crate::knowledge::ontology::OntologyOrigin::Imported) {
+            // A reviewed local edit to an imported ontology makes its lineage hybrid.
+            def.origin = Some(crate::knowledge::ontology::OntologyOrigin::Hybrid);
+        }
         let id = term_id(term);
         if def.terms.iter().any(|t| t.id == id) {
             return Err(gov(&a.proposal));
@@ -4305,8 +4526,14 @@ impl Kernel {
             decision.koid = Some(id);
             decision.expected_version = Some(0);
         }
+        let import_targets: Vec<KOID> = if p.decision.kind == "import_batch" {
+            p.decision.evidence.clone()
+        } else {
+            Vec::new()
+        };
         decision.relationships = std::iter::once(koid)
             .chain(p.decision.proposal)
+            .chain(import_targets)
             .map(|target| RelationshipRef {
                 rel_type: crate::knowledge::governance::DECIDES.into(),
                 target,

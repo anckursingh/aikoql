@@ -42,7 +42,7 @@ pub(crate) const TOOL_GROUPS: &[(&str, &str, &[&str])] = &[
     ("ingestion", "documents, connectors, schema and ontology discovery, secret filtering", &[
         "document_ingest", "document_list", "document_status", "document_compile", "document_commit", "document_uncommit", "document_objects", "reconcile", "connector_bridge",
         "filter_secrets", "discover_schema", "discover_ontology", "validate_ontology", "metric_query", "metric_answerable", "record_discovery_run", "discover_source", "source_profiles",
-        "ontology_history", "certification_status", "certify_element", "review_proposal", "adopt_term", "rollback_ontology",
+        "ontology_history", "ontology_export", "ontology_import", "ontology_adopt_import_batch", "certification_status", "certify_element", "review_proposal", "adopt_term", "rollback_ontology",
     ]),
     ("engineering", "the engineering knowledge compiler: components, decisions, requirements, change validation", &[
         "explain_component", "explain_decision", "trace_requirement", "validate_change", "propose_update",
@@ -322,6 +322,9 @@ pub(crate) fn tools_list() -> J {
             {"name": "metric_query", "description": "Answer a metric question over the scope's published ontology: a `metric` id or alias, optionally grouped by dimension ids (`group_by`), narrowed by `filters` (dimension, op, value) and a `time` window (`from`, `to` as YYYY-MM-DD or RFC 3339, `grain`). Every outcome is a result: `answered` with each group's key, value (a decimal is exact text) and row count, the usage and the provenance (ontology version, metric digests, snapshot, zone database, rate rows); `refused` with every answerability category (concept_absent, unmapped, metric_undefined, relationship_missing, source_inaccessible, time_range_unsupported, ambiguous, evidence_insufficient); `unsupported`; or `failed` with a stable `code`. Rows are read as the caller; `limits` may lower the server's limits, never raise them.", "inputSchema": metric_schema},
             {"name": "metric_answerable", "description": "Whether `metric_query` could answer this question, decided without reading a row: `answerable`, or `refused` with every category that applies. Takes the same arguments.", "inputSchema": metric_schema},
             {"name": "ontology_history", "description": "The scope's ontology versions, newest first. Each names its semantic version, the impact report (level, changes, diagnostics, the views and other objects the change breaks) and the decision that published it (kind, policy, actor, rationale, evidence, the adopted proposal). Pages with `limit` and `before`; `version` reads one version with its definition.", "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "Versions per page (default 100)"}, "before": {"type": "integer", "minimum": 1, "description": "List the versions before this one"}, "version": {"type": "integer", "minimum": 1, "description": "Read this one version, with its definition"}, "tenant": {"type": "string"}}}},
+            {"name": "ontology_export", "description": "Export the fully readable active or authorized historical ontology version to an interchange document and complete loss report. Ossie syntax may be json or yaml. Lossy conversion requires an explicit option.", "inputSchema": {"type": "object", "properties": {"format": {"type": "string", "enum": ["ossie_0_3", "jsonld", "rdf_turtle"]}, "syntax": {"type": "string", "enum": ["json", "yaml"]}, "version": {"type": "integer", "minimum": 1}, "allow_approximation": {"type": "boolean"}, "allow_drop": {"type": "boolean"}, "tenant": {"type": "string"}}, "required": ["format"]}},
+            {"name": "ontology_import", "description": "Preview an interchange document as untrusted ontology proposals, or atomically record proposals with persist_proposals. Never publishes an ontology.", "inputSchema": {"type": "object", "properties": {"format": {"type": "string", "enum": ["ossie_0_3", "dbt_1_12"]}, "document": {"type": "string"}, "source_bindings": {"type": "object"}, "allow_approximation": {"type": "boolean"}, "allow_drop": {"type": "boolean"}, "persist_proposals": {"type": "boolean"}, "tenant": {"type": "string"}}, "required": ["format", "document"]}},
+            {"name": "ontology_adopt_import_batch", "description": "Publish one ontology version from an explicitly reviewed import proposal batch. Every proposal must be approved; the kernel checks the exact candidate set under CAS.", "inputSchema": {"type": "object", "properties": {"namespace": {"type": "string"}, "version": {"type": "string"}, "expected_version": {"type": "integer", "minimum": 0}, "ontology": {"type": "string"}, "proposals": {"type": "array", "items": {"type": "string"}, "minItems": 1}, "rationale": {"type": "string"}, "tenant": {"type": "string"}}, "required": ["namespace", "version", "expected_version", "proposals"]}},
             {"name": "certification_status", "description": "An element's certification as of now: uncertified, certified, expired, stale (the element changed since it was certified) or revoked, with its record, the version it certified and when it expires. Without `section` and `element`, every element of the ontology that has a certification record.", "inputSchema": {"type": "object", "properties": {"section": {"type": "string", "description": "classes, relationships, metrics, dimensions, terms, ..."}, "element": {"type": "string", "description": "The element's name or id"}, "tenant": {"type": "string"}}}},
             {"name": "certify_element", "description": "Certify, renew or revoke the certification of one element of the scope's ontology. Needs the admin or ontology-reviewer role and a person, not an agent. Certify and renew hold for `valid_for_days`.", "inputSchema": {"type": "object", "properties": {"section": {"type": "string"}, "element": {"type": "string"}, "kind": {"type": "string", "enum": ["certify", "renew", "revoke"]}, "level": {"type": "string", "description": "The certification level, such as gold; needed to certify or renew"}, "valid_for_days": {"type": "integer", "minimum": 1, "maximum": 3650}, "rationale": {"type": "string"}, "evidence": {"type": "array", "items": {"type": "string"}, "description": "Ids of the objects the decision rests on"}, "tenant": {"type": "string"}}, "required": ["section", "element", "kind"]}},
             {"name": "review_proposal", "description": "Record a review decision on a discovery proposal: request_review, approve or reject. Approving or rejecting needs the admin or ontology-reviewer role, a person, and someone other than who asked for the review.", "inputSchema": {"type": "object", "properties": {"proposal": {"type": "string", "description": "The proposal's id"}, "kind": {"type": "string", "enum": ["request_review", "approve", "reject"]}, "rationale": {"type": "string"}, "evidence": {"type": "array", "items": {"type": "string"}}, "tenant": {"type": "string"}}, "required": ["proposal", "kind"]}},
@@ -738,6 +741,27 @@ pub(crate) fn call_tool(
         "metric_query" => crate::metric_query::tool_metric_query(k, args, db_path),
         "metric_answerable" => crate::metric_query::tool_metric_answerable(k, args, db_path),
         "ontology_history" => crate::tools::governance::tool_ontology_history(k, args),
+        "ontology_export" | "ontology_import" | "ontology_adopt_import_batch" => {
+            let path = match name {
+                "ontology_export" => "/api/v1/ontology/interchange/export",
+                "ontology_import" => "/api/v1/ontology/interchange/import",
+                _ => "/api/v1/ontology/interchange/adopt",
+            };
+            let subject = crate::session::subject_of(args);
+            let tenant = subject.tenant.clone();
+            let (status, reply) = crate::ontology_interchange::route(
+                k,
+                path,
+                &args.to_string(),
+                subject,
+                tenant.as_deref(),
+            );
+            if status == 200 {
+                Ok(reply["data"].clone())
+            } else {
+                Err(reply.to_string())
+            }
+        }
         "certification_status" => crate::tools::governance::tool_certification_status(k, args),
         "certify_element" => crate::tools::governance::tool_certify_element(k, args),
         "review_proposal" => crate::tools::governance::tool_review_proposal(k, args),

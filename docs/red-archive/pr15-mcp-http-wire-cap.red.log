@@ -1,0 +1,8 @@
+test h008_bodies_are_read_whole_up_to_the_cap ... FAILED
+
+thread 'h008_bodies_are_read_whole_up_to_the_cap' panicked at crates/services/api/mcp/tests/mcp_http.rs:147:28:
+no status line: ""
+
+test result: FAILED. 27 passed; 1 failed; 0 ignored
+error: test failed, to rerun pass `-p aikoql --test mcp_http`
+EXIT=1

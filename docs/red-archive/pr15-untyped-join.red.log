@@ -1,0 +1,9 @@
+running 1 test
+test interchange::ossie::tests::ossie_untyped_join_column_cannot_claim_portable_relationship ... FAILED
+
+thread 'interchange::ossie::tests::ossie_untyped_join_column_cannot_claim_portable_relationship' panicked at crates/ingestion/src/interchange/ossie.rs:1415:9:
+assertion failed: out.document["relationships"].as_array().unwrap().is_empty()
+
+test result: FAILED. 0 passed; 1 failed
+error: test failed, to rerun pass `-p aikoql-ingestion --lib`
+EXIT=101

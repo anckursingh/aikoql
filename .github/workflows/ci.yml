@@ -137,6 +137,23 @@ jobs:
         # had streamed to its midpoint when the hang started.
         timeout-minutes: 30
 
+  interchange-zero-source-read:
+    name: Interchange zero source read (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Free runner disk
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
+            /usr/local/share/powershell /usr/share/swift 2>/dev/null || true
+      - name: Reject source reads during million-row interchange
+        run: cargo test -p aikoql --bin aikoql interchange_million_row_source_is_never_read -- --ignored
+        env:
+          CARGO_INCREMENTAL: 0
+        timeout-minutes: 30
+
   lint:
     name: Lint
     runs-on: ubuntu-latest

@@ -1,0 +1,9 @@
+{
+  "id": "pr89-stale-evidence",
+  "pre_fix_commit": "e0ba5c0671e42f76ed4028ebfe889c77bfffda91",
+  "command": "cargo test -p aikoql-kernel --test ontology_import_batch imported_batch_rejects_evidence_changed_after_approval -- --nocapture",
+  "captured_at": "2026-12-16T11:43:50Z",
+  "captured_head": "e0ba5c0671e42f76ed4028ebfe889c77bfffda91",
+  "exit_code": 101,
+  "note": "Adoption accepted imported evidence changed after an approval that supplied no explicit evidence list."
+}

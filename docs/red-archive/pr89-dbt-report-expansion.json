@@ -1,0 +1,8 @@
+{
+  "id": "pr89-dbt-report-expansion",
+  "pre_fix_commit": "117374a3ecd85f92ff8407c29a0ef1769a037816 plus nested-loss red-team tests, with incremental budget temporarily disabled",
+  "command": "cargo test -p aikoql-ingestion --test interchange_redteam dbt_nested_loss_report_is_bounded_before_materializing_all_paths",
+  "captured_at": "2026-12-16T14:40:50Z",
+  "captured_head": "117374a3ecd85f92ff8407c29a0ef1769a037816",
+  "exit_code": 101
+}

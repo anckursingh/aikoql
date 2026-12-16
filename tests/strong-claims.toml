@@ -65,31 +65,31 @@ evidence = "idx5_001_caught_up_rebuild_is_a_noop_stale_still_rebuilds"
 
 [[claim]]
 file = "crates/kernel/src/knowledge/ontology.rs"
-line = 1359
+line = 1360
 text = "/// Audit counter: one increment per physical-type resolution. Pins O(1):"
 evidence = "comp001_physical_type_index_answers_in_one_probe"
 
 [[claim]]
 file = "crates/kernel/src/knowledge/ontology.rs"
-line = 1555
+line = 1556
 text = "/// TDD-COMP-001 (P4-M7): O(1) via the `by_physical_type` index — one hash"
 evidence = "comp001_physical_type_index_answers_in_one_probe"
 
 [[claim]]
 file = "crates/kernel/src/knowledge/ontology.rs"
-line = 1570
+line = 1571
 text = "/// for O(1) average resolution."
 evidence = "comp001_physical_type_index_answers_in_one_probe"
 
 [[claim]]
 file = "crates/kernel/src/knowledge/ontology.rs"
-line = 2540
+line = 2546
 text = "// TDD-COMP-001 (P4-M7): physical-type index — O(1) resolution"
 evidence = "comp001_physical_type_index_answers_in_one_probe"
 
 [[claim]]
 file = "crates/kernel/src/knowledge/ontology.rs"
-line = 2545
+line = 2551
 text = "// The probe counter pins O(1) average: each lookup costs exactly ONE"
 evidence = "comp001_physical_type_index_answers_in_one_probe"
 
@@ -900,6 +900,6 @@ evidence = "rt_a_deep_derived_chain_is_bounded_and_never_overflows_the_stack"
 
 [[claim]]
 file = "crates/kernel/src/knowledge/proposal.rs"
-line = 757
+line = 766
 text = "/// What a run skipped and why (bounded, no source values)."
 evidence = "run_warnings_ride_the_record_but_never_its_id"

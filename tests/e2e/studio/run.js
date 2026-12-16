@@ -228,6 +228,36 @@ async function main() {
 
     // ---- ontology: preview -> explicit save -> CAS save --------------------
     await page.click('button[data-panel="ontology"]'); await page.waitForTimeout(700);
+    await page.fill('#interchange-document', 'version: 0.3.0.dev0\nname: e2e_shop\ndescription: Preview only\ndatasets:\n  - name: customers\n    source: customers\n    fields:\n      - name: id\n        expression: {sql: "\\"id\\""}\n        datatype: Integer\n');
+    await page.fill('#interchange-bindings', '{"customers":"crm"}');
+    await page.click('[data-click="interchangePreview"]'); await page.waitForTimeout(700);
+    ok('interchange preview shows an explicit loss with no publication',
+      /MODEL_DESCRIPTION_UNSUPPORTED/.test(await page.innerText('#interchange-report')) &&
+      !((await (await fetch(BASE + '/api/v1/ontology', { headers: H })).json()).data || {}).properties);
+    await page.locator('#interchange-report [data-click="interchangeLossDetail"]', {hasText: 'MODEL_DESCRIPTION_UNSUPPORTED'}).click();
+    ok('interchange loss explanation opens by click', /model description/.test((await page.innerText('#interchange-loss-detail')).toLowerCase()));
+    // A large refusal report must leave its last loss reachable from the UI.
+    const lateLosses = Array.from({ length: 1001 }, (_, i) => ({
+      path: i === 1000 ? '/description' : `/datasets/customers/fields/field_${i}`,
+      reason_code: i === 1000 ? 'LATE_UNSUPPORTED_DESCRIPTION' : 'FIELD_MAPPED',
+      disposition: i === 1000 ? 'dropped' : 'mapped',
+      explanation: i === 1000 ? 'The late description cannot be represented.' : 'Mapped field.',
+    }));
+    await page.route('**/api/v1/ontology/interchange/import', r => r.fulfill({
+      status: 422, contentType: 'application/json',
+      body: JSON.stringify({ error: { message: 'Preview refused.' }, report: { losses: lateLosses } }),
+    }));
+    await page.click('[data-click="interchangePreview"]');
+    await page.waitForTimeout(300);
+    for (let i = 0; i < 10 && await page.$('#interchange-report [data-click="interchangeLossPage"][data-dir="1"]'); i++) {
+      await page.click('#interchange-report [data-click="interchangeLossPage"][data-dir="1"]');
+    }
+    const lastLoss = page.locator('#interchange-report [data-click="interchangeLossDetail"]', {hasText: 'LATE_UNSUPPORTED_DESCRIPTION'});
+    const lateLossVisible = await lastLoss.count() === 1;
+    if (lateLossVisible) await lastLoss.click();
+    ok('interchange preview keeps the 1001st loss and its explanation reachable',
+      lateLossVisible && /late description cannot be represented/.test((await page.innerText('#interchange-loss-detail')).toLowerCase()));
+    await page.unroute('**/api/v1/ontology/interchange/import');
     ok('the raw definition editor is an advanced, collapsed section', await page.evaluate(() => { const d = document.querySelector('#panel-ontology details'); return !!d && !d.open && d.contains(document.getElementById('ontology-yaml-input')); }));
     await page.evaluate(() => { document.querySelector('#panel-ontology details').open = true; });
     await page.click('[data-click="discoverOntology"]'); await page.waitForTimeout(1200);

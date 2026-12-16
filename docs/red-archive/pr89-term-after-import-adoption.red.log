@@ -1,0 +1,20 @@
+   Compiling aikoql v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/feature+enterprise-tiers/crates/services/api/mcp)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 8.44s
+     Running unittests src/main.rs (target/debug/deps/aikoql-461e0098ad19d890)
+
+running 1 test
+
+thread 'api_rest::tests::interchange_extension_adoption_keeps_reviewed_semantics_after_restart' (55400612) panicked at crates/services/api/mcp/src/api_rest.rs:2686:13:
+approved term adoption after import: Err(InvalidObject("ONT-GOV-008 (error) ontology 36a392ae503cb5ca31d06fb08a39dd9f record: the decision does not follow from the element's current state; read the element's current state and record a decision that follows from it"))
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test api_rest::tests::interchange_extension_adoption_keeps_reviewed_semantics_after_restart ... FAILED
+
+failures:
+
+failures:
+    api_rest::tests::interchange_extension_adoption_keeps_reviewed_semantics_after_restart
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 981 filtered out; finished in 0.20s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

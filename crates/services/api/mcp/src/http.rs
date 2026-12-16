@@ -13,7 +13,42 @@ use crate::{
 };
 use std::net::IpAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::RwLock;
+use std::time::Duration;
+
+const MAX_ACTIVE_HTTP_CONNECTIONS: usize = 32;
+const HTTP_READ_TIMEOUT: Duration = Duration::from_secs(5);
+const HTTP_REQUEST_DEADLINE: Duration = Duration::from_secs(30);
+const HTTP_READ_CHUNK: usize = 8192;
+
+pub(crate) struct HttpConnectionPermit(Arc<AtomicUsize>);
+
+impl HttpConnectionPermit {
+    fn acquire(counter: &Arc<AtomicUsize>, limit: usize) -> Option<Self> {
+        let mut count = counter.load(Ordering::Acquire);
+        loop {
+            if count >= limit {
+                return None;
+            }
+            match counter.compare_exchange_weak(
+                count,
+                count + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Some(Self(counter.clone())),
+                Err(current) => count = current,
+            }
+        }
+    }
+}
+
+impl Drop for HttpConnectionPermit {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 use aikoql_kernel::metric_exec::{ExecError, IndexBudget};
 
@@ -216,31 +251,39 @@ fn select_in_scope(
 ) -> Result<Option<(KnowledgeObject, &'static str)>, ExecError> {
     use aikoql_kernel::knowledge::governance::{ActiveOntology, ACTIVE_ONTOLOGY_TYPE};
     let subj = Subject::with_roles("system", &["admin"]).internal();
-    let records: Vec<ActiveOntology> = scan(ACTIVE_ONTOLOGY_TYPE)?
+    let records: Vec<(ActiveOntology, u64)> = scan(ACTIVE_ONTOLOGY_TYPE)?
         .iter()
-        .map(ActiveOntology::of)
+        .map(|record| ActiveOntology::of(record).map(|active| (active, record.commit_ts)))
         .collect::<Result<_, _>>()
         .map_err(ExecError::Kernel)?;
     // from the records, not from what loads: an activated ontology whose version is gone is left
     // out, never brought back at its head
-    let activated: std::collections::BTreeSet<KOID> = records.iter().map(|a| a.ontology).collect();
+    let activated: std::collections::BTreeSet<KOID> =
+        records.iter().map(|(active, _)| active.ontology).collect();
     let mut heads: std::collections::BTreeMap<KOID, KnowledgeObject> = scan(ONTOLOGY_TYPE)?
         .into_iter()
         .map(|ko| (ko.koid, ko))
         .collect();
     let mut kos: Vec<KnowledgeObject> = Vec::with_capacity(records.len());
     let mut lost = false;
-    for a in &records {
+    for (a, activated_at) in &records {
         let found = match heads.remove(&a.ontology) {
             // publication moves the record with every version, so the head is the usual answer
             Some(head) if head.version == a.version => Some(head),
-            _ => k
-                .history(subj.clone(), &a.ontology)
-                .map_err(ExecError::Kernel)?
-                .into_iter()
-                .filter(|(ts, _)| snap.is_none_or(|s| *ts <= s))
-                .map(|(_, ko)| ko)
-                .find(|ko| ko.version == a.version && ko.metadata.tenant.as_deref() == tenant),
+            // A restore or an older unactivated edit may leave the pointer
+            // behind the head. The activation commit pins one point read;
+            // history() would decode every version before selecting it.
+            _ => match k.get_at(subj.clone(), &a.ontology, *activated_at) {
+                Ok(ko)
+                    if ko.version == a.version
+                        && ko.metadata.tenant.as_deref() == tenant
+                        && snap.is_none_or(|s| ko.commit_ts <= s) =>
+                {
+                    Some(ko)
+                }
+                Ok(_) | Err(aikoql_kernel::KError::NotFound(_)) => None,
+                Err(error) => return Err(ExecError::Kernel(error)),
+            },
         };
         match found {
             Some(ko) => kos.push(ko),
@@ -360,9 +403,30 @@ pub(crate) fn serve_metrics(
     // in spawn_metrics precedes the bind, so it cannot gate a client.
     info!(addr = %addr, "metrics HTTP server listening");
     let sessions: Arc<Mutex<HashMap<String, HttpSession>>> = Arc::new(Mutex::new(HashMap::new()));
+    let active = Arc::new(AtomicUsize::new(0));
+    let active_streams = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
         match stream {
             Ok(mut s) => {
+                let Some(permit) =
+                    HttpConnectionPermit::acquire(&active, MAX_ACTIVE_HTTP_CONNECTIONS)
+                else {
+                    if tls.is_none() {
+                        let _ = s.set_write_timeout(Some(HTTP_READ_TIMEOUT));
+                        crate::mcp_http::write_reply(
+                            &mut s,
+                            (
+                                "503 Service Unavailable",
+                                vec![],
+                                "text/plain; charset=utf-8",
+                                "too many active HTTP connections".into(),
+                            ),
+                        );
+                    }
+                    continue;
+                };
+                let _ = s.set_read_timeout(Some(HTTP_READ_TIMEOUT));
+                let _ = s.set_write_timeout(Some(HTTP_READ_TIMEOUT));
                 let k = kernel.clone();
                 let sess = sessions.clone();
                 let db = db_path.clone();
@@ -372,31 +436,18 @@ pub(crate) fn serve_metrics(
                 let admin = admin.clone();
                 let tls = tls.clone();
                 let mcp = mcp.clone();
+                let stream_slots = active_streams.clone();
                 // AG-52: the peer for the login per-IP layer (before the
                 // TLS wrap consumes the stream).
                 let peer_ip = s
                     .peer_addr()
                     .map(|a| a.ip())
                     .unwrap_or(IpAddr::from([0, 0, 0, 0]));
-                std::thread::spawn(move || match tls {
-                    None => handle_http(
-                        &mut s,
-                        peer_ip,
-                        &k,
-                        &sess,
-                        &db,
-                        &ont,
-                        &rl,
-                        &auth,
-                        admin.as_deref(),
-                        mcp.as_deref(),
-                    ),
-                    Some(cfg) => {
-                        let Some(mut t) = https_accept(s, cfg) else {
-                            return;
-                        };
-                        handle_http(
-                            &mut t,
+                std::thread::spawn(move || {
+                    let mut permit = Some(permit);
+                    match tls {
+                        None => handle_http(
+                            &mut s,
                             peer_ip,
                             &k,
                             &sess,
@@ -406,9 +457,28 @@ pub(crate) fn serve_metrics(
                             &auth,
                             admin.as_deref(),
                             mcp.as_deref(),
-                        );
-                        t.conn.send_close_notify();
-                        let _ = t.flush();
+                            Some((&mut permit, &stream_slots)),
+                        ),
+                        Some(cfg) => {
+                            let Some(mut t) = https_accept(s, cfg) else {
+                                return;
+                            };
+                            handle_http(
+                                &mut t,
+                                peer_ip,
+                                &k,
+                                &sess,
+                                &db,
+                                &ont,
+                                &rl,
+                                &auth,
+                                admin.as_deref(),
+                                mcp.as_deref(),
+                                Some((&mut permit, &stream_slots)),
+                            );
+                            t.conn.send_close_notify();
+                            let _ = t.flush();
+                        }
                     }
                 });
             }
@@ -431,7 +501,11 @@ fn https_accept(
     let mut conn = rustls::ServerConnection::new(cfg).ok()?;
     let mut s = s;
     let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(10)));
+    let handshake_started = Instant::now();
     while conn.is_handshaking() {
+        if handshake_started.elapsed() >= HTTP_REQUEST_DEADLINE {
+            return None;
+        }
         if let Err(e) = conn.complete_io(&mut s) {
             if cfg!(debug_assertions) {
                 eprintln!("https handshake: {e}");
@@ -439,7 +513,7 @@ fn https_accept(
             return None;
         }
     }
-    let _ = s.set_read_timeout(None);
+    let _ = s.set_read_timeout(Some(HTTP_READ_TIMEOUT));
     Some(rustls::StreamOwned::new(conn, s))
 }
 
@@ -1511,6 +1585,22 @@ pub(crate) fn explain_endpoint(
     Ok(out.to_string())
 }
 
+fn write_incomplete_body(stream: &mut impl Write, timed_out: bool) {
+    crate::mcp_http::write_reply(
+        stream,
+        (
+            if timed_out {
+                "408 Request Timeout"
+            } else {
+                "400 Bad Request"
+            },
+            vec![],
+            "text/plain; charset=utf-8",
+            "incomplete request body".into(),
+        ),
+    );
+}
+
 pub(crate) fn handle_http(
     stream: &mut (impl Read + Write),
     peer_ip: IpAddr,
@@ -1522,13 +1612,18 @@ pub(crate) fn handle_http(
     auth: &AuthResolver,
     admin: Option<&dyn aikoql_storage_v2::engine::StorageAdminApi>,
     mcp: Option<&crate::mcp_http::McpHttp>,
+    stream_handoff: Option<(&mut Option<HttpConnectionPermit>, &Arc<AtomicUsize>)>,
 ) {
+    let request_started = Instant::now();
     // Headers can span reads (a slow client, or past one TCP segment): read
     // until the blank line. shortcut: headers past 64 KB are cut, raise the
     // buffer if a client ever needs more.
     let mut buf = [0u8; 65536];
     let mut n = 0;
     while n < buf.len() && !buf[..n].windows(4).any(|w| w == b"\r\n\r\n") {
+        if request_started.elapsed() >= HTTP_REQUEST_DEADLINE {
+            return;
+        }
         match stream.read(&mut buf[n..]) {
             Ok(0) | Err(_) if n == 0 => return,
             Ok(0) | Err(_) => break,
@@ -1541,7 +1636,10 @@ pub(crate) fn handle_http(
         }
     }
     // Read body remainder if Content-Length exceeds what we already got.
-    let req = String::from_utf8_lossy(&buf[..n]);
+    let Some(header_end) = buf[..n].windows(4).position(|w| w == b"\r\n\r\n") else {
+        return;
+    };
+    let req = String::from_utf8_lossy(&buf[..header_end + 4]);
     let first_line = req.lines().next().unwrap_or("");
     let parts: Vec<&str> = first_line.split_whitespace().collect();
     if parts.len() < 2 {
@@ -1550,7 +1648,7 @@ pub(crate) fn handle_http(
     let method = parts[0];
     let path = parts[1];
     let route = path.split('?').next().unwrap_or(path);
-    let mut body_str = req.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+    let mut body_bytes = buf[header_end + 4..n].to_vec();
     // If body truncated, read remainder.
     let hdr_part = req.split("\r\n\r\n").next().unwrap_or("");
     let mut content_len: Option<usize> = None;
@@ -1573,10 +1671,8 @@ pub(crate) fn handle_http(
         );
         return;
     }
-    // MCP over Streamable HTTP and its OAuth endpoints: bodies are capped
-    // before they are read
-    if (route == "/mcp" || route.starts_with("/oauth/"))
-        && content_len.is_some_and(|cl| cl > crate::mcp_http::MAX_BODY)
+    // OAuth bodies are capped before they are read.
+    if route.starts_with("/oauth/") && content_len.is_some_and(|cl| cl > crate::mcp_http::MAX_BODY)
     {
         crate::mcp_http::write_reply(
             stream,
@@ -1592,35 +1688,73 @@ pub(crate) fn handle_http(
         );
         return;
     }
-    // every other body is read whole into memory too: capped as MCP's is, before it is read
-    if route != "/api/v1/documents" && content_len.is_some_and(|cl| cl > crate::mcp_http::MAX_BODY)
-    {
+    // Interchange documents can be 1 MiB decoded but need more wire space for
+    // JSON escaping. MCP can carry the same tool, so its envelope shares the
+    // 8 MiB wire cap even for other tool calls. Other routes keep 1 MiB.
+    let body_limit = if route == "/api/v1/ontology/interchange/import" || route == "/mcp" {
+        aikoql_ingestion::interchange::MAX_REQUEST_BYTES
+    } else {
+        crate::mcp_http::MAX_BODY
+    };
+    if route != "/api/v1/documents" && content_len.is_some_and(|cl| cl > body_limit) {
         crate::mcp_http::write_reply(
             stream,
             (
                 "413 Payload Too Large",
                 vec![],
                 "text/plain; charset=utf-8",
-                format!(
-                    "a request body is at most {} bytes",
-                    crate::mcp_http::MAX_BODY
-                ),
+                format!("a request body is at most {} bytes", body_limit),
             ),
         );
         return;
     }
     if let Some(cl) = content_len {
-        while body_str.len() < cl {
-            let needed = cl - body_str.len();
-            let extra = needed.max(4096);
-            let mut rest = vec![0u8; extra];
-            match stream.read(&mut rest) {
-                Ok(0) => break,
-                Ok(n) => body_str.push_str(&String::from_utf8_lossy(&rest[..n])),
-                Err(_) => break,
+        let mut rest = [0u8; HTTP_READ_CHUNK];
+        while body_bytes.len() < cl {
+            if request_started.elapsed() >= HTTP_REQUEST_DEADLINE {
+                write_incomplete_body(stream, true);
+                return;
+            }
+            let extra = (cl - body_bytes.len()).min(rest.len());
+            match stream.read(&mut rest[..extra]) {
+                Ok(0) => {
+                    write_incomplete_body(stream, false);
+                    return;
+                }
+                Ok(n) => body_bytes.extend_from_slice(&rest[..n]),
+                Err(e) => {
+                    write_incomplete_body(
+                        stream,
+                        matches!(
+                            e.kind(),
+                            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                        ),
+                    );
+                    return;
+                }
             }
         }
+        if request_started.elapsed() >= HTTP_REQUEST_DEADLINE {
+            write_incomplete_body(stream, true);
+            return;
+        }
+        body_bytes.truncate(cl);
     }
+    let body_str = match String::from_utf8(body_bytes) {
+        Ok(body) => body,
+        Err(_) => {
+            crate::mcp_http::write_reply(
+                stream,
+                (
+                    "400 Bad Request",
+                    vec![],
+                    "text/plain; charset=utf-8",
+                    "request body is not UTF-8".into(),
+                ),
+            );
+            return;
+        }
+    };
 
     // AG-52: the client address for login-rate purposes — XFF only when
     // the peer is the configured trusted proxy (per-IP layer).
@@ -1636,6 +1770,25 @@ pub(crate) fn handle_http(
 
     if route == "/mcp" {
         if let (Some(m), "GET") = (mcp, method) {
+            if let Some((permit, stream_slots)) = stream_handoff {
+                let Some(stream_permit) =
+                    HttpConnectionPermit::acquire(stream_slots, crate::mcp_http::MAX_STREAMS)
+                else {
+                    crate::mcp_http::write_reply(
+                        stream,
+                        (
+                            "503 Service Unavailable",
+                            vec![],
+                            "text/plain; charset=utf-8",
+                            "too many MCP event streams".into(),
+                        ),
+                    );
+                    return;
+                };
+                // Only an authenticated long-lived event stream may retain this
+                // slot; ordinary HTTP capacity is released before it starts.
+                *permit = Some(stream_permit);
+            }
             m.stream(hdr_part, stream); // the session's event stream, held open
             return;
         }

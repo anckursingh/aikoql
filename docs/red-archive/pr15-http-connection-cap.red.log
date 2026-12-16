@@ -1,0 +1,10 @@
+test h008_silent_connections_cannot_spawn_unbounded_handlers ... FAILED
+
+thread 'h008_silent_connections_cannot_spawn_unbounded_handlers' panicked at crates/services/api/mcp/tests/mcp_http.rs:475:5:
+assertion `left == right` failed
+  left: 200
+ right: 503
+
+test result: FAILED. 0 passed; 1 failed
+error: test failed, to rerun pass `-p aikoql --test mcp_http`
+EXIT=101

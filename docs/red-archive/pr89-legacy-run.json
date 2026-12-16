@@ -1,0 +1,9 @@
+{
+  "id": "pr89-legacy-run",
+  "pre_fix_commit": "8dc53c6311bf59a2c5eda7950536cc9f35347d6d",
+  "command": "cargo test -p aikoql --bin aikoql previous_release_discovery_run_without_manifest_retries_after_upgrade -- --nocapture",
+  "captured_at": "2026-12-16T11:34:26Z",
+  "captured_head": "8dc53c6311bf59a2c5eda7950536cc9f35347d6d",
+  "exit_code": 101,
+  "note": "A generic discovery run encoded before proposal_ids existed failed its unchanged retry after upgrade."
+}

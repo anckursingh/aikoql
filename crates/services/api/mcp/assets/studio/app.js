@@ -2925,6 +2925,83 @@ async function askQuestion() {
 }
 document.getElementById('ask-question').addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') askQuestion(); });
 
+// Interchange preview always enters through the authenticated import endpoint.
+// It displays refusal reports as well as successful conversions; neither path
+// publishes an ontology or records proposals.
+let interchangeLosses = [];
+let interchangeLossPageIndex = 0;
+let interchangeLossIntro = '';
+const INTERCHANGE_LOSSES_PER_PAGE = 100;
+function renderInterchangeLossReport() {
+  const out = document.getElementById('interchange-report');
+  const start = interchangeLossPageIndex * INTERCHANGE_LOSSES_PER_PAGE;
+  const end = Math.min(start + INTERCHANGE_LOSSES_PER_PAGE, interchangeLosses.length);
+  const rows = interchangeLosses.slice(start, end).map((loss, offset) =>
+    '<div><button class="btn btn-sm" data-click="interchangeLossDetail" data-index="'+esc(start + offset)+'">'+esc(loss.reason_code)+'</button> '
+    + esc(loss.path + ' · ' + loss.disposition) + '</div>').join('');
+  out.innerHTML = '<div>'+esc(interchangeLossIntro)+'</div>' + rows;
+  if (interchangeLosses.length) {
+    const count = document.createElement('div');
+    count.textContent = 'Losses ' + (start + 1) + '–' + end + ' of ' + interchangeLosses.length;
+    out.firstChild.after(count);
+  }
+  function appendPageButton(label, direction) {
+    const button = document.createElement('button');
+    button.className = 'btn btn-sm';
+    button.dataset.click = 'interchangeLossPage';
+    button.dataset.dir = String(direction);
+    button.textContent = label;
+    out.appendChild(button);
+  }
+  if (start) appendPageButton('Previous losses', -1);
+  if (end < interchangeLosses.length) appendPageButton('Next losses', 1);
+}
+function interchangeLossPage(el) {
+  const direction = Number(el.dataset.dir);
+  if (direction !== -1 && direction !== 1) return;
+  const last = Math.max(0, Math.ceil(interchangeLosses.length / INTERCHANGE_LOSSES_PER_PAGE) - 1);
+  interchangeLossPageIndex = Math.max(0, Math.min(last, interchangeLossPageIndex + direction));
+  document.getElementById('interchange-loss-detail').textContent = '';
+  renderInterchangeLossReport();
+}
+async function interchangePreview() {
+  const out = document.getElementById('interchange-report');
+  document.getElementById('interchange-loss-detail').textContent = '';
+  interchangeLosses = [];
+  interchangeLossPageIndex = 0;
+  let sourceBindings;
+  try {
+    sourceBindings = JSON.parse(document.getElementById('interchange-bindings').value);
+    if (!sourceBindings || Array.isArray(sourceBindings) || typeof sourceBindings !== 'object') throw new Error('Source bindings must be a JSON object');
+  } catch (e) {
+    out.textContent = 'Source bindings: ' + e.message;
+    return;
+  }
+  out.textContent = 'Checking declaration...';
+  try {
+    const body = {
+      format: document.getElementById('interchange-format').value,
+      document: document.getElementById('interchange-document').value,
+      source_bindings: sourceBindings,
+      persist_proposals: false,
+    };
+    const res = await fetch('/api/v1/ontology/interchange/import', {
+      method: 'POST', headers: authHeaders({'Content-Type': 'application/json'}), body: JSON.stringify(body),
+    });
+    if (res.status === 401) { showLogin(); out.textContent = 'Session expired — sign in again'; return; }
+    const reply = await res.json();
+    interchangeLosses = ((reply.report || (reply.data || {}).report || {}).losses || []);
+    interchangeLossIntro = res.ok ? 'Preview complete. Nothing published.' : ((reply.error || {}).message || 'Preview refused.');
+    renderInterchangeLossReport();
+  } catch (e) {
+    out.textContent = e.message === 'Failed to fetch' ? 'Could not reach the server.' : e.message;
+  }
+}
+function interchangeLossDetail(el) {
+  const loss = interchangeLosses[Number(el.dataset.index)];
+  document.getElementById('interchange-loss-detail').textContent = loss ? loss.explanation : '';
+}
+
 // ═══════════════════════════════════════════
 // Event delegation — the page has NO inline handlers or inline scripts, so the
 // CSP can say script-src 'self'. Markup names an action with data-click /
@@ -2962,6 +3039,9 @@ const ACTIONS = Object.assign(Object.create(null), {
   discoverOntology: el => discoverOntology(),
   discoverOntologySave: el => discoverOntology(true),
   checkOntology: el => checkOntology(),
+  interchangePreview: el => interchangePreview(),
+  interchangeLossDetail: el => interchangeLossDetail(el),
+  interchangeLossPage: el => interchangeLossPage(el),
   askMetric: el => askMetric(false),
   askAnswerable: el => askMetric(true),
   askMetricChanged: el => askMetricChanged(),

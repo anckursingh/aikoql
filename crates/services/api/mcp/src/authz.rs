@@ -49,6 +49,8 @@ const READ_TOOLS: &[&str] = &[
     "metric_query",
     "metrics",
     "ontology_history",
+    "ontology_export",
+    "ontology_import",
     "program_cache_stats",
     "provenance",
     "recall",
@@ -97,6 +99,11 @@ pub(crate) fn check_scope(
         ) {
             return denied("only a MATCH statement reads");
         }
+    }
+    if tool == "ontology_import"
+        && args.get("persist_proposals") == Some(&serde_json::Value::Bool(true))
+    {
+        return denied("ontology import proposal persistence writes");
     }
     Ok(())
 }

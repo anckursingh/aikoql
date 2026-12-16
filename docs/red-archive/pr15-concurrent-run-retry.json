@@ -1,0 +1,8 @@
+{
+  "id": "pr15-concurrent-run-retry",
+  "pre_fix_commit": "working tree before record_run conflict retry on branch feat/ontology-interchange",
+  "command": "CARGO_INCREMENTAL=0 cargo test -p aikoql --bin aikoql concurrent_identical_recordings_write_one_run --offline",
+  "captured_at": "2026-12-16T08:12:21Z",
+  "captured_head": "0341f7a5",
+  "exit_code": 101
+}

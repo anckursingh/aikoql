@@ -1,0 +1,10 @@
+running 1 test
+test api_rest::tests::interchange_preview_and_persistence_refuse_duplicate_registry_keys ... FAILED
+
+assertion `left == right` failed: response contained two mappings with source crm and physical_type orders, one for active and one for archived.
+  left: "200 OK"
+ right: "400 Bad Request"
+
+test result: FAILED. 0 passed; 1 failed
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

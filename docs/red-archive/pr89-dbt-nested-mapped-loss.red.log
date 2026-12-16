@@ -1,0 +1,20 @@
+   Compiling aikoql-ingestion v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/feature+enterprise-tiers/crates/ingestion)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.64s
+     Running tests/interchange_redteam.rs (target/debug/deps/interchange_redteam-3522276bb8873b96)
+
+running 1 test
+
+thread 'dbt_mapped_dimension_reports_nested_unmapped_metadata' (56084739) panicked at crates/ingestion/tests/interchange_redteam.rs:105:5:
+nested metadata was silently collapsed into a parent loss: [LossEntry { path: "/models", construct: "models", disposition: Mapped, portable: true, reason_code: "DBT_IMPORT_MAPPED", explanation: "the declared construct has an exact typed mapping" }, LossEntry { path: "/models/0", construct: "semantic_model", disposition: Mapped, portable: true, reason_code: "DBT_IMPORT_MAPPED", explanation: "the declared construct has an exact typed mapping" }, LossEntry { path: "/models/0/columns/0", construct: "column", disposition: Mapped, portable: true, reason_code: "DBT_IMPORT_MAPPED", explanation: "the declared construct has an exact typed mapping" }, LossEntry { path: "/models/0/columns/0/dimension", construct: "dimension", disposition: Mapped, portable: true, reason_code: "DBT_IMPORT_MAPPED", explanation: "the declared construct has an exact typed mapping" }, LossEntry { path: "/models/0/columns/0/dimension/meta", construct: "extension", disposition: Dropped, portable: false, reason_code: "DBT_CONSTRUCT_UNSUPPORTED", explanation: "this construct has no supported typed mapping" }, LossEntry { path: "/version", construct: "version", disposition: Mapped, portable: true, reason_code: "DBT_IMPORT_MAPPED", explanation: "the declared construct has an exact typed mapping" }]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test dbt_mapped_dimension_reports_nested_unmapped_metadata ... FAILED
+
+failures:
+
+failures:
+    dbt_mapped_dimension_reports_nested_unmapped_metadata
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-ingestion --test interchange_redteam`
+EXIT=101

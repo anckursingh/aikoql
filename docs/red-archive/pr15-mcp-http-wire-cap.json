@@ -1,0 +1,8 @@
+{
+  "id": "pr15-mcp-http-wire-cap",
+  "pre_fix_commit": "236fdc5666acef379ac9865a48722d6686c0c4e3",
+  "command": "RUST_LOG=info CARGO_INCREMENTAL=0 bash scripts/prepush.sh",
+  "captured_at": "2026-12-16T09:19:53Z",
+  "captured_head": "236fdc5666acef379ac9865a48722d6686c0c4e3",
+  "exit_code": 1
+}

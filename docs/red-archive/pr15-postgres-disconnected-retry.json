@@ -1,0 +1,8 @@
+{
+  "id": "pr15-postgres-disconnected-retry",
+  "pre_fix_commit": "working tree before record_run conflict retry on branch feat/ontology-interchange",
+  "command": "AIKOQL_PR15_PG_DSN='<isolated-local-dsn>' CARGO_INCREMENTAL=0 cargo test -p aikoql --bin aikoql interchange_postgres_100k_rows_and_disconnected_concurrent_retry --offline -- --ignored",
+  "captured_at": "2026-12-16T08:12:21Z",
+  "captured_head": "0341f7a5",
+  "exit_code": 101
+}

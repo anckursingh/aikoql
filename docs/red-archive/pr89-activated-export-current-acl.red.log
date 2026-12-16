@@ -1,0 +1,10 @@
+running 1 test
+test api_rest::tests::interchange_export_uses_activated_version_when_head_is_newer ... FAILED
+
+assertion `left == right` failed: export returned the activated historical Order after a newer head revoked viewer read access.
+  left: "200 OK"
+ right: "403 Forbidden"
+
+test result: FAILED. 0 passed; 1 failed
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

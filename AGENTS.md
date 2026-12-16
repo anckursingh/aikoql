@@ -108,19 +108,69 @@ Answer each item for the change, with the test that pins the answer:
    public API, network handler, CLI), never through hand-built internal state production can't reach?
 4. **Upgrade and restart.** Start from data and config written by the previous release, load them
    with the supported new configuration, read them through the normal path, then restart and repeat
-   any rotation or migration.
+   any rotation or migration. When adding a field to an idempotency record, retry an unchanged
+   previous-release record through its normal entry point; missing new fields must not break that
+   supported retry. A newly required seal field must have a verified recovery path for an older
+   run that is adopted after restart, not only for an unchanged retry. If a test edits a checked-in text fixture, run its mutation against both LF
+   and CRLF or assert that the replacement actually changed the fixture on every platform.
 5. **Bounded before budget.** Is any work, allocation or I/O proportional to data the caller does
    not own, or done before a limit is checked?
 6. **Cross-tenant signals.** Can errors, counts, sizes, budgets, ordering or timing reveal another
    tenant's data or existence?
 7. **Consistency.** Is every read in one answer taken at the snapshot or version the docs promise,
-   including index walks and metadata reads?
+   including index walks and metadata reads? If a historical/activated version is selected,
+   re-read that exact version for the caller while applying current-head access revocations.
 8. **Error classification.** Can a failed lookup or a permission error silently become a different
-   action (skip, fallback, retry, default)?
+   action (skip, fallback, retry, default)? When a new guard also matches an older invalid record,
+   keep the documented error precedence; run the previous-release record tests.
 9. **Feature interaction.** When branches merge, do the claims each branch makes still hold in the
    merged code?
 10. **No shortcuts on boundaries.** A known limit on a security, tenant, resource or network boundary
     is a blocker. Fix it, or get the owner's explicit yes before handing over.
+11. **Post-transition lifecycle.** After a new import, migration or state transition, exercise the
+    next normal reviewed edit on the same object. Does its origin and policy state permit the edit
+    without allowing a direct caller to claim that origin?
+12. **Expansion budget.** Count output and repeated references before cloning or writing. Test an
+    input below the request limit whose expanded result exceeds the output limit; both preview and
+    persistence must refuse, with no records written. Index repeated lookups and collision checks;
+    do not scan the accumulated batch for each candidate, especially under a publication lock.
+    Include repeated namespace, source/container, evidence and transaction copies in the budget;
+    a count of references alone cannot bound their bytes. Charge each loss-report entry before
+    retaining it, including the full escaped descendant path; a final serialization check is too late.
+    Once a budget is exhausted, stop sibling loops before formatting paths or comparing values.
+    Build a per-list index for duplicate counts instead of rescanning every prefix. A bounded
+    index walk must not fall through to an unbounded history scan; use a pinned point read.
+13. **Many-to-one mapping.** Can distinct input names resolve to one physical key, slot or target
+    and overwrite each other? Test both input orders and any dependent reference through the public
+    entry point; refuse ambiguity or report every affected loss. For additive batches, check names
+    against the stored head before decoding into maps so an `insert` cannot replace an old entry.
+    When building run or retry identity, preserve each input-to-target association; a sorted set
+    of targets cannot distinguish assignments swapped between two input names. Check collisions
+    against the exact registry lookup key, even when a candidate has a different class. For
+    precedence-sensitive lists, seal the original order and test permutations after adoption and
+    restart; set equality cannot prove that the published answer matches the preview. Validate the
+    registry key on the preview candidate before proposal persistence, as well as at adoption.
+14. **Nested loss inventory.** For every accepted schema field, including children of a mapped
+    construct, prove a target mapping or record a path-specific loss before strict-mode acceptance.
+    Walk unknown object and array descendants to their leaves with escaped path segments;
+    a parent-only loss can hide which nested claim was discarded.
+15. **Preview-to-commit parity.** Compare every candidate section with the state read after approval,
+    adoption and restart, accounting only for explicitly reported, kernel-derived changes. Try an
+    approved partial batch: it must not silently publish a different candidate. Bind an immutable
+    run manifest to the exact candidate IDs; a matching count does not prove batch membership.
+    On an idempotent retry, compare the planned manifest with the stored run and verify its records
+    exist before reporting success when that run promises exact import membership. Preserve the
+    existing first-run-wins retry contract for model-assisted discovery, whose output may vary
+    under the same run identity. For exact retries, compare reviewer-facing record contents,
+    not only content-derived IDs; account explicitly for kernel stamps and observation times.
+    Approval must pin the current version of every mutable record it relies on, including evidence
+    referenced by a proposal even when the caller's review request leaves its evidence list empty.
+    The adoption seal must reject missing pins as well as changed pinned versions. A new run that
+    reuses a content-derived evidence ID must compare the existing reviewer-facing record before
+    recording anything; apply the same comparison on its immediate retry.
+
+Items 11–15 are required review gates for every feature, including adapters, migrations and
+governed writes. The reviewer records the public test or concrete counterexample for each item.
 
 Docs, config and release changes use the same list. For example: does the doc claim more than the
 code does (1, 7)? Does the new default hold on upgrade (4)? Does the release artifact reach the

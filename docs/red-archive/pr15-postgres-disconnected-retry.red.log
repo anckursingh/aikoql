@@ -1,0 +1,11 @@
+running 1 test
+test api_rest::tests::interchange_postgres_100k_rows_and_disconnected_concurrent_retry ... FAILED
+
+thread 'api_rest::tests::interchange_postgres_100k_rows_and_disconnected_concurrent_retry' panicked at crates/services/api/mcp/src/api_rest.rs:2717:17:
+assertion `left == right` failed: {"error":{"code":"INTERCHANGE_PROPOSAL_WRITE_FAILED","message":"proposal run could not be recorded"}}
+  left: "400 Bad Request"
+ right: "200 OK"
+
+test result: FAILED. 0 passed; 1 failed; finished in 435.72s
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

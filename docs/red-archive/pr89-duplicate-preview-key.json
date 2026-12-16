@@ -1,0 +1,8 @@
+{
+  "id": "pr89-duplicate-preview-key",
+  "pre_fix_commit": "117374a3ecd85f92ff8407c29a0ef1769a037816 plus public regression test",
+  "command": "cargo test -p aikoql --bin aikoql interchange_preview_and_persistence_refuse_duplicate_registry_keys",
+  "captured_at": "2026-12-16T14:41:42Z",
+  "captured_head": "117374a3ecd85f92ff8407c29a0ef1769a037816",
+  "exit_code": 101
+}

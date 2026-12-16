@@ -1,0 +1,21 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.20s
+     Running unittests src/main.rs (target/debug/deps/aikoql-461e0098ad19d890)
+
+running 1 test
+
+thread 'api_rest::tests::interchange_dbt_expanded_dimensions_refuse_before_preview_or_persistence' (55402697) panicked at crates/services/api/mcp/src/api_rest.rs:1612:17:
+assertion `left == right` failed: code=Null, bytes=6943759
+  left: "200 OK"
+ right: "413 Content Too Large"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test api_rest::tests::interchange_dbt_expanded_dimensions_refuse_before_preview_or_persistence ... FAILED
+
+failures:
+
+failures:
+    api_rest::tests::interchange_dbt_expanded_dimensions_refuse_before_preview_or_persistence
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 984 filtered out; finished in 0.59s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

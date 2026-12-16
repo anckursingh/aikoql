@@ -42,6 +42,7 @@ mod node;
 mod oauth;
 mod observability;
 mod oidc;
+mod ontology_interchange;
 mod params;
 mod prompts;
 mod protocol;

@@ -1,0 +1,11 @@
+running 1 test
+test api_rest::tests::interchange_ossie_unsafe_integer_literal_reports_metric_loss ... FAILED
+
+thread 'api_rest::tests::interchange_ossie_unsafe_integer_literal_reports_metric_loss' panicked at crates/services/api/mcp/src/api_rest.rs:2060:13:
+assertion `left == right` failed: {"error":{"code":"INTERCHANGE_CANDIDATE_INVALID","message":"converted ontology is invalid"}}
+  left: "400 Bad Request"
+ right: "422 Unprocessable Content"
+
+test result: FAILED. 0 passed; 1 failed
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

@@ -1,0 +1,9 @@
+{
+  "id": "pr89-import-batch-class-collision",
+  "pre_fix_commit": "5667e8525f133852ac32e3f19f75bfd2f5745344",
+  "command": "cargo test -p aikoql-kernel --test ontology_import_batch imported_class_cannot_replace_an_existing_class_during_batch_adoption -- --nocapture",
+  "captured_at": "2026-12-16T11:15:52.483355+00:00",
+  "captured_head": "5667e8525f133852ac32e3f19f75bfd2f5745344",
+  "exit_code": 101,
+  "note": "Approved additive import silently overwrote an existing same-named class during decode."
+}

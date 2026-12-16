@@ -4,7 +4,8 @@
 //! `initialize` opens a session (`Mcp-Session-Id`), every request carries
 //! `Authorization: Bearer <--tcp-token>`; DELETE ends the session; GET is the
 //! session's event stream. Foreign `Origin`s are refused (DNS rebinding),
-//! bodies are capped at 1 MiB.
+//! bodies are capped at 8 MiB on the MCP HTTP surface (to carry a 1 MiB
+//! interchange document after JSON escaping).
 
 use rustls::pki_types::{pem::PemObject, CertificateDer, ServerName};
 use serde_json::{json, Value as J};
@@ -418,18 +419,77 @@ fn h008_bodies_are_read_whole_up_to_the_cap() {
         got["properties"]["big"].as_str().map(str::len),
         Some(200_000)
     );
-    // over 1 MiB: refused before it is read
+    // Over the MCP wire cap: refused before the declared body is read.
     let mut s = TcpStream::connect(("127.0.0.1", srv.port)).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
     let head = format!(
         "POST /mcp HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer http-tok\r\nMcp-Session-Id: {sid}\r\n\
          Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        2 * 1024 * 1024
+        aikoql_ingestion::interchange::MAX_REQUEST_BYTES + 1
     );
     s.write_all(head.as_bytes()).unwrap();
     let mut raw = Vec::new();
     let _ = s.read_to_end(&mut raw);
     assert_eq!(parse(&raw).status, 413);
+}
+
+#[test]
+fn h008_silent_at_cap_body_times_out_and_the_listener_recovers() {
+    let srv = serve("008-silent", &[]);
+    for path in ["/mcp", "/api/v1/ontology/interchange/import"] {
+        let mut s = TcpStream::connect(("127.0.0.1", srv.port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
+        write!(
+            s,
+            "POST {path} HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            aikoql_ingestion::interchange::MAX_REQUEST_BYTES
+        )
+        .unwrap();
+        let mut raw = Vec::new();
+        let started = Instant::now();
+        s.read_to_end(&mut raw)
+            .expect("silent body must be closed before client timeout");
+        assert!(started.elapsed() < Duration::from_secs(8));
+        assert_eq!(
+            parse(&raw).status,
+            408,
+            "{path} must time out incomplete bodies"
+        );
+    }
+    initialize(srv.port);
+}
+
+#[test]
+fn h008_silent_connections_cannot_spawn_unbounded_handlers() {
+    let srv = serve("008-slots", &[]);
+    let mut held = Vec::new();
+    for _ in 0..32 {
+        let mut s = TcpStream::connect(("127.0.0.1", srv.port)).unwrap();
+        s.write_all(b"POST /mcp HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\n\r\n")
+            .unwrap();
+        held.push(s);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut overflow = TcpStream::connect(("127.0.0.1", srv.port)).unwrap();
+    overflow
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    overflow
+        .write_all(b"GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    let mut raw = Vec::new();
+    let read = overflow.read_to_end(&mut raw);
+    if raw.is_empty() {
+        assert!(
+            matches!(read, Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset),
+            "a full listener must refuse the excess connection"
+        );
+    } else {
+        assert_eq!(parse(&raw).status, 503);
+    }
+    drop(held);
+    std::thread::sleep(Duration::from_millis(200));
+    initialize(srv.port);
 }
 
 #[test]
@@ -581,6 +641,44 @@ fn open_stream_as(port: u16, token: &str, sid: &str, last_event_id: Option<&str>
         }
     }
     Events { reader, status }
+}
+
+#[test]
+fn h008_event_streams_do_not_exhaust_ordinary_http_slots() {
+    let srv = serve("008-stream-slots", &[]);
+    let mut streams = Vec::new();
+    for _ in 0..32 {
+        let sid = initialize(srv.port);
+        let events = open_stream(srv.port, &sid, None);
+        assert_eq!(events.status, 200);
+        streams.push(events);
+    }
+    let mut health_socket = TcpStream::connect(("127.0.0.1", srv.port)).unwrap();
+    health_socket
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    health_socket
+        .write_all(b"GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    let mut health_raw = Vec::new();
+    let _ = health_socket.read_to_end(&mut health_raw);
+    let health = parse(&health_raw);
+    assert_eq!(
+        health.status, 200,
+        "event streams must leave HTTP slots available"
+    );
+    let other = request(
+        srv.port,
+        "POST",
+        &[("Authorization", "Bearer other-tok")],
+        &rpc(
+            1,
+            "initialize",
+            json!({"protocolVersion": "2025-06-18", "capabilities": {},
+             "clientInfo": {"name": "second-client", "version": "0"}}),
+        ),
+    );
+    assert_eq!(other.status, 200, "other principals must retain MCP access");
 }
 
 impl Events {

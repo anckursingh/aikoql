@@ -1,0 +1,8 @@
+test h008_silent_at_cap_body_times_out_and_the_listener_recovers ... FAILED
+
+thread 'h008_silent_at_cap_body_times_out_and_the_listener_recovers' panicked at crates/services/api/mcp/tests/mcp_http.rs:450:33:
+silent body must be closed before client timeout: Os { code: 35, kind: WouldBlock, message: "Resource temporarily unavailable" }
+
+test result: FAILED. 0 passed; 1 failed
+error: test failed, to rerun pass `-p aikoql --test mcp_http`
+EXIT=101

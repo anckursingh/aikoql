@@ -1,0 +1,15 @@
+# Self-authored fixture for the dbt Core 1.12 model-embedded semantic layout.
+# Reference: https://docs.getdbt.com/reference/semantic-model-properties
+version: 2
+models:
+  - name: orders
+    semantic_model: true
+    columns:
+      - name: id
+        data_type: integer
+        entity: {type: primary}
+metrics:
+  - name: order_count
+    type: simple
+    agg: count
+    expr: id

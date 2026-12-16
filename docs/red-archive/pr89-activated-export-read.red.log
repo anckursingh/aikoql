@@ -1,0 +1,11 @@
+running 1 test
+test api_rest::tests::interchange_export_uses_activated_version_when_head_is_newer ... FAILED
+
+assertion `left == right` failed: {"error":{"code":"INTERCHANGE_ONTOLOGY_CHANGED"}}
+  left: "409 Conflict"
+ right: "200 OK"
+
+The selector found the activated old version, but export re-read the newer head at the current snapshot.
+test result: FAILED. 0 passed; 1 failed
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

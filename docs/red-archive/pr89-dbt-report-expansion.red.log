@@ -1,0 +1,9 @@
+running 1 test
+test dbt_nested_loss_report_is_bounded_before_materializing_all_paths ... FAILED
+
+thread 'dbt_nested_loss_report_is_bounded_before_materializing_all_paths' panicked at crates/ingestion/tests/interchange_redteam.rs:162:5:
+loss report was fully materialized before the byte cap
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 5 filtered out
+error: test failed, to rerun pass `-p aikoql-ingestion --test interchange_redteam`
+EXIT=101
