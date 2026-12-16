@@ -41,3 +41,11 @@ miss only, not design detail.
 | 2026-12-16 | #89 (re-review) | Extension occurrence counts rescanned list prefixes for each item | Quadratic repeated-value scan | Item 12 and indexed multiset inventory |
 | 2026-12-16 | #89 (second review) | A bounded active lookup fell through to an unbounded version-history load | Hidden unbounded fallback | Item 12 and activated-version point-read test |
 | 2026-12-16 | #89 (re-review) | Reading the activated version after a newer head could bypass current ACL revocation | Historical/current ACL split | Item 7 and revoked-head REST export test |
+| 2026-12-16 | #90 (strict review) | A decision control was usable before all version-pinned pages were loaded | Paged action completeness | Item 16 and Studio Chrome decision-page regression |
+| 2026-12-16 | #90 (strict review) | A failed context switch left the previous detail actionable | Async context reset | Item 16 and Studio Chrome run-switch regression |
+| 2026-12-16 | #90 (strict review) | A result label used cached state instead of the executing response | Result attribution | Item 16 and Studio Chrome revision regression |
+| 2026-12-16 | #90 (owner review) | A changed UI scope could pair an old editable draft with new save pins | Draft/context mismatch | Item 16 and delayed-load Studio Chrome regressions |
+| 2026-12-16 | #90 (owner review) | A late validation response re-enabled a draft after selection changed | Async validation invalidation | Item 16 and delayed-validation Studio Chrome regression |
+| 2026-12-16 | #90 (owner review) | A conditional evidence-only review could omit its target version | Partial version binding | Item 1 and public REST regression |
+| 2026-12-16 | #90 (owner review) | A paged decision could submit before its complete evidence set was loaded | Paged action completeness | Item 16 and Studio Chrome decision-page regression |
+| 2026-12-16 | #90 (CI) | A publishing extension loaded during ordinary Java tests | Build-stage dependency isolation | Item 17 and architecture profile gate |

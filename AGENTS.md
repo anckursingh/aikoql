@@ -103,7 +103,8 @@ Answer each item for the change, with the test that pins the answer:
 1. **Forgery.** Can a caller build or call any public type, function, field, endpoint or config
    value with values nothing validated? Is a caller-built object trusted later? When a request
    supplies IDs or version pins, is completeness checked against the stored authoritative set
-   rather than against another caller-supplied list?
+   rather than against another caller-supplied list? A conditional review that pins evidence
+   must also pin its target; otherwise a concurrent target update can change that evidence set.
 2. **Enforcement layer.** Is each rule enforced at the lowest layer that every path goes through,
    or only in one front end that another path skips?
 3. **Production entry point.** Does every test enter through the real entry point (config loader,
@@ -170,8 +171,19 @@ Answer each item for the change, with the test that pins the answer:
     The adoption seal must reject missing pins as well as changed pinned versions. A new run that
     reuses a content-derived evidence ID must compare the existing reviewer-facing record before
     recording anything; apply the same comparison on its immediate retry.
+16. **Interactive context and attribution.** For every asynchronous UI action, does changing
+    tenant, run, selection, or query invalidate pending work and clear the previous detail before
+    a failed or successful new load? If an action submits a version-pinned set from paged data,
+    keep every decision unavailable until all pages are loaded and recheck completeness in its
+    handler. Bind each editable draft to its own scope and base revision; a delayed validation
+    cannot enable publishing after a selection change. Label results with the version in the
+    response that produced them, never a cached panel version. Exercise these cases through the
+    real browser; the Studio Chrome suite runs in `scripts/prepush.sh` for every feature.
+17. **Build-stage isolation.** Does a test or local build load publishing-only extensions or
+    plugins while reading its project model? Keep packaging and signing tools in an explicit
+    release profile, and pin both the ordinary build and release activation in a local gate.
 
-Items 11–15 are required review gates for every feature, including adapters, migrations and
+Items 11–17 are required review gates for every feature, including adapters, migrations and
 governed writes. The reviewer records the public test or concrete counterexample for each item.
 
 Docs, config and release changes use the same list. For example: does the doc claim more than the
