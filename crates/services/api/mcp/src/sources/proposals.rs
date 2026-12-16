@@ -1064,6 +1064,23 @@ mod tests {
     }
 
     /// Nobody approved what discovery proposes: its records are machine-derived, never stamped as
+    #[test]
+    fn previous_release_discovery_run_without_manifest_retries_after_upgrade() {
+        let k = kernel();
+        let input = input(None, "fp-crm", 1_000);
+        let context = ctx(None);
+        let mut previous_release = plan_run(&k, &context, &input, MAX_RUN_PROPOSALS).unwrap();
+        for op in &mut previous_release.ops {
+            if op.request.metadata.type_name == RUN_TYPE {
+                op.request.properties.remove("proposal_ids");
+            }
+        }
+        k.transact_records(previous_release.ops).unwrap();
+        let retry = record_run(&k, &context, &input).unwrap();
+        assert!(retry.already_recorded);
+        assert_eq!(retry.written, 0);
+    }
+
     /// a person's assertion, and a later run's merge keeps that. Evidence records what was seen.
     #[test]
     fn discovery_records_are_machine_derived_not_human_approved() {
