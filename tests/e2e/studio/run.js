@@ -108,18 +108,19 @@ async function main() {
   const BASE = `http://127.0.0.1:${port}`;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aikoql-studio-e2e-'));
   // max_pages = 2: the 4-slide deck below is read in two batches
-  // Source-discovery fixtures: three SQLite databases built with python's stdlib.
+  // Source-discovery fixtures: three populated SQLite databases and one empty source.
   const mkdb = (file, sql) => execFileSync('python3', ['-c', 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.executescript(sys.argv[2]); c.commit(); c.close()', file, sql]);
-  const crmDb = path.join(dir, 'crm.sqlite'), shopDb = path.join(dir, 'shop.sqlite'), weirdDb = path.join(dir, 'weird.sqlite');
+  const crmDb = path.join(dir, 'crm.sqlite'), shopDb = path.join(dir, 'shop.sqlite'), weirdDb = path.join(dir, 'weird.sqlite'), emptyDb = path.join(dir, 'empty.sqlite');
   mkdb(crmDb, "CREATE TABLE customers (id INTEGER PRIMARY KEY, email TEXT NOT NULL); CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER REFERENCES customers(id), total REAL); INSERT INTO customers VALUES (1, 'a@x.test');");
   mkdb(shopDb, "CREATE TABLE clients (id INTEGER PRIMARY KEY, email_address TEXT NOT NULL); INSERT INTO clients VALUES (7, 'b@y.test'), (1, 'changed@y.test');");
   mkdb(weirdDb, 'CREATE TABLE "<img src=x onerror=window.__pwned=1>" (id INTEGER PRIMARY KEY, "<b>col</b>" TEXT); INSERT INTO "<img src=x onerror=window.__pwned=1>" VALUES (1, \'<img src=x onerror=window.__pwned=1>\');');
-  const sourcesToml = ['crm', 'shop', 'weird'].map(n => `[[sources]]\nname = "${n}"\nkind = "sqlite"\nurl_env = "E2E_${n.toUpperCase()}_DB"\n`).join('\n');
+  mkdb(emptyDb, '');
+  const sourcesToml = ['crm', 'shop', 'weird', 'empty'].map(n => `[[sources]]\nname = "${n}"\nkind = "sqlite"\nurl_env = "E2E_${n.toUpperCase()}_DB"\n`).join('\n');
   const chatState = { companyKoid: '' };
   const chatStub = await startChatStub(chatState);
   fs.writeFileSync(path.join(dir, 'aikoql.toml'), `[ingestion]\nmax_pages = 2\n[chat]\nurl = "http://127.0.0.1:${chatStub.address().port}"\nmodel = "e2e-stub"\n\n` + sourcesToml);
   const server = spawn(BIN, ['serve', '--config', path.join(dir, 'aikoql.toml'), '--metrics-addr', `127.0.0.1:${port}`, path.join(dir, 'db')], {
-    env: { ...process.env, AIKOQL_MODEL_DIR: path.join(dir, 'no-models'), AIKOQL_ADMIN_PASSWORD: PW, E2E_CRM_DB: crmDb, E2E_SHOP_DB: shopDb, E2E_WEIRD_DB: weirdDb }, stdio: ['ignore', 'ignore', 'pipe'],
+    env: { ...process.env, AIKOQL_MODEL_DIR: path.join(dir, 'no-models'), AIKOQL_ADMIN_PASSWORD: PW, E2E_CRM_DB: crmDb, E2E_SHOP_DB: shopDb, E2E_WEIRD_DB: weirdDb, E2E_EMPTY_DB: emptyDb }, stdio: ['ignore', 'ignore', 'pipe'],
   });
   let serverLog = ''; server.stderr.on('data', d => { serverLog += d; });
   let browser;
@@ -323,6 +324,22 @@ async function main() {
     await page.waitForTimeout(700);
     const listText = await page.innerText('#sources-list').catch(() => '');
     ok('Data Sources lists the configured sources', /crm/.test(listText) && /shop/.test(listText) && /weird/.test(listText), listText.slice(0, 200));
+    const sourceMode = page.locator('.source-mode[data-name="crm"]');
+    ok('Discovery Center names schema, bounded sample and import as distinct choices', await sourceMode.count() === 1
+      && JSON.stringify(await sourceMode.locator('option').evaluateAll(options => options.map(o => o.value))) === '["schema","sample","ingest"]');
+    if (await sourceMode.count()) {
+      await sourceMode.selectOption('schema');
+      await tryClick('[data-click="runSourceMode"][data-name="crm"]');
+      ok('schema choice reads only the schema', /2 containers/.test(await page.innerText('#sources-result')) && !/rows read/.test(await page.innerText('#sources-result')));
+      await sourceMode.selectOption('sample');
+      await tryClick('[data-click="runSourceMode"][data-name="crm"]');
+      ok('sample choice reports the rows read', /rows read/.test(await page.innerText('#sources-result')));
+      await sourceMode.selectOption('ingest');
+      await tryClick('[data-click="runSourceMode"][data-name="crm"]');
+      ok('ingest choice requires checked tables', /Check at least one table/.test(await page.innerText('#sources-msg')));
+    }
+    await tryClick('[data-click="discoverSource"][data-name="empty"]');
+    ok('an empty configured source explains that nothing can be imported yet', /no tables to import/i.test(await page.innerText('#sources-list')));
     await tryClick('[data-click="discoverSource"][data-name="crm"]');
     ok('Discover reports the container count', /2 containers/.test(await page.innerText('#sources-result').catch(() => '')), await page.innerText('#sources-result').catch(() => 'no panel'));
     await tryClick('[data-click="discoverSource"][data-name="shop"]');
@@ -457,6 +474,11 @@ async function main() {
       await page.evaluate(() => document.querySelectorAll('#panel-sources [onerror], #panel-sources img').length === 0 && !window.__pwned) && /<img src=x onerror/.test(await page.textContent('#sources-list').catch(() => '')));
     ok('no CSP violation and no console error on the Data Sources panel',
       (await page.evaluate(() => window.__csp)).length === 0 && consoleErrors.filter(e => !/Failed to load resource/.test(e)).length === 0, consoleErrors.join(' || '));
+    await page.evaluate(() => { const s = document.getElementById('sources-tenant'); s.add(new Option('acme', 'acme')); });
+    await page.selectOption('#sources-tenant', 'acme'); await page.waitForTimeout(600);
+    ok('changing source tenant clears the pending preview and its Publish action',
+      (await page.innerText('#sources-preview')).trim() === '' && await page.locator('#sources-preview [data-click="applySourceOntology"]').count() === 0);
+    await page.selectOption('#sources-tenant', ''); await page.waitForTimeout(600);
     // ---- Ask: a grounded answer, a refusal, a koid link, a hostile answer ---
     const askSubmit = async q => {
       await page.fill('#ask-question', q, { timeout: 1500 }).catch(() => {});
