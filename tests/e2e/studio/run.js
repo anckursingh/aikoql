@@ -311,6 +311,23 @@ async function main() {
     ok('tenant switch empties the editor when that tenant has no ontology', (await page.inputValue('#ontology-yaml-input')) === '', await page.inputValue('#ontology-yaml-input'));
     await page.fill('#ontology-yaml-input', def('t1').replace('e2e-ns', 'acme-ns')); await page.click('[data-click="saveOntology"]'); await page.waitForTimeout(1200);
     ok('tenant save loads its own definition back', /acme-ns/.test(await page.inputValue('#ontology-yaml-input')), await page.inputValue('#ontology-yaml-input'));
+    // Startup at the ontology URL races the stored tenant list against the
+    // initial global ontology read. Both response orders must show the tenant
+    // named by the selector, not global content or a permanent loading state.
+    await page.evaluate(() => localStorage.setItem('aikoql.studio.admin.tenant', JSON.stringify('acme')));
+    const startupPage = await page.context().newPage();
+    let releaseStartupTenants, startupTenantsStarted;
+    const startupTenantRequest = new Promise(resolve => { startupTenantsStarted = resolve; });
+    const holdStartupTenants = route => { releaseStartupTenants = () => route.fulfill({contentType: 'application/json', body: JSON.stringify({data: {tenants: ['acme']}})}); startupTenantsStarted(); };
+    await startupPage.route('**/api/v1/tenants', holdStartupTenants);
+    await startupPage.goto(BASE + '/studio#/ontology');
+    await Promise.race([startupTenantRequest, sleep(5000).then(() => { throw new Error('startup tenant request did not start'); })]);
+    await startupPage.waitForFunction(() => /e2e-ns/.test(document.querySelector('#ontology-yaml-input')?.value || ''), null, {timeout: 5000});
+    await releaseStartupTenants(); await startupPage.waitForTimeout(400);
+    ok('stored tenant loads its ontology after global startup response', await startupPage.inputValue('#ontology-tenant') === 'acme'
+      && /acme-ns/.test(await startupPage.inputValue('#ontology-yaml-input')));
+    await startupPage.close();
+    await page.evaluate(() => localStorage.removeItem('aikoql.studio.admin.tenant'));
     await page.selectOption('#ontology-tenant', ''); await page.waitForTimeout(700);
     ok('switching back to Global shows the global ontology', /e2e-ns/.test(await page.inputValue('#ontology-yaml-input')), await page.inputValue('#ontology-yaml-input'));
     const tryClick = async sel => { await page.locator(sel).first().click({ timeout: 2000 }).catch(() => {}); await page.waitForTimeout(500); };
@@ -417,6 +434,46 @@ async function main() {
       && /Revision/.test(await page.innerText('#sources-schema-history').catch(() => '')));
     await tryClick('#sources-schema-history [data-click="viewSourceSchemaVersion"]');
     ok('schema history reads one exact revision with its fields', /"id"/.test(await page.innerText('#sources-schema-version').catch(() => '')));
+    // Same table, different selections: slow responses must not replace the
+    // page or exact revision the reviewer chose most recently.
+    let releaseOlderHistory, olderHistoryStarted;
+    const olderHistoryRequest = new Promise(resolve => { olderHistoryStarted = resolve; });
+    let releaseFirstRevision, firstRevisionStarted;
+    const firstRevisionRequest = new Promise(resolve => { firstRevisionStarted = resolve; });
+    const schemaRaceRoute = route => {
+      const body = route.request().postDataJSON();
+      if (body.before === 'older-marker') {
+        releaseOlderHistory = () => route.fulfill({contentType: 'application/json', body: JSON.stringify({data: {versions: [{version: 9, commit_ts: '655360000', hash: 'older'}], next_before: null}})});
+        olderHistoryStarted(); return;
+      }
+      if (body.at === '655360001') {
+        releaseFirstRevision = () => route.fulfill({contentType: 'application/json', body: JSON.stringify({data: {object: {version: 10, properties: {container: {name: 'first'}}}}})});
+        firstRevisionStarted(); return;
+      }
+      if (body.at === '655360002') return route.fulfill({contentType: 'application/json', body: JSON.stringify({data: {object: {version: 11, properties: {container: {name: 'second'}}}}})});
+      return route.fulfill({contentType: 'application/json', body: JSON.stringify({data: {versions: [
+        {version: 11, commit_ts: '655360002', hash: 'latest'}, {version: 10, commit_ts: '655360001', hash: 'first'},
+      ], next_before: 'older-marker'}})});
+    };
+    await page.route('**/api/v1/sources/schema-history', schemaRaceRoute);
+    await page.click('.source-card [data-click="showSourceSchemaHistory"][data-name="customers"]');
+    await page.waitForSelector('#sources-schema-history [data-click="sourceSchemaHistoryPage"]');
+    await page.click('#sources-schema-history [data-click="sourceSchemaHistoryPage"]');
+    await Promise.race([olderHistoryRequest, sleep(5000).then(() => { throw new Error('older history request did not start'); })]);
+    await page.click('.source-card [data-click="showSourceSchemaHistory"][data-name="customers"]');
+    await page.waitForSelector('#sources-schema-history [data-at="655360001"]');
+    await releaseOlderHistory(); await page.waitForTimeout(200);
+    ok('delayed older history cannot overwrite the selected latest page', /Revision 11|>11</.test(await page.innerHTML('#sources-schema-history'))
+      && await page.locator('#sources-schema-history [data-at="655360001"]').count() === 1);
+    await page.click('.source-card [data-click="showSourceSchemaHistory"][data-name="customers"]');
+    await page.waitForSelector('#sources-schema-history [data-at="655360001"]');
+    await page.click('#sources-schema-history [data-at="655360001"]');
+    await Promise.race([firstRevisionRequest, sleep(5000).then(() => { throw new Error('first revision request did not start'); })]);
+    await page.click('#sources-schema-history [data-at="655360002"]');
+    await page.waitForFunction(() => /Revision 11/.test(document.querySelector('#sources-schema-version')?.innerText || ''));
+    await releaseFirstRevision(); await page.waitForTimeout(200);
+    ok('delayed first revision cannot overwrite the selected second revision', /Revision 11/.test(await page.innerText('#sources-schema-version')));
+    await page.unroute('**/api/v1/sources/schema-history', schemaRaceRoute);
     await page.locator('.src-pick[data-name="crm"]').check();
     await page.locator('.src-pick[data-name="shop"]').check();
     await tryClick('[data-click="recordSourceProposals"]');
@@ -458,6 +515,30 @@ async function main() {
     ok('loading the last evidence page keeps the typed review reason', await page.inputValue('#review-rationale') === 'Reviewed against the full evidence set'
       && await page.locator('#ontology-review-detail [data-kind="approve"]').isEnabled());
     await page.unroute('**/api/v1/ontology/review-run', partialReviewRoute);
+    // Recording a new run updates the run input programmatically. The old
+    // proposal must disappear before the new run is opened or loaded.
+    await tryClick('button[data-panel="sources"]');
+    await page.locator('.src-pick[data-name="crm"]').check();
+    const newRun = 'c'.repeat(32);
+    const stubNewRun = route => route.fulfill({contentType: 'application/json', body: JSON.stringify({data: {run: newRun, proposals: 1}})});
+    await page.route('**/api/v1/sources/proposals', stubNewRun);
+    await page.click('[data-click="recordSourceProposals"]');
+    await page.waitForSelector('#sources-msg [data-click="openRecordedReview"]');
+    ok('recording another run clears prior actionable proposal immediately', !(await page.innerText('#ontology-review-detail').catch(() => '')).trim());
+    let releaseNewRun, newRunStarted;
+    const newRunRequest = new Promise(resolve => { newRunStarted = resolve; });
+    const holdNewRun = route => {
+      if (route.request().postDataJSON().run !== newRun) return route.continue();
+      releaseNewRun = () => route.fulfill({contentType: 'application/json', body: JSON.stringify({data: {total: 0, proposals: [], next_offset: null}})});
+      newRunStarted();
+    };
+    await page.route('**/api/v1/ontology/review-run', holdNewRun);
+    await page.click('#sources-msg [data-click="openRecordedReview"]');
+    await Promise.race([newRunRequest, sleep(5000).then(() => { throw new Error('new run load did not start'); })]);
+    ok('new run load has no old decision controls while pending', await page.locator('#ontology-review-detail [data-click="decideReviewProposal"]').count() === 0);
+    await releaseNewRun(); await page.waitForTimeout(100);
+    await page.unroute('**/api/v1/ontology/review-run', holdNewRun);
+    await page.unroute('**/api/v1/sources/proposals', stubNewRun);
     let releaseOldRun, oldRunStarted;
     const oldRunRequest = new Promise(resolve => { oldRunStarted = resolve; });
     const holdOldRun = route => { releaseOldRun = () => route.continue(); oldRunStarted(); };
