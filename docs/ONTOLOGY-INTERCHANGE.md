@@ -112,7 +112,9 @@ extension gets `origin=hybrid`. A later reviewed term adoption changes an
 imported ontology to hybrid. Import itself never approves or publishes a
 proposal. An exact retry returns the original publication outcome. The batch
 must contain all proposals in its recorded import run; partial batches are
-refused. The reviewed proposals carry all ten ontology sections. Crosswalks
+refused. The reviewed proposals carry all ten ontology sections. An extending
+import refuses identifiers already present in the stored ontology; its
+proposals only add declarations. Crosswalks
 use approved identity proposals and require both endpoint sources to be bound
 to tenant-visible mapped datasets. Schema version and inert `x_` top-level
 extension keys are separately reviewed as metadata; other unknown top-level

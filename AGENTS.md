@@ -129,7 +129,8 @@ Answer each item for the change, with the test that pins the answer:
     persistence must refuse, with no records written.
 13. **Many-to-one mapping.** Can distinct input names resolve to one physical key, slot or target
     and overwrite each other? Test both input orders and any dependent reference through the public
-    entry point; refuse ambiguity or report every affected loss.
+    entry point; refuse ambiguity or report every affected loss. For additive batches, check names
+    against the stored head before decoding into maps so an `insert` cannot replace an old entry.
 14. **Nested loss inventory.** For every accepted schema field, including children of a mapped
     construct, prove a target mapping or record a path-specific loss before strict-mode acceptance.
 15. **Preview-to-commit parity.** Compare every candidate section with the state read after approval,
