@@ -16,6 +16,12 @@ containers and copies their rows under the source's import limits. These are
 separate server operations. Switching the Studio tenant clears its pending
 source preview and merge draft before another tenant's sources are loaded.
 
+Each discovered table has a **History** control. Its revision list reads at most
+20 versions at a time through bounded predecessor seeks; **View** reads one
+exact commit timestamp. Both reads require access to the current table and
+the selected historical version. Timestamp cursors are decimal strings so
+JavaScript does not round the kernel's 64-bit commit timestamps.
+
 ## Configure
 
 ```toml
@@ -362,6 +368,17 @@ not at all. The response is
 Over MCP the same call is the `record_discovery_run` tool (same arguments), admin only. Over the network the token's tenant applies and `tenant` is ignored: a tenant's token records in
 its own tenant, and a token with no tenant records only untenanted sources.
 
+Studio's **Record proposals for review** returns an **Open review** action that opens the run in
+Ontology → **Review discovery evidence** and moves keyboard focus to its proposal list.
+`POST /api/v1/ontology/review-run` pages the run's manifest
+or one member's evidence (1–100 per page). The candidate and every displayed
+evidence record show their versions. Studio loads every evidence page before
+enabling **Approve** and sends `expected_target_version` plus
+`expected_evidence_versions` to `POST /api/v1/ontology/review`. The kernel
+refuses a decision when any of those versions changed, including a change
+between the initial read and the write lock. Review records a decision; source
+publication remains a separate explicit action.
+
 - **What is recorded.** Only what discovery proposes from the sources' recorded schemas. The owner's merges,
   keys, links and assertions are decisions, made on publish, and are not proposals.
 - **Machine-derived.** Every record is stored as derived by discovery (`authority: agent_derived`,
@@ -464,6 +481,7 @@ the **physical** container name, tagged `src:<source>`.
 | `POST /api/v1/sources/profiles` `{source, tenant?}` | admin | the profiles the last profile run stored |
 | `POST /api/v1/sources/ontology` | admin | preview / publish |
 | `POST /api/v1/sources/proposals` `{sources, type_model?, type_model_budget_ms?, tenant?}` | admin | record what discovery proposes |
+| `POST /api/v1/sources/schema-history` `{koid, before?, at?, limit?, tenant?}` | admin | bounded table revisions or an exact revision; timestamps are strings |
 | `POST /api/v1/sources/import` `{source, containers, tenant?}` | admin | copy tables |
 
 MCP twins, admin only and in the session's own tenant: `discover_source` (discover) and `source_profiles`
@@ -535,5 +553,5 @@ mid-import then resume; a silent source; and route fuzz.
   scores F1 0.838 on Spider against 0.829 for the name rule alone (recall 0.878 against 0.802,
   precision 0.801 against 0.859), and 0.917 against 0.936 on BIRD's three held-out databases (one more
   wrong link; both find every true one). Record: `benchmarks/results/ontology/2026-12-07-links-heldout.json`.
-- Recorded proposals are kept, not acted on: nothing yet publishes from them, and Studio shows the preview,
-  not recorded runs.
+- A review decision does not publish a proposal. Source preview and publication
+  are separate operations and still require explicit owner action.
