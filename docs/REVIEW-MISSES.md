@@ -13,3 +13,8 @@ miss only, not design detail.
 | 2026-12-12 | #78 | A caller-supplied value was trusted without validation | Forgery | Item 1 |
 | 2026-12-12 | #78 | Work was not bounded before a limit applied; a boundary limit was accepted as a known shortcut | Bounded before budget; no shortcuts | Items 5 and 10 |
 | 2026-12-12 | #78 (found before hand-over) | Claims were not re-checked after a merge | Consistency; merge interaction | Items 7 and 9 |
+| 2026-12-16 | #89 | A reviewed import's next governed edit was not exercised | Post-transition lifecycle | Item 11 |
+| 2026-12-16 | #89 | Repeated references expanded beyond the output budget before persistence | Expansion budget | Item 12 |
+| 2026-12-16 | #89 | Distinct names resolved to one physical key without a collision check | Many-to-one mapping | Item 13 |
+| 2026-12-16 | #89 | Accepted nested metadata was omitted from the strict loss inventory | Nested loss inventory | Item 14 |
+| 2026-12-16 | #89 | The reviewed candidate and committed definition were not compared section by section | Preview-to-commit parity | Item 15 |

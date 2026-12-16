@@ -29,6 +29,8 @@ source name), `allow_approximation`, `allow_drop`, and optional
 requires an explicit binding. A successful preview returns a typed candidate
 `definition` and `report`; persistence adds `recorded` proposal identifiers.
 The matching MCP tools are `ontology_export` and `ontology_import`.
+Missing bindings and bindings that disagree with a verified AikoQL extension
+are `unsupported` losses. `allow_drop` cannot override their refusal.
 
 Every report contains `format`, `format_version`, `source_digest`, and sorted
 `losses`. Each entry names its path, construct, disposition, portability,
@@ -49,9 +51,11 @@ and multiple documents are rejected.
 
 A caller-supplied AikoQL extension is checked against the portable Ossie
 projection. Additional vendor extensions enter the loss report. Imported
-metric and dimension status, certification and evidence references are
-untrusted: the default import refuses them; `allow_drop: true` removes them
-from the candidate and reports each removal.
+metric, dimension, term, rule and constraint status, plus metric certification
+and metric, dimension and term evidence references, are untrusted: the default
+import refuses them; `allow_drop: true` resets status to draft, removes the
+other claims and reports each change. Approval of an import proposal does not
+restore a published constraint status.
 
 ## Conversion coverage
 
@@ -83,7 +87,9 @@ The schema's nested `Expression` (SQL and dialect variants), `Dimension`,
 `AIContext`, and extended metadata properties are covered by their parent
 field, metric, dataset or relationship row. Export never forwards arbitrary
 source SQL. The loss report remains the authoritative disposition for each
-construct in a particular document.
+construct in a particular document. Supported SQL expressions with additional
+`nonportable_dialects` explicitly report those dialect variants as dropped.
+Two field names that resolve to the same physical column are refused.
 
 The graph exports share one triple set. Metrics, terms, dimensions and governance
 declarations are carried as tagged AikoQL extension literals with an
@@ -102,8 +108,16 @@ semantic version, optional existing ontology ID and expected version, and a
 rationale. The kernel checks every approval and proposal against the current
 policy under the publication lock, applies all candidates to one ontology
 version, and records the decision. A new ontology gets `origin=imported`; an
-extension gets `origin=hybrid`. Import itself never approves or publishes a
-proposal. An exact retry returns the original publication outcome.
+extension gets `origin=hybrid`. A later reviewed term adoption changes an
+imported ontology to hybrid. Import itself never approves or publishes a
+proposal. An exact retry returns the original publication outcome. The batch
+must contain all proposals in its recorded import run; partial batches are
+refused. The reviewed proposals carry all ten ontology sections. Crosswalks
+use approved identity proposals and require both endpoint sources to be bound
+to tenant-visible mapped datasets. Schema version and inert `x_` top-level
+extension keys are separately reviewed as metadata; other unknown top-level
+keys cannot be persisted through interchange. The kernel derives origin and
+semantic version during publication.
 
 The Studio Ontology panel has an import preview with the loss report and
 clickable explanations. It does not publish the preview.

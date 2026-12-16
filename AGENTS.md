@@ -121,6 +121,23 @@ Answer each item for the change, with the test that pins the answer:
    merged code?
 10. **No shortcuts on boundaries.** A known limit on a security, tenant, resource or network boundary
     is a blocker. Fix it, or get the owner's explicit yes before handing over.
+11. **Post-transition lifecycle.** After a new import, migration or state transition, exercise the
+    next normal reviewed edit on the same object. Does its origin and policy state permit the edit
+    without allowing a direct caller to claim that origin?
+12. **Expansion budget.** Count output and repeated references before cloning or writing. Test an
+    input below the request limit whose expanded result exceeds the output limit; both preview and
+    persistence must refuse, with no records written.
+13. **Many-to-one mapping.** Can distinct input names resolve to one physical key, slot or target
+    and overwrite each other? Test both input orders and any dependent reference through the public
+    entry point; refuse ambiguity or report every affected loss.
+14. **Nested loss inventory.** For every accepted schema field, including children of a mapped
+    construct, prove a target mapping or record a path-specific loss before strict-mode acceptance.
+15. **Preview-to-commit parity.** Compare every candidate section with the state read after approval,
+    adoption and restart, accounting only for explicitly reported, kernel-derived changes. Try an
+    approved partial batch: it must not silently publish a different candidate.
+
+Items 11–15 are required review gates for every feature, including adapters, migrations and
+governed writes. The reviewer records the public test or concrete counterexample for each item.
 
 Docs, config and release changes use the same list. For example: does the doc claim more than the
 code does (1, 7)? Does the new default hold on upgrade (4)? Does the release artifact reach the
