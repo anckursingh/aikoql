@@ -458,6 +458,17 @@ async function main() {
     ok('loading the last evidence page keeps the typed review reason', await page.inputValue('#review-rationale') === 'Reviewed against the full evidence set'
       && await page.locator('#ontology-review-detail [data-kind="approve"]').isEnabled());
     await page.unroute('**/api/v1/ontology/review-run', partialReviewRoute);
+    let releaseOldRun, oldRunStarted;
+    const oldRunRequest = new Promise(resolve => { oldRunStarted = resolve; });
+    const holdOldRun = route => { releaseOldRun = () => route.continue(); oldRunStarted(); };
+    await page.route('**/api/v1/ontology/review-run', holdOldRun);
+    await tryClick('[data-click="loadReviewRun"]');
+    await Promise.race([oldRunRequest, sleep(5000).then(() => { throw new Error('old run load did not start'); })]);
+    await page.fill('#ontology-review-run', 'b'.repeat(32));
+    ok('editing a run ID immediately clears prior decision controls', !(await page.innerText('#ontology-review-detail').catch(() => '')).trim());
+    await releaseOldRun(); await page.waitForTimeout(200);
+    ok('a delayed old-run page cannot appear under a newly typed run ID', !(await page.innerText('#ontology-review-list').catch(() => '')).trim());
+    await page.unroute('**/api/v1/ontology/review-run', holdOldRun);
     await page.fill('#ontology-review-run', '00000000000000000000000000000000');
     await tryClick('[data-click="loadReviewRun"]');
     ok('loading another run clears the prior proposal even if loading fails', !(await page.innerText('#ontology-review-detail').catch(() => '')).trim());
@@ -584,6 +595,29 @@ async function main() {
     ok('semantic playground explains the ontology revision and mappings', /Ontology v/.test(await page.innerText('#semantic-playground-result').catch(() => ''))
       && /Customer/.test(await page.innerText('#semantic-playground-result').catch(() => '')));
     await screenshot('pr16-semantic-playground', '#semantic-playground');
+    const pendingSemantic = async change => {
+      let release, started;
+      const request = new Promise(resolve => { started = resolve; });
+      const hold = route => {
+        release = () => route.fulfill({contentType: 'application/json', body: JSON.stringify({results: [{name: 'stale semantic result'}]})});
+        started();
+      };
+      await page.route(/\/api\/aikoql\?/, hold);
+      await page.fill('#semantic-playground-query', 'MATCH Customer RETURN *');
+      await tryClick('[data-click="runSemanticPlayground"]');
+      await Promise.race([request, sleep(5000).then(() => { throw new Error('semantic request did not start'); })]);
+      await change();
+      await release(); await page.waitForTimeout(150);
+      const visible = await page.innerText('#semantic-playground-result').catch(() => '');
+      await page.unroute(/\/api\/aikoql\?/, hold);
+      return visible;
+    };
+    const afterQueryEdit = await pendingSemantic(() => page.fill('#semantic-playground-query', 'MATCH Widget RETURN *'));
+    ok('editing a pending semantic query invalidates its old result', !/stale semantic result/.test(afterQueryEdit), afterQueryEdit);
+    const afterRawToggle = await pendingSemantic(() => page.check('#semantic-playground-raw'));
+    ok('changing semantic mode invalidates its old result', !/stale semantic result/.test(afterRawToggle), afterRawToggle);
+    await page.uncheck('#semantic-playground-raw');
+    await page.fill('#semantic-playground-query', 'MATCH Customer RETURN *');
     const ontoText = await page.innerText('#ontology-mappings').catch(() => '');
     ok('the mapping table shows key, links and authority', /Key/.test(ontoText) && /Authority/.test(ontoText) && /Customer \(rank 10\)/.test(ontoText), ontoText.slice(0, 300));
     ok('a class card shows its source key', /key: id/.test(await page.innerText('#ontology-classes').catch(() => '')));
