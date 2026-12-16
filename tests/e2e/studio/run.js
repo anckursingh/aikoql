@@ -307,6 +307,67 @@ async function main() {
     ok('tenant save loads its own definition back', /acme-ns/.test(await page.inputValue('#ontology-yaml-input')), await page.inputValue('#ontology-yaml-input'));
     await page.selectOption('#ontology-tenant', ''); await page.waitForTimeout(700);
     ok('switching back to Global shows the global ontology', /e2e-ns/.test(await page.inputValue('#ontology-yaml-input')), await page.inputValue('#ontology-yaml-input'));
+    const tryClick = async sel => { await page.locator(sel).first().click({ timeout: 2000 }).catch(() => {}); await page.waitForTimeout(500); };
+    // Recording for another tenant changes the ontology selector without a change event.
+    // Hold that tenant's load so stale Advanced JSON cannot be saved while it is in flight.
+    await page.fill('#ontology-yaml-input', def('global-unsaved'));
+    await tryClick('button[data-panel="sources"]');
+    await page.evaluate(() => { const s = document.getElementById('sources-tenant'); s.add(new Option('acme', 'acme')); });
+    const acmeSources = route => route.fulfill({contentType: 'application/json', body: JSON.stringify({data: [{name: 'crm', kind: 'sqlite', tenant: 'acme', last: null}]})});
+    await page.route(/\/api\/v1\/sources\?tenant=acme$/, acmeSources);
+    await page.selectOption('#sources-tenant', 'acme');
+    await page.locator('.src-pick[data-name="crm"]').check();
+    let releaseTenantLoad, tenantLoadStarted;
+    const tenantLoadRequest = new Promise(resolve => { tenantLoadStarted = resolve; });
+    const holdTenantLoad = route => { releaseTenantLoad = () => route.continue(); tenantLoadStarted(); };
+    await page.route(/\/api\/v1\/ontology\?tenant=acme$/, holdTenantLoad);
+    const stubRecordedRun = route => route.fulfill({contentType: 'application/json', body: JSON.stringify({data: {run: 'b'.repeat(32), proposals: 1}})});
+    await page.route('**/api/v1/sources/proposals', stubRecordedRun);
+    let crossScopeSave = null;
+    const catchAdvancedSave = route => {
+      if (route.request().method() !== 'POST') return route.continue();
+      crossScopeSave = route.request().postDataJSON();
+      return route.fulfill({status: 409, contentType: 'application/json', body: JSON.stringify({error: 'intercepted stale draft'})});
+    };
+    await page.route('**/api/v1/ontology', catchAdvancedSave);
+    await page.click('[data-click="recordSourceProposals"]');
+    await page.waitForSelector('#sources-msg [data-click="openRecordedReview"]', {timeout: 5000});
+    await page.click('#sources-msg [data-click="openRecordedReview"]');
+    await Promise.race([tenantLoadRequest, sleep(5000).then(() => { throw new Error('recorded-run tenant ontology load did not start'); })]);
+    ok('recorded-run tenant switch disables Advanced save while the load is pending', await page.locator('[data-click="saveOntology"]').isDisabled());
+    await releaseTenantLoad(); await page.waitForTimeout(300);
+    if (await page.locator('[data-click="saveOntology"]').isEnabled()) await tryClick('[data-click="saveOntology"]');
+    ok('recorded-run tenant switch cannot save another tenant’s Advanced JSON', await page.locator('[data-click="saveOntology"]').isDisabled() && crossScopeSave === null);
+    await page.unroute(/\/api\/v1\/ontology\?tenant=acme$/, holdTenantLoad);
+    await page.unroute(/\/api\/v1\/sources\?tenant=acme$/, acmeSources);
+    await page.unroute('**/api/v1/sources/proposals', stubRecordedRun);
+    await page.unroute('**/api/v1/ontology', catchAdvancedSave);
+    await page.evaluate(() => { const s = document.getElementById('sources-tenant'); s.value = ''; s.dispatchEvent(new Event('change', {bubbles: true})); });
+    page.removeAllListeners('dialog'); page.on('dialog', d => { dialogs++; d.accept().catch(() => {}); });
+    await page.selectOption('#ontology-tenant', ''); await page.waitForTimeout(500);
+    page.removeAllListeners('dialog'); page.on('dialog', d => { dialogs++; d.dismiss().catch(() => {}); });
+    // A refresh can also observe a newer head in the same tenant. The response is
+    // delayed and shaped like a concurrent writer's publication.
+    await page.fill('#ontology-yaml-input', def('stale-on-refresh'));
+    const currentOntology = (await (await fetch(BASE + '/api/v1/ontology', {headers: H})).json()).data;
+    let releaseFreshLoad, freshLoadStarted;
+    const freshLoadRequest = new Promise(resolve => { freshLoadStarted = resolve; });
+    const holdFreshLoad = route => {
+      releaseFreshLoad = () => route.fulfill({contentType: 'application/json', body: JSON.stringify({data: {...currentOntology, version: currentOntology.version + 1}})});
+      freshLoadStarted();
+    };
+    await page.route('**/api/v1/ontology', holdFreshLoad);
+    await tryClick('button[data-panel="ontology"]');
+    await Promise.race([freshLoadRequest, sleep(5000).then(() => { throw new Error('same-tenant ontology refresh did not start'); })]);
+    ok('same-tenant refresh disables Advanced save while a newer head loads', await page.locator('[data-click="saveOntology"]').isDisabled());
+    await releaseFreshLoad(); await page.waitForTimeout(300);
+    ok('same-tenant newer revision leaves an unsaved draft visible but unsaveable', /stale-on-refresh/.test(await page.inputValue('#ontology-yaml-input'))
+      && await page.locator('[data-click="saveOntology"]').isDisabled());
+    await page.unroute('**/api/v1/ontology', holdFreshLoad);
+    page.removeAllListeners('dialog'); page.on('dialog', d => { dialogs++; d.accept().catch(() => {}); });
+    await page.selectOption('#ontology-tenant', 'acme'); await page.waitForTimeout(400);
+    await page.selectOption('#ontology-tenant', ''); await page.waitForTimeout(400);
+    page.removeAllListeners('dialog'); page.on('dialog', d => { dialogs++; d.dismiss().catch(() => {}); });
     // an ontology is written only by publication: a direct write of one is refused
     const direct = await rem({ type_name: 'Ontology', tenant: 'evil', properties: { namespace: 'evil-ns', version: '1', classes: [{ name: 'X' }], origin: HOSTILE } });
     ok('an ontology written directly is refused', /ONT-GOV-009/.test(JSON.stringify(direct)), JSON.stringify(direct));
@@ -319,7 +380,6 @@ async function main() {
     await page.selectOption('#ontology-tenant', ''); await page.waitForTimeout(700);
 
     // ---- Data Sources: discover, preview, merge, publish, import, query ------
-    const tryClick = async sel => { await page.locator(sel).first().click({ timeout: 2000 }).catch(() => {}); await page.waitForTimeout(500); };
     const runMode = async (name, mode) => {
       await page.locator('.source-mode[data-name="'+name+'"]').selectOption(mode);
       await tryClick('[data-click="runSourceMode"][data-name="'+name+'"]');
@@ -574,6 +634,24 @@ async function main() {
       ok('a structured class edit receives server validation before saving', /Valid/.test(await page.innerText('#ontology-edit-result')));
       await tryClick('[data-click="publishOntologyDraft"]');
       ok('the class edit saves under the loaded revision', /Edited in the structured workbench/.test(await page.innerText('#ontology-classes')));
+      await page.selectOption('#ontology-edit-item', 'new');
+      await page.fill('#ontology-edit-class-name', 'Discarded draft');
+      let releaseValidation, validationStarted;
+      const validationRequest = new Promise(resolve => { validationStarted = resolve; });
+      const holdValidation = route => {
+        releaseValidation = () => route.fulfill({contentType: 'application/json', body: JSON.stringify({data: {valid: true, diagnostics: []}})});
+        validationStarted();
+      };
+      await page.route('**/api/v1/ontology/validate', holdValidation);
+      await tryClick('[data-click="validateOntologyDraft"]');
+      await Promise.race([validationRequest, sleep(5000).then(() => { throw new Error('draft validation request did not start'); })]);
+      page.removeAllListeners('dialog'); page.on('dialog', d => { dialogs++; d.accept().catch(() => {}); });
+      await page.selectOption('#ontology-edit-item', '0');
+      page.removeAllListeners('dialog'); page.on('dialog', d => { dialogs++; d.dismiss().catch(() => {}); });
+      await releaseValidation(); await page.waitForTimeout(200);
+      ok('late validation cannot publish a discarded item', await page.locator('#ontology-edit-publish').isDisabled()
+        && await page.inputValue('#ontology-edit-class-name') === 'Widget');
+      await page.unroute('**/api/v1/ontology/validate', holdValidation);
       await page.fill('#ontology-edit-class-description', 'Unpublished keyboard draft');
       // The suite's normal dialog handler dismisses this discard request.
       await page.selectOption('#ontology-edit-section', 'metrics');

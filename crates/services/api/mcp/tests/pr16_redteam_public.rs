@@ -232,6 +232,29 @@ fn pr16_public_review_and_schema_history_boundaries() {
         .map(|e| e["koid"].as_str().unwrap().to_string())
         .collect();
     assert!(!evidence.is_empty());
+    let pins: serde_json::Map<String, serde_json::Value> = detail["data"]["evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (e["koid"].as_str().unwrap().to_string(), e["version"].clone()))
+        .collect();
+    let before_state = detail["data"]["state"].clone();
+    let (status, result) = post(
+        srv.port,
+        "/api/v1/ontology/review",
+        token,
+        json!({"proposal":proposal,"kind":"request_review","evidence":evidence,
+               "expected_evidence_versions":pins}),
+    );
+    assert_ne!(status, 200, "evidence-only conditional review omitted its target pin: {result}");
+    let (status, unchanged) = post(
+        srv.port,
+        "/api/v1/ontology/review-run",
+        token,
+        json!({"run":run,"proposal":proposal,"limit":100}),
+    );
+    assert_eq!(status, 200, "{unchanged}");
+    assert_eq!(unchanged["data"]["state"], before_state, "a refused conditional review wrote a decision");
     let (status, result) = post(
         srv.port,
         "/api/v1/ontology/review",
