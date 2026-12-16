@@ -3678,3 +3678,58 @@ fn a_backfill_killed_partway_finishes_on_the_next_open() {
         want
     );
 }
+
+/// revenue with a metric-level filter on Customer.region. A metric-level
+/// filter runs in keeps BEFORE grouping (unlike the aggregate expression
+/// filter, which zeroes facts after grouping), so the part forms exactly
+/// the filtered groups.
+fn revenue_region(id: &str, region: &str) -> MetricDef {
+    let mut m = shop_b()
+        .metrics
+        .into_iter()
+        .find(|m| m.id == "revenue")
+        .unwrap();
+    m.id = id.into();
+    m.name = id.into();
+    m.aliases.clear();
+    m.filters = vec![MetricExpr::Compare {
+        op: aikoql_kernel::knowledge::metric::CmpOp::Eq,
+        left: Box::new(MetricExpr::Property {
+            class: "Customer".into(),
+            property: "region".into(),
+        }),
+        right: Box::new(MetricExpr::Literal {
+            value: Literal::Text(region.into()),
+            unit: None,
+            currency: None,
+        }),
+    }];
+    m
+}
+
+#[test]
+fn derived_union_counts_against_max_groups() {
+    // each part's metric-level filter keeps one region, so each part forms
+    // exactly one group and the union forms two: the union is a budget
+    // boundary exactly like a base grouping
+    let k = mk();
+    shop_data(&k, None);
+    let mut share = ratio("share", "rev_eu", "rev_in");
+    share.dimensions = vec!["region".into()];
+    let mut d = with(vec![share]);
+    d.metrics.push(revenue_region("rev_eu", "EU"));
+    d.metrics.push(revenue_region("rev_in", "IN"));
+    let ctx = Context {
+        limits: Limits {
+            max_groups: 1,
+            ..Limits::default()
+        },
+        ..Context::default()
+    };
+    let err = run_on(&k, &d, &ask("share", &["region"]), &ctx).unwrap_err();
+    assert!(matches!(err, ExecError::Groups { limit: 1 }), "{err:?}");
+    let a = run_on(&k, &d, &ask("share", &["region"]), &Context::default()).unwrap();
+    assert_eq!(table(&a), pairs(&[("EU", "null"), ("IN", "0.000000")]));
+    // the union counts into Usage.groups (removing the update fails this)
+    assert_eq!(a.usage.groups, 2);
+}
