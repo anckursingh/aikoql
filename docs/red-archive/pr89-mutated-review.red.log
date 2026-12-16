@@ -1,0 +1,21 @@
+   Compiling aikoql v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/feature+enterprise-tiers/crates/services/api/mcp)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.49s
+     Running unittests src/main.rs (target/debug/deps/aikoql-461e0098ad19d890)
+
+running 1 test
+
+thread 'sources::proposals::tests::import_retry_rejects_changed_review_material_under_same_ids' (55581082) panicked at crates/services/api/mcp/src/sources/proposals.rs:1148:13:
+evidence mutation must not be reported as the original import
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test sources::proposals::tests::import_retry_rejects_changed_review_material_under_same_ids ... FAILED
+
+failures:
+
+failures:
+    sources::proposals::tests::import_retry_rejects_changed_review_material_under_same_ids
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 989 filtered out; finished in 0.03s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+
+EXIT=101

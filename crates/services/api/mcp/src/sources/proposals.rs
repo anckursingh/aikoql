@@ -1111,6 +1111,44 @@ mod tests {
         changed.proposals.pop();
         let retry = record_run(&k, &context, &changed).unwrap();
         assert_eq!(retry.run, recorded.run);
+    #[test]
+    fn import_retry_rejects_changed_review_material_under_same_ids() {
+        for which in ["evidence", "proposal"] {
+            let k = kernel();
+            let mut input = input(None, "fp-crm", 1_000);
+            for proposed in &mut input.proposals {
+                proposed.proposal.method = "ossie_0_3_import".into();
+            }
+            let context = ctx(None);
+            record_run(&k, &context, &input).unwrap();
+            record_run(&k, &context, &input).unwrap();
+            let target = if which == "evidence" {
+                input.proposals[0].evidence[0].id(None).unwrap()
+            } else {
+                input.proposals[0].proposal.id(None).unwrap()
+            };
+            let stored = k.get(context.clone(), &target).unwrap();
+            let mut request =
+                RememberRequest::update(context.clone(), target, stored.metadata.clone());
+            request.expected_version = Some(stored.version);
+            request.properties = if which == "evidence" {
+                let mut changed = EvidenceDef::from_property_map(&stored.properties).unwrap();
+                changed.verification = Some("unreviewed mutation".into());
+                changed.to_property_map()
+            } else {
+                let mut changed = ProposalDef::from_property_map(&stored.properties).unwrap();
+                changed.warnings.push("unreviewed mutation".into());
+                changed.to_property_map()
+            };
+            k.transact_records(vec![TransactionOp::new(context.clone(), request)])
+                .unwrap();
+            assert!(
+                record_run(&k, &context, &input).is_err(),
+                "{which} mutation must not be reported as the original import"
+            );
+        }
+    }
+
         assert!(retry.already_recorded);
         assert_eq!(retry.written, 0);
         assert_eq!(retry.proposals, recorded.proposals);

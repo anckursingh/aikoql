@@ -1,0 +1,9 @@
+{
+  "id": "pr89-mutated-review",
+  "pre_fix_commit": "56d78ae5c96b74539f98440f3d514df701d4d94b",
+  "command": "cargo test -p aikoql --bin aikoql import_retry_rejects_changed_review_material_under_same_ids -- --nocapture",
+  "captured_at": "2026-12-16T11:39:40Z",
+  "captured_head": "56d78ae5c96b74539f98440f3d514df701d4d94b",
+  "exit_code": 101,
+  "note": "An evidence verification mutation under the same ID was accepted as an exact import retry."
+}
