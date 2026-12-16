@@ -138,7 +138,8 @@ Answer each item for the change, with the test that pins the answer:
     construct, prove a target mapping or record a path-specific loss before strict-mode acceptance.
 15. **Preview-to-commit parity.** Compare every candidate section with the state read after approval,
     adoption and restart, accounting only for explicitly reported, kernel-derived changes. Try an
-    approved partial batch: it must not silently publish a different candidate.
+    approved partial batch: it must not silently publish a different candidate. Bind an immutable
+    run manifest to the exact candidate IDs; a matching count does not prove batch membership.
 
 Items 11–15 are required review gates for every feature, including adapters, migrations and
 governed writes. The reviewer records the public test or concrete counterexample for each item.

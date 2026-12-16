@@ -111,8 +111,9 @@ version, and records the decision. A new ontology gets `origin=imported`; an
 extension gets `origin=hybrid`. A later reviewed term adoption changes an
 imported ontology to hybrid. Import itself never approves or publishes a
 proposal. An exact retry returns the original publication outcome. The batch
-must contain all proposals in its recorded import run; partial batches are
-refused. The reviewed proposals carry all ten ontology sections. An extending
+must contain the exact proposal IDs in its immutable recorded run manifest;
+partial or substituted batches are refused. The reviewed proposals carry all
+ten ontology sections. An extending
 import refuses identifiers already present in the stored ontology; its
 proposals only add declarations. A recorded run identifies the document,
 format version and each dataset-to-source assignment, so changing a binding
