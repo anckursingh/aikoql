@@ -1,0 +1,9 @@
+{
+  "id": "pr89-term-after-import-adoption",
+  "pre_fix_commit": "d3a6ff2f2acfeba672f62bd49d44e809d529dd0e",
+  "command": "cargo test -p aikoql interchange_extension_adoption_keeps_reviewed_semantics_after_restart --bin aikoql -- --nocapture",
+  "captured_at": "2026-12-16T11:01:33.316483+00:00",
+  "captured_head": "d3a6ff2f2acfeba672f62bd49d44e809d529dd0e",
+  "exit_code": 101,
+  "note": "Public import-batch adoption followed by an approved term adoption fails ONT-GOV-008 because origin remains Imported."
+}
