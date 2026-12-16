@@ -193,7 +193,7 @@ fn cb004_child_kill_between_accept_and_complete_marks_failed_on_reopen() {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    hard_kill(&child);
+    hard_kill(&mut child);
     let killed = child.wait().expect("reap child");
     assert!(
         !killed.success(),
@@ -343,19 +343,8 @@ fn crasher_exe() -> PathBuf {
     exe
 }
 
-fn hard_kill(child: &std::process::Child) {
-    #[cfg(windows)]
-    {
-        let _ = std::process::Command::new("taskkill")
-            .args(["/F", "/T", "/PID", &child.id().to_string()])
-            .status();
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = std::process::Command::new("kill")
-            .args(["-9", &child.id().to_string()])
-            .status();
-    }
+fn hard_kill(child: &mut std::process::Child) {
+    child.kill().expect("hard kill job crasher");
 }
 
 // ---------------------------------------------------------------------------

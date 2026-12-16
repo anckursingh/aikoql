@@ -1716,6 +1716,31 @@ pub(crate) fn handle_http(
         return;
     }
 
+    // ADR-0008: the same-origin fabric mount. Studio's CSP is `connect-src 'self'`, so the
+    // browser calls /fabric/* and this server relays an allowlisted set of paths. A Studio
+    // session is still required; the proxy forwards no Cookie and adds its own service token.
+    if route.starts_with("/fabric/") {
+        let Some(subject) = validate_token(token.as_deref(), sessions) else {
+            crate::mcp_http::write_reply(
+                stream,
+                (
+                    "401 Unauthorized",
+                    Vec::new(),
+                    "application/json",
+                    json!({"error": "login required"}).to_string(),
+                ),
+            );
+            return;
+        };
+        // The session's user is asserted to the fabric per request, so the same Studio login is
+        // the fabric identity. No shared service credential speaks for everyone.
+        crate::mcp_http::write_reply(
+            stream,
+            crate::fabric::route(method, route, path, &body_str, &subject),
+        );
+        return;
+    }
+
     // Enterprise (Task 8): the admin API — /api/license for any
     // authenticated session; the user routes dispatch only when the
     // multi-user store is open (they are gated admin-only inside
@@ -1810,6 +1835,11 @@ pub(crate) fn handle_http(
             "200 OK",
             "application/javascript; charset=utf-8",
             studio::VIS_JS.to_string(),
+        ),
+        "/studio/assets/fabric.js" => (
+            "200 OK",
+            "application/javascript; charset=utf-8",
+            studio::FABRIC_JS.to_string(),
         ),
         // PROD-4: three questions, three answers. Liveness consults no
         // state (the process answered); readiness is by traffic class —

@@ -53,25 +53,31 @@ const freePort = () => new Promise((res, rej) => {
 });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-// A scripted OpenAI-style model. It answers the query skill with a fixed
-// MATCH (or a refusal for "unknowable") and the answer skill with a claim that
-// quotes the one Company fact; the evidence id it cites is made up, because
-// a real model is shown statements, not koids (the server attributes them).
+// A scripted OpenAI-style model that proposes queries but supplies no answer data.
 function startChatStub(state) {
   const http = require('http');
-  const queryFor = q => /unknowable/.test(q) ? { query: null, refusal_reason: 'cannot be answered' } : { query: 'MATCH Company RETURN *', refusal_reason: null };
-  const answerFor = q => ({
-    answer: /hostile/.test(q) ? HOSTILE : 'Acme is a company.', grounded: true,
-    claims: [{ statement: 'Company Acme: name=Acme', evidence_ids: ['model-cannot-know-koids'] }], refusal_reason: null,
-  });
+  const queryFor = q => {
+    const unsupported = /unknowable/.test(q);
+    const type = /hostile/.test(q) ? 'Person' : 'Company';
+    return {
+      query: unsupported ? null : 'MATCH ' + type + ' LIMIT 10 RETURN *',
+      intent: { summary: 'Read', operation: unsupported ? 'unsupported' : 'read',
+        entities: unsupported ? [] : [type], properties: [], relationships: [] },
+      clarification: null,
+    };
+  };
   return new Promise(resolve => {
     const srv = http.createServer((req, resp) => {
       let body = '';
       req.on('data', d => { body += d; });
       req.on('end', async () => {
-        let prompt = ''; try { prompt = JSON.parse(body).messages[0].content; } catch (_) { /* not our shape */ }
-        const q = (/^Question: (.*)$/m.exec(prompt) || [])[1] || '';
-        const reply = prompt.includes('Knowledge context:') ? answerFor(q) : queryFor(q);
+        let q = '';
+        try {
+          const messages = JSON.parse(body).messages;
+          if (messages.some(m => m.content.includes('Knowledge context:'))) state.synthesisCalls++;
+          q = JSON.parse(messages.find(m => m.role === 'user').content).untrusted_question;
+        } catch (_) { /* not a query generation request */ }
+        const reply = queryFor(q);
         if (/slow/.test(q)) await sleep(900);
         resp.setHeader('Content-Type', 'application/json');
         resp.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: JSON.stringify(reply) } }] }));
@@ -81,7 +87,7 @@ function startChatStub(state) {
   });
 }
 
-// A second server WITHOUT [chat]: the Ask panel must say so instead of offering a box.
+// A server without a model can still answer with database evidence.
 async function checkChatDisabledNotice(browser) {
   const port = await freePort();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aikoql-studio-e2e-nochat-'));
@@ -97,9 +103,12 @@ async function checkChatDisabledNotice(browser) {
     await pg.click('[data-click="doLogin"]'); await pg.waitForTimeout(1500);
     await pg.locator('button[data-panel="ask"]').click({ timeout: 2000 }).catch(() => {});
     await pg.waitForTimeout(800);
-    const notice = await pg.locator('#ask-disabled:visible').count() ? await pg.innerText('#ask-disabled') : '';
-    ok('Ask panel shows the not-configured notice when chat is disabled',
-      /No model configured/.test(notice) && /docs\/CHAT\.md/.test(notice) && (await pg.locator('#ask-form:visible').count()) === 0, notice);
+    ok('Documents is available without a query model',
+      (await pg.locator('#ask-document:visible').count()) === 1 && (await pg.locator('#ask-form:visible').count()) === 1);
+    await pg.click('#ask-mode-knowledge');
+    await pg.waitForSelector('#ask-disabled:visible');
+    ok('Knowledge explains the missing query model',
+      /model/i.test(await pg.innerText('#ask-disabled')));
   } finally { server.kill(); fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
@@ -115,7 +124,7 @@ async function main() {
   mkdb(shopDb, "CREATE TABLE clients (id INTEGER PRIMARY KEY, email_address TEXT NOT NULL); INSERT INTO clients VALUES (7, 'b@y.test'), (1, 'changed@y.test');");
   mkdb(weirdDb, 'CREATE TABLE "<img src=x onerror=window.__pwned=1>" (id INTEGER PRIMARY KEY, "<b>col</b>" TEXT); INSERT INTO "<img src=x onerror=window.__pwned=1>" VALUES (1, \'<img src=x onerror=window.__pwned=1>\');');
   const sourcesToml = ['crm', 'shop', 'weird'].map(n => `[[sources]]\nname = "${n}"\nkind = "sqlite"\nurl_env = "E2E_${n.toUpperCase()}_DB"\n`).join('\n');
-  const chatState = { companyKoid: '' };
+  const chatState = { companyKoid: '', synthesisCalls: 0 };
   const chatStub = await startChatStub(chatState);
   fs.writeFileSync(path.join(dir, 'aikoql.toml'), `[ingestion]\nmax_pages = 2\n[chat]\nurl = "http://127.0.0.1:${chatStub.address().port}"\nmodel = "e2e-stub"\n\n` + sourcesToml);
   const server = spawn(BIN, ['serve', '--config', path.join(dir, 'aikoql.toml'), '--metrics-addr', `127.0.0.1:${port}`, path.join(dir, 'db')], {
@@ -427,39 +436,47 @@ async function main() {
       await page.evaluate(() => document.querySelectorAll('#panel-sources [onerror], #panel-sources img').length === 0 && !window.__pwned) && /<img src=x onerror/.test(await page.textContent('#sources-list').catch(() => '')));
     ok('no CSP violation and no console error on the Data Sources panel',
       (await page.evaluate(() => window.__csp)).length === 0 && consoleErrors.filter(e => !/Failed to load resource/.test(e)).length === 0, consoleErrors.join(' || '));
-    // ---- Ask: a grounded answer, a refusal, a koid link, a hostile answer ---
+    // ---- Ask: database rows, evidence links, and safe rendering -----------
+    const askOntology = await fetch(BASE + '/api/v1/ontology', { method: 'POST', headers: H,
+      body: JSON.stringify({ tenant: 't1', definition: { namespace: 'ask-test', version: '1',
+        classes: [{name: 'Company', properties: ['name']}, {name: 'Person', properties: ['name']}],
+        property_defs: [{name: 'name', type: 'Text'}], relationships: [], mappings: [] } }) });
+    ok('Ask fixture publishes a tenant ontology', askOntology.ok, askOntology.status);
     const askSubmit = async q => {
       await page.fill('#ask-question', q, { timeout: 1500 }).catch(() => {});
       await page.press('#ask-question', 'Control+Enter', { timeout: 1500 }).catch(() => {});
-      await page.waitForSelector('#ask-result .badge', { timeout: 8000 }).catch(() => {});
+      await page.waitForSelector('#ask-result .card', { timeout: 8000 }).catch(() => {});
       await page.waitForTimeout(300);
     };
     await page.locator('button[data-panel="ask"]').click({ timeout: 2000 }).catch(() => {});
+    await page.click('#ask-mode-knowledge');
     await page.waitForTimeout(900);
     await page.selectOption('#ask-tenant', 't1', { timeout: 1500 }).catch(() => {});
     await askSubmit('Which companies exist?');
-    ok('a grounded answer shows the green badge and its facts',
-      await page.evaluate(() => { const r = document.getElementById('ask-result'); return !!r && !!r.querySelector('.badge-green') && /Acme is a company/.test(r.innerText) && /Company Acme: name=Acme/.test(r.textContent); }), await page.innerText('#ask-result').catch(() => 'no panel'));
-    await page.locator('#ask-result summary').click({ timeout: 2000 }).catch(() => {});
-    await page.locator('#ask-result a[data-click="openInInspector"]').first().click({ timeout: 2000 }).catch(() => {});
-    await page.waitForTimeout(700);
-    ok('claim evidence is the real koid the server matched, not the model\'s id',
-      await page.evaluate(k => { const a = document.querySelector('#ask-result a[data-click="openInInspector"]'); return !!a && a.dataset.koid === k; }, chatState.companyKoid));
-    ok('a koid link opens the Inspector',
-      await page.evaluate(() => document.getElementById('panel-inspector').classList.contains('active') && document.getElementById('inspector-search-input').value.length > 8));
-    await page.locator('button[data-panel="ask"]').click({ timeout: 2000 }).catch(() => {}); await page.waitForTimeout(500);
+    ok('Ask displays the database record', /AikoQL query results[\s\S]*Acme/.test(await page.innerText('#ask-result')), await page.innerText('#ask-result'));
+    const citation = page.locator('#ask-result [data-click="openAskSource"]').first();
+    ok('the evidence link comes from the executed row',
+      (await citation.getAttribute('data-koid')) === chatState.companyKoid);
+    await citation.click();
+    ok('a citation opens the source while keeping Ask active',
+      (await page.locator('#ask-source:visible').count()) === 1 && (await page.innerText('#ask-source-id')) === chatState.companyKoid);
     await askSubmit('an unknowable thing');
-    ok('a refused answer shows the amber badge',
-      await page.evaluate(() => { const r = document.getElementById('ask-result'); return !!r && !!r.querySelector('.badge-orange') && !r.querySelector('.badge-green') && /UNKNOWN/.test(r.innerText); }), await page.innerText('#ask-result').catch(() => ''));
+    await page.click('#ask-result [data-click="askInDocuments"]');
+    ok('the suggested mode preserves the question without sharing results',
+      (await page.inputValue('#ask-question')) === 'an unknowable thing'
+      && (await page.locator('#ask-result #ask-answer').count()) === 0);
+    await page.click('#ask-mode-knowledge');
+    ok('Knowledge keeps its question history', /Which companies exist/.test(await page.innerText('#ask-history')));
     await askSubmit('hostile companies');
     ok('a hostile answer string is rendered inertly',
       await page.evaluate(() => { const r = document.getElementById('ask-result'); return !!r && r.querySelectorAll('img,[onerror]').length === 0 && !window.__pwned && r.textContent.includes('<img src=x'); }));
     await page.fill('#ask-question', 'slow companies', { timeout: 1500 }).catch(() => {});
     await page.click('#ask-submit', { timeout: 1500 }).catch(() => {});
     const inFlight = await page.evaluate(() => { const b = document.getElementById('ask-submit'); return !!b && b.disabled; });
-    await page.waitForTimeout(3500); // two model calls of ~0.9s each
+    await page.waitForTimeout(2500);
     ok('the Ask button is disabled while a request is in flight and enabled after',
       inFlight && await page.evaluate(() => !document.getElementById('ask-submit').disabled));
+    ok('Ask did not call the model to compose answer text', chatState.synthesisCalls === 0, chatState.synthesisCalls);
     ok('no CSP violation and no console error on the Ask panel',
       (await page.evaluate(() => window.__csp)).length === 0 && consoleErrors.filter(e => !/Failed to load resource/.test(e)).length === 0, consoleErrors.join(' || '));
 

@@ -548,8 +548,19 @@ impl KnowledgeRepository {
     /// KOIDs indexed under `type_name`, in koid order.
     pub fn scan_type(&self, type_name: &str) -> KResult<Vec<KOID>> {
         let prefix = type_prefix(type_name);
+        let rows = self.engine().scan(&prefix)?;
+        Ok(Self::type_scan_koids(&prefix, rows))
+    }
+
+    pub(crate) fn scan_type_limit(&self, type_name: &str, limit: usize) -> KResult<Vec<KOID>> {
+        let prefix = type_prefix(type_name);
+        let rows = self.engine().scan_limit(&prefix, limit)?;
+        Ok(Self::type_scan_koids(&prefix, rows))
+    }
+
+    fn type_scan_koids(prefix: &[u8], rows: Vec<(Vec<u8>, Vec<u8>)>) -> Vec<KOID> {
         let mut out = Vec::new();
-        for (k, _v) in self.engine().scan(&prefix)? {
+        for (k, _v) in rows {
             if k.len() != prefix.len() + KOID_LEN {
                 continue;
             }
@@ -557,7 +568,7 @@ impl KnowledgeRepository {
             kb.copy_from_slice(&k[prefix.len()..]);
             out.push(KOID(kb));
         }
-        Ok(out)
+        out
     }
 
     /// One page of the type index of `type_name`: at most `limit` index

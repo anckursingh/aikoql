@@ -1,10 +1,22 @@
-# Ask — grounded chat over your knowledge
+# Ask — query results and document evidence
+
+Studio Ask uses `POST /api/v1/intelligence/ask`. With an active ontology and
+a configured model, the model proposes a query from the question and
+caller-visible schema. AikoQL validates and executes the read, then Studio
+renders the returned records and source links. The model does not receive the
+result rows. If the model reports an unsupported intent, or there is no active
+ontology or model, Ask shows caller-visible excerpts ranked by
+`compile_context`. Select **Find document evidence only** to use that path
+directly. Excerpts are evidence, not an exhaustive list or a model answer.
+
+The section below describes the separate, legacy chat API.
 
 `POST /api/v1/chat` and the Studio **Ask** panel answer a question from the
 knowledge in your database, using any OpenAI-compatible model endpoint, and
-**refuse** whenever the retrieved facts do not support the answer. Nothing
-changes unless a `[chat]` table is configured; without it the route answers
-503 and Studio says "No model configured".
+**refuse** whenever the retrieved facts do not support the answer. A model can
+be configured at startup with `[chat]`, or an administrator can connect one
+from Studio's Ask panel. Without a configured model, the route answers 503 and
+Studio displays the connection form.
 
 ## The flow
 
@@ -22,9 +34,17 @@ changes unless a `[chat]` table is configured; without it the route answers
    such as `confidence` and `evidence_*` is left out). A passage — a document
    page, chunk or fragment — is shown as at most 480 characters centred on the
    question's content words (filler such as "does" and "have" is ignored), with its spacing collapsed, and a passage already shown
-   for the same document is skipped, so several passages fit. Secrets are
+   for the same document is skipped, even if the upload gave the passage a
+   name, so several passages fit. If the best match is from a document, Ask
+   gives its text priority over extracted metadata and can read the first
+   chunk if search returned metadata alone. If retrieval finds one embedded document chunk, Ask
+   can read a neighboring chunk with the same access checks. When only a few
+   passages from one document are available, Ask uses spare context for other
+   excerpts. Secrets are
    redacted (`[REDACTED:<KIND>]`) *before* the facts leave the server.
-4. **Grounding check, by the server.** Every claim must quote a retrieved fact:
+4. **Grounding check, by the server.** The prompt asks for a verbatim quote
+   with enough surrounding words to support a short answer. Every claim must
+   quote a retrieved fact:
    either the whole fact, or a run of at least four of its whole words in their
    order (case, spacing and edge punctuation aside; no paraphrase, no stitching
    two runs together, no word cut in half). The words are compared with the
@@ -60,8 +80,40 @@ Unknown keys are rejected. A base URL gets `/v1/chat/completions` appended. If
 `api_key_env` names a variable that is not set, calls fail with a clear error
 instead of going out unauthenticated.
 
-`GET /api/v1/chat/status` returns `{enabled, model, reachable}` (`reachable` is
-a 2-second TCP probe of the endpoint).
+### Connect from Studio
+
+An administrator can connect a model in **Ask → Model connection**. Studio
+offers:
+
+- **Local Ollama** at a loopback endpoint such as `http://127.0.0.1:11434`.
+  The Ollama server must run on the same device as AikoQL.
+- **Hugging Face Inference Providers**, using the fixed Hugging Face router.
+  Enter a Hub model ID (for example `microsoft/phi-4:deepinfra`) and a
+  Hugging Face access token.
+- **Frontier or OpenAI-compatible APIs**, such as OpenAI or OpenRouter. The
+  API must expose Chat Completions with bearer-key authentication and HTTPS.
+  Enter the endpoint base URL and model ID.
+
+Studio sends a small probe before switching the server to the selected model.
+The setting and API key stay in server memory only; Studio never reads the key
+back, and it is not written to a file. A server restart restores `[chat]`
+startup configuration, if present. **Disconnect** disables chat until restart.
+The server sends retrieved tenant facts to the selected provider as described
+above, so choose a provider whose data-handling terms fit your deployment.
+
+Before sending a provider key, Studio encrypts it in the browser with a fresh,
+single-use ML-KEM-768 key and AES-256-GCM. AikoQL rejects expired or replayed
+envelopes and does not accept plaintext-key requests from Studio. This protects
+the key while it travels to AikoQL; the AikoQL process and selected provider
+can still process the key and prompts, and the provider may retain data. The
+flow requires a secure browser context with WebCrypto ML-KEM-768 support.
+The Rust ML-KEM implementation currently used by this feature is not
+independently audited, so this is cryptographic hardening rather than a claim
+of audited or certified cryptographic compliance.
+
+`GET /api/v1/chat/status` returns `{enabled, provider, model, reachable}`;
+`reachable` is a 2-second TCP probe of the endpoint. Studio's configuration
+read, connect, and disconnect routes are administrator-only.
 
 ## Who sees what
 

@@ -60,7 +60,10 @@ fn serve_with(tag: &str, token_file: Option<&str>) -> Srv {
             .arg("serve")
             .args(["--config", cfg.to_str().unwrap()])
             .args(["--metrics-addr", &format!("127.0.0.1:{port}")])
+            .arg("--model-dir")
+            .arg(dir.join("models"))
             .args(["--memory-dir", dir.join("memory").to_str().unwrap()]);
+        cmd.env("AIKOQL_MODEL_AUTO_INSTALL", "0");
         if let Some(f) = token_file {
             cmd.env("AIKOQL_TCP_TOKEN_FILE", f);
         }

@@ -6091,6 +6091,12 @@ impl Kernel {
         self.repo.scan_type(type_name)
     }
 
+    /// Return at most `limit` index candidates. Resolve authorized records
+    /// separately through the snapshot range reader.
+    pub fn type_koids_limit(&self, type_name: &str, limit: usize) -> KResult<Vec<KOID>> {
+        self.repo.scan_type_limit(type_name, limit)
+    }
+
     /// One page of the type index of `type_name`, unfiltered: at most
     /// `limit` entries after `after` (the previous page's `last`). A reader
     /// that must not pay for the whole index (every tenant's objects) walks
@@ -6102,6 +6108,26 @@ impl Kernel {
         limit: usize,
     ) -> KResult<crate::storage::repository::TypePage> {
         self.repo.scan_type_page(type_name, after, limit)
+    }
+
+    /// Bound candidate enumeration to the caller's type-index scope.
+    /// An unscoped admin may read the global index; every other caller
+    /// walks only its tenant (or the untenanted partition).
+    pub fn type_koids_page_for(
+        &self,
+        subject: &Subject,
+        type_name: &str,
+        after: Option<&[u8]>,
+        limit: usize,
+    ) -> KResult<crate::storage::repository::TypePage> {
+        match subject.tenant.as_deref() {
+            None if self.auth.read().unwrap().holds_admin(subject) => {
+                self.repo.scan_type_page(type_name, after, limit)
+            }
+            tenant => self
+                .repo
+                .scan_tenant_type_page(tenant, type_name, after, limit),
+        }
     }
 
     /// One page of `tenant`'s type index of `type_name` (`None`: untenanted objects only): what

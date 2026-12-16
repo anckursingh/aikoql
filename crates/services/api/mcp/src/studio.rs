@@ -151,6 +151,10 @@ body { font-family: var(--font); background: var(--bg); color: var(--text); heig
 #sidebar:hover nav button .lbl, #sidebar:has(:focus-visible) nav button .lbl { opacity: 1; }
 #sidebar .nav-group { display: none; font-size: 11px; font-weight: 600; letter-spacing: 0.6px; text-transform: uppercase; color: var(--muted); padding: 10px 12px 2px; white-space: nowrap; }
 #sidebar:hover .nav-group, #sidebar:has(:focus-visible) .nav-group { display: block; }
+/* Applications: an application name, then its panels, indented under it. */
+#sidebar .nav-subgroup { display: none; font-size: 10px; font-weight: 600; letter-spacing: 0.5px; text-transform: uppercase; color: var(--muted); padding: 7px 12px 2px 26px; white-space: nowrap; }
+#sidebar:hover .nav-subgroup, #sidebar:has(:focus-visible) .nav-subgroup { display: block; }
+#sidebar nav button.nav-child { padding-left: 24px; }
 #sidebar .user-area { padding: 10px 0; border-top: 1px solid var(--border); width: 100%; text-align: center; flex-shrink: 0; }
 #sidebar .user-badge { font-size: 11px; color: var(--muted); cursor: pointer; white-space: nowrap; }
 #sidebar:hover .user-badge, #sidebar:has(:focus-visible) .user-badge { font-size: 12px; }
@@ -195,6 +199,19 @@ body { font-family: var(--font); background: var(--bg); color: var(--text); heig
 table { width: 100%; border-collapse: collapse; font-size: 11px; }
 th { background: rgba(var(--accent-rgb),0.06); color: var(--accent); padding: 6px 10px; text-align: left; font-weight: 600; position: sticky; top: 0; }
 td { padding: 5px 10px; border-bottom: 1px solid var(--border); max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ask-evidence-table td:first-child { max-width: none; white-space: normal; overflow-wrap: anywhere; }
+#panel-ask .ask-toolbar, .ask-scope { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ask-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 30%); gap: 12px; align-items: start; }
+.ask-toolbar button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.ask-scope label { display: grid; gap: 4px; font-size: 11px; color: var(--muted); }
+#ask-document { max-width: min(320px, 70vw); }
+#ask-history { display: grid; gap: 6px; }
+#ask-history button { text-align: left; white-space: normal; overflow-wrap: anywhere; }
+#ask-history button[aria-current="true"] { border-color: var(--accent); }
+#ask-source-id, #ask-source-body { overflow-wrap: anywhere; }
+#ask-source-body pre { white-space: pre-wrap; }
+#panel-ask [hidden] { display: none; }
+@media (max-width: 980px) { .ask-layout { grid-template-columns: minmax(0, 1fr); } }
 tr:hover td { background: rgba(var(--accent-rgb),0.03); }
 .empty-state { color: var(--muted); text-align: center; padding: 40px 20px; font-size: 12px; font-style: italic; }
 .loading { color: var(--muted); font-size: 12px; padding: 20px; }
@@ -318,8 +335,8 @@ td a:hover { text-decoration: underline; }
 @media (min-width: 1100px) {
   #sidebar { width: 200px; min-width: 200px; align-items: stretch; }
   #sidebar .logo { padding-left: 14px; }
-  #sidebar .logo-text, #sidebar .nav-group { display: inline-block; margin-left: 10px; }
-  #sidebar .nav-group { display: block; margin-left: 0; }
+  #sidebar .logo-text, #sidebar .nav-group, #sidebar .nav-subgroup { display: inline-block; margin-left: 10px; }
+  #sidebar .nav-group, #sidebar .nav-subgroup { display: block; margin-left: 0; }
   #sidebar nav button .lbl { opacity: 1; }
   #sidebar .user-badge { font-size: 12px; }
 }
@@ -334,7 +351,7 @@ td a:hover { text-decoration: underline; }
   #app.nav-open #sidebar { transform: none; visibility: visible; transition: transform 0.18s; }
   #sidebar .logo { padding-left: 14px; }
   #sidebar .logo-text { display: inline-block; margin-left: 10px; }
-  #sidebar .nav-group { display: block; margin-left: 0; }
+  #sidebar .nav-group, #sidebar .nav-subgroup { display: block; margin-left: 0; }
   #sidebar nav button .lbl { opacity: 1; }
   #sidebar .user-badge { font-size: 12px; }
   #nav-backdrop { position: fixed; inset: 0; background: var(--scrim); z-index: 225; }
@@ -389,6 +406,18 @@ td a:hover { text-decoration: underline; }
   <div id="sidebar">
     <div class="logo"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color:var(--accent);vertical-align:middle"><circle cx="6" cy="7" r="2.5"/><circle cx="18" cy="7" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.5 7h7M7.3 9.2l3.4 6.6M16.7 9.2l-3.4 6.6"/></svg><span class="logo-text">aikoql</span></div>
     <nav aria-label="Main" role="navigation">
+      <div class="nav-group" role="presentation">Applications</div>
+      <div class="nav-subgroup" role="presentation">Chat</div>
+      <button class="nav-child" data-panel="ask" title="Chat — grounded answers from your knowledge">
+        <span class="ico"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg></span><span class="lbl">Chat</span>
+      </button>
+      <div class="nav-subgroup" role="presentation">Fabric</div>
+      <button class="nav-child" data-panel="fabric" title="Fabric Catalog — governed data products">
+        <span class="ico"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h9"/><circle cx="18" cy="18" r="2"/></svg></span><span class="lbl">Fabric Catalog</span>
+      </button>
+      <button class="nav-child" data-panel="fabric-query" title="Governed Query — structured request through the fabric">
+        <span class="ico"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h5M8 16h3"/></svg></span><span class="lbl">Governed Query</span>
+      </button>
       <div class="nav-group" role="presentation">Work</div>
       <button class="active" data-panel="query" title="Query Editor">
         <span class="ico"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/></svg></span><span class="lbl">Query Editor</span>
@@ -413,9 +442,6 @@ td a:hover { text-decoration: underline; }
       </button>
       <button data-panel="documents" title="Document Explorer">
         <span class="ico"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M9 12h6M9 16h6"/></svg></span><span class="lbl">Documents</span>
-      </button>
-      <button data-panel="ask" title="Ask — grounded answers from your knowledge">
-        <span class="ico"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg></span><span class="lbl">Ask</span>
       </button>
       <div class="nav-group" role="presentation">Govern</div>
       <button data-panel="timeline" title="Timeline — MVCC time travel">
@@ -686,17 +712,109 @@ td a:hover { text-decoration: underline; }
       <!-- ── Ask ── -->
       <div class="panel" id="panel-ask">
         <div class="card" style="margin-bottom:12px;">
-          <h3>Ask</h3>
-          <p style="font-size:11px;color:var(--muted);">Ask a question about your knowledge. The answer is written by the configured model from facts the server retrieves for the selected tenant, and is refused when those facts do not support it.</p>
-          <div id="ask-disabled" style="display:none;font-size:12px;color:var(--orange);">No model configured — see docs/CHAT.md</div>
-          <div id="ask-model" style="font-size:11px;color:var(--muted);"></div>
+          <div class="ask-toolbar" role="group" aria-label="Ask mode">
+            <button type="button" class="btn btn-sec" id="ask-mode-documents" aria-pressed="true" data-mode="documents" data-click="selectAskMode">Documents</button>
+            <button type="button" class="btn btn-sec" id="ask-mode-knowledge" aria-pressed="false" data-mode="knowledge" data-click="selectAskMode">Knowledge</button>
+          </div>
         </div>
+        <details class="card" id="chat-connect-panel" style="display:none;margin-bottom:12px;">
+          <summary>Query model connection</summary>
+          <p style="font-size:11px;color:var(--muted);">Choose a model reachable from this AikoQL server. The connection probe makes one short model request. Credentials are kept in memory and are never shown again or saved to disk.</p>
+          <label style="display:block;font-size:11px;color:var(--muted);margin:8px 0;">Provider
+            <select id="chat-provider" data-change="chatProviderChanged" style="display:block;width:100%;margin-top:4px;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;">
+              <option value="local">Local Ollama</option>
+              <option value="huggingface">Hugging Face Inference</option>
+              <option value="openai_compatible">Frontier or OpenAI-compatible API</option>
+            </select>
+          </label>
+          <label id="chat-endpoint-wrap" style="display:block;font-size:11px;color:var(--muted);margin:8px 0;">Endpoint base URL (before /v1)
+            <input id="chat-endpoint" type="url" value="http://127.0.0.1:11434" autocomplete="url" style="display:block;width:100%;margin-top:4px;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;box-sizing:border-box;" />
+          </label>
+          <label style="display:block;font-size:11px;color:var(--muted);margin:8px 0;">Model ID
+            <input id="chat-model-input" type="text" maxlength="200" placeholder="llama3.1 or provider/model" autocomplete="off" style="display:block;width:100%;margin-top:4px;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;box-sizing:border-box;" />
+          </label>
+          <label style="display:block;font-size:11px;color:var(--muted);margin:8px 0;">API key or token <span style="color:var(--muted);">(optional for local Ollama)</span>
+            <input id="chat-api-key" type="password" maxlength="4096" autocomplete="new-password" placeholder="Enter key; it will not be saved in the browser" style="display:block;width:100%;margin-top:4px;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;box-sizing:border-box;" />
+          </label>
+          <div id="chat-connection-help" style="font-size:11px;color:var(--muted);margin:8px 0;">Local Ollama must be running on this server device.</div>
+          <div style="font-size:11px;color:var(--muted);margin:8px 0;">Provider keys are encrypted in the browser with ML-KEM-768 before they reach AikoQL. AikoQL and the selected provider can process the key and chat prompts; avoid sending personal or confidential information to providers you do not trust.</div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <button class="btn btn-pri btn-sm" data-click="connectChatModel">Test &amp; connect</button>
+            <button class="btn btn-sec btn-sm" data-click="disconnectChatModel">Disconnect</button>
+          </div>
+          <div id="chat-connection-result" role="status" style="font-size:12px;margin-top:8px;"></div>
+        </details>
+        <div class="ask-layout">
+        <section aria-label="Ask question and result">
         <div class="card" id="ask-form" style="margin-bottom:12px;">
-          <label style="font-size:11px;color:var(--muted);">Tenant <select id="ask-tenant"><option value="">All tenants</option></select></label>
-          <textarea id="ask-question" rows="3" maxlength="2000" placeholder="Ask a question… (Ctrl/Cmd+Enter to send)" style="width:100%;margin-top:8px;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:12px;box-sizing:border-box;"></textarea>
+          <div class="ask-scope">
+          <label>Tenant <select id="ask-tenant" data-change="askTenantChanged"><option value="">Session scope</option></select></label>
+          <label id="ask-document-field">Document <select id="ask-document" data-change="askScopeChanged"><option value="">All accessible documents</option></select></label>
+          <label id="ask-retrieval-field">Retrieval <select id="ask-retrieval">
+            <option value="hybrid">Hybrid search</option>
+            <option value="reranked">Hybrid + reranker</option>
+            <option value="entity_linked">Hybrid + reranker + entity links</option>
+          </select></label>
+          </div>
+          <p id="ask-document-status" role="status" hidden></p>
+          <p id="ask-disabled" role="status" hidden></p>
+          <p id="ask-model" hidden></p>
+          <label for="ask-question" id="ask-question-label">Question about documents</label>
+          <textarea id="ask-question" rows="3" maxlength="2000" placeholder="Ask about a document… (Ctrl/Cmd+Enter to send)" style="width:100%;margin-top:8px;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:12px;box-sizing:border-box;"></textarea>
           <div style="margin-top:8px;"><button class="btn btn-pri btn-sm" id="ask-submit" data-click="askQuestion">Ask</button></div>
         </div>
-        <div id="ask-result"></div>
+        <div id="ask-result" role="status"></div>
+        </section>
+        <aside aria-label="Ask details">
+          <section class="card" id="ask-source" aria-labelledby="ask-source-title" hidden>
+            <div class="ask-toolbar"><h4 id="ask-source-title" tabindex="-1">Source</h4><button type="button" class="btn btn-sec btn-sm" data-click="closeAskSource">Close</button></div>
+            <p class="mono" id="ask-source-id"></p>
+            <div id="ask-source-body"></div>
+          </section>
+          <section class="card" aria-labelledby="ask-history-title"><h4 id="ask-history-title">Recent questions</h4><div id="ask-history"></div></section>
+        </aside>
+        </div>
+      </div>
+
+      <!-- ── Fabric Catalog (ADR-0008: the fabric mount at /fabric) ── -->
+      <div class="panel" id="panel-fabric">
+        <div class="card" style="margin-bottom:12px;">
+          <h3>Fabric Catalog</h3>
+          <p style="font-size:11px;color:var(--muted);">Governed data products from the fabric service mounted at <code>/fabric</code>. Visibility here is not permission: every query is authorised by the fabric. The signed-in Studio user is the fabric principal for every request in this panel, so the same login works for both products. Requires <code>AIKOQL_FABRIC_URL</code> and <code>AIKOQL_FABRIC_TOKEN</code> (the bridge token) on the server.</p>
+          <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;align-items:center;">
+            <button class="btn btn-pri btn-sm" data-click="fabricLoadCatalog">Refresh catalog</button>
+            <span id="fabric-msg" style="font-size:11px;color:var(--muted);" role="status"></span>
+          </div>
+        </div>
+        <div id="fabric-catalog"><div class="loading">Loading the fabric catalog...</div></div>
+        <div id="fabric-detail" style="margin-top:12px;"></div>
+      </div>
+
+      <!-- ── Governed Query (structured request; no free text reaches the fabric) ── -->
+      <div class="panel" id="panel-fabric-query">
+        <div class="card" style="margin-bottom:12px;">
+          <h3>Governed Query</h3>
+          <p style="font-size:11px;color:var(--muted);">A structured request to the fabric: policy decides first, then the plan's dataset scope is proven, then it executes. The decision shows every control the authorizer did not check, and the compiled plan is returned so you can see exactly what ran. This is not the free-text Query Editor above, and it is not AIKOQL's own permission model.</p>
+        </div>
+        <div class="card" style="margin-bottom:12px;">
+          <label style="font-size:11px;color:var(--muted);">Entity (published class)
+            <input id="fabric-entity" type="text" placeholder="District" autocomplete="off" style="width:100%;margin-top:4px;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:12px;font-family:var(--font-mono);" />
+          </label>
+          <label style="font-size:11px;color:var(--muted);display:block;margin-top:8px;">Datasets (every dataset the plan may read)
+            <select id="fabric-datasets" multiple size="6" style="width:100%;margin-top:4px;padding:6px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:12px;font-family:var(--font-mono);"></select>
+          </label>
+          <label style="font-size:11px;color:var(--muted);display:block;margin-top:8px;">Limit
+            <input id="fabric-limit" type="number" min="1" value="100" style="width:120px;margin-top:4px;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:12px;" />
+          </label>
+          <div style="margin-top:10px;"><button class="btn btn-pri btn-sm" data-click="fabricRunQuery">Run governed query</button>
+            <span id="fabric-query-msg" style="margin-left:8px;font-size:11px;color:var(--muted);" role="status"></span></div>
+        </div>
+        <div class="card" style="margin-bottom:12px;">
+          <div id="fabric-trace" style="font-size:11px;color:var(--muted);">No request yet.</div>
+          <p style="font-size:11px;color:var(--muted);margin-top:8px;">Only reaching <b>Provenance</b> means the query executed. A policy denial stops at the policy step; an unproven dataset scope stops before execution.</p>
+        </div>
+        <div id="fabric-result"></div>
+        <pre id="fabric-plan" class="pre-box" style="margin-top:12px;">The compiled plan appears here after an allowed query.</pre>
       </div>
 
       <!-- ── Administration ── -->
@@ -795,6 +913,7 @@ td a:hover { text-decoration: underline; }
 </div>
 
 <script src="/studio/assets/app.js"></script>
+<script src="/studio/assets/fabric.js"></script>
 </body>
 </html>"##;
 
@@ -803,6 +922,9 @@ td a:hover { text-decoration: underline; }
 pub(crate) const APP_JS: &str = include_str!("../assets/studio/app.js");
 pub(crate) const EDITOR_JS: &str = include_str!("../assets/studio/editor.js");
 pub(crate) const VIS_JS: &str = include_str!("../assets/studio/vis-network.js");
+/// The fabric panel's script (ADR-0008 in the fabric repository): served to the same origin by
+/// http.rs, CSP-safe (no inline handlers; every server value through textContent).
+pub(crate) const FABRIC_JS: &str = include_str!("../assets/studio/fabric.js");
 
 /// Headers for the Studio page itself (`GET /` and `/studio`). Everything the
 /// page loads is same-origin (vendored scripts, `/api/*`), so scripts and
@@ -901,7 +1023,16 @@ const SSO_LOGIN_HTML: &str =
 #[cfg(test)]
 pub(crate) fn page_for_tests() -> &'static str {
     static PAGE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    PAGE.get_or_init(|| [STUDIO_HTML, APP_JS, SSO_LOGIN_HTML, AUDIT_EXPORT_HTML].join("\n"))
+    PAGE.get_or_init(|| {
+        [
+            STUDIO_HTML,
+            APP_JS,
+            FABRIC_JS,
+            SSO_LOGIN_HTML,
+            AUDIT_EXPORT_HTML,
+        ]
+        .join("\n")
+    })
 }
 
 #[cfg(test)]
@@ -1262,6 +1393,35 @@ mod tests {
     }
 
     #[test]
+    fn ask_panel_offers_admin_model_connections_without_reading_back_credentials() {
+        let page = page_for_tests();
+        for marker in [
+            "id=\"chat-connect-panel\"",
+            "id=\"chat-provider\"",
+            "value=\"local\">Local Ollama",
+            "value=\"huggingface\">Hugging Face Inference",
+            "value=\"openai_compatible\">Frontier or OpenAI-compatible API",
+            "id=\"chat-model-input\"",
+            "id=\"chat-api-key\" type=\"password\"",
+            "sealChatCredential(secret)",
+            "ML-KEM-768",
+            "encodeBase64(new Uint8Array(encapsulated.ciphertext))",
+            "if (bytes instanceof ArrayBuffer) bytes = new Uint8Array(bytes)",
+            "else if (ArrayBuffer.isView(bytes)) bytes = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)",
+            "Provider keys are encrypted in the browser",
+            "data-click=\"connectChatModel\"",
+            "data-click=\"disconnectChatModel\"",
+            "apiPost('/api/v1/chat/connect'",
+            "connectPanel.style.display = currentRoles.includes('admin')",
+        ] {
+            assert!(page.contains(marker), "Studio chat is missing {marker}");
+        }
+        assert!(page.contains("apiKey.value = ''"));
+        assert!(!page.contains("api_key: apiKey.value"));
+        assert!(!page.contains("localStorage.setItem('aikoql.studio.chat"));
+    }
+
+    #[test]
     fn studio_handlers_take_data_from_dataset_not_js_strings() {
         // `onclick="f(\''+x+'\')"` splices data into a JS string inside an
         // attribute: a `'` or entity in x breaks out. Handlers read
@@ -1515,13 +1675,26 @@ mod tests {
     fn studio_loads_no_third_party_scripts() {
         // Supply chain + air-gap: the editor and the graph library are vendored
         // into the binary and served same-origin, not fetched from a CDN.
-        assert!(
-            !page_for_tests().contains("https://") && !page_for_tests().contains("http://"),
-            "the page references an external origin"
+        let sources: Vec<_> = STUDIO_HTML
+            .split("<script")
+            .skip(1)
+            .map(|script| {
+                let tag = script.split('>').next().unwrap();
+                tag.split_once(" src=\"")
+                    .and_then(|(_, tail)| tail.split_once('\"'))
+                    .expect("a Studio script has a quoted src")
+                    .0
+            })
+            .collect();
+        assert_eq!(
+            sources,
+            [
+                "/studio/assets/vis-network.js",
+                "/studio/assets/editor.js",
+                "/studio/assets/app.js",
+                "/studio/assets/fabric.js"
+            ]
         );
-        for asset in ["/studio/assets/editor.js", "/studio/assets/vis-network.js"] {
-            assert!(page_for_tests().contains(asset), "{asset} not referenced");
-        }
         assert!(
             !page_for_tests().contains("type=\"module\""),
             "inline module script remains"
@@ -1850,6 +2023,48 @@ mod tests {
     }
 
     #[test]
+    fn applications_group_nests_chat_and_fabric() {
+        let page = page_for_tests();
+        let start = page.find("<nav").expect("nav");
+        let nav = &page[start..start + page[start..].find("</nav>").expect("nav close")];
+        let apps = nav.find(">Applications<").expect("Applications group");
+        let work = nav.find(">Work<").expect("Work group");
+        assert!(apps < work, "Applications must be the first product group");
+
+        let chat = nav.find(">Chat<").expect("Chat application");
+        let ask = nav.find("data-panel=\"ask\"").expect("Chat panel");
+        assert!(
+            chat < ask && ask < work,
+            "Chat must sit under Applications and above Work"
+        );
+
+        let fabric = nav.find(">Fabric<").expect("Fabric application");
+        let catalog = nav.find("data-panel=\"fabric\"").expect("Fabric Catalog");
+        let query = nav
+            .find("data-panel=\"fabric-query\"")
+            .expect("Governed Query");
+        assert!(
+            chat < fabric && fabric < catalog && catalog < query && query < work,
+            "the Fabric panels must sit under the Fabric application"
+        );
+
+        // The old placement must be gone: Work no longer lists Chat.
+        let govern = nav.find(">Govern<").expect("Govern group");
+        let work_segment = &nav[work..govern];
+        assert!(
+            !work_segment.contains("data-panel=\"ask\""),
+            "Chat is still listed under Work"
+        );
+
+        // The hierarchy is visible, not only semantic: application names and indented children.
+        assert!(
+            page.contains("#sidebar .nav-subgroup"),
+            "no application name style"
+        );
+        assert!(page.contains("button.nav-child"), "no nested-panel style");
+    }
+
+    #[test]
     fn the_page_is_keyboard_and_motion_friendly() {
         let page = page_for_tests();
         assert!(page.contains(":focus-visible"), "a visible focus ring");
@@ -1877,6 +2092,52 @@ mod tests {
         assert!(
             page.contains("^#\\/") || page.contains("startsWith('#/')"),
             "the router must only claim #/panel hashes"
+        );
+    }
+
+    #[test]
+    fn the_fabric_panel_is_mounted_same_origin_and_csp_safe() {
+        let page = page_for_tests();
+        for needle in [
+            "data-panel=\"fabric\"",
+            "data-panel=\"fabric-query\"",
+            "id=\"panel-fabric\"",
+            "id=\"panel-fabric-query\"",
+            "/studio/assets/fabric.js",
+        ] {
+            assert!(
+                page.contains(needle),
+                "fabric panel piece missing: {needle}"
+            );
+        }
+        // The panel must use the same-origin mount, never a cross-origin URL: the Studio CSP
+        // (connect-src 'self') is not relaxed for it.
+        assert!(
+            !FABRIC_JS.contains("http://") && !FABRIC_JS.contains("https://"),
+            "the fabric panel references an external origin"
+        );
+        // Every server value goes through textContent; markup string building would need esc()
+        // and a lint the panel does not have.
+        assert!(
+            !FABRIC_JS.contains("innerHTML") && !FABRIC_JS.contains("document.write"),
+            "the fabric panel builds markup from strings"
+        );
+        assert!(
+            FABRIC_JS.contains("textContent"),
+            "the fabric panel does not use textContent"
+        );
+        // The decision must stay visible at the one place a reader looks for it.
+        assert!(
+            FABRIC_JS.contains("Controls NOT checked") && FABRIC_JS.contains("provenance_gap"),
+            "the panel does not surface unenforced controls and the provenance gap"
+        );
+        assert!(
+            FABRIC_JS.contains("source_preview"),
+            "the preview is not labelled as raw rows"
+        );
+        assert!(
+            FABRIC_JS.contains("SOURCE_DB_UNAVAILABLE"),
+            "the panel does not explain a stopped source database"
         );
     }
 

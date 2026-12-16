@@ -37,6 +37,8 @@ base64 = "0.22"
 # Ed25519 license verification (Task 2) — ring is already linked via
 # rustls/kernel; this makes it a direct dependency for license.rs.
 ring = "0.17"
+ml-kem = { version = "0.3.8", features = ["getrandom", "zeroize"] }
+zeroize = { version = "1", features = ["alloc"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 # AG-50: OTLP trace export when AIKOQL_OTEL_ENDPOINT is set (blocking HTTP

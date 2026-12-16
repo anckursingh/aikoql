@@ -15,20 +15,37 @@ pub(crate) fn build_query_prompt(question: &str) -> String {
     )
 }
 
-pub(crate) fn build_answer_prompt(question: &str, statements: &[String]) -> String {
+pub(crate) fn build_answer_prompt(
+    question: &str,
+    statements: &[String],
+    require_verbatim: bool,
+) -> String {
     let lines = statements
         .iter()
         .map(|s| format!("- {s}"))
         .collect::<Vec<_>>()
         .join("\n");
+    let (claim, guidance) = if require_verbatim {
+        (
+            r#"{"statement": "<verbatim quote from one context line>", "evidence_ids": []}"#,
+            "For each claim, copy a continuous quote of at least four words from one context line, \
+             or copy the entire line without its list marker. Include enough surrounding words for \
+             short answers. Do not paraphrase the quotes. Leave evidence_ids empty; the server supplies them.\n",
+        )
+    } else {
+        (
+            r#"{"statement": "<a context statement supporting the answer>", "evidence_ids": ["<evidence id>"]}"#,
+            "",
+        )
+    };
     format!(
         "Question: {question}\n\n\
          Knowledge context:\n{lines}\n\n\
          Answer the question from the context above. Reply with exactly one JSON object, no other text:\n\
          {{\"answer\": \"<answer>\", \"grounded\": true,\n \
-         \"claims\": [{{\"statement\": \"<a context statement supporting the answer>\", \"evidence_ids\": [\"<evidence id>\"]}}],\n \
+         \"claims\": [{claim}],\n \
          \"refusal_reason\": null}}\n\
-         If the context does not contain the answer, reply:\n\
+         {guidance}If the context does not contain the answer, reply:\n\
          {{\"answer\": \"UNKNOWN: <short reason>\", \"grounded\": false, \"claims\": [], \"refusal_reason\": \"<short reason>\"}}\n"
     )
 }
@@ -228,10 +245,19 @@ mod tests {
                 .map(|s| s.as_str().unwrap().to_string())
                 .collect();
             assert_eq!(
-                build_answer_prompt(c["question"].as_str().unwrap(), &st),
+                build_answer_prompt(c["question"].as_str().unwrap(), &st, false),
                 c["prompt"].as_str().unwrap()
             );
         }
+    }
+
+    #[test]
+    fn grounded_answer_prompt_requests_a_quote_and_server_assigned_ids() {
+        let prompt = build_answer_prompt("Where does Mira Lane live?", &[], true);
+        assert!(prompt.contains("verbatim quote from one context line"));
+        assert!(prompt.contains("four words"));
+        assert!(prompt.contains(r#""evidence_ids": []"#));
+        assert!(!prompt.contains("<evidence id>"));
     }
 
     #[test]

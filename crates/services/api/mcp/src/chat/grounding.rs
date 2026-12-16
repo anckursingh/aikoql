@@ -75,9 +75,10 @@ pub(crate) fn verify(answer: &AnswerReply, facts: &[Fact]) -> Result<Vec<Claim>,
         .claims
         .iter()
         .map(|c| {
+            let mut seen = std::collections::BTreeSet::new();
             let evidence_ids: Vec<String> = facts
                 .iter()
-                .filter(|f| quotes(&c.statement, &f.statement))
+                .filter(|f| quotes(&c.statement, &f.statement) && seen.insert(f.koid.as_str()))
                 .map(|f| f.koid.clone())
                 .collect();
             if evidence_ids.is_empty() {
@@ -118,6 +119,20 @@ mod tests {
                 .collect(),
             refusal_reason: None,
         }
+    }
+
+    #[test]
+    fn matching_excerpts_from_one_record_cite_it_once() {
+        let f = [
+            fact("k1", "DocumentChunk: Worked as an engineering manager."),
+            fact(
+                "k1",
+                "DocumentChunk: Worked as an engineering manager for ten years.",
+            ),
+        ];
+        let a = reply(vec![("Worked as an engineering manager", vec![])]);
+        let claims = verify(&a, &f).unwrap();
+        assert_eq!(claims[0].evidence_ids, ["k1"]);
     }
 
     #[test]

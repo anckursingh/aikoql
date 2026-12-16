@@ -1,0 +1,17 @@
+{
+  "valid": true,
+  "read_only": true,
+  "parser_version": "pinned-at-deployment",
+  "ontology_version": "crm-ontology@12",
+  "context_snapshot_id": "ctx_example",
+  "resolved_entities": [
+    "Customer"
+  ],
+  "resolved_properties": [
+    "Customer.city",
+    "Customer.name"
+  ],
+  "resolved_relationships": [],
+  "warnings": [],
+  "explain_ref": "exp_example"
+}

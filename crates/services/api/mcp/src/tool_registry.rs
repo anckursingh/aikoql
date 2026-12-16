@@ -28,7 +28,7 @@ pub(crate) const CORE_TOOLS: &[&str] = &[
 /// enables one. Every tool outside CORE_TOOLS is in exactly one group.
 pub(crate) const TOOL_GROUPS: &[(&str, &str, &[&str])] = &[
     ("knowledge", "more writes and reads: derive, observe, evolve, explain, provenance, batch, decide, idempotent get, conversation summaries", &[
-        "summarize_conversation", "evolve", "derive", "observe", "get_by_idem", "explain", "provenance", "batch", "decide",
+        "summarize_conversation", "evolve", "derive", "observe", "get_by_idem", "explain", "provenance", "batch", "decide", "intelligence_query",
         "find_similar",
     ]),
     ("epistemic", "authority, verification, contradiction, supersession, merge/split, invalidation, reasoning", &[
@@ -246,6 +246,7 @@ pub(crate) fn tools_list() -> J {
             {"name": "eval_staleness", "description": "Report index_lag_ms distribution for a recall query.", "inputSchema": {"type": "object", "properties": {"subject": subj, "type_name": {"type": "string"}, "text": {"type": "string"}, "vector": {"type": "array"}, "k": {"type": "integer"}, "fusion": {"type": "string"}}}},
             {"name": "eval_contradictions", "description": "Find same-type, high-similarity object pairs whose property values differ.", "inputSchema": {"type": "object", "properties": {"subject": subj, "type_name": {"type": "string"}, "property": {"type": "string"}, "threshold": {"type": "number"}, "max_results": {"type": "integer"}}, "required": ["type_name", "property"]}},
             {"name": "aikoql", "description": "Execute an aikoql query (text-based knowledge query language). Supports MATCH, WHERE, SIMILAR TO, TRAVERSE, AS_OF, BETWEEN, HISTORICAL, EPISTEMIC, RETURN, CREATE, UPDATE, DELETE. Answers carry row-set provenance. Write: CREATE <Type> <property> == <value>, ..., e.g. CREATE Vacancy title == \"Analyst\"", "inputSchema": {"type": "object", "properties": {"params": {"type": "object", "description": "Values for :name placeholders in the query; bound by the server as data (a string holding a double quote is refused)"}, "query": {"type": "string", "description": "aikoql query text"}, "mode": {"type": "string", "enum": ["semantic", "raw"], "description": "semantic (default): a query over an ontology class answers in the class's property names, each row naming its class and source; raw: each source's own column names"}, "explain": {"type": "boolean", "description": "Return the plan instead of running it: the operators, the ontology version and the mapping each plan reads"}, "subject": {"type": "string", "description": "Calling principal for ACL (default: query-user)"}}, "required": ["query"]}},
+            {"name": "intelligence_query", "description": "Generate and preflight a governed, read-only KOQL query. MCP supports preview only. Requires the configured [chat] model.", "inputSchema": {"type": "object", "additionalProperties": false, "properties": {"schema_version": {"type": "string", "enum": ["2.0.0"]}, "question": {"type": "string", "minLength": 1, "maxLength": 8000}, "mode": {"type": "string", "enum": ["preview"]}, "conversation_ref": {"type": "string", "maxLength": 256}, "clarification_token": {"type": "string", "maxLength": 512}, "clarification_answers": {"type": "object"}, "locale": {"type": "string", "maxLength": 35}, "time_zone": {"type": "string", "maxLength": 64}, "max_rows": {"type": "integer", "minimum": 1, "maximum": 1000}, "include_query": {"type": "boolean"}, "include_explain": {"type": "boolean"}, "response_format": {"type": "string", "enum": ["structured"]}, "client_request_id": {"type": "string", "maxLength": 128}}, "required": ["schema_version", "question", "mode"]}},
             {"name": "backup", "description": "Create a timestamped backup of the database.", "inputSchema": {"type": "object", "properties": {}}},
             {"name": "restore", "description": "Restore the database from a backup directory.", "inputSchema": {"type": "object", "properties": {"backup": {"type": "string", "description": "Backup path (as returned by `backup`) or entry name from `list_backups`; over the network it must be next to the database file"}}, "required": ["backup"]}},
             {"name": "purge_status", "description": "AK-7: the newest legal erase, the newest one whose bytes are physically purged from this node's storage files, and whether a purge is still pending.", "inputSchema": {"type": "object", "properties": {}}},
@@ -459,6 +460,22 @@ pub(crate) fn validate_args(name: &str, args: &J) -> Result<(), String> {
         J::Object(o) => o,
         _ => return bad("arguments must be an object".into()),
     };
+    if name == "intelligence_query"
+        && [
+            "subject",
+            "roles",
+            "tenant",
+            "principal",
+            "purpose",
+            "policy",
+            "approval",
+            "credentials",
+        ]
+        .iter()
+        .any(|key| obj.contains_key(*key))
+    {
+        return bad("identity and credential fields are not request arguments".into());
+    }
     let props = schema["properties"].as_object();
     let open = schema.get("additionalProperties") != Some(&J::Bool(false)) && props.is_none();
     for (key, value) in obj {
@@ -678,6 +695,7 @@ pub(crate) fn call_tool(
         "eval_staleness" => tool_eval_staleness(k, args),
         "eval_contradictions" => tool_eval_contradictions(k, args),
         "aikoql" => tool_aikoql(k, args),
+        "intelligence_query" => crate::intelligence::tool_query(k, args),
         "backup" => tool_backup(k, db_path, admin),
         "verify_backup" => tool_verify_backup(args, db_path),
         "restore" => tool_restore(k, args, admin, db_path),
@@ -812,6 +830,31 @@ pub(crate) fn call_tool(
 
 #[cfg(test)]
 mod aikoql_tool_help_tests {
+    #[test]
+    fn intelligence_query_contract_rejects_client_supplied_identity() {
+        let base = serde_json::json!({
+            "schema_version": "2.0.0",
+            "question": "How many customers?",
+            "mode": "preview"
+        });
+        assert_eq!(super::validate_args("intelligence_query", &base), Ok(()));
+        for key in [
+            "subject",
+            "roles",
+            "tenant",
+            "principal",
+            "purpose",
+            "policy",
+            "approval",
+            "credentials",
+        ] {
+            let mut forged = base.clone();
+            forged[key] = serde_json::json!("forged");
+            let error = super::validate_args("intelligence_query", &forged).unwrap_err();
+            assert!(error.contains("identity and credential fields"), "{error}");
+        }
+    }
+
     /// An argument the tool does not declare is refused without repeating its name: the name is
     /// the caller's text. The reply lists the arguments the tool does take (the server's own).
     #[test]

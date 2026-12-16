@@ -42,9 +42,12 @@ impl Client {
         let mut child = Command::new(&exe)
             // The kernel opens <db> itself — it must not exist yet (an
             // empty dir is "not an aikoql-v2 database").
+            .arg("--model-dir")
+            .arg(root.join("models"))
             .arg(root.join("db"))
-            // No embedding model dir: remember stays text-only.
+            // Keep this protocol test independent of installed models.
             .env("HOME", root.join("home"))
+            .env("AIKOQL_MODEL_AUTO_INSTALL", "0")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -98,8 +101,9 @@ impl Client {
         )
         .unwrap();
         self.stdin.flush().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(90);
         loop {
-            let frame = self.next_frame(Duration::from_secs(30));
+            let frame = self.next_frame(deadline.saturating_duration_since(Instant::now()));
             if frame.get("id").is_none() {
                 self.notes.push(frame);
                 continue;

@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "EvidenceEnvelope",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "evidence_id",
+    "properties"
+  ],
+  "properties": {
+    "evidence_id": {
+      "type": "string"
+    },
+    "koid": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "version": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "class": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "properties": {
+      "type": "object"
+    },
+    "source_ref": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "provenance_ref": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "valid_time": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "epistemic_status": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "ontology_version": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "execution_trace_ref": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}

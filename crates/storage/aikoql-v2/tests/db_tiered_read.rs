@@ -107,9 +107,11 @@ fn tier_depth_answers_match_oracle() {
         0,
         "an absent get past every range skip reads zero blocks"
     );
+    // L1 range routing may skip the older L1 segment entirely for this
+    // out-of-range key; all ten L0 segments still exercise the range skip.
     assert!(
-        s.segments_considered - s0.segments_considered >= 11,
-        "depth pin: {rounds} rounds must leave >= 11 segments"
+        s.segments_considered - s0.segments_considered >= 10,
+        "depth pin: {rounds} rounds must leave >= 10 reachable L0 segments"
     );
 
     // every written key + absent keys: byte-exact vs the oracle

@@ -142,6 +142,16 @@ fn found_first(s: &mut Server) -> usize {
         .count()
 }
 
+fn wait_for_hits(s: &mut Server) -> usize {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    let mut hits = found_first(s);
+    while hits < 3 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        hits = found_first(s);
+    }
+    hits
+}
+
 #[test]
 fn switching_the_embedding_model_re_embeds_instead_of_mixing() {
     let Some(store) = default_store() else {
@@ -163,7 +173,7 @@ fn switching_the_embedding_model_re_embeds_instead_of_mixing() {
                 json!({"name": name, "description": body, "content": body}),
             );
         }
-        let hits = found_first(&mut a);
+        let hits = wait_for_hits(&mut a);
         assert!(
             hits >= 3,
             "premise: the default model finds them ({hits}/4)"
@@ -173,12 +183,7 @@ fn switching_the_embedding_model_re_embeds_instead_of_mixing() {
     let mut b = Server::start(&db, &memory, &other, &home);
     // The re-embedding runs in the background, so poll until it has had time: what matters is
     // that it happens (old vectors are not left unreachable), not how fast on a busy machine.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
-    let mut hits = found_first(&mut b);
-    while hits < 3 && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_secs(2));
-        hits = found_first(&mut b);
-    }
+    let hits = wait_for_hits(&mut b);
     assert!(
         hits >= 3,
         "after a model switch recall must come to find them ({hits}/4): old vectors are re-embedded, not left unreachable"

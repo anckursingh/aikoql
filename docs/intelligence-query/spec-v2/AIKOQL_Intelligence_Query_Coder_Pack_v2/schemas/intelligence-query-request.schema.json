@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "IntelligenceQueryRequest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "question",
+    "mode"
+  ],
+  "properties": {
+    "question": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 8000
+    },
+    "mode": {
+      "enum": [
+        "preview",
+        "execute"
+      ]
+    },
+    "conversation_ref": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "response_format": {
+      "enum": [
+        "natural_language",
+        "structured",
+        "both"
+      ],
+      "default": "both"
+    },
+    "max_rows": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1000
+    },
+    "locale": {
+      "type": "string"
+    },
+    "time_zone": {
+      "type": "string"
+    },
+    "include_query": {
+      "type": "boolean",
+      "default": true
+    },
+    "include_explain": {
+      "type": "boolean",
+      "default": true
+    },
+    "clarification_answers": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    }
+  }
+}
