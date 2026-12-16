@@ -327,6 +327,17 @@ async function main() {
     ok('stored tenant loads its ontology after global startup response', await startupPage.inputValue('#ontology-tenant') === 'acme'
       && /acme-ns/.test(await startupPage.inputValue('#ontology-yaml-input')));
     await startupPage.close();
+    const startupPage2 = await page.context().newPage();
+    let releaseStartupGlobal, startupGlobalStarted;
+    const startupGlobalRequest = new Promise(resolve => { startupGlobalStarted = resolve; });
+    await startupPage2.route('**/api/v1/ontology', route => { releaseStartupGlobal = () => route.continue(); startupGlobalStarted(); });
+    await startupPage2.route('**/api/v1/tenants', route => route.fulfill({contentType: 'application/json', body: JSON.stringify({data: {tenants: ['acme']}})}));
+    await startupPage2.goto(BASE + '/studio#/ontology');
+    await Promise.race([startupGlobalRequest, sleep(5000).then(() => { throw new Error('startup global ontology request did not start'); })]);
+    await startupPage2.waitForFunction(() => document.querySelector('#ontology-tenant')?.value === 'acme', null, {timeout: 5000});
+    await releaseStartupGlobal(); await startupPage2.waitForTimeout(400);
+    ok('late global startup response cannot leave stored tenant loading', /acme-ns/.test(await startupPage2.inputValue('#ontology-yaml-input')));
+    await startupPage2.close();
     await page.evaluate(() => localStorage.removeItem('aikoql.studio.admin.tenant'));
     await page.selectOption('#ontology-tenant', ''); await page.waitForTimeout(700);
     ok('switching back to Global shows the global ontology', /e2e-ns/.test(await page.inputValue('#ontology-yaml-input')), await page.inputValue('#ontology-yaml-input'));

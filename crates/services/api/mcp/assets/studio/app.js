@@ -306,6 +306,9 @@ function loadTenants() {
     tenantContext = store.get('tenant', '');
     document.getElementById('graph-tenant').innerHTML = '<option value="">All tenants</option>' + [...tenants].map(t => '<option>'+esc(t)+'</option>').join('');
     applyTenantContext();
+    // The active panel may already have loaded under its initial selector.
+    // Applying a remembered tenant programmatically does not fire change.
+    if (activePanel === 'ontology' && ot.value !== cur) ot.dispatchEvent(new Event('change', {bubbles: true}));
   }).catch(() => {});
 }
 
@@ -3113,11 +3116,13 @@ function runSourceMode(el) {
   if (mode === 'ingest') return importSource(el.dataset.name);
   sourcesMsg('Choose a source action first.');
 }
-const schemaHistoryState = {koid: null, name: null};
+const schemaHistoryState = {koid: null, name: null, pageEpoch: 0, revisionEpoch: 0};
 async function showSourceSchemaHistory(el, before) {
   const koid = el.dataset.koid, name = el.dataset.name;
   schemaHistoryState.koid = koid;
   schemaHistoryState.name = name;
+  const pageEpoch = ++schemaHistoryState.pageEpoch;
+  ++schemaHistoryState.revisionEpoch;
   const epoch = sourcesState.epoch;
   const out = document.getElementById('sources-schema-history');
   out.style.display = '';
@@ -3126,7 +3131,7 @@ async function showSourceSchemaHistory(el, before) {
     const body = sourcesBody({koid, limit: 20});
     if (before) body.before = before;
     const r = (await apiPost('/api/v1/sources/schema-history', body)).data;
-    if (epoch !== sourcesState.epoch || schemaHistoryState.koid !== koid) return;
+    if (epoch !== sourcesState.epoch || schemaHistoryState.koid !== koid || pageEpoch !== schemaHistoryState.pageEpoch) return;
     let h = '<h3>Schema history: '+esc(name)+'</h3>';
     if (!r.versions.length) h += '<div class="empty-state">No readable revisions on this page.</div>';
     else {
@@ -3141,17 +3146,18 @@ async function showSourceSchemaHistory(el, before) {
     if (r.next_before) h += '<button class="btn btn-sec btn-sm" data-click="sourceSchemaHistoryPage" data-koid="'+esc(koid)+'" data-name="'+esc(name)+'" data-before="'+esc(r.next_before)+'">Older revisions</button>';
     h += '<div id="sources-schema-version" role="status" aria-live="polite"></div>';
     out.innerHTML = h;
-  } catch (e) { if (epoch === sourcesState.epoch) out.innerHTML = '<div role="alert" class="error-text">'+esc(e.message)+'</div>'; }
+  } catch (e) { if (epoch === sourcesState.epoch && pageEpoch === schemaHistoryState.pageEpoch) out.innerHTML = '<div role="alert" class="error-text">'+esc(e.message)+'</div>'; }
 }
 async function viewSourceSchemaVersion(el) {
   const epoch = sourcesState.epoch, koid = el.dataset.koid;
+  const pageEpoch = schemaHistoryState.pageEpoch, revisionEpoch = ++schemaHistoryState.revisionEpoch;
   const out = document.getElementById('sources-schema-version');
   out.innerHTML = '<div class="loading">Loading revision…</div>';
   try {
     const r = (await apiPost('/api/v1/sources/schema-history', sourcesBody({koid, at: el.dataset.at}))).data;
-    if (epoch !== sourcesState.epoch || schemaHistoryState.koid !== koid) return;
+    if (epoch !== sourcesState.epoch || schemaHistoryState.koid !== koid || pageEpoch !== schemaHistoryState.pageEpoch || revisionEpoch !== schemaHistoryState.revisionEpoch) return;
     out.innerHTML = '<h4>Revision '+esc(r.object.version)+'</h4><pre class="review-json">'+esc(JSON.stringify((r.object.properties || {}).container, null, 2))+'</pre>';
-  } catch (e) { if (epoch === sourcesState.epoch) out.innerHTML = '<div role="alert" class="error-text">'+esc(e.message)+'</div>'; }
+  } catch (e) { if (epoch === sourcesState.epoch && pageEpoch === schemaHistoryState.pageEpoch && revisionEpoch === schemaHistoryState.revisionEpoch) out.innerHTML = '<div role="alert" class="error-text">'+esc(e.message)+'</div>'; }
 }
 async function recordSourceProposals() {
   const names = [...document.querySelectorAll('.src-pick:checked')].map(e => e.dataset.name);
@@ -3165,14 +3171,19 @@ async function recordSourceProposals() {
     const target = document.getElementById('ontology-tenant');
     target.value = scope;
     if (reviewState.scope !== scope) resetReviewScope(scope);
-    reviewState.run = r.run;
     document.getElementById('ontology-review-run').value = r.run;
+    reviewRunInputChanged();
     sourcesMsg('Recorded '+r.proposals+' proposals in run '+r.run+'.');
-    document.getElementById('sources-msg').insertAdjacentHTML('beforeend', ' <button class="btn btn-pri btn-sm" data-click="openRecordedReview">Open review</button>');
+    document.getElementById('sources-msg').insertAdjacentHTML('beforeend', ' <button class="btn btn-pri btn-sm" data-click="openRecordedReview" data-run="'+esc(r.run)+'">Open review</button>');
   } catch (e) { if (epoch === sourcesState.epoch) sourcesMsg(e.message); }
 }
-async function openRecordedReview() {
-  if (!reviewState.run) return;
+async function openRecordedReview(el) {
+  const run = el.dataset.run;
+  if (!run) return;
+  if (document.getElementById('ontology-review-run').value !== run) {
+    document.getElementById('ontology-review-run').value = run;
+    reviewRunInputChanged();
+  }
   switchPanel('ontology');
   await loadReviewRun();
   const list = document.getElementById('ontology-review-list');
@@ -3639,7 +3650,7 @@ const ACTIONS = Object.assign(Object.create(null), {
   certifyElement: el => certifyElement(),
   certSectionChanged: el => certSectionChanged(),
   loadReviewRun: el => loadReviewRun(),
-  openRecordedReview: el => openRecordedReview(),
+  openRecordedReview: el => openRecordedReview(el),
   reviewRunPage: el => loadReviewRun(Number(el.dataset.offset)),
   viewReviewProposal: el => viewReviewProposal(el.dataset.koid),
   openSourcesFromReview: el => openSourcesFromReview(),
