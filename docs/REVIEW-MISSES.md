@@ -28,3 +28,16 @@ miss only, not design detail.
 | 2026-12-16 | #89 | Exact import retry checks also rejected generic model-assisted discovery retries with changed outputs | Retry semantics by run type | Item 15 |
 | 2026-12-16 | #89 | Exact import retries accepted changed reviewer-facing evidence and proposal metadata under stable content IDs | Incomplete record comparison | Item 15 |
 | 2026-12-16 | #89 | An imported proposal's referenced evidence could change after approval because empty caller evidence lists produced no pins | Implicit review evidence unpinned | Item 15 |
+| 2026-12-16 | #89 | A collision check used a wider key than the runtime lookup index | Registry key mismatch | Item 13 and kernel extension/restart test |
+| 2026-12-16 | #89 | A batch manifest compared candidate membership but discarded precedence-bearing order | Ordered manifest loss | Item 13 and kernel permutation/restart test |
+| 2026-12-16 | #89 | A construct count ignored repeated string bytes materialized by proposal records | Repeated byte expansion | Item 12 and public persistence budget test |
+| 2026-12-16 | #89 | A new run skipped equality checks for an existing content-derived evidence record | Cross-run evidence reuse | Item 15 and generic run-recording test |
+| 2026-12-16 | #89 | A fixture mutation assumed LF line endings and did not insert the invalid field on Windows | Cross-platform test mutation | Item 4 and explicit mutation assertion |
+| 2026-12-16 | #89 (red team) | An unsupported nested value was represented only by its parent path in the loss report | Incomplete descendant inventory | Item 14 and public adapter leaf-path test |
+| 2026-12-16 | #89 (whole-feature review) | A new ordered seal made an older run unadoptable after restart | Manifest upgrade gap | Item 4 and previous-run REST adoption test |
+| 2026-12-16 | #89 (whole-feature review) | Nested loss paths were retained before the report byte limit was checked | Report expansion budget | Item 12 and public dbt/Ossie report-budget tests |
+| 2026-12-16 | #89 (whole-feature review) | A preview accepted a duplicate runtime lookup key that adoption later refused | Preview/adoption registry mismatch | Items 13 and 15 and public preview/persistence test |
+| 2026-12-16 | #89 (re-review) | Recursive report loops continued copying paths after overflow | Work after budget exhaustion | Item 12 and dbt/Ossie bounded-report tests |
+| 2026-12-16 | #89 (re-review) | Extension occurrence counts rescanned list prefixes for each item | Quadratic repeated-value scan | Item 12 and indexed multiset inventory |
+| 2026-12-16 | #89 (second review) | A bounded active lookup fell through to an unbounded version-history load | Hidden unbounded fallback | Item 12 and activated-version point-read test |
+| 2026-12-16 | #89 (re-review) | Reading the activated version after a newer head could bypass current ACL revocation | Historical/current ACL split | Item 7 and revoked-head REST export test |
