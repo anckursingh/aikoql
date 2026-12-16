@@ -377,10 +377,10 @@ enabling **Approve** and sends `expected_target_version` plus
 `expected_evidence_versions` to `POST /api/v1/ontology/review`. The kernel
 refuses a decision when any of those versions changed, including a change
 between the initial read and the write lock. Review records a decision; source
-publication remains a separate explicit action. A proposal accepts at most 64
-review decisions; a further decision is refused before its history can grow
-without bound. The review-run page reads at most 100 proposals and at most 64
-decisions for each one.
+publication remains a separate explicit action. A review-run page reads at most
+100 proposals; each state is a bounded predecessor lookup in the persisted
+decision index. On upgrade, the kernel backfills that index in fixed pages before
+serving reviews, including proposals with long histories.
 
 - **What is recorded.** Only what discovery proposes from the sources' recorded schemas. The owner's merges,
   keys, links and assertions are decisions, made on publish, and are not proposals.

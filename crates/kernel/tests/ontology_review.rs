@@ -99,24 +99,73 @@ fn refused(r: KResult<String>, code: &str) {
 }
 
 #[test]
-fn review_decision_history_is_capped_before_a_new_decision() {
-    let k = kernel();
+fn review_decision_history_beyond_64_survives_restart() {
+    let store = Arc::new(MemoryEngine::new());
+    let clock = Arc::new(ManualClock::new(10_000));
+    let k = Kernel::open(store.clone(), clock.clone(), 0xC0FFEE).unwrap();
     let p = proposal(&k, None, "many reviews");
     let requester = who("alice", &["admin"], None);
     let reviewer = who("bob", &["ontology-reviewer"], None);
-    for _ in 0..21 {
+    for _ in 0..22 {
         review(&k, requester.clone(), p, ReviewKind::RequestReview).unwrap();
         review(&k, reviewer.clone(), p, ReviewKind::Approve).unwrap();
         review(&k, reviewer.clone(), p, ReviewKind::Reject).unwrap();
     }
-    review(&k, requester, p, ReviewKind::RequestReview).unwrap();
-    assert_eq!(k.inbound_edges(&p, Some(DECIDES)).unwrap().len(), 64);
-    let over = review(&k, reviewer, p, ReviewKind::Approve);
-    assert!(
-        over.is_err(),
-        "the 65th decision must be refused before an unbounded review-state read"
+    assert_eq!(k.inbound_edges(&p, Some(DECIDES)).unwrap().len(), 66);
+    drop(k);
+    // Simulate a previous-release store: all decisions and relationship edges
+    // exist, but the derived review index and its marker do not.
+    let rows = store.scan(b"gdec/").unwrap();
+    assert_eq!(rows.len(), 66);
+    let mut old_store = WriteBatch::new();
+    for (key, _) in rows {
+        old_store.del(key);
+    }
+    old_store.del(b"meta/review_decision_index".to_vec());
+    store.write_batch(&old_store).unwrap();
+    let before_standby = store.len();
+    let standby = Kernel::open_standby(store.clone(), clock.clone(), 0xC0FFEE).unwrap();
+    assert_eq!(
+        store.len(),
+        before_standby,
+        "a standby cannot backfill the index"
     );
-    assert_eq!(k.inbound_edges(&p, Some(DECIDES)).unwrap().len(), 64);
+    assert!(
+        standby
+            .review_state(&who("admin", &["admin"], None), &p)
+            .is_err(),
+        "an unmigrated standby must refuse a review-state answer"
+    );
+    let reopened = Kernel::open(store, clock, 0xC0FFEE).unwrap();
+    assert_eq!(
+        state(&standby, &p),
+        "rejected",
+        "the standby reads the primary's replicated backfill"
+    );
+    assert_eq!(state(&reopened, &p), "rejected");
+    review(&reopened, requester, p, ReviewKind::RequestReview).unwrap();
+    review(&reopened, reviewer, p, ReviewKind::Approve).unwrap();
+    assert_eq!(state(&reopened, &p), "approved");
+    let mut unrelated = RememberRequest::create(
+        who("other", &["admin"], None),
+        Metadata {
+            type_name: "Note".into(),
+            tenant: None,
+            schema_version: 1,
+            tags: vec![],
+        },
+    );
+    unrelated.relationships.push(RelationshipRef {
+        rel_type: DECIDES.into(),
+        target: p,
+        direction: Direction::Outbound,
+    });
+    reopened.remember(unrelated).unwrap();
+    assert_eq!(
+        state(&reopened, &p),
+        "approved",
+        "an unrelated DECIDES edge cannot displace the governed decision"
+    );
 }
 
 #[test]

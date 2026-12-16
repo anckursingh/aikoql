@@ -296,10 +296,6 @@ pub struct Published {
 
 /// The edge from a decision or a certification to the object it is about.
 pub const DECIDES: &str = "DECIDES";
-/// A bounded review cycle keeps a run page from decoding unlimited prior decisions.
-pub(crate) const MAX_REVIEW_DECISIONS: usize = 64;
-/// Certification histories are also bounded before the governance index walk.
-pub(crate) const MAX_CERTIFICATION_RECORDS: usize = 20_000;
 /// The edge from an impact report to the ontology whose version it describes.
 pub const DESCRIBES: &str = "DESCRIBES";
 /// The policy of a review decision on a proposal.
@@ -856,6 +852,36 @@ fn evidence_ids(props: &PropertyMap, koid: &KOID) -> KResult<Vec<String>> {
     };
     ids.sort();
     Ok(ids)
+}
+
+/// Entries for the review-state index. Only decisions that the existing review-state reader
+/// recognizes are indexed; unrelated `DECIDES` edges cannot displace a valid decision.
+pub(crate) fn review_decision_index_entries(ko: &KnowledgeObject) -> Option<(i64, Vec<KOID>)> {
+    if ko.metadata.type_name != DECISION_TYPE {
+        return None;
+    }
+    let at = match ko.properties.get("decided_at") {
+        Some(Value::Int(at)) => *at,
+        _ => return None,
+    };
+    let kind = text(&ko.properties, "kind");
+    let mut targets = Vec::new();
+    for rel in &ko.relationships {
+        if rel.rel_type != DECIDES || rel.direction != crate::Direction::Outbound {
+            continue;
+        }
+        let hex = rel.target.to_hex();
+        let valid = (kind.as_deref() == Some(ADOPT)
+            && text(&ko.properties, "proposal").as_deref() == Some(hex.as_str()))
+            || (kind.as_deref() == Some("import_batch")
+                && matches!(ko.properties.get("evidence"), Some(Value::List(ids)) if ids.contains(&Value::Text(hex.clone()))))
+            || (text(&ko.properties, "policy").as_deref() == Some(REVIEW_POLICY)
+                && text(&ko.properties, "target").as_deref() == Some(hex.as_str()));
+        if valid {
+            targets.push(rel.target);
+        }
+    }
+    (!targets.is_empty()).then_some((at, targets))
 }
 
 /// A proposal's review state and, while a review is pending, who asked for it: from its newest
@@ -1574,11 +1600,6 @@ fn seal_review(d: &mut Sealing<'_>, now_millis: u64, reads: &dyn SealReads) -> K
         Some(Value::Int(expected)) if *expected >= 0 && proposal.version == *expected as u64 => {}
         _ => return Err(gov("ONT-GOV-010")),
     }
-    if reads.referrers(&target, DECIDES)?.len() >= MAX_REVIEW_DECISIONS {
-        return Err(KError::InvalidObject(format!(
-            "review decision history limit of {MAX_REVIEW_DECISIONS} reached"
-        )));
-    }
     let kind = text(d.props, "kind")
         .and_then(|k| ReviewKind::from_text(&k))
         .ok_or_else(|| gov("ONT-GOV-008"))?;
@@ -1820,11 +1841,6 @@ fn seal_certification(c: &mut Sealing<'_>, now_millis: u64, reads: &dyn SealRead
         .head(&ontology)?
         .filter(|h| h.metadata.type_name == ONTOLOGY_TYPE)
         .ok_or_else(|| gov("ONT-GOV-008"))?;
-    if reads.referrers(&ontology, CERTIFIES)?.len() >= MAX_CERTIFICATION_RECORDS {
-        return Err(KError::InvalidObject(format!(
-            "certification history limit of {MAX_CERTIFICATION_RECORDS} reached"
-        )));
-    }
     let current = super::evolution::element(&head.properties, &section, &element);
     let newest = newest_certification(reads, &ontology, &section, &element)?;
     let state = status_of(newest.as_ref(), current.as_ref(), now_millis)?.state;

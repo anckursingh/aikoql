@@ -48,9 +48,12 @@ const P_IDEM: &[u8] = b"idem/";
 const P_SUB: &[u8] = b"sub/";
 const P_REL_OUT: &[u8] = b"relo/";
 const P_REL_IN: &[u8] = b"reli/";
+/// Valid governed decisions by target and the review-state ordering key.
+const P_REVIEW_DECISION: &[u8] = b"gdec/";
 const P_TYPE: &[u8] = b"type/";
 const K_JOURNAL: &[u8] = b"meta/journal";
 const K_TYPE_INDEX: &[u8] = b"meta/type_index";
+const K_REVIEW_DECISION_INDEX: &[u8] = b"meta/review_decision_index";
 /// The tenant-scoped type index: `ttype/` + tenant tag + type name + koid. A reader walks only
 /// its own tenant's entries, so what it examines never depends on another tenant's data.
 const P_TTYPE: &[u8] = b"ttype/";
@@ -67,6 +70,37 @@ fn obj_key(k: &KOID, commit_ts: u64) -> Vec<u8> {
     v.extend_from_slice(k.as_bytes());
     v.extend_from_slice(&commit_ts.to_be_bytes());
     v
+}
+
+#[cfg(test)]
+mod review_decision_index_tests {
+    use super::*;
+    use crate::storage::store::MemoryEngine;
+
+    #[test]
+    fn newest_decision_uses_decided_at_then_koid_not_koid_alone() {
+        let repo = KnowledgeRepository::new(Arc::new(MemoryEngine::new()));
+        let target = KOID([0x11; KOID_LEN]);
+        let earlier_high_id = KOID([0xee; KOID_LEN]);
+        let later_low_id = KOID([0x01; KOID_LEN]);
+        let mut batch = WriteBatch::new();
+        repo.write_review_decision_index(&mut batch, &target, 100, &earlier_high_id);
+        repo.write_review_decision_index(&mut batch, &target, 200, &later_low_id);
+        repo.put_review_decision_index_marker(&mut batch);
+        repo.write_batch(&batch).unwrap();
+        assert_eq!(
+            repo.latest_review_decision(&target).unwrap(),
+            Some(later_low_id)
+        );
+        let same_time_high_id = KOID([0xff; KOID_LEN]);
+        let mut tie = WriteBatch::new();
+        repo.write_review_decision_index(&mut tie, &target, 200, &same_time_high_id);
+        repo.write_batch(&tie).unwrap();
+        assert_eq!(
+            repo.latest_review_decision(&target).unwrap(),
+            Some(same_time_high_id)
+        );
+    }
 }
 fn obj_prefix(k: &KOID) -> Vec<u8> {
     let mut v = Vec::with_capacity(3 + KOID_LEN);
@@ -509,28 +543,55 @@ impl KnowledgeRepository {
         Ok(out)
     }
 
-    /// Read at most `max + 1` inbound index rows before deciding whether a
-    /// governance history is within its budget. The storage engine seeks to
-    /// this prefix and stops at the page limit.
-    pub fn scan_inbound_bounded(
+    fn review_decision_prefix(target: &KOID) -> Vec<u8> {
+        let mut key = Vec::with_capacity(P_REVIEW_DECISION.len() + KOID_LEN + 1);
+        key.extend_from_slice(P_REVIEW_DECISION);
+        key.extend_from_slice(target.as_bytes());
+        key.push(b'/');
+        key
+    }
+
+    pub fn write_review_decision_index(
         &self,
-        dst: &KOID,
-        rel_type: &str,
-        max: usize,
-    ) -> KResult<Vec<(String, KOID)>> {
-        let prefix = rel_in_prefix_dst_type(dst, rel_type);
-        let rows = self.engine().scan_page(&prefix, None, max + 1)?;
-        if rows.len() > max {
-            return Err(KError::InvalidObject(format!(
-                "{rel_type} history exceeds {max} records"
-            )));
+        batch: &mut WriteBatch,
+        target: &KOID,
+        decided_at: i64,
+        decision: &KOID,
+    ) {
+        let mut key = Self::review_decision_prefix(target);
+        key.extend_from_slice(&((decided_at as u64) ^ (1u64 << 63)).to_be_bytes());
+        key.extend_from_slice(decision.as_bytes());
+        batch.put(key, vec![]);
+    }
+
+    pub fn latest_review_decision(&self, target: &KOID) -> KResult<Option<KOID>> {
+        if !self.review_decision_index_marker()? {
+            return Err(KError::Store(
+                "review decision index is not built yet".into(),
+            ));
         }
-        rows.into_iter()
-            .map(|(key, _)| {
-                let (_dst, rel, src) = decode_rel_in_key(&key)?;
-                Ok((rel, src))
-            })
-            .collect()
+        let prefix = Self::review_decision_prefix(target);
+        let mut at = prefix.clone();
+        at.extend_from_slice(&[0xff; 8 + KOID_LEN]);
+        let Some((key, _)) = self.engine().predecessor(&prefix, &at)? else {
+            return Ok(None);
+        };
+        if key.len() != prefix.len() + 8 + KOID_LEN {
+            return Err(KError::Codec(
+                "review decision index key has wrong length".into(),
+            ));
+        }
+        let mut bytes = [0u8; KOID_LEN];
+        bytes.copy_from_slice(&key[key.len() - KOID_LEN..]);
+        Ok(Some(KOID::from_bytes(bytes)))
+    }
+
+    pub fn review_decision_index_marker(&self) -> KResult<bool> {
+        Ok(self.engine().get(K_REVIEW_DECISION_INDEX)?.is_some())
+    }
+
+    pub fn put_review_decision_index_marker(&self, batch: &mut WriteBatch) {
+        batch.put(K_REVIEW_DECISION_INDEX.to_vec(), vec![]);
     }
 
     // -----------------------------------------------------------------------

@@ -227,8 +227,6 @@ them. The server checks the active object ID and revision under the save lock, i
 manual edit of an auto-discovered ontology; a stale draft receives `409` and must be reloaded.
 The full JSON editor remains under **Advanced**. Typed metric expressions, grain, aggregation, and
 the physical-to-canonical property map are JSON fields within the structured form.
-Certification history is capped at 20,000 records per ontology so the governance view has a
-bounded index walk; a further certification act is refused at that limit.
 
 **Check** runs the validator on the active ontology and lists every finding with what to do about
 it. **Try a semantic query** runs or explains a class query in the selected ontology tenant; its

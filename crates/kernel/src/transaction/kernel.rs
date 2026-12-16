@@ -459,15 +459,17 @@ impl crate::knowledge::governance::SealReads for SealView<'_> {
     }
 
     fn referrers(&self, koid: &KOID, rel: &str) -> KResult<Vec<KOID>> {
-        let max = if rel == crate::knowledge::governance::DECIDES {
-            crate::knowledge::governance::MAX_REVIEW_DECISIONS
-        } else {
-            crate::knowledge::governance::MAX_CERTIFICATION_RECORDS
-        };
+        if rel == crate::knowledge::governance::DECIDES {
+            return Ok(self
+                .0
+                .repo
+                .latest_review_decision(koid)?
+                .into_iter()
+                .collect());
+        }
         Ok(self
             .0
-            .relationships
-            .inbound_bounded(koid, rel, max)?
+            .inbound_edges(koid, Some(rel))?
             .into_iter()
             .map(|(_, from)| from)
             .collect())
@@ -940,6 +942,48 @@ impl Kernel {
             let indexed = repo.backfill_tenant_type_index()?;
             if indexed > 0 {
                 eprintln!("tenant type index: backfilled {indexed} objects");
+            }
+        }
+        // Prior releases found review state by scanning every DECIDES edge.
+        // Backfill the ordered decision index once, in fixed pages, before any
+        // request can use it. A crash repeats idempotent puts; the marker is
+        // written only after the final page. New decisions maintain it in the
+        // same atomic batch as their object and relationship entries.
+        if !standby && !repo.review_decision_index_marker()? {
+            let mut cursor: Option<Vec<u8>> = None;
+            let mut indexed = 0usize;
+            loop {
+                let page = repo.scan_type_page(
+                    crate::knowledge::governance::DECISION_TYPE,
+                    cursor.as_deref(),
+                    256,
+                )?;
+                if page.examined == 0 {
+                    break;
+                }
+                let mut batch = WriteBatch::new();
+                for id in page.koids {
+                    if let Some((_, ts, _)) = repo.get_head(&id)? {
+                        if let Some(ko) = repo.get_object_version(&id, ts)? {
+                            if let Some((at, targets)) =
+                                crate::knowledge::governance::review_decision_index_entries(&ko)
+                            {
+                                for target in targets {
+                                    repo.write_review_decision_index(&mut batch, &target, at, &id);
+                                    indexed += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                repo.write_batch(&batch)?;
+                cursor = page.last;
+            }
+            let mut batch = WriteBatch::new();
+            repo.put_review_decision_index_marker(&mut batch);
+            repo.write_batch(&batch)?;
+            if indexed > 0 {
+                eprintln!("review decision index: backfilled {indexed} entries");
             }
         }
         // AG-32: per-tenant usage comes from the store. AG-32b: a clean
@@ -5284,6 +5328,14 @@ impl Kernel {
                 .put_object_version(&mut batch, &koid, commit_ts, &ko);
             self.repo
                 .put_head(&mut batch, &koid, ko.version, commit_ts, ko.lifecycle.state);
+            if let Some((at, targets)) =
+                crate::knowledge::governance::review_decision_index_entries(&ko)
+            {
+                for target in targets {
+                    self.repo
+                        .write_review_decision_index(&mut batch, &target, at, &koid);
+                }
+            }
             // Relationship + type index maintenance — the same invariant
             // commit_version upholds (QA2-PROP-002): index rows are atoms of
             // the same batch as the version row, so the index can never

@@ -1,0 +1,8 @@
+{
+  "id": "pr16-review-upgrade-history",
+  "pre_fix_commit": "3749c203",
+  "command": "cargo test -p aikoql-kernel --test ontology_review review_decision_history_beyond_64_survives_restart",
+  "captured_at": "2026-12-16T20:46:37Z",
+  "captured_head": "3749c203645cdf6400a36b9c605bd16b8238ec40",
+  "exit_code": 101
+}

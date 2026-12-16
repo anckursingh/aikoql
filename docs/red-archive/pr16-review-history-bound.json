@@ -1,8 +1,0 @@
-{
-  "id": "pr16-review-history-bound",
-  "pre_fix_commit": "db1d26fa",
-  "command": "cargo test -p aikoql-kernel --test ontology_review review_decision_history_is_capped_before_a_new_decision",
-  "captured_at": "2026-12-16T20:40:29Z",
-  "captured_head": "db1d26faf0443dcd46a294cde99dad85a50e459d",
-  "exit_code": 101
-}

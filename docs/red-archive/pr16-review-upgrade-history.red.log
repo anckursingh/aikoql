@@ -2,19 +2,19 @@
      Running tests/ontology_review.rs (target/debug/deps/ontology_review-3c35bb1d129f6cf4)
 
 running 1 test
-test review_decision_history_is_capped_before_a_new_decision ... FAILED
+test review_decision_history_beyond_64_survives_restart ... FAILED
 
 failures:
 
----- review_decision_history_is_capped_before_a_new_decision stdout ----
+---- review_decision_history_beyond_64_survives_restart stdout ----
 
-thread 'review_decision_history_is_capped_before_a_new_decision' (56782485) panicked at crates/kernel/tests/ontology_review.rs:115:5:
-the 65th decision must be refused before an unbounded review-state read
+thread 'review_decision_history_beyond_64_survives_restart' (56830777) panicked at crates/kernel/tests/ontology_review.rs:111:62:
+called `Result::unwrap()` on an `Err` value: InvalidObject("review decision history limit of 64 reached")
 note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
 
 
 failures:
-    review_decision_history_is_capped_before_a_new_decision
+    review_decision_history_beyond_64_survives_restart
 
 test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.03s
 
