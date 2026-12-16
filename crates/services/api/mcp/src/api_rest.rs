@@ -193,6 +193,8 @@ fn ontology_refusal_status(msg: &str) -> Option<u16> {
 
 /// AIKOQL-003: the REST routes whose JSON body is the arguments of an MCP tool, so the body is
 /// checked against that tool's declared arguments. A test keeps this in step with `route_inner`.
+/// Interchange routes dispatch before `route_inner` through their own strict
+/// validator; they are not entries in this table.
 const REST_TOOLS: &[(&str, &str, &str)] = &[
     ("POST", "/api/v1/discover-ontology", "discover_ontology"),
     ("POST", "/api/v1/ontology/validate", "validate_ontology"),
@@ -207,11 +209,6 @@ const REST_TOOLS: &[(&str, &str, &str)] = &[
     ("POST", "/api/v1/ontology/certify", "certify_element"),
     ("POST", "/api/v1/ontology/review", "review_proposal"),
     ("POST", "/api/v1/ontology/adopt", "adopt_term"),
-    (
-        "POST",
-        "/api/v1/ontology/interchange/adopt",
-        "ontology_adopt_import_batch",
-    ),
     ("POST", "/api/v1/ontology/rollback", "rollback_ontology"),
     ("POST", "/api/v1/remember", "remember"),
     ("POST", "/api/v1/evolve", "evolve"),

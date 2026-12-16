@@ -2929,10 +2929,46 @@ document.getElementById('ask-question').addEventListener('keydown', e => { if ((
 // It displays refusal reports as well as successful conversions; neither path
 // publishes an ontology or records proposals.
 let interchangeLosses = [];
+let interchangeLossPageIndex = 0;
+let interchangeLossIntro = '';
+const INTERCHANGE_LOSSES_PER_PAGE = 100;
+function renderInterchangeLossReport() {
+  const out = document.getElementById('interchange-report');
+  const start = interchangeLossPageIndex * INTERCHANGE_LOSSES_PER_PAGE;
+  const end = Math.min(start + INTERCHANGE_LOSSES_PER_PAGE, interchangeLosses.length);
+  const rows = interchangeLosses.slice(start, end).map((loss, offset) =>
+    '<div><button class="btn btn-sm" data-click="interchangeLossDetail" data-index="'+esc(start + offset)+'">'+esc(loss.reason_code)+'</button> '
+    + esc(loss.path + ' · ' + loss.disposition) + '</div>').join('');
+  out.innerHTML = '<div>'+esc(interchangeLossIntro)+'</div>' + rows;
+  if (interchangeLosses.length) {
+    const count = document.createElement('div');
+    count.textContent = 'Losses ' + (start + 1) + '–' + end + ' of ' + interchangeLosses.length;
+    out.firstChild.after(count);
+  }
+  function appendPageButton(label, direction) {
+    const button = document.createElement('button');
+    button.className = 'btn btn-sm';
+    button.dataset.click = 'interchangeLossPage';
+    button.dataset.dir = String(direction);
+    button.textContent = label;
+    out.appendChild(button);
+  }
+  if (start) appendPageButton('Previous losses', -1);
+  if (end < interchangeLosses.length) appendPageButton('Next losses', 1);
+}
+function interchangeLossPage(el) {
+  const direction = Number(el.dataset.dir);
+  if (direction !== -1 && direction !== 1) return;
+  const last = Math.max(0, Math.ceil(interchangeLosses.length / INTERCHANGE_LOSSES_PER_PAGE) - 1);
+  interchangeLossPageIndex = Math.max(0, Math.min(last, interchangeLossPageIndex + direction));
+  document.getElementById('interchange-loss-detail').textContent = '';
+  renderInterchangeLossReport();
+}
 async function interchangePreview() {
   const out = document.getElementById('interchange-report');
   document.getElementById('interchange-loss-detail').textContent = '';
   interchangeLosses = [];
+  interchangeLossPageIndex = 0;
   let sourceBindings;
   try {
     sourceBindings = JSON.parse(document.getElementById('interchange-bindings').value);
@@ -2954,12 +2990,9 @@ async function interchangePreview() {
     });
     if (res.status === 401) { showLogin(); out.textContent = 'Session expired — sign in again'; return; }
     const reply = await res.json();
-    interchangeLosses = ((reply.report || (reply.data || {}).report || {}).losses || []).slice(0, 1000);
-    const intro = res.ok ? 'Preview complete. Nothing published.' : ((reply.error || {}).message || 'Preview refused.');
-    const rows = interchangeLosses.map((loss, index) =>
-      '<div><button class="btn btn-sm" data-click="interchangeLossDetail" data-index="'+index+'">'+esc(loss.reason_code)+'</button> '
-      + esc(loss.path + ' · ' + loss.disposition) + '</div>').join('');
-    out.innerHTML = '<div>'+esc(intro)+'</div>' + rows;
+    interchangeLosses = ((reply.report || (reply.data || {}).report || {}).losses || []);
+    interchangeLossIntro = res.ok ? 'Preview complete. Nothing published.' : ((reply.error || {}).message || 'Preview refused.');
+    renderInterchangeLossReport();
   } catch (e) {
     out.textContent = e.message === 'Failed to fetch' ? 'Could not reach the server.' : e.message;
   }
@@ -3008,6 +3041,7 @@ const ACTIONS = Object.assign(Object.create(null), {
   checkOntology: el => checkOntology(),
   interchangePreview: el => interchangePreview(),
   interchangeLossDetail: el => interchangeLossDetail(el),
+  interchangeLossPage: el => interchangeLossPage(el),
   askMetric: el => askMetric(false),
   askAnswerable: el => askMetric(true),
   askMetricChanged: el => askMetricChanged(),
