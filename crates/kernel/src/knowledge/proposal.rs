@@ -895,11 +895,11 @@ pub fn check_record_write(
         if same {
             return Ok(());
         }
-        if h.metadata.type_name == RUN_TYPE {
-            return Err(record_diagnostic("ONT-STRUCT-001", koid, "record"));
-        }
         if matches!(stored_schema_version(&h.properties, None), Ok(Some(v)) if v > known) {
             return Err(record_diagnostic("ONT-CODEC-001", koid, "schema_version"));
+        }
+        if h.metadata.type_name == RUN_TYPE {
+            return Err(record_diagnostic("ONT-STRUCT-001", koid, "record"));
         }
     }
     let ty = incoming.metadata.type_name.as_str();
