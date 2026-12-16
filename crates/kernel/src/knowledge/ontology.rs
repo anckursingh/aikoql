@@ -350,7 +350,8 @@ impl Extra {
 }
 
 /// The keys each level of a stored ontology knows; every other key is kept in that level's [`Extra`].
-const TOP_KEYS: &[&str] = &[
+/// `x_` is reserved for inert imported metadata and must never gain active ontology semantics.
+pub(crate) const TOP_KEYS: &[&str] = &[
     "schema_version",
     "origin",
     "origin_inferred",
@@ -1864,6 +1865,11 @@ pub fn conform(ko: &mut KnowledgeObject, registry: &OntologyRegistry) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imported_extension_namespace_remains_inert() {
+        assert!(TOP_KEYS.iter().all(|key| !key.starts_with("x_")));
+    }
 
     fn sample_ontology() -> OntologyDef {
         let mut classes = BTreeMap::new();

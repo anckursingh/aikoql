@@ -1,7 +1,8 @@
 //! Closed, proposal-only projection of dbt Core 1.12 model-embedded semantic YAML.
 
 use super::{
-    bounded_json, Disposition, Error, ErrorKind, Format, LossEntry, LossReport, Preflight,
+    bounded_json, Disposition, Error, ErrorKind, Format, LossEntry, LossReport,
+    LosslessPropertyMap, Preflight, MAX_OUTPUT_BYTES,
 };
 use aikoql_kernel::knowledge::definitions::{
     Aggregation, DefinitionStatus, DimensionDef, MetricDef, OnEmpty, SemanticRef,
@@ -36,6 +37,30 @@ fn error(kind: ErrorKind, code: &'static str, message: &'static str) -> Error {
         code,
         message,
     }
+}
+
+fn budget_dimension_refs<'a>(
+    used: &mut usize,
+    dimensions: impl Iterator<Item = &'a str>,
+    report: &LossReport,
+) -> Result<(), ImportFailure> {
+    for id in dimensions {
+        // direct_name admits only ASCII letters, digits and underscore, so
+        // the tagged JSON form {"Text":"..."} has no escaping expansion.
+        let bytes = id.len().saturating_add(11);
+        *used = used.saturating_add(bytes);
+        if *used > MAX_OUTPUT_BYTES {
+            return Err(failure(
+                error(
+                    ErrorKind::TooLarge,
+                    "INTERCHANGE_OUTPUT_TOO_LARGE",
+                    "conversion output exceeds byte limit",
+                ),
+                report.clone(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn entry(path: String, construct: &str, disposition: Disposition, code: &str) -> LossEntry {
@@ -241,6 +266,7 @@ pub fn import(
     let mut seen_models = BTreeSet::new();
     let mut seen_metrics = BTreeSet::new();
     let mut seen_dimensions = BTreeSet::new();
+    let mut expanded_dimension_bytes = 0;
     for (model_index, model) in models.iter().enumerate() {
         let path = format!("/models/{model_index}");
         let Some(object) = model.as_object() else {
@@ -612,6 +638,11 @@ pub fn import(
                 }
                 let description =
                     checked_description(metric).map_err(|error| failure(error, report.clone()))?;
+                budget_dimension_refs(
+                    &mut expanded_dimension_bytes,
+                    dimensions.iter().map(String::as_str),
+                    &report,
+                )?;
                 definition.metrics.push(MetricDef {
                     id: id.into(),
                     name: id.into(),
@@ -786,15 +817,21 @@ pub fn import(
             }
             let description =
                 checked_description(metric).map_err(|error| failure(error, report.clone()))?;
-            let dimensions = definition
+            let dimension_refs: Vec<_> = definition
                 .dimensions
                 .iter()
                 .filter(|dimension| {
                     matches!(&dimension.property,
                     SemanticRef::Property { class: owner, .. } if owner == class)
                 })
-                .map(|dimension| dimension.id.clone())
+                .map(|dimension| dimension.id.as_str())
                 .collect();
+            budget_dimension_refs(
+                &mut expanded_dimension_bytes,
+                dimension_refs.iter().copied(),
+                &report,
+            )?;
+            let dimensions = dimension_refs.into_iter().map(str::to_owned).collect();
             definition.metrics.push(MetricDef {
                 id: id.into(),
                 name: id.into(),
@@ -845,6 +882,8 @@ pub fn import(
             report,
         ));
     }
+    bounded_json(&LosslessPropertyMap(&definition.to_property_map()))
+        .map_err(|error| failure(error, report.clone()))?;
     Ok(Import { definition, report })
 }
 

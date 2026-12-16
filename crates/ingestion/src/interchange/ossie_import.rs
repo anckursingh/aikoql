@@ -573,6 +573,15 @@ fn import_portable(
             "AikoQL ontology has no model description field",
         ));
     }
+    if let Some(context) = root.get("ai_context") {
+        report_skipped_constructs(
+            context,
+            "/ai_context",
+            "MODEL_AI_CONTEXT_UNSUPPORTED",
+            "model AI context has no exact ontology mapping",
+            &mut report,
+        );
+    }
     for (index, dataset) in root["datasets"]
         .as_array()
         .expect("schema validated datasets")
@@ -610,6 +619,7 @@ fn import_portable(
         };
         let mut field_to_physical = BTreeMap::new();
         let mut seen_fields = BTreeSet::new();
+        let mut seen_physical = BTreeSet::new();
         for (field_index, field) in dataset["fields"]
             .as_array()
             .into_iter()
@@ -661,6 +671,15 @@ fn import_portable(
                 );
                 continue;
             };
+            if !seen_physical.insert(physical.clone()) {
+                return Err(reject(
+                    parsed,
+                    invalid(
+                        "INTERCHANGE_ALIAS_CONFLICT",
+                        "physical column has multiple field aliases",
+                    ),
+                ));
+            }
             let property = PropertyDef {
                 name: field_name.into(),
                 value_type: aikoql_type.into(),
@@ -686,6 +705,15 @@ fn import_portable(
             }
             field_to_physical.insert(field_name, physical);
             class.properties.push(field_name.into());
+            if let Some(dialects) = field["expression"].get("nonportable_dialects") {
+                report_skipped_constructs(
+                    dialects,
+                    &format!("{path}/expression/nonportable_dialects"),
+                    "EXPRESSION_DIALECT_UNSUPPORTED",
+                    "dialect expression is not converted",
+                    &mut report,
+                );
+            }
             for key in [
                 "dimension",
                 "ai_context",
@@ -1017,6 +1045,15 @@ fn import_portable(
                 "metric",
                 "closed aggregate maps to a typed metric expression",
             ));
+            if let Some(dialects) = metric["expression"].get("nonportable_dialects") {
+                report_skipped_constructs(
+                    dialects,
+                    &format!("{path}/expression/nonportable_dialects"),
+                    "EXPRESSION_DIALECT_UNSUPPORTED",
+                    "dialect expression is not converted",
+                    &mut report,
+                );
+            }
             for key in [
                 "display_name",
                 "datatype",
@@ -1221,6 +1258,48 @@ pub fn import(
                 "imported evidence references are not verified locally",
             ));
             dimension.evidence_refs.clear();
+        }
+    }
+    for (index, term) in definition.terms.iter_mut().enumerate() {
+        if term.status != DefinitionStatus::Draft {
+            report.losses.push(dropped(
+                format!("/terms/{index}/status"),
+                "status",
+                "IMPORTED_GOVERNANCE_UNTRUSTED",
+                "imported term status requires a local review",
+            ));
+            term.status = DefinitionStatus::Draft;
+        }
+        if !term.evidence_refs.is_empty() {
+            report.losses.push(dropped(
+                format!("/terms/{index}/evidence_refs"),
+                "evidence",
+                "IMPORTED_GOVERNANCE_UNTRUSTED",
+                "imported evidence references are not verified locally",
+            ));
+            term.evidence_refs.clear();
+        }
+    }
+    for (index, rule) in definition.rules.iter_mut().enumerate() {
+        if rule.status != DefinitionStatus::Draft {
+            report.losses.push(dropped(
+                format!("/rules/{index}/status"),
+                "status",
+                "IMPORTED_GOVERNANCE_UNTRUSTED",
+                "imported rule status requires a local review",
+            ));
+            rule.status = DefinitionStatus::Draft;
+        }
+    }
+    for (index, constraint) in definition.constraints.iter_mut().enumerate() {
+        if constraint.status != DefinitionStatus::Draft {
+            report.losses.push(dropped(
+                format!("/constraints/{index}/status"),
+                "status",
+                "IMPORTED_GOVERNANCE_UNTRUSTED",
+                "imported constraint status requires a local review",
+            ));
+            constraint.status = DefinitionStatus::Draft;
         }
     }
     report

@@ -2,7 +2,9 @@
 
 use aikoql_kernel::knowledge::governance::{ImportBatchAdoption, Publication, Review, ReviewKind};
 use aikoql_kernel::knowledge::ontology::{ClassDef, OntologyDef, ONTOLOGY_TYPE};
-use aikoql_kernel::knowledge::proposal::{Basis, ProposalDef, ProposalKind, PROPOSAL_TYPE};
+use aikoql_kernel::knowledge::proposal::{
+    Basis, ProposalDef, ProposalKind, RunDef, PROPOSAL_TYPE, RUN_TYPE,
+};
 use aikoql_kernel::*;
 use std::sync::Arc;
 
@@ -75,6 +77,13 @@ fn direct_publication_cannot_claim_imported_origin() {
 }
 
 fn imported_class_proposal(k: &Kernel) -> KOID {
+    let run = RunDef {
+        proposal_count: 1,
+        created_at: 10_000,
+        policies: vec!["ossie_0_3_import/0.3.0.dev0/test".into()],
+        ..RunDef::default()
+    };
+    let run_id = run.id(None);
     let p = ProposalDef {
         namespace: "shop".into(),
         kind: ProposalKind::Class,
@@ -83,7 +92,7 @@ fn imported_class_proposal(k: &Kernel) -> KOID {
         method_version: "0.3.0.dev0".into(),
         basis: Basis::ImportedDeclaration,
         policy_version: "ossie_0_3_import/0.3.0.dev0".into(),
-        run: KOID([1; 16]),
+        run: run_id,
         created_at: 10_000,
         ..ProposalDef::default()
     };
@@ -108,8 +117,22 @@ fn imported_class_proposal(k: &Kernel) -> KOID {
         }],
         classification: None,
     });
-    k.transact_records(vec![TransactionOp::new(request.context.clone(), request)])
-        .unwrap();
+    let mut run_request = RememberRequest::create(
+        Subject::with_roles("importer", &["admin"]),
+        Metadata {
+            type_name: RUN_TYPE.into(),
+            tenant: None,
+            schema_version: 1,
+            tags: Vec::new(),
+        },
+    );
+    run_request.koid = Some(run_id);
+    run_request.properties = run.to_property_map();
+    k.transact_records(vec![
+        TransactionOp::new(request.context.clone(), request),
+        TransactionOp::new(run_request.context.clone(), run_request),
+    ])
+    .unwrap();
     id
 }
 

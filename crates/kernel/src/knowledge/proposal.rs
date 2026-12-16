@@ -69,11 +69,13 @@ text_enum!(
         Property => "property",
         Relationship => "relationship",
         Term => "term",
+        Rule => "rule",
         Metric => "metric",
         Dimension => "dimension",
         Mapping => "mapping",
         Identity => "identity",
         Constraint => "constraint",
+        OntologyMetadata => "ontology_metadata",
         SemanticType => "semantic_type",
     }
 );

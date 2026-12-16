@@ -3991,6 +3991,10 @@ impl Kernel {
         };
         let mut def =
             crate::knowledge::ontology::OntologyDef::from_property_map(&ontology.properties)?;
+        if def.origin == Some(crate::knowledge::ontology::OntologyOrigin::Imported) {
+            // A reviewed local edit to an imported ontology makes its lineage hybrid.
+            def.origin = Some(crate::knowledge::ontology::OntologyOrigin::Hybrid);
+        }
         let id = term_id(term);
         if def.terms.iter().any(|t| t.id == id) {
             return Err(gov(&a.proposal));

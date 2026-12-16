@@ -2713,11 +2713,56 @@ models:
         );
         assert_eq!(status, "200 OK", "{exported}");
         let (k, db) = m3_kernel("interchange-extension-destination");
-        let source = crate::sources::testkit::sqlite_source("pg", None);
-        crate::sources::with_test_sources(vec![source], vec![], || {
+        let sources = vec![
+            crate::sources::testkit::sqlite_source("pg", None),
+            crate::sources::testkit::sqlite_source("pg_destination", None),
+        ];
+        crate::sources::with_test_sources(sources, vec![], || {
             let dataset = exported["data"]["document"]["datasets"][0]["name"]
                 .as_str()
                 .unwrap();
+            let (status, missing) = m3_call(
+                &k,
+                &db,
+                "POST",
+                "/api/v1/ontology/interchange/import",
+                serde_json::json!({
+                    "format": "ossie_0_3", "document": exported["data"]["document"].to_string(),
+                    "source_bindings": {}, "allow_drop": true,
+                    "allow_approximation": true, "persist_proposals": true}),
+            );
+            assert_eq!(status, "422 Unprocessable Content", "{missing}");
+            assert!(missing["report"]["losses"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["reason_code"] == "SOURCE_BINDING_REQUIRED"
+                    && entry["disposition"] == "unsupported"));
+            let wrong_bindings = serde_json::json!({dataset: "pg_destination"});
+            let (status, refused) = m3_call(
+                &k,
+                &db,
+                "POST",
+                "/api/v1/ontology/interchange/import",
+                serde_json::json!({
+                    "format": "ossie_0_3", "document": exported["data"]["document"].to_string(),
+                    "source_bindings": wrong_bindings, "allow_drop": true,
+                    "allow_approximation": true, "persist_proposals": true}),
+            );
+            assert_eq!(status, "422 Unprocessable Content", "{refused}");
+            assert!(refused["report"]["losses"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["reason_code"] == "SOURCE_BINDING_MISMATCH"
+                    && entry["disposition"] == "unsupported"));
+            assert!(k
+                .scan_by_type(
+                    &crate::Subject::with_roles("admin", &["admin"]),
+                    aikoql_kernel::knowledge::proposal::PROPOSAL_TYPE
+                )
+                .unwrap()
+                .is_empty());
             let bindings = serde_json::json!({dataset: "pg"});
             let (status, imported) = m3_call(
                 &k,

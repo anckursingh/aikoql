@@ -166,6 +166,10 @@ fn persist_import(
         ("relationships", ProposalKind::Relationship),
         ("dimensions", ProposalKind::Dimension),
         ("metrics", ProposalKind::Metric),
+        ("terms", ProposalKind::Term),
+        ("rules", ProposalKind::Rule),
+        ("constraints", ProposalKind::Constraint),
+        ("crosswalks", ProposalKind::Identity),
     ] {
         let Some(KernelValue::List(items)) = properties.get(section) else {
             continue;
@@ -214,6 +218,63 @@ fn persist_import(
                 evidence: vec![evidence],
             });
         }
+    }
+    let mut metadata = BTreeMap::new();
+    if let Some(schema_version) = definition.schema_version {
+        metadata.insert(
+            "schema_version".into(),
+            KernelValue::Int(i64::from(schema_version)),
+        );
+    }
+    let extra: BTreeMap<_, _> = definition
+        .extra
+        .iter()
+        .filter(|(key, _)| key.as_str() != "semantic_version")
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    if !extra.is_empty() {
+        metadata.insert("extra".into(), KernelValue::Map(extra));
+    }
+    if !metadata.is_empty() {
+        let evidence = EvidenceDef {
+            subject: "/ontology_metadata".into(),
+            kind: EvidenceKind::Documentation,
+            method: method.clone(),
+            method_version: version.into(),
+            observed_at: created_at,
+            summary: BTreeMap::from([("document_digest".into(), KernelValue::Text(digest.into()))]),
+            ..EvidenceDef::default()
+        };
+        let evidence_id = evidence.id(tenant).map_err(|_| {
+            invalid(
+                "INTERCHANGE_PROPOSAL_INVALID",
+                "import metadata evidence is invalid",
+            )
+        })?;
+        let proposal = ProposalDef {
+            namespace: definition.namespace.clone(),
+            target_version: Some(definition.version.clone()),
+            kind: ProposalKind::OntologyMetadata,
+            candidate: KernelValue::Map(metadata),
+            evidence_refs: vec![evidence_id],
+            method: method.clone(),
+            method_version: version.into(),
+            basis: Basis::ImportedDeclaration,
+            policy_version: format!("{method}/{version}"),
+            created_at,
+            run: run_id,
+            ..ProposalDef::default()
+        };
+        proposal.id(tenant).map_err(|_| {
+            invalid(
+                "INTERCHANGE_PROPOSAL_INVALID",
+                "import metadata candidate is invalid",
+            )
+        })?;
+        proposals.push(Proposed {
+            proposal,
+            evidence: vec![evidence],
+        });
     }
     let input = crate::sources::proposals::RunInput {
         tenant: tenant.map(str::to_owned),
@@ -694,8 +755,36 @@ pub(crate) fn route(
             };
             match converted {
                 Ok((definition, report)) => {
+                    if persist {
+                        if definition
+                            .extra
+                            .iter()
+                            .any(|(key, _)| key != "semantic_version" && !key.starts_with("x_"))
+                        {
+                            return invalid(
+                                "INTERCHANGE_EXTENSION_UNSAFE",
+                                "ontology metadata key is not an inert extension",
+                            );
+                        }
+                        for crosswalk in &definition.crosswalks {
+                            for endpoint in [&crosswalk.a, &crosswalk.b] {
+                                if !bindings.values().any(|source| source == &endpoint.source)
+                                    || !definition.mappings.iter().any(|mapping| {
+                                        mapping.source == endpoint.source
+                                            && mapping.physical_type == endpoint.container
+                                            && mapping.class == endpoint.class
+                                    })
+                                {
+                                    return (403, json!({"error": {"code": "ACCESS_DENIED"}}));
+                                }
+                            }
+                        }
+                    }
                     let properties = definition.to_property_map();
                     let candidate = interchange::LosslessPropertyMap(&properties);
+                    if let Err(error) = interchange::bounded_json(&candidate) {
+                        return failure(&error, None);
+                    }
                     let recorded = if persist {
                         match persist_import(
                             kernel,
