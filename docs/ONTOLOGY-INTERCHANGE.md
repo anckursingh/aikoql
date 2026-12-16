@@ -114,7 +114,10 @@ proposal. An exact retry returns the original publication outcome. The batch
 must contain all proposals in its recorded import run; partial batches are
 refused. The reviewed proposals carry all ten ontology sections. An extending
 import refuses identifiers already present in the stored ontology; its
-proposals only add declarations. Crosswalks
+proposals only add declarations. A recorded run identifies the document,
+format version and each dataset-to-source assignment, so changing a binding
+creates a distinct review batch. Proposal source references are bounded before
+any records are written. Crosswalks
 use approved identity proposals and require both endpoint sources to be bound
 to tenant-visible mapped datasets. Schema version and inert `x_` top-level
 extension keys are separately reviewed as metadata; other unknown top-level

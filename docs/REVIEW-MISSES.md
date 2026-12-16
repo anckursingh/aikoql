@@ -19,3 +19,5 @@ miss only, not design detail.
 | 2026-12-16 | #89 | Accepted nested metadata was omitted from the strict loss inventory | Nested loss inventory | Item 14 |
 | 2026-12-16 | #89 | The reviewed candidate and committed definition were not compared section by section | Preview-to-commit parity | Item 15 |
 | 2026-12-16 | #89 | An additive batch could overwrite a stored declaration with the same identifier | Additive identifier collision | Items 13 and 15 |
+| 2026-12-16 | #89 | Pairwise collision checks made a bounded batch quadratic under the publication lock | Repeated batch scan | Item 12 |
+| 2026-12-16 | #89 | Swapped input-to-source assignments reused one proposal run identity | Association erased by deduplication | Item 13 |

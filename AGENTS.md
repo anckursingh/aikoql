@@ -126,11 +126,14 @@ Answer each item for the change, with the test that pins the answer:
     without allowing a direct caller to claim that origin?
 12. **Expansion budget.** Count output and repeated references before cloning or writing. Test an
     input below the request limit whose expanded result exceeds the output limit; both preview and
-    persistence must refuse, with no records written.
+    persistence must refuse, with no records written. Index repeated lookups and collision checks;
+    do not scan the accumulated batch for each candidate, especially under a publication lock.
 13. **Many-to-one mapping.** Can distinct input names resolve to one physical key, slot or target
     and overwrite each other? Test both input orders and any dependent reference through the public
     entry point; refuse ambiguity or report every affected loss. For additive batches, check names
     against the stored head before decoding into maps so an `insert` cannot replace an old entry.
+    When building run or retry identity, preserve each input-to-target association; a sorted set
+    of targets cannot distinguish assignments swapped between two input names.
 14. **Nested loss inventory.** For every accepted schema field, including children of a mapped
     construct, prove a target mapping or record a path-specific loss before strict-mode acceptance.
 15. **Preview-to-commit parity.** Compare every candidate section with the state read after approval,
