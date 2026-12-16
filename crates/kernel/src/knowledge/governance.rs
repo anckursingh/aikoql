@@ -1394,6 +1394,35 @@ pub(crate) fn import_batch_definition(
                 "ontology section is malformed".into(),
             ));
         };
+        let keys: &[&str] = match section {
+            "classes" | "property_defs" | "relationships" => &["name"],
+            "mappings" => &["source", "physical_type", "class"],
+            "terms" | "metrics" | "dimensions" | "rules" | "constraints" => &["id"],
+            // Crosswalk identity is an unordered endpoint pair, checked by the
+            // import seal and ontology validation rather than scalar fields.
+            "crosswalks" => &[],
+            _ => unreachable!("import section is selected above"),
+        };
+        if !keys.is_empty() {
+            let Value::Map(candidate) = &proposal.candidate else {
+                return Err(KError::InvalidObject(
+                    "import candidate is malformed".into(),
+                ));
+            };
+            if items.iter().any(|item| match item {
+                Value::Map(existing) => {
+                    keys.iter().all(|key| {
+                        existing.get(*key).is_some() && existing.get(*key) == candidate.get(*key)
+                    }) && (section != "relationships"
+                        || existing.get("domain") == candidate.get("domain"))
+                }
+                _ => false,
+            }) {
+                return Err(KError::InvalidObject(
+                    "import candidate collides with an existing declaration".into(),
+                ));
+            }
+        }
         items.push(proposal.candidate.clone());
     }
     let definition = OntologyDef::from_property_map(&properties)?;
