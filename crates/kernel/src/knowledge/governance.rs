@@ -1171,6 +1171,13 @@ fn check_import_batch(
                     return Err(gov());
                 }
             }
+            if proposal
+                .evidence_refs
+                .iter()
+                .any(|id| !pins.contains_key(&id.to_hex()))
+            {
+                return Err(gov());
+            }
         } else {
             return Err(gov());
         }

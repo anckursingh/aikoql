@@ -3656,7 +3656,8 @@ impl Kernel {
         &self,
         r: crate::knowledge::governance::Review,
     ) -> KResult<crate::knowledge::governance::Reviewed> {
-        use crate::knowledge::governance::{DECIDES, DECISION_TYPE};
+        use crate::knowledge::governance::{ReviewKind, DECIDES, DECISION_TYPE};
+        use crate::knowledge::proposal::{Basis, ProposalDef, PROPOSAL_TYPE};
         let target = self
             .head_object(&r.target)?
             .ok_or(KError::NotFound(r.target))?;
@@ -3664,9 +3665,18 @@ impl Kernel {
             .read()
             .unwrap()
             .authorize(&r.context.subject, &target, Action::Read)?;
+        let mut evidence = r.evidence.clone();
+        if r.kind == ReviewKind::Approve && target.metadata.type_name == PROPOSAL_TYPE {
+            let proposal = ProposalDef::from_property_map(&target.properties)?;
+            if proposal.basis == Basis::ImportedDeclaration {
+                evidence.extend(proposal.evidence_refs);
+                evidence.sort();
+                evidence.dedup();
+            }
+        }
         let pins = self.check_evidence(
             &r.context.subject,
-            &r.evidence,
+            &evidence,
             target.metadata.tenant.as_deref(),
             &BTreeMap::new(),
         )?;
@@ -3679,7 +3689,7 @@ impl Kernel {
         }
         props.insert(
             "evidence".into(),
-            Value::List(r.evidence.iter().map(|e| Value::Text(e.to_hex())).collect()),
+            Value::List(evidence.iter().map(|e| Value::Text(e.to_hex())).collect()),
         );
         let mut req = RememberRequest::create(
             r.context.clone(),
