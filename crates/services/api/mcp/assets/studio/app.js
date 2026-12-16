@@ -2555,8 +2555,15 @@ document.addEventListener('DOMContentLoaded', () => {
 // ═══════════════════════════════════════════
 // Panel: Data Sources (/api/v1/sources*)
 // ═══════════════════════════════════════════
-const sourcesState = { merges: [], names: [], fingerprints: null, activeVersion: null, suggestions: [],
+const sourcesState = { scope: null, epoch: 0, merges: [], names: [], fingerprints: null, activeVersion: null, suggestions: [],
   identities: {}, links: [], assertions: [] };
+function resetSourceScope(scope) {
+  Object.assign(sourcesState, {scope, epoch: sourcesState.epoch + 1, merges: [], names: [], fingerprints: null,
+    activeVersion: null, suggestions: [], lastPreview: null, identities: {}, links: [], assertions: []});
+  document.getElementById('sources-preview').textContent = '';
+  document.getElementById('sources-result').textContent = '';
+  sourcesMsg('');
+}
 // What the owner has accepted in the preview: keys, links and assertions ride along with
 // every preview and publish, so the draft the reviewer sees is the draft that is saved.
 // Only declarations about the sources being previewed are sent: a leftover about another source
@@ -2595,28 +2602,40 @@ function describeDiff(d) {
 function renderSourceCard(s) {
   const last = s.last;
   const names = last ? (last.container_names || []).slice(0, 100) : [];
-  return '<div class="card" style="margin-bottom:10px;">'
+  return '<div class="card source-card" style="margin-bottom:10px;">'
     + '<label style="float:right;font-size:11px;"><input type="checkbox" class="src-pick" data-name="'+esc(s.name)+'"> include in ontology</label>'
     + '<h4>'+esc(s.name)+' <span class="badge badge-cyan">'+esc(s.kind)+'</span> <span style="font-size:11px;color:var(--muted);">'+esc(s.tenant ? '@' + s.tenant : '')+'</span></h4>'
     + '<div style="font-size:11px;color:var(--muted);margin:4px 0;">'+esc(last ? last.containers + (last.containers === 1 ? ' container' : ' containers') + (last.truncated ? ' (truncated)' : '') + ' · schema ' + String(last.fingerprint).slice(0, 10) : 'not discovered yet')+'</div>'
     + sourceWarnings(last ? last.warnings : [])
-    + '<button class="btn btn-pri btn-sm" data-click="discoverSource" data-name="'+esc(s.name)+'">Discover</button> '
-    + '<button class="btn btn-sec btn-sm" data-click="discoverSource" data-name="'+esc(s.name)+'" data-mode="profile" title="Read a bounded sample of each table and keep a value profile">Profile</button>'
+    + '<label style="font-size:11px;">Next action <select class="source-mode" data-name="'+esc(s.name)+'" aria-label="Action for '+esc(s.name)+'">'
+    + '<option value="schema">Schema only (no rows)</option><option value="sample">Bounded sample and profile</option><option value="ingest">Import checked tables</option></select></label> '
+    + '<button class="btn btn-pri btn-sm" data-click="runSourceMode" data-name="'+esc(s.name)+'">Run selected action</button>'
+    + (last && last.containers === 0 ? '<div class="empty-state">No tables to import yet. Add a table to this source, then discover again.</div>' : '')
     + '<div style="margin:8px 0;font-size:11px;">'
     + names.map(n => '<label style="display:inline-block;margin-right:12px;"><input type="checkbox" class="imp-pick" data-source="'+esc(s.name)+'" data-name="'+esc(n)+'"> '+esc(n)+'</label>').join('')
     + '</div>'
-    + '<button class="btn btn-sec btn-sm" data-click="importSource" data-name="'+esc(s.name)+'">Import checked tables</button>'
     + '</div>';
 }
 async function loadSourcesPanel() {
   const list = document.getElementById('sources-list');
+  const t = document.getElementById('sources-tenant').value;
+  if (sourcesState.scope !== t) resetSourceScope(t);
+  const epoch = sourcesState.epoch;
   try {
-    const t = document.getElementById('sources-tenant').value;
     const rows = (await api('/api/v1/sources' + (t ? '?tenant=' + encodeURIComponent(t) : ''))).data || [];
+    if (sourcesState.epoch !== epoch) return;
     list.innerHTML = rows.length ? rows.map(renderSourceCard).join('') : '<div class="empty-state">No sources configured — see docs/SOURCES.md</div>';
   } catch (e) {
+    if (sourcesState.epoch !== epoch) return;
     list.innerHTML = '<div class="card" style="border-color:var(--red);">'+esc(e.message)+'</div>';
   }
+}
+function runSourceMode(el) {
+  const mode = el.closest('.source-card').querySelector('.source-mode').value;
+  if (mode === 'schema') return discoverSource(el.dataset.name);
+  if (mode === 'sample') return discoverSource(el.dataset.name, 'profile');
+  if (mode === 'ingest') return importSource(el.dataset.name);
+  sourcesMsg('Choose a source action first.');
 }
 // What a discovery could not see; every line is the server's text, shown as text.
 function sourceWarnings(list) {
@@ -2662,20 +2681,24 @@ function renderProfiles(profiles) {
 }
 async function discoverSource(name, mode) {
   const out = document.getElementById('sources-result');
+  const epoch = sourcesState.epoch;
   const busy = mode === 'profile' ? 'Reading the schema and profiling the values...' : 'Reading the schema...';
   out.innerHTML = '<div class="loading">' + esc(busy) + '</div>';
   try {
     const d = (await apiPost('/api/v1/sources/discover', sourcesBody(mode ? {source: name, mode: mode} : {source: name}))).data;
+    if (sourcesState.epoch !== epoch) return;
     let h = '<div class="card">'+esc(d.source + ': ' + d.containers + (d.containers === 1 ? ' container, ' : ' containers, ') + d.references + (d.references === 1 ? ' reference' : ' references') + (d.truncated ? ' (truncated)' : '') + (d.changed ? ' — schema changed since the last run' : ' — unchanged'))+'<div style="font-size:11px;color:var(--muted);">'+esc(describeDiff(d.diff))+'</div>'
       + sourceWarnings(d.warnings);
     if (mode === 'profile') {
       h += '<div style="font-size:11px;margin-top:4px;">'+esc(d.profiled + ' tables profiled · ' + d.rows_read + ' rows read · ' + d.bytes_read + ' bytes · ' + d.duration_ms + ' ms')+'</div>';
       const p = (await apiPost('/api/v1/sources/profiles', sourcesBody({source: name}))).data;
+      if (sourcesState.epoch !== epoch) return;
       h += renderProfiles(p.profiles);
     }
     out.innerHTML = h + '</div>';
     loadSourcesPanel();
   } catch (e) {
+    if (sourcesState.epoch !== epoch) return;
     out.innerHTML = '<div class="card" style="border-color:var(--red);">'+esc(e.message)+'</div>';
   }
 }
@@ -2818,6 +2841,7 @@ function renderSourcesPreview(p) {
     + '</div>';
 }
 async function previewSources() {
+  const epoch = sourcesState.epoch;
   const names = [...document.querySelectorAll('.src-pick:checked')].map(e => e.dataset.name);
   if (!names.length) { sourcesMsg('Check at least one source first.'); return; }
   const out = document.getElementById('sources-preview');
@@ -2826,12 +2850,14 @@ async function previewSources() {
   const picked = [...document.querySelectorAll('.cls-pick:checked')].map(e => e.dataset.class);
   try {
     const p = (await apiPost('/api/v1/sources/ontology', sourcesBody(Object.assign({sources: names, merges: sourcesState.merges, preview: true}, declaredBody(names))))).data;
+    if (sourcesState.epoch !== epoch) return;
     Object.assign(sourcesState, {names: names, fingerprints: p.fingerprints, activeVersion: p.active_version, suggestions: p.suggestions || [], lastPreview: p});
     out.innerHTML = renderSourcesPreview(p);
     Object.entries(typed).forEach(([id, v]) => { const e = document.getElementById(id); if (e && v !== undefined && v !== '' && id !== 'as-rank') e.value = v; });
     document.querySelectorAll('.cls-pick').forEach(e => { if (picked.includes(e.dataset.class)) e.checked = true; });
     sourcesMsg('Preview ready — nothing has been written.');
   } catch (e) {
+    if (sourcesState.epoch !== epoch) return;
     out.innerHTML = '';
     sourcesMsg(e.message);
   }
@@ -2849,11 +2875,18 @@ function applySuggestion(index) {
   return previewSources();
 }
 async function applySourceOntology() {
+  if (sourcesState.scope !== document.getElementById('sources-tenant').value) {
+    resetSourceScope(document.getElementById('sources-tenant').value);
+    sourcesMsg('The tenant changed — preview again.');
+    return;
+  }
   if (!sourcesState.fingerprints) { sourcesMsg('Preview first.'); return; }
+  const epoch = sourcesState.epoch;
   const body = sourcesBody(Object.assign({sources: sourcesState.names, merges: sourcesState.merges, preview: false, fingerprints: sourcesState.fingerprints}, declaredBody(sourcesState.names)));
   if (sourcesState.activeVersion !== null && sourcesState.activeVersion !== undefined) body.expected_version = sourcesState.activeVersion;
   try {
     const r = (await apiPost('/api/v1/sources/ontology', body)).data;
+    if (sourcesState.epoch !== epoch) return;
     sourcesMsg(r.saved ? 'Published — ontology version ' + r.version + '.' : 'Nothing to change — the ontology already matches.');
     sourcesState.merges = [];
     sourcesState.fingerprints = null;
@@ -2861,21 +2894,25 @@ async function applySourceOntology() {
     if (r.saved) { sourcesState.identities = {}; sourcesState.links = []; sourcesState.assertions = []; }
     if (r.saved && document.getElementById('panel-ontology')) loadOntologyPanel(true);
   } catch (e) {
+    if (sourcesState.epoch !== epoch) return;
     sourcesMsg(/schema changed/.test(e.message) ? 'The schema changed since the preview — preview again.' : e.message);
   }
 }
 async function importSource(name) {
+  const epoch = sourcesState.epoch;
   const picked = [...document.querySelectorAll('.imp-pick:checked')].filter(e => e.dataset.source === name).map(e => e.dataset.name);
   if (!picked.length) { sourcesMsg('Check at least one table to import.'); return; }
   const out = document.getElementById('sources-result');
   out.innerHTML = '<div class="loading">Importing...</div>';
   try {
     const r = (await apiPost('/api/v1/sources/import', sourcesBody({source: name, containers: picked}))).data;
+    if (sourcesState.epoch !== epoch) return;
     const lines = Object.keys(r.imported).map(c => c + ': ' + r.imported[c] + ' written, ' + r.unchanged[c] + ' unchanged' + (r.truncated.indexOf(c) >= 0 ? ' (row cap reached)' : ''));
     r.skipped.forEach(s => lines.push(s.container + ': skipped — ' + s.reason));
     out.innerHTML = '<div class="card">'+lines.map(l => '<div>'+esc(l)+'</div>').join('')+'</div>';
     sourcesMsg('Import finished.');
   } catch (e) {
+    if (sourcesState.epoch !== epoch) return;
     out.innerHTML = '<div class="card" style="border-color:var(--red);">'+esc(e.message)+'</div>';
   }
 }
@@ -3090,7 +3127,7 @@ const ACTIONS = Object.assign(Object.create(null), {
   browsePage: el => browsePage(Number(el.dataset.dir)),
   browseClose: el => { browse.koid = null; return renderBrowse(); },
   loadSourcesPanel: el => loadSourcesPanel(),
-  discoverSource: el => discoverSource(el.dataset.name, el.dataset.mode),
+  runSourceMode: el => runSourceMode(el),
   previewSourceOntology: el => previewSources(),
   mergeSelectedClasses: el => mergeSelectedClasses(),
   applySuggestion: el => applySuggestion(Number(el.dataset.index)),

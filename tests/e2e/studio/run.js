@@ -320,6 +320,10 @@ async function main() {
 
     // ---- Data Sources: discover, preview, merge, publish, import, query ------
     const tryClick = async sel => { await page.locator(sel).first().click({ timeout: 2000 }).catch(() => {}); await page.waitForTimeout(500); };
+    const runMode = async (name, mode) => {
+      await page.locator('.source-mode[data-name="'+name+'"]').selectOption(mode);
+      await tryClick('[data-click="runSourceMode"][data-name="'+name+'"]');
+    };
     await tryClick('button[data-panel="sources"]');
     await page.waitForTimeout(700);
     const listText = await page.innerText('#sources-list').catch(() => '');
@@ -328,26 +332,23 @@ async function main() {
     ok('Discovery Center names schema, bounded sample and import as distinct choices', await sourceMode.count() === 1
       && JSON.stringify(await sourceMode.locator('option').evaluateAll(options => options.map(o => o.value))) === '["schema","sample","ingest"]');
     if (await sourceMode.count()) {
-      await sourceMode.selectOption('schema');
-      await tryClick('[data-click="runSourceMode"][data-name="crm"]');
+      await runMode('crm', 'schema');
       ok('schema choice reads only the schema', /2 containers/.test(await page.innerText('#sources-result')) && !/rows read/.test(await page.innerText('#sources-result')));
-      await sourceMode.selectOption('sample');
-      await tryClick('[data-click="runSourceMode"][data-name="crm"]');
+      await runMode('crm', 'sample');
       ok('sample choice reports the rows read', /rows read/.test(await page.innerText('#sources-result')));
-      await sourceMode.selectOption('ingest');
-      await tryClick('[data-click="runSourceMode"][data-name="crm"]');
+      await runMode('crm', 'ingest');
       ok('ingest choice requires checked tables', /Check at least one table/.test(await page.innerText('#sources-msg')));
     }
-    await tryClick('[data-click="discoverSource"][data-name="empty"]');
+    await runMode('empty', 'schema');
     ok('an empty configured source explains that nothing can be imported yet', /no tables to import/i.test(await page.innerText('#sources-list')));
-    await tryClick('[data-click="discoverSource"][data-name="crm"]');
+    await runMode('crm', 'schema');
     ok('Discover reports the container count', /2 containers/.test(await page.innerText('#sources-result').catch(() => '')), await page.innerText('#sources-result').catch(() => 'no panel'));
-    await tryClick('[data-click="discoverSource"][data-name="shop"]');
-    await tryClick('[data-click="discoverSource"][data-name="weird"]');
+    await runMode('shop', 'schema');
+    await runMode('weird', 'schema');
     ok('the Data Sources intro explains Profile', /Profile<\/b> also reads a bounded sample/.test(await page.innerHTML('#panel-sources').catch(() => '')), 'intro');
     ok('a one-table discovery says "1 container"', /weird: 1 container, /.test(await page.innerText('#sources-result').catch(() => '')), await page.innerText('#sources-result').catch(() => 'no panel'));
     // ---- profiles: what was read, and unknown never shown as a number ----
-    await page.locator('[data-click="discoverSource"][data-name="crm"][data-mode="profile"]').first().click({ timeout: 2000 }).catch(() => {});
+    await runMode('crm', 'sample');
     await page.waitForTimeout(1500);
     const prof = await page.innerText('#sources-result').catch(() => '');
     ok('a profile shows the method and the rows it read', /method key_order/.test(prof) && /1 rows read/.test(prof) && /tables profiled/.test(prof), prof.slice(0, 400));
@@ -357,13 +358,13 @@ async function main() {
     const hostileCand = { source: 'crm', profiles: { [HOSTILE]: { profile: { method: 'key_order', rows_read: 1, pii: { [HOSTILE]: [{ class: HOSTILE.replace('__pwned', '__pwned3'), basis: 'name' }] }, unprofiled: { [HOSTILE]: 'excluded' } },
       fields: { c: { samples: 1, unknown: {}, semantic_types: [{ type: HOSTILE.replace('__pwned', '__pwned3'), matched: 1, of: 1, detector: 'x', version: '1' }], pii: [{ class: HOSTILE.replace('__pwned', '__pwned3'), basis: 'values' }] } } } } };
     await page.route('**/api/v1/sources/profiles', r => r.fulfill({ contentType: 'application/json', body: JSON.stringify({ data: hostileCand }) }));
-    await page.locator('[data-click="discoverSource"][data-name="crm"][data-mode="profile"]').first().click({ timeout: 2000 }).catch(() => {});
+    await runMode('crm', 'sample');
     await page.waitForTimeout(1500);
     await page.unroute('**/api/v1/sources/profiles');
     const candText = await page.textContent('#sources-result').catch(() => '');
     ok('hostile type and personal-data names render as text', (candText.match(/<img src=x onerror=window.__pwned3/g) || []).length >= 3
       && await page.evaluate(() => document.querySelectorAll('#sources-result img, #sources-result [onerror]').length === 0 && !window.__pwned3), candText.slice(0, 400));
-    await page.locator('[data-click="discoverSource"][data-name="weird"][data-mode="profile"]').first().click({ timeout: 2000 }).catch(() => {});
+    await runMode('weird', 'sample');
     await page.waitForTimeout(1500);
     const hostileProf = await page.textContent('#sources-result').catch(() => '');
     ok('a profile of hostile names and values renders as text', /<img src=x onerror/.test(hostileProf) && /<b>col<\/b>/.test(hostileProf)
@@ -373,7 +374,7 @@ async function main() {
       diff: { added_containers: [], removed_containers: [], changed: [{ name: HOSTILE, added_fields: [], removed_fields: [], type_changes: [], indexes_unknown: ['', 'not permitted'] }] },
       warnings: ['indexes of 1 container are unknown (not permitted): ' + HOSTILE.replace('__pwned', '__pwned2')] };
     await page.route('**/api/v1/sources/discover', r => r.fulfill({ contentType: 'application/json', body: JSON.stringify({ data: stub }) }));
-    await tryClick('[data-click="discoverSource"][data-name="crm"]');
+    await runMode('crm', 'schema');
     await page.unroute('**/api/v1/sources/discover');
     const warned = await page.textContent('#sources-result').catch(() => '');
     ok('a discovery warning is shown, as text', /indexes of 1 container are unknown \(not permitted\)/.test(warned) && /indexes now unknown \(not permitted\)/.test(warned)
@@ -420,9 +421,9 @@ async function main() {
     ok('the published ontology has Customer (not Client) mapped to both tables', classNames.includes('Customer') && !classNames.includes('Client') && (onto.mappings || []).filter(m => m.class === 'Customer').length === 2, JSON.stringify(classNames));
     ok('the published mapping carries the key and the authority', (onto.mappings || []).some(m => m.physical_type === 'crm:customers' && (m.identity || []).join() === 'id' && (m.asserts || []).some(a => a.class === 'Customer' && a.rank === 10)), JSON.stringify(onto.mappings));
     await page.locator('.imp-pick[data-source="crm"][data-name="customers"]').check({ timeout: 2000 }).catch(() => {});
-    await tryClick('[data-click="importSource"][data-name="crm"]');
+    await runMode('crm', 'ingest');
     await page.locator('.imp-pick[data-source="shop"][data-name="clients"]').check({ timeout: 2000 }).catch(() => {});
-    await tryClick('[data-click="importSource"][data-name="shop"]');
+    await runMode('shop', 'ingest');
     const matched = await (await fetch(BASE + '/api/aikoql?query=' + encodeURIComponent('MATCH Customer RETURN *'), { headers: H })).text();
     ok('MATCH Customer returns the rows of both sources', (matched.match(/"koid"/g) || []).length >= 2, matched.slice(0, 200));
     // ---- Query panel over a class: canonical columns, the raw toggle, explain names the mappings ----
