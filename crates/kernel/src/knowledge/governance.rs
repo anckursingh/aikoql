@@ -1224,7 +1224,12 @@ fn check_import_batch(
         return Err(gov());
     }
     let run_def = RunDef::from_property_map(&run_head.properties).map_err(|_| gov())?;
-    if run_def.id(batch[o].tenant) != run_id || run_def.proposal_count != ids.len() as u64 {
+    let recorded: BTreeSet<_> = run_def.proposal_ids.iter().copied().collect();
+    if run_def.id(batch[o].tenant) != run_id
+        || run_def.proposal_count != ids.len() as u64
+        || recorded.len() != run_def.proposal_ids.len()
+        || recorded != seen
+    {
         return Err(gov());
     }
     let ordered_pair = |a: (String, String, String), b: (String, String, String)| {

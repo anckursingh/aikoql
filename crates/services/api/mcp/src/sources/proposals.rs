@@ -206,6 +206,7 @@ pub(crate) fn plan_run(
         ops.push(TransactionOp::new(ctx.clone(), r));
     }
     run.proposal_count = set.len() as u64;
+    run.proposal_ids = set.iter().map(|(id, _)| *id).collect();
     run.evidence_count = evidence.len() as u64;
     let mut r = create(ctx, RUN_TYPE, tenant, run_id);
     r.properties = run.to_property_map();
