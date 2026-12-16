@@ -51,3 +51,6 @@ miss only, not design detail.
 | 2026-12-16 | #90 (CI) | A publishing extension loaded during ordinary Java tests | Build-stage dependency isolation | Item 17 and architecture profile gate |
 | 2026-12-17 | #90 (whole-feature re-review) | Editing a query or mode left a prior request able to repaint the result | Pre-submit context invalidation | Item 16 and held-response Studio Chrome query/mode tests |
 | 2026-12-17 | #90 (whole-feature re-review) | Editing a run ID left prior decisions visible and a held response able to restore them | Pre-submit context invalidation | Item 16 and held-response Studio Chrome run tests |
+| 2026-12-17 | #90 (second re-review) | Recording a new run changed its input programmatically but left the prior run actionable | Programmatic context invalidation | Item 16 and held-response Studio Chrome recorded-run tests |
+| 2026-12-17 | #90 (second re-review) | Same-table history and revision responses could overwrite a later page or version choice | Same-identity selection race | Item 16 and held-response Studio Chrome history tests |
+| 2026-12-17 | #90 (whole-feature re-review) | A stored startup tenant changed the selector without reloading the ontology | Startup context attribution | Item 16 and both-order Studio Chrome startup tests |
