@@ -127,7 +127,9 @@ extension keys are separately reviewed as metadata; other unknown top-level
 keys cannot be persisted through interchange. The kernel derives origin and
 semantic version during publication.
 Generic discovery runs written before proposal manifests existed retain their
-unchanged retry behavior after upgrade; import runs require a manifest.
+unchanged retry behavior after upgrade. Generic discovery also retains its
+first-run-wins retry behavior when a model's later suggestions differ; import
+runs require an exact manifest.
 
 The Studio Ontology panel has an import preview with the loss report and
 clickable explanations. It does not publish the preview.

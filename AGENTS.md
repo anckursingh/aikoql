@@ -143,7 +143,9 @@ Answer each item for the change, with the test that pins the answer:
     approved partial batch: it must not silently publish a different candidate. Bind an immutable
     run manifest to the exact candidate IDs; a matching count does not prove batch membership.
     On an idempotent retry, compare the planned manifest with the stored run and verify its records
-    exist before reporting success. Approval must pin the current version of every mutable record.
+    exist before reporting success when that run promises exact import membership. Preserve the
+    existing first-run-wins retry contract for model-assisted discovery, whose output may vary
+    under the same run identity. Approval must pin the current version of every mutable record.
 
 Items 11–15 are required review gates for every feature, including adapters, migrations and
 governed writes. The reviewer records the public test or concrete counterexample for each item.
