@@ -1,0 +1,21 @@
+   Compiling aikoql v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/feature+enterprise-tiers/crates/services/api/mcp)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.05s
+     Running unittests src/main.rs (target/debug/deps/aikoql-461e0098ad19d890)
+
+running 1 test
+
+thread 'sources::proposals::tests::generic_discovery_retry_keeps_first_run_when_model_output_changes' (55562830) panicked at crates/services/api/mcp/src/sources/proposals.rs:1092:56:
+called `Result::unwrap()` on an `Err` value: "existing discovery run does not match the planned proposal batch"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test sources::proposals::tests::generic_discovery_retry_keeps_first_run_when_model_output_changes ... FAILED
+
+failures:
+
+failures:
+    sources::proposals::tests::generic_discovery_retry_keeps_first_run_when_model_output_changes
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 988 filtered out; finished in 0.03s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+
+EXIT=101

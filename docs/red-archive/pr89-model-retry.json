@@ -1,0 +1,9 @@
+{
+  "id": "pr89-model-retry",
+  "pre_fix_commit": "3a3cb15fa2fc9ac7059dd604554fc83568572794",
+  "command": "cargo test -p aikoql --bin aikoql generic_discovery_retry_keeps_first_run_when_model_output_changes -- --nocapture",
+  "captured_at": "2026-12-16T11:36:48Z",
+  "captured_head": "3a3cb15fa2fc9ac7059dd604554fc83568572794",
+  "exit_code": 101,
+  "note": "A generic discovery retry with a changed model proposal set errored despite the same source and policy run identity."
+}

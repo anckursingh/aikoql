@@ -1067,7 +1067,14 @@ mod tests {
     #[test]
     fn previous_release_discovery_run_without_manifest_retries_after_upgrade() {
         let k = kernel();
-        let input = input(None, "fp-crm", 1_000);
+        let mut input = input(None, "fp-crm", 1_000);
+        input.policies = vec!["ossie_0_3_import/0.3.0.dev0/document".into()];
+        let import_run_id = run_id(None, &input.sources, &input.policies);
+        for proposed in &mut input.proposals {
+            proposed.proposal.run = import_run_id;
+            proposed.proposal.method = "ossie_0_3_import".into();
+            proposed.proposal.policy_version = input.policies[0].clone();
+        }
         let context = ctx(None);
         let mut previous_release = plan_run(&k, &context, &input, MAX_RUN_PROPOSALS).unwrap();
         for op in &mut previous_release.ops {
@@ -1094,6 +1101,21 @@ mod tests {
             embedding_model: Some("m".into()),
             embedding: Some(vec![0.5, 0.25]),
             confidence: None,
+    #[test]
+    fn generic_discovery_retry_keeps_first_run_when_model_output_changes() {
+        let k = kernel();
+        let first = input(None, "fp-crm", 1_000);
+        let context = ctx(None);
+        let recorded = record_run(&k, &context, &first).unwrap();
+        let mut changed = input(None, "fp-crm", 2_000);
+        changed.proposals.pop();
+        let retry = record_run(&k, &context, &changed).unwrap();
+        assert_eq!(retry.run, recorded.run);
+        assert!(retry.already_recorded);
+        assert_eq!(retry.written, 0);
+        assert_eq!(retry.proposals, recorded.proposals);
+    }
+
             source: None,
             summary: None,
         };
