@@ -146,20 +146,21 @@ pub(crate) fn plan_run(
     run.proposal_count = set.len() as u64;
     run.proposal_ids = set.iter().map(|(id, _)| *id).collect();
     run.evidence_count = evidence.len() as u64;
+    let import_run = set
+        .iter()
+        .any(|(_, proposed)| proposed.method.ends_with("_import"));
     if let Some(ko) = existing(k, ctx, &run_id, RUN_TYPE)? {
         let stored = RunDef::from_property_map(&ko.properties).map_err(|e| e.to_string())?;
         if stored.sources != run.sources
             || stored.policies != run.policies
             || stored.proposal_count != run.proposal_count
-            || stored.proposal_ids != run.proposal_ids
+            || (stored.proposal_ids != run.proposal_ids
+                && (import_run || !stored.proposal_ids.is_empty()))
             || stored.evidence_count != run.evidence_count
         {
             return Err("existing discovery run does not match the planned proposal batch".into());
         }
-        if set
-            .iter()
-            .any(|(_, proposed)| proposed.method.ends_with("_import"))
-        {
+        if import_run {
             for (id, proposed) in set.iter() {
                 let Some(record) = existing(k, ctx, id, PROPOSAL_TYPE)? else {
                     return Err("existing import run is missing a proposal".into());
@@ -1063,7 +1064,6 @@ mod tests {
         assert!(stored(&k, None, PROPOSAL_TYPE).is_empty());
     }
 
-    /// Nobody approved what discovery proposes: its records are machine-derived, never stamped as
     #[test]
     fn previous_release_discovery_run_without_manifest_retries_after_upgrade() {
         let k = kernel();
@@ -1081,6 +1081,7 @@ mod tests {
         assert_eq!(retry.written, 0);
     }
 
+    /// Nobody approved what discovery proposes: its records are machine-derived, never stamped as
     /// a person's assertion, and a later run's merge keeps that. Evidence records what was seen.
     #[test]
     fn discovery_records_are_machine_derived_not_human_approved() {
