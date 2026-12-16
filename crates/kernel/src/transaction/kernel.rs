@@ -3686,9 +3686,13 @@ impl Kernel {
             .unwrap()
             .authorize(&r.context.subject, &target, Action::Read)?;
         let mut evidence = r.evidence.clone();
-        if r.kind == ReviewKind::Approve && target.metadata.type_name == PROPOSAL_TYPE {
+        let conditional =
+            expected_target_version.is_some() || !expected_evidence_versions.is_empty();
+        if target.metadata.type_name == PROPOSAL_TYPE {
             let proposal = ProposalDef::from_property_map(&target.properties)?;
-            if proposal.basis == Basis::ImportedDeclaration {
+            if conditional
+                || (r.kind == ReviewKind::Approve && proposal.basis == Basis::ImportedDeclaration)
+            {
                 evidence.extend(proposal.evidence_refs);
                 evidence.sort();
                 evidence.dedup();
@@ -3703,7 +3707,7 @@ impl Kernel {
         // A conditional decision must pin the whole evidence set, not just a
         // caller-chosen subset. Otherwise a forged request can omit a changed
         // observation and still approve the proposal shown in Studio.
-        if (expected_target_version.is_some() || !expected_evidence_versions.is_empty())
+        if conditional
             && expected_evidence_versions
                 .keys()
                 .copied()

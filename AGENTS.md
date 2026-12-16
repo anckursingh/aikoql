@@ -101,7 +101,9 @@ claim and no boundary. When in doubt, run the stages.
 Answer each item for the change, with the test that pins the answer:
 
 1. **Forgery.** Can a caller build or call any public type, function, field, endpoint or config
-   value with values nothing validated? Is a caller-built object trusted later?
+   value with values nothing validated? Is a caller-built object trusted later? When a request
+   supplies IDs or version pins, is completeness checked against the stored authoritative set
+   rather than against another caller-supplied list?
 2. **Enforcement layer.** Is each rule enforced at the lowest layer that every path goes through,
    or only in one front end that another path skips?
 3. **Production entry point.** Does every test enter through the real entry point (config loader,

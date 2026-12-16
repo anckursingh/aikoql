@@ -79,7 +79,7 @@ fn spawn(root: &Path, cfg: &Path, source: &Path) -> common::Server {
 }
 
 #[test]
-fn schema_history_refuses_unbounded_and_rounded_cursors_at_rest_boundary() {
+fn pr16_public_review_and_schema_history_boundaries() {
     let root = std::env::temp_dir().join(format!("aikoql-pr16-redteam-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
     common::register_temp_path(&root);
@@ -240,6 +240,17 @@ fn schema_history_refuses_unbounded_and_rounded_cursors_at_rest_boundary() {
                "evidence":evidence,"expected_evidence_versions":{}}),
     );
     assert_ne!(status, 200, "approved without evidence pins: {result}");
+    let (status, result) = post(
+        srv.port,
+        "/api/v1/ontology/review",
+        token,
+        json!({"proposal":proposal,"kind":"approve","expected_target_version":target_version,
+               "evidence":[],"expected_evidence_versions":{}}),
+    );
+    assert_ne!(
+        status, 200,
+        "approved after omitting both evidence IDs and pins: {result}"
+    );
     let (status, result) = post(
         srv.port,
         "/api/v1/ontology/review",
