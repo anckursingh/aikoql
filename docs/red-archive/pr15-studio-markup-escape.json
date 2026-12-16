@@ -1,0 +1,8 @@
+{
+  "id": "pr15-studio-markup-escape",
+  "pre_fix_commit": "a84c93ac8d3feef4b4615b4a5afbc5f092534156",
+  "command": "CARGO_INCREMENTAL=0 cargo test --workspace -- $(bash scripts/skip-list.sh)",
+  "captured_at": "2026-12-16T08:47:53Z",
+  "captured_head": "a84c93ac8d3feef4b4615b4a5afbc5f092534156",
+  "exit_code": 101
+}

@@ -1,0 +1,8 @@
+{
+  "id": "pr15-studio-loss-pagination",
+  "pre_fix_commit": "a84c93ac8d3feef4b4615b4a5afbc5f092534156",
+  "command": "E2E_TRACE=1 node tests/e2e/studio/run.js",
+  "captured_at": "2026-12-16T08:55:35Z",
+  "captured_head": "a84c93ac8d3feef4b4615b4a5afbc5f092534156",
+  "exit_code": 1
+}

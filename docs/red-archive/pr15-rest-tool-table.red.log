@@ -1,0 +1,12 @@
+test api_rest::tests::aikoql003_a_rest_body_is_checked_as_the_tools_arguments_after_auth ... FAILED
+test api_rest::tests::every_post_route_that_hands_its_body_to_a_tool_is_checked ... FAILED
+
+thread 'api_rest::tests::aikoql003_a_rest_body_is_checked_as_the_tools_arguments_after_auth' panicked at crates/services/api/mcp/src/api_rest.rs:5132:9:
+POST /api/v1/ontology/interchange/adopt (ontology_adopt_import_batch) -> 400 Bad Request {"error":{"code":"INTERCHANGE_ARGUMENT_INVALID","message":"request has an unknown option"}}
+
+thread 'api_rest::tests::every_post_route_that_hands_its_body_to_a_tool_is_checked' panicked at crates/services/api/mcp/src/api_rest.rs:5142:13:
+POST /api/v1/ontology/interchange/adopt is not a route
+
+test result: FAILED. 971 passed; 3 failed; 1 ignored
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101
