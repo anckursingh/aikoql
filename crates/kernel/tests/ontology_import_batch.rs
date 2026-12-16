@@ -85,7 +85,7 @@ fn imported_class_proposal(k: &Kernel) -> KOID {
 }
 
 fn imported_proposal(k: &Kernel, kind: ProposalKind, candidate: Value) -> KOID {
-    let run = RunDef {
+    let mut run = RunDef {
         proposal_count: 1,
         created_at: 10_000,
         policies: vec!["ossie_0_3_import/0.3.0.dev0/test".into()],
@@ -105,6 +105,7 @@ fn imported_proposal(k: &Kernel, kind: ProposalKind, candidate: Value) -> KOID {
         ..ProposalDef::default()
     };
     let id = p.id(None).unwrap();
+    run.proposal_ids = vec![id];
     let mut request = RememberRequest::create(
         Subject::with_roles("importer", &["admin"]),
         Metadata {
@@ -193,6 +194,98 @@ fn approved_import_batch_publishes_one_imported_version() {
         Some(aikoql_kernel::knowledge::ontology::OntologyOrigin::Imported)
     );
     assert_eq!(published.version, 1);
+}
+
+#[test]
+fn imported_batch_rejects_substituted_proposal_with_same_run_and_count() {
+    let k = kernel();
+    let original = imported_class_proposal(&k);
+    let stored = k
+        .get(Subject::with_roles("importer", &["admin"]), &original)
+        .unwrap();
+    let mut substitute = ProposalDef::from_property_map(&stored.properties).unwrap();
+    substitute.candidate = Value::Map([("name".into(), Value::Text("Customer".into()))].into());
+    let replacement_id = substitute.id(None).unwrap();
+    let mut request = RememberRequest::create(
+        Subject::with_roles("importer", &["admin"]),
+        Metadata {
+            type_name: PROPOSAL_TYPE.into(),
+            tenant: None,
+            schema_version: 1,
+            tags: Vec::new(),
+        },
+    );
+    request.koid = Some(replacement_id);
+    request.properties = substitute.to_property_map();
+    request.security = Some(SecurityDescriptor {
+        owner: "importer".into(),
+        acl: vec![AclEntry {
+            principal: "*".into(),
+            action: Action::Read,
+            effect: Effect::Allow,
+        }],
+        classification: None,
+    });
+    k.transact_records(vec![TransactionOp::new(request.context.clone(), request)])
+        .unwrap();
+    k.review(Review {
+        context: Subject::with_roles("requester", &["editor"]).into(),
+        target: replacement_id,
+        kind: ReviewKind::RequestReview,
+        rationale: None,
+        evidence: Vec::new(),
+    })
+    .unwrap();
+    k.review(Review {
+        context: Subject::with_roles("reviewer", &["ontology-reviewer"]).into(),
+        target: replacement_id,
+        kind: ReviewKind::Approve,
+        rationale: None,
+        evidence: Vec::new(),
+    })
+    .unwrap();
+    let attempt = ImportBatchAdoption {
+        context: Subject::with_roles("publisher", &["admin"]).into(),
+        ontology: None,
+        expected_version: 0,
+        namespace: "shop".into(),
+        version: "1".into(),
+        proposals: vec![replacement_id],
+        rationale: Some("reviewed source model".into()),
+    };
+    assert!(
+        k.adopt_import_batch(attempt).is_err(),
+        "approved replacement must not stand in for the recorded proposal"
+    );
+}
+
+#[test]
+fn recorded_import_run_manifest_cannot_be_replaced() {
+    let k = kernel();
+    let original = imported_class_proposal(&k);
+    let proposal = k
+        .get(Subject::with_roles("importer", &["admin"]), &original)
+        .unwrap();
+    let run_id = ProposalDef::from_property_map(&proposal.properties)
+        .unwrap()
+        .run;
+    let stored = k
+        .get(Subject::with_roles("importer", &["admin"]), &run_id)
+        .unwrap();
+    let mut run = RunDef::from_property_map(&stored.properties).unwrap();
+    run.proposal_ids.clear();
+    let mut request = RememberRequest::update(
+        Subject::with_roles("importer", &["admin"]),
+        run_id,
+        stored.metadata.clone(),
+    );
+    request.expected_version = Some(stored.version);
+    request.properties = run.to_property_map();
+    assert!(
+        k.transact_records(vec![TransactionOp::new(request.context.clone(), request)])
+            .is_err(),
+        "a recorded run must not accept a replacement manifest"
+    );
 }
 
 #[test]

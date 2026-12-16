@@ -1,0 +1,9 @@
+{
+  "id": "pr89-substituted-proposal",
+  "pre_fix_commit": "95b48ca779812675ec5f0ed8a6f2df252a4a79ba",
+  "command": "cargo test -p aikoql-kernel --test ontology_import_batch imported_batch_rejects_substituted_proposal_with_same_run_and_count -- --nocapture",
+  "captured_at": "2026-12-16T11:27:11Z",
+  "captured_head": "95b48ca779812675ec5f0ed8a6f2df252a4a79ba",
+  "exit_code": 101,
+  "note": "An approved replacement proposal with the same run and count displaced the recorded import candidate."
+}
