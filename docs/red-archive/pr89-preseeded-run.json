@@ -1,0 +1,9 @@
+{
+  "id": "pr89-preseeded-run",
+  "pre_fix_commit": "beaf1f75c32532c174b1c69a88cc3f427a7dccf4",
+  "command": "cargo test -p aikoql --bin aikoql existing_run_with_different_manifest_cannot_suppress_import_proposals -- --nocapture",
+  "captured_at": "2026-12-16T11:30:11Z",
+  "captured_head": "beaf1f75c32532c174b1c69a88cc3f427a7dccf4",
+  "exit_code": 101,
+  "note": "An existing same-ID run with a different manifest falsely reported all import proposals already recorded."
+}

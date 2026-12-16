@@ -1037,6 +1037,32 @@ mod tests {
             Some(Value::Text(t)) => t.clone(),
             other => panic!("{key}: {other:?}"),
         };
+    #[test]
+    fn existing_run_with_different_manifest_cannot_suppress_import_proposals() {
+        let k = kernel();
+        let input = input(None, "fp-crm", 1_000);
+        let context = ctx(None);
+        let mut run = RunDef {
+            sources: input.sources.clone(),
+            policies: input.policies.clone(),
+            created_at: input.created_at,
+            proposal_count: 1,
+            ..RunDef::default()
+        };
+        run.proposal_ids = vec![input.proposals[0].proposal.id(None).unwrap()];
+        let run_id = run.id(None);
+        let mut request = create(&context, RUN_TYPE, None, run_id);
+        request.properties = run.to_property_map();
+        k.transact_records(vec![TransactionOp::new(context.clone(), request)])
+            .unwrap();
+
+        assert!(
+            record_run(&k, &context, &input).is_err(),
+            "same-ID run with a different manifest must not claim the import was recorded"
+        );
+        assert!(stored(&k, None, PROPOSAL_TYPE).is_empty());
+    }
+
         for (ty, status) in [
             (PROPOSAL_TYPE, "inferred"),
             (RUN_TYPE, "inferred"),

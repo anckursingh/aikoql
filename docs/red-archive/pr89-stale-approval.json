@@ -1,0 +1,9 @@
+{
+  "id": "pr89-stale-approval",
+  "pre_fix_commit": "beaf1f75c32532c174b1c69a88cc3f427a7dccf4",
+  "command": "cargo test -p aikoql-kernel --test ontology_import_batch imported_batch_rejects_proposal_changed_after_approval -- --nocapture",
+  "captured_at": "2026-12-16T11:31:23Z",
+  "captured_head": "beaf1f75c32532c174b1c69a88cc3f427a7dccf4",
+  "exit_code": 101,
+  "note": "An approval remained usable after the proposal's source references changed."
+}

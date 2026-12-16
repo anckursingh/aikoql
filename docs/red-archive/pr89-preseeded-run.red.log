@@ -1,0 +1,19 @@
+   Compiling aikoql v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/feature+enterprise-tiers/crates/services/api/mcp)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.23s
+     Running unittests src/main.rs (target/debug/deps/aikoql-461e0098ad19d890)
+
+running 1 test
+
+thread 'sources::proposals::tests::existing_run_with_different_manifest_cannot_suppress_import_proposals' (55519856) panicked at crates/services/api/mcp/src/sources/proposals.rs:1022:9:
+same-ID run with a different manifest must not claim the import was recorded
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test sources::proposals::tests::existing_run_with_different_manifest_cannot_suppress_import_proposals ... FAILED
+
+failures:
+
+failures:
+    sources::proposals::tests::existing_run_with_different_manifest_cannot_suppress_import_proposals
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 986 filtered out; finished in 0.02s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`

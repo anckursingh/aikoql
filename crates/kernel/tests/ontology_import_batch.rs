@@ -289,6 +289,60 @@ fn recorded_import_run_manifest_cannot_be_replaced() {
 }
 
 #[test]
+fn imported_batch_rejects_proposal_changed_after_approval() {
+    let k = kernel();
+    let proposal_id = imported_class_proposal(&k);
+    k.review(Review {
+        context: Subject::with_roles("requester", &["editor"]).into(),
+        target: proposal_id,
+        kind: ReviewKind::RequestReview,
+        rationale: None,
+        evidence: Vec::new(),
+    })
+    .unwrap();
+    k.review(Review {
+        context: Subject::with_roles("reviewer", &["ontology-reviewer"]).into(),
+        target: proposal_id,
+        kind: ReviewKind::Approve,
+        rationale: None,
+        evidence: Vec::new(),
+    })
+    .unwrap();
+    let stored = k
+        .get(Subject::with_roles("importer", &["admin"]), &proposal_id)
+        .unwrap();
+    let mut proposal = ProposalDef::from_property_map(&stored.properties).unwrap();
+    proposal
+        .source_refs
+        .push(aikoql_kernel::knowledge::proposal::SourceRef {
+            source: "unreviewed".into(),
+            ..Default::default()
+        });
+    let mut request = RememberRequest::update(
+        Subject::with_roles("importer", &["admin"]),
+        proposal_id,
+        stored.metadata.clone(),
+    );
+    request.expected_version = Some(stored.version);
+    request.properties = proposal.to_property_map();
+    k.transact_records(vec![TransactionOp::new(request.context.clone(), request)])
+        .unwrap();
+    let attempt = ImportBatchAdoption {
+        context: Subject::with_roles("publisher", &["admin"]).into(),
+        ontology: None,
+        expected_version: 0,
+        namespace: "shop".into(),
+        version: "1".into(),
+        proposals: vec![proposal_id],
+        rationale: Some("reviewed source model".into()),
+    };
+    assert!(
+        k.adopt_import_batch(attempt).is_err(),
+        "approval must not authorize later proposal provenance changes"
+    );
+}
+
+#[test]
 fn extending_import_batch_exact_retry_returns_first_version() {
     let k = kernel();
     let mut existing = definition();
