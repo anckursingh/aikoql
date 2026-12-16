@@ -3,7 +3,8 @@
 use aikoql_kernel::knowledge::governance::{ImportBatchAdoption, Publication, Review, ReviewKind};
 use aikoql_kernel::knowledge::ontology::{ClassDef, OntologyDef, PropertyDef, ONTOLOGY_TYPE};
 use aikoql_kernel::knowledge::proposal::{
-    Basis, ProposalDef, ProposalKind, RunDef, PROPOSAL_TYPE, RUN_TYPE,
+    Basis, EvidenceDef, EvidenceKind, ProposalDef, ProposalKind, RunDef, EVIDENCE_TYPE,
+    PROPOSAL_TYPE, RUN_TYPE,
 };
 use aikoql_kernel::*;
 use std::sync::Arc;
@@ -339,6 +340,88 @@ fn imported_batch_rejects_proposal_changed_after_approval() {
     assert!(
         k.adopt_import_batch(attempt).is_err(),
         "approval must not authorize later proposal provenance changes"
+    );
+}
+
+#[test]
+fn imported_batch_rejects_evidence_changed_after_approval() {
+    let k = kernel();
+    let proposal_id = imported_class_proposal(&k);
+    let context = Subject::with_roles("importer", &["admin"]);
+    let evidence = EvidenceDef {
+        subject: "/classes/0".into(),
+        kind: EvidenceKind::Documentation,
+        method: "ossie_0_3_import".into(),
+        method_version: "0.3.0.dev0".into(),
+        ..EvidenceDef::default()
+    };
+    let evidence_id = evidence.id(None).unwrap();
+    let mut create = RememberRequest::create(
+        context.clone(),
+        Metadata {
+            type_name: EVIDENCE_TYPE.into(),
+            tenant: None,
+            schema_version: 1,
+            tags: Vec::new(),
+        },
+    );
+    create.koid = Some(evidence_id);
+    create.properties = evidence.to_property_map();
+    create.security = Some(SecurityDescriptor {
+        owner: "importer".into(),
+        acl: vec![AclEntry {
+            principal: "*".into(),
+            action: Action::Read,
+            effect: Effect::Allow,
+        }],
+        classification: None,
+    });
+    k.transact_records(vec![TransactionOp::new(create.context.clone(), create)])
+        .unwrap();
+
+    let stored = k.get(context.clone(), &proposal_id).unwrap();
+    let mut proposal = ProposalDef::from_property_map(&stored.properties).unwrap();
+    proposal.evidence_refs.push(evidence_id);
+    let mut update = RememberRequest::update(context.clone(), proposal_id, stored.metadata.clone());
+    update.expected_version = Some(stored.version);
+    update.properties = proposal.to_property_map();
+    k.transact_records(vec![TransactionOp::new(update.context.clone(), update)])
+        .unwrap();
+
+    for (actor, roles, kind) in [
+        ("requester", vec!["editor"], ReviewKind::RequestReview),
+        ("reviewer", vec!["ontology-reviewer"], ReviewKind::Approve),
+    ] {
+        k.review(Review {
+            context: Subject::with_roles(actor, &roles).into(),
+            target: proposal_id,
+            kind,
+            rationale: None,
+            evidence: Vec::new(),
+        })
+        .unwrap();
+    }
+    let stored = k.get(context.clone(), &evidence_id).unwrap();
+    let mut changed = EvidenceDef::from_property_map(&stored.properties).unwrap();
+    changed.verification = Some("changed after approval".into());
+    let mut update = RememberRequest::update(context, evidence_id, stored.metadata.clone());
+    update.expected_version = Some(stored.version);
+    update.properties = changed.to_property_map();
+    k.transact_records(vec![TransactionOp::new(update.context.clone(), update)])
+        .unwrap();
+
+    let attempt = ImportBatchAdoption {
+        context: Subject::with_roles("publisher", &["admin"]).into(),
+        ontology: None,
+        expected_version: 0,
+        namespace: "shop".into(),
+        version: "1".into(),
+        proposals: vec![proposal_id],
+        rationale: Some("reviewed source model".into()),
+    };
+    assert!(
+        k.adopt_import_batch(attempt).is_err(),
+        "import adoption must reject evidence changed after approval"
     );
 }
 
