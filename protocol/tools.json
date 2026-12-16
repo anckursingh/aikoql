@@ -3,7 +3,7 @@
  "api_major": 1,
  "minimum_server_version": "0.5.2",
  "server_version": "0.5.2",
- "digest": "sha256:90b3201fbf28c3406cf0a826e2f5904f04cdea645a80a2323b8aaded0199e014",
+ "digest": "sha256:e8b8cbde5e6314cc4e3a78f357391757b6dcb70302e3d0687ea2e72825bd088d",
  "tools": [
   {
    "name": "abi_version",
@@ -2950,7 +2950,7 @@
   },
   {
    "name": "review_proposal",
-   "description": "Record a review decision on a discovery proposal: request_review, approve or reject. Approving or rejecting needs the admin or ontology-reviewer role, a person, and someone other than who asked for the review.",
+   "description": "Record a review decision on a discovery proposal: request_review, approve or reject. Approving or rejecting needs the admin or ontology-reviewer role, a person, and someone other than who asked for the review. Optional expected versions refuse decisions on changed material.",
    "inputSchema": {
     "properties": {
      "evidence": {
@@ -2958,6 +2958,13 @@
        "type": "string"
       },
       "type": "array"
+     },
+     "expected_evidence_versions": {
+      "type": "object"
+     },
+     "expected_target_version": {
+      "minimum": 1,
+      "type": "integer"
      },
      "kind": {
       "enum": [
@@ -2981,6 +2988,36 @@
     "required": [
      "proposal",
      "kind"
+    ],
+    "type": "object"
+   }
+  },
+  {
+   "name": "review_run",
+   "description": "Page through an authorized discovery run's proposal manifest, or inspect one member proposal and a page of its evidence. Returns versions for conditional review.",
+   "inputSchema": {
+    "properties": {
+     "limit": {
+      "maximum": 100,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "offset": {
+      "minimum": 0,
+      "type": "integer"
+     },
+     "proposal": {
+      "type": "string"
+     },
+     "run": {
+      "type": "string"
+     },
+     "tenant": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "run"
     ],
     "type": "object"
    }
