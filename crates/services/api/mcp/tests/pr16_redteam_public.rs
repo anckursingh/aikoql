@@ -236,7 +236,12 @@ fn pr16_public_review_and_schema_history_boundaries() {
         .as_array()
         .unwrap()
         .iter()
-        .map(|e| (e["koid"].as_str().unwrap().to_string(), e["version"].clone()))
+        .map(|e| {
+            (
+                e["koid"].as_str().unwrap().to_string(),
+                e["version"].clone(),
+            )
+        })
         .collect();
     let before_state = detail["data"]["state"].clone();
     let (status, result) = post(
@@ -246,7 +251,10 @@ fn pr16_public_review_and_schema_history_boundaries() {
         json!({"proposal":proposal,"kind":"request_review","evidence":evidence,
                "expected_evidence_versions":pins}),
     );
-    assert_ne!(status, 200, "evidence-only conditional review omitted its target pin: {result}");
+    assert_ne!(
+        status, 200,
+        "evidence-only conditional review omitted its target pin: {result}"
+    );
     let (status, unchanged) = post(
         srv.port,
         "/api/v1/ontology/review-run",
@@ -254,7 +262,10 @@ fn pr16_public_review_and_schema_history_boundaries() {
         json!({"run":run,"proposal":proposal,"limit":100}),
     );
     assert_eq!(status, 200, "{unchanged}");
-    assert_eq!(unchanged["data"]["state"], before_state, "a refused conditional review wrote a decision");
+    assert_eq!(
+        unchanged["data"]["state"], before_state,
+        "a refused conditional review wrote a decision"
+    );
     let (status, result) = post(
         srv.port,
         "/api/v1/ontology/review",
