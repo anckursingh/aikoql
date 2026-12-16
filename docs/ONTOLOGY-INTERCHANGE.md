@@ -38,7 +38,12 @@ nonportable mapped entry relies on an AikoQL extension. `approximated` and
 returns HTTP 422 with the complete report. Parse and limit errors return only
 a document diagnostic. Unknown options, malformed requests and wrong types are
 rejected. The decoded input document limit is 1 MiB; the JSON request envelope
-allows up to 8 MiB for escaping and bindings. Structure depth is 32, construct
+allows up to 8 MiB for escaping and bindings. The 8 MiB wire cap applies to all
+`/mcp` calls because the HTTP listener reads the envelope before tool dispatch;
+other routes retain their existing caps (usually 1 MiB; document uploads have
+their separate 64 MiB cap). The listener admits at most 32 ordinary
+HTTP handlers and 256 long-lived MCP event streams. Header and body reads have a
+5-second idle timeout and a 30-second request deadline. Structure depth is 32, construct
 budget 10,000, and serialized output limit 4 MiB. YAML aliases, tags, duplicate keys
 and multiple documents are rejected.
 
