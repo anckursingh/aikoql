@@ -10,17 +10,77 @@ use aikoql_kernel::knowledge::proposal::{
 };
 use aikoql_kernel::{KError, Kernel, KnowledgeContext, KnowledgeObject, Subject, KOID};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+
+struct ImportSourceIndex<'a> {
+    by_class: BTreeMap<&'a str, Vec<&'a SourceRef>>,
+    property_classes: BTreeMap<&'a str, BTreeSet<&'a str>>,
+}
+
+impl<'a> ImportSourceIndex<'a> {
+    fn new(definition: &'a aikoql_kernel::OntologyDef, sources: &'a [SourceRef]) -> Self {
+        let mut by_class = BTreeMap::<&str, Vec<&SourceRef>>::new();
+        for (mapping, source) in definition.mappings.iter().zip(sources) {
+            by_class
+                .entry(mapping.class.as_str())
+                .or_default()
+                .push(source);
+        }
+        let mut property_classes = BTreeMap::<&str, BTreeSet<&str>>::new();
+        for class in definition.classes.values() {
+            for property in &class.properties {
+                property_classes
+                    .entry(property)
+                    .or_default()
+                    .insert(&class.name);
+            }
+        }
+        Self {
+            by_class,
+            property_classes,
+        }
+    }
+}
 
 fn candidate_sources(
     definition: &aikoql_kernel::OntologyDef,
     sources: &[SourceRef],
+    source_index: &ImportSourceIndex<'_>,
     section: &str,
     index: usize,
     candidate: &KernelValue,
 ) -> Vec<SourceRef> {
     if section == "mappings" {
         return sources.get(index).cloned().into_iter().collect();
+    }
+    if section == "crosswalks" {
+        let KernelValue::Map(pair) = candidate else {
+            return Vec::new();
+        };
+        let mut refs = BTreeMap::new();
+        for side in ["a", "b"] {
+            let Some(KernelValue::Map(endpoint)) = pair.get(side) else {
+                continue;
+            };
+            let (Some(KernelValue::Text(source)), Some(KernelValue::Text(container))) =
+                (endpoint.get("source"), endpoint.get("container"))
+            else {
+                continue;
+            };
+            refs.insert(
+                (source.clone(), container.clone()),
+                SourceRef {
+                    source: source.clone(),
+                    container: Some(container.clone()),
+                    snapshot: sources
+                        .first()
+                        .and_then(|reference| reference.snapshot.clone()),
+                    ..SourceRef::default()
+                },
+            );
+        }
+        return refs.into_values().collect();
     }
     let name = match candidate {
         KernelValue::Map(map) => match map.get("name") {
@@ -37,11 +97,8 @@ fn candidate_sources(
             }
         }
         "property_defs" => {
-            for class in definition.classes.values() {
-                if name.is_some_and(|name| class.properties.iter().any(|property| property == name))
-                {
-                    classes.insert(class.name.as_str());
-                }
+            if let Some(owners) = name.and_then(|name| source_index.property_classes.get(name)) {
+                classes.extend(owners.iter().copied());
             }
         }
         "relationships" => {
@@ -78,18 +135,12 @@ fn candidate_sources(
         }
         _ => {}
     }
-    let matched: Vec<_> = definition
-        .mappings
-        .iter()
-        .zip(sources)
-        .filter(|(mapping, _)| classes.contains(mapping.class.as_str()))
-        .map(|(_, source)| source.clone())
+    let matched: Vec<_> = classes
+        .into_iter()
+        .flat_map(|class| source_index.by_class.get(class).into_iter().flatten())
+        .map(|source| (*source).clone())
         .collect();
-    if matched.is_empty() {
-        sources.to_vec()
-    } else {
-        matched
-    }
+    matched
 }
 
 fn failure(error: &Error, report: Option<&interchange::LossReport>) -> (u16, Value) {
@@ -148,8 +199,20 @@ fn persist_import(
             ..SourceRef::default()
         })
         .collect();
+    let source_index = ImportSourceIndex::new(definition, &sources);
     let method = format!("{}_import", format.as_wire());
-    let policies = vec![format!("{method}/{version}/{digest}")];
+    // RunDef hashes a source set, so swapping two dataset bindings leaves its
+    // source component unchanged. Pin each dataset-to-source assignment in the
+    // run policy and proposal ID, keeping both batches independently reviewable.
+    let mut assignment = Sha256::new();
+    for mapping in &definition.mappings {
+        for value in [&mapping.class, &mapping.physical_type, &mapping.source] {
+            assignment.update((value.len() as u64).to_le_bytes());
+            assignment.update(value.as_bytes());
+        }
+    }
+    let policy_version = format!("{method}/{version}/{digest}/{:x}", assignment.finalize());
+    let policies = vec![policy_version.clone()];
     let created_at = kernel.snapshot_now();
     let run_id = RunDef {
         sources: sources.clone(),
@@ -159,6 +222,7 @@ fn persist_import(
     }
     .id(tenant);
     let mut proposals = Vec::new();
+    let mut total_source_refs = sources.len();
     for (section, kind) in [
         ("classes", ProposalKind::Class),
         ("property_defs", ProposalKind::Property),
@@ -175,7 +239,25 @@ fn persist_import(
             continue;
         };
         for (index, candidate) in items.iter().enumerate() {
-            let source_refs = candidate_sources(definition, &sources, section, index, candidate);
+            let source_refs = candidate_sources(
+                definition,
+                &sources,
+                &source_index,
+                section,
+                index,
+                candidate,
+            );
+            total_source_refs = total_source_refs.saturating_add(source_refs.len());
+            if total_source_refs > interchange::MAX_CONSTRUCTS {
+                return Err(failure(
+                    &Error {
+                        kind: ErrorKind::TooLarge,
+                        code: "INTERCHANGE_PROPOSAL_TOO_LARGE",
+                        message: "import proposal source references exceed construct limit",
+                    },
+                    None,
+                ));
+            }
             let evidence = EvidenceDef {
                 subject: format!("/{section}/{index}"),
                 kind: EvidenceKind::Documentation,
@@ -202,7 +284,7 @@ fn persist_import(
                 method: method.clone(),
                 method_version: version.into(),
                 basis: Basis::ImportedDeclaration,
-                policy_version: format!("{method}/{version}"),
+                policy_version: policy_version.clone(),
                 created_at,
                 run: run_id,
                 ..ProposalDef::default()
@@ -260,7 +342,7 @@ fn persist_import(
             method: method.clone(),
             method_version: version.into(),
             basis: Basis::ImportedDeclaration,
-            policy_version: format!("{method}/{version}"),
+            policy_version: policy_version.clone(),
             created_at,
             run: run_id,
             ..ProposalDef::default()
@@ -766,14 +848,27 @@ pub(crate) fn route(
                                 "ontology metadata key is not an inert extension",
                             );
                         }
+                        let bound_sources: BTreeSet<_> =
+                            bindings.values().map(String::as_str).collect();
+                        let mapped: BTreeSet<_> = definition
+                            .mappings
+                            .iter()
+                            .map(|mapping| {
+                                (
+                                    mapping.source.as_str(),
+                                    mapping.physical_type.as_str(),
+                                    mapping.class.as_str(),
+                                )
+                            })
+                            .collect();
                         for crosswalk in &definition.crosswalks {
                             for endpoint in [&crosswalk.a, &crosswalk.b] {
-                                if !bindings.values().any(|source| source == &endpoint.source)
-                                    || !definition.mappings.iter().any(|mapping| {
-                                        mapping.source == endpoint.source
-                                            && mapping.physical_type == endpoint.container
-                                            && mapping.class == endpoint.class
-                                    })
+                                if !bound_sources.contains(endpoint.source.as_str())
+                                    || !mapped.contains(&(
+                                        endpoint.source.as_str(),
+                                        endpoint.container.as_str(),
+                                        endpoint.class.as_str(),
+                                    ))
                                 {
                                     return (403, json!({"error": {"code": "ACCESS_DENIED"}}));
                                 }

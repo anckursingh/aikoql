@@ -1241,6 +1241,19 @@ fn check_import_batch(
             endpoint.field.clone(),
         )
     };
+    let prior_pairs: BTreeSet<_> = previous
+        .crosswalks
+        .iter()
+        .map(|crosswalk| ordered_pair(endpoint_key(&crosswalk.a), endpoint_key(&crosswalk.b)))
+        .collect();
+    let new_pairs: BTreeSet<_> = new
+        .crosswalks
+        .iter()
+        .map(|crosswalk| ordered_pair(endpoint_key(&crosswalk.a), endpoint_key(&crosswalk.b)))
+        .collect();
+    if new_pairs.len() != new.crosswalks.len() {
+        return Err(gov());
+    }
     let mut identities = BTreeSet::new();
     for proposal in &proposals {
         if proposal.kind != ProposalKind::Identity {
@@ -1264,32 +1277,13 @@ fn check_import_batch(
             endpoint("b").ok_or_else(gov)?,
         );
         if !identities.insert(pair.clone())
-            || previous.crosswalks.iter().any(|crosswalk| {
-                ordered_pair(endpoint_key(&crosswalk.a), endpoint_key(&crosswalk.b)) == pair
-            })
-            || new
-                .crosswalks
-                .iter()
-                .filter(|crosswalk| {
-                    ordered_pair(endpoint_key(&crosswalk.a), endpoint_key(&crosswalk.b)) == pair
-                })
-                .count()
-                != 1
+            || prior_pairs.contains(&pair)
+            || !new_pairs.contains(&pair)
         {
             return Err(gov());
         }
     }
-    let added =
-        new.crosswalks
-            .iter()
-            .filter(|crosswalk| {
-                let pair = ordered_pair(endpoint_key(&crosswalk.a), endpoint_key(&crosswalk.b));
-                !previous.crosswalks.iter().any(|prior| {
-                    ordered_pair(endpoint_key(&prior.a), endpoint_key(&prior.b)) == pair
-                })
-            })
-            .count();
-    if added != identities.len() {
+    if new_pairs.difference(&prior_pairs).count() != identities.len() {
         return Err(gov());
     }
     let expected =
@@ -1310,6 +1304,31 @@ pub(crate) fn import_batch_definition(
 ) -> KResult<OntologyDef> {
     use super::ontology::{OntologyOrigin, SCHEMA_VERSION, TOP_KEYS};
     use super::proposal::ProposalKind;
+    use std::collections::BTreeSet;
+    fn identity(section: &str, item: &Value) -> KResult<Vec<Option<String>>> {
+        let fields: &[&str] = match section {
+            "classes" | "property_defs" => &["name"],
+            "relationships" => &["name", "domain"],
+            "mappings" => &["source", "physical_type", "class"],
+            "terms" | "metrics" | "dimensions" | "rules" | "constraints" => &["id"],
+            _ => return Err(KError::InvalidObject("unsupported import section".into())),
+        };
+        let Value::Map(map) = item else {
+            return Err(KError::InvalidObject(
+                "import candidate is malformed".into(),
+            ));
+        };
+        fields
+            .iter()
+            .map(|field| match map.get(*field) {
+                Some(Value::Text(value)) => Ok(Some(value.clone())),
+                None if *field == "domain" => Ok(None),
+                _ => Err(KError::InvalidObject(
+                    "import candidate identity is malformed".into(),
+                )),
+            })
+            .collect()
+    }
     base.version = version.into();
     base.origin = Some(if extending {
         OntologyOrigin::Hybrid
@@ -1319,6 +1338,7 @@ pub(crate) fn import_batch_definition(
     base.origin_inferred = Some(false);
     let mut properties = base.to_property_map();
     let mut metadata_seen = false;
+    let mut identities: BTreeMap<&str, BTreeSet<Vec<Option<String>>>> = BTreeMap::new();
     for proposal in proposals {
         let section = match proposal.kind {
             ProposalKind::Class => "classes",
@@ -1386,6 +1406,35 @@ pub(crate) fn import_batch_definition(
                 ))
             }
         };
+        if section != "crosswalks" {
+            if !identities.contains_key(section) {
+                let mut held = BTreeSet::new();
+                if let Some(value) = properties.get(section) {
+                    let Value::List(items) = value else {
+                        return Err(KError::InvalidObject(
+                            "ontology section is malformed".into(),
+                        ));
+                    };
+                    for item in items {
+                        if !held.insert(identity(section, item)?) {
+                            return Err(KError::InvalidObject(
+                                "duplicate ontology identity".into(),
+                            ));
+                        }
+                    }
+                }
+                identities.insert(section, held);
+            }
+            if !identities
+                .get_mut(section)
+                .expect("section initialized above")
+                .insert(identity(section, &proposal.candidate)?)
+            {
+                return Err(KError::InvalidObject(
+                    "import candidate collides with an existing declaration".into(),
+                ));
+            }
+        }
         let Value::List(items) = properties
             .entry(section.into())
             .or_insert_with(|| Value::List(Vec::new()))
@@ -1394,45 +1443,27 @@ pub(crate) fn import_batch_definition(
                 "ontology section is malformed".into(),
             ));
         };
-        let keys: &[&str] = match section {
-            "classes" | "property_defs" | "relationships" => &["name"],
-            "mappings" => &["source", "physical_type", "class"],
-            "terms" | "metrics" | "dimensions" | "rules" | "constraints" => &["id"],
-            // Crosswalk identity is an unordered endpoint pair, checked by the
-            // import seal and ontology validation rather than scalar fields.
-            "crosswalks" => &[],
-            _ => unreachable!("import section is selected above"),
-        };
-        if !keys.is_empty() {
-            let Value::Map(candidate) = &proposal.candidate else {
-                return Err(KError::InvalidObject(
-                    "import candidate is malformed".into(),
-                ));
-            };
-            if items.iter().any(|item| match item {
-                Value::Map(existing) => {
-                    keys.iter().all(|key| {
-                        existing.get(*key).is_some() && existing.get(*key) == candidate.get(*key)
-                    }) && (section != "relationships"
-                        || existing.get("domain") == candidate.get("domain"))
-                }
-                _ => false,
-            }) {
-                return Err(KError::InvalidObject(
-                    "import candidate collides with an existing declaration".into(),
-                ));
-            }
-        }
         items.push(proposal.candidate.clone());
     }
     let definition = OntologyDef::from_property_map(&properties)?;
+    let mapped: BTreeSet<_> = definition
+        .mappings
+        .iter()
+        .map(|mapping| {
+            (
+                mapping.source.clone(),
+                mapping.physical_type.clone(),
+                mapping.class.clone(),
+            )
+        })
+        .collect();
     for crosswalk in &definition.crosswalks {
         for endpoint in [&crosswalk.a, &crosswalk.b] {
-            if !definition.mappings.iter().any(|mapping| {
-                mapping.source == endpoint.source
-                    && mapping.physical_type == endpoint.container
-                    && mapping.class == endpoint.class
-            }) {
+            if !mapped.contains(&(
+                endpoint.source.clone(),
+                endpoint.container.clone(),
+                endpoint.class.clone(),
+            )) {
                 return Err(KError::InvalidObject(
                     "imported crosswalk endpoint has no mapped source".into(),
                 ));
