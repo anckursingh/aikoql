@@ -530,6 +530,10 @@ fn tool_review_proposal_inner(k: &Kernel, args: &crate::J) -> Result<crate::J, S
     Ok(serde_json::json!({ "decision": out.decision.to_hex(), "state": out.state }))
 }
 
+pub(crate) fn tool_review_run(_k: &Kernel, _args: &crate::J) -> Result<crate::J, String> {
+    Err("review run detail is not yet available".into())
+}
+
 /// POST /api/v1/ontology/adopt, MCP `adopt_term`: put an approved term proposal into the scope's
 /// ontology as its next version, with the meaning `refers_to` gives it.
 pub(crate) fn tool_adopt_term(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
@@ -571,6 +575,59 @@ fn tool_adopt_term_inner(k: &Kernel, args: &crate::J) -> Result<crate::J, String
 
 #[cfg(test)]
 mod real_world;
+
+#[cfg(test)]
+mod pr16_review_tests {
+    use super::{tool_review_proposal, tool_review_run};
+    use crate::sources::proposals::tool_sources_proposals;
+    use crate::sources::service::tool_sources_discover;
+    use crate::sources::testkit::{conn, kernel, make, sqlite_source, tmp_db};
+    use crate::sources::with_test_sources;
+    use serde_json::json;
+
+    #[test]
+    fn run_detail_is_bounded_and_review_requires_the_displayed_versions() {
+        let db = tmp_db("pr16-review");
+        make(&db, "CREATE TABLE Customers (id INTEGER PRIMARY KEY, name TEXT);");
+        let _serial = crate::http::ontology_serial();
+        with_test_sources(
+            vec![sqlite_source("crm", None)],
+            vec![("crm".into(), conn(&db))],
+            || {
+                let k = kernel();
+                tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+                let created = tool_sources_proposals(
+                    &k,
+                    &json!({"sources": ["crm"], "subject": "admin", "roles": ["admin"]}),
+                    "x",
+                )
+                .unwrap();
+                let run = created["run"].as_str().unwrap();
+                let page = tool_review_run(&k, &json!({"run": run, "subject": "admin", "roles": ["admin"], "limit": 1})).unwrap();
+                assert_eq!(page["proposals"].as_array().unwrap().len(), 1);
+                assert!(page["total"].as_u64().unwrap() >= 1);
+                let proposal = page["proposals"][0]["koid"].as_str().unwrap();
+                let detail = tool_review_run(&k, &json!({"run": run, "proposal": proposal, "subject": "admin", "roles": ["admin"]})).unwrap();
+                assert_eq!(detail["proposal"]["koid"], proposal);
+                assert!(detail["proposal"]["version"].as_u64().is_some());
+                let bad = tool_review_run(&k, &json!({"run": run, "proposal": run, "subject": "admin", "roles": ["admin"]}));
+                assert!(bad.is_err(), "a forged run member must be refused");
+                let wrong = tool_review_proposal(&k, &json!({
+                    "proposal": proposal, "kind": "approve", "subject": "admin", "roles": ["admin"],
+                    "expected_target_version": 9999
+                }));
+                assert!(wrong.is_err(), "stale displayed proposal must not be approved");
+                let exact = detail["proposal"]["version"].as_u64().unwrap();
+                let approved = tool_review_proposal(&k, &json!({
+                    "proposal": proposal, "kind": "approve", "subject": "admin", "roles": ["admin"],
+                    "expected_target_version": exact
+                }));
+                assert_eq!(approved.unwrap()["state"], "approved");
+                assert!(tool_review_run(&k, &json!({"run": run, "subject": "admin", "roles": ["admin"], "limit": 101})).is_err());
+            },
+        );
+    }
+}
 
 #[cfg(test)]
 mod tests {
