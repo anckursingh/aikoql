@@ -49,3 +49,5 @@ miss only, not design detail.
 | 2026-12-16 | #90 (owner review) | A conditional evidence-only review could omit its target version | Partial version binding | Item 1 and public REST regression |
 | 2026-12-16 | #90 (owner review) | A paged decision could submit before its complete evidence set was loaded | Paged action completeness | Item 16 and Studio Chrome decision-page regression |
 | 2026-12-16 | #90 (CI) | A publishing extension loaded during ordinary Java tests | Build-stage dependency isolation | Item 17 and architecture profile gate |
+| 2026-12-17 | #90 (whole-feature re-review) | Editing a query or mode left a prior request able to repaint the result | Pre-submit context invalidation | Item 16 and held-response Studio Chrome query/mode tests |
+| 2026-12-17 | #90 (whole-feature re-review) | Editing a run ID left prior decisions visible and a held response able to restore them | Pre-submit context invalidation | Item 16 and held-response Studio Chrome run tests |

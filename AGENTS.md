@@ -173,7 +173,9 @@ Answer each item for the change, with the test that pins the answer:
     recording anything; apply the same comparison on its immediate retry.
 16. **Interactive context and attribution.** For every asynchronous UI action, does changing
     tenant, run, selection, or query invalidate pending work and clear the previous detail before
-    a failed or successful new load? If an action submits a version-pinned set from paged data,
+    a failed or successful new load? Typing a new run/query or toggling a mode must invalidate
+    immediately on input/change, before the next Load/Run click; release a held old response
+    after the edit in the browser test. If an action submits a version-pinned set from paged data,
     keep every decision unavailable until all pages are loaded and recheck completeness in its
     handler. Bind each editable draft to its own scope and base revision; a delayed validation
     cannot enable publishing after a selection change. Label results with the version in the
