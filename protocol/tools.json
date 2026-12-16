@@ -3,7 +3,7 @@
  "api_major": 1,
  "minimum_server_version": "0.5.2",
  "server_version": "0.5.2",
- "digest": "sha256:7648da47691c02fa5dfce530636eed6eab195f45df7fbccfa8bd0d9199367ce3",
+ "digest": "sha256:90b3201fbf28c3406cf0a826e2f5904f04cdea645a80a2323b8aaded0199e014",
  "tools": [
   {
    "name": "abi_version",
@@ -2133,6 +2133,87 @@
    }
   },
   {
+   "name": "ontology_adopt_import_batch",
+   "description": "Publish one ontology version from an explicitly reviewed import proposal batch. Every proposal must be approved; the kernel checks the exact candidate set under CAS.",
+   "inputSchema": {
+    "properties": {
+     "expected_version": {
+      "minimum": 0,
+      "type": "integer"
+     },
+     "namespace": {
+      "type": "string"
+     },
+     "ontology": {
+      "type": "string"
+     },
+     "proposals": {
+      "items": {
+       "type": "string"
+      },
+      "minItems": 1,
+      "type": "array"
+     },
+     "rationale": {
+      "type": "string"
+     },
+     "tenant": {
+      "type": "string"
+     },
+     "version": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "namespace",
+     "version",
+     "expected_version",
+     "proposals"
+    ],
+    "type": "object"
+   }
+  },
+  {
+   "name": "ontology_export",
+   "description": "Export the fully readable active or authorized historical ontology version to an interchange document and complete loss report. Ossie syntax may be json or yaml. Lossy conversion requires an explicit option.",
+   "inputSchema": {
+    "properties": {
+     "allow_approximation": {
+      "type": "boolean"
+     },
+     "allow_drop": {
+      "type": "boolean"
+     },
+     "format": {
+      "enum": [
+       "ossie_0_3",
+       "jsonld",
+       "rdf_turtle"
+      ],
+      "type": "string"
+     },
+     "syntax": {
+      "enum": [
+       "json",
+       "yaml"
+      ],
+      "type": "string"
+     },
+     "tenant": {
+      "type": "string"
+     },
+     "version": {
+      "minimum": 1,
+      "type": "integer"
+     }
+    },
+    "required": [
+     "format"
+    ],
+    "type": "object"
+   }
+  },
+  {
    "name": "ontology_history",
    "description": "The scope's ontology versions, newest first. Each names its semantic version, the impact report (level, changes, diagnostics, the views and other objects the change breaks) and the decision that published it (kind, policy, actor, rationale, evidence, the adopted proposal). Pages with `limit` and `before`; `version` reads one version with its definition.",
    "inputSchema": {
@@ -2157,6 +2238,44 @@
       "type": "integer"
      }
     },
+    "type": "object"
+   }
+  },
+  {
+   "name": "ontology_import",
+   "description": "Preview an interchange document as untrusted ontology proposals, or atomically record proposals with persist_proposals. Never publishes an ontology.",
+   "inputSchema": {
+    "properties": {
+     "allow_approximation": {
+      "type": "boolean"
+     },
+     "allow_drop": {
+      "type": "boolean"
+     },
+     "document": {
+      "type": "string"
+     },
+     "format": {
+      "enum": [
+       "ossie_0_3",
+       "dbt_1_12"
+      ],
+      "type": "string"
+     },
+     "persist_proposals": {
+      "type": "boolean"
+     },
+     "source_bindings": {
+      "type": "object"
+     },
+     "tenant": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "format",
+     "document"
+    ],
     "type": "object"
    }
   },

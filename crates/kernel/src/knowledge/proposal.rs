@@ -83,6 +83,7 @@ text_enum!(
     Basis, default DeterministicInference, {
         ObservedFact => "observed_fact",
         DeterministicInference => "deterministic_inference",
+        ImportedDeclaration => "imported_declaration",
         ModelAssisted => "model_assisted",
         HumanAssertion => "human_assertion",
         Certified => "certified",

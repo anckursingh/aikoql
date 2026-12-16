@@ -364,6 +364,18 @@ pub struct Adoption {
     pub rationale: Option<String>,
 }
 
+/// Publish a reviewed set of imported declarations as one ontology version.
+#[derive(Clone, Debug)]
+pub struct ImportBatchAdoption {
+    pub context: KnowledgeContext,
+    pub ontology: Option<KOID>,
+    pub expected_version: u64,
+    pub namespace: String,
+    pub version: String,
+    pub proposals: Vec<KOID>,
+    pub rationale: Option<String>,
+}
+
 /// The definition id of a discovered term: lower case, every run of other characters one `_`,
 /// starting with a letter.
 pub fn term_id(term: &str) -> String {
@@ -649,6 +661,11 @@ pub(crate) fn seal(
 
     // the change, from the head read under the write lock
     let mut new = OntologyDef::from_property_map(batch[o].props)?;
+    if matches!(new.origin, Some(super::ontology::OntologyOrigin::Imported))
+        && text(batch[d].props, "kind").as_deref() != Some("import_batch")
+    {
+        return Err(diagnostic_at("ONT-GOV-008", Some(&batch[o].koid), "record"));
+    }
     // the canonical identity is tenant + namespace + ontology: one active-version record each
     let namespace = new.namespace.clone();
     if batch[a].koid != active_pointer_koid(batch[o].tenant, &namespace, &koid)
@@ -849,9 +866,12 @@ pub(crate) fn review_state(reads: &dyn SealReads, target: &KOID) -> KResult<Revi
         }
         // an adoption is a decision too: a review decided after it is the newer state, so a
         // removal and a re-approval can re-adopt
-        if text(&ko.properties, "kind").as_deref() == Some(ADOPT)
-            && text(&ko.properties, "proposal").as_deref() == Some(&target.to_hex())
-        {
+        let kind = text(&ko.properties, "kind");
+        let adopted_here = (kind.as_deref() == Some(ADOPT)
+            && text(&ko.properties, "proposal").as_deref() == Some(&target.to_hex()))
+            || (kind.as_deref() == Some("import_batch")
+                && matches!(ko.properties.get("evidence"), Some(Value::List(ids)) if ids.contains(&Value::Text(target.to_hex()))));
+        if adopted_here {
             let at = match ko.properties.get("decided_at") {
                 Some(Value::Int(i)) => *i,
                 _ => continue,
@@ -923,6 +943,9 @@ fn check_adoption(
     evolution: Option<&super::evolution::Evolution>,
     reads: &dyn SealReads,
 ) -> KResult<()> {
+    if text(batch[d].props, "kind").as_deref() == Some("import_batch") {
+        return check_import_batch(batch, (o, d), new, reads);
+    }
     let gov = || diagnostic_at("ONT-GOV-008", Some(&batch[o].koid), "record");
     // what the new version adds to crosswalks, order-free (PR 12): a crosswalk enters only
     // through the adoption of the approved identity proposal whose pair it is
@@ -1040,6 +1063,162 @@ fn check_adoption(
         _ => return Err(gov()),
     }
     Ok(())
+}
+
+/// Seal an imported batch against the exact approved candidates while the
+/// publication write lock is held. Direct publication cannot forge this kind.
+fn check_import_batch(
+    batch: &[Sealing<'_>],
+    (o, d): (usize, usize),
+    new: &OntologyDef,
+    reads: &dyn SealReads,
+) -> KResult<()> {
+    use super::proposal::{Basis, ProposalDef, ProposalKind, PROPOSAL_TYPE};
+    use std::collections::BTreeSet;
+    let gov = || diagnostic_at("ONT-GOV-008", Some(&batch[o].koid), "record");
+    if text(batch[d].props, "policy").as_deref() != Some(REVIEW_POLICY) {
+        return Err(gov());
+    }
+    let Some(Value::List(ids)) = batch[d].props.get("evidence") else {
+        return Err(gov());
+    };
+    if ids.is_empty() || ids.len() > 10_000 {
+        return Err(gov());
+    }
+    let previous = if let Some(head) = batch[o].head {
+        if head.metadata.type_name != ONTOLOGY_TYPE {
+            return Err(gov());
+        }
+        OntologyDef::from_property_map(&head.properties).map_err(|_| gov())?
+    } else {
+        OntologyDef {
+            namespace: new.namespace.clone(),
+            version: new.version.clone(),
+            ..OntologyDef::default()
+        }
+    };
+    let mut proposals = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut run = None;
+    let policy = policy_in_force(reads, batch[o].tenant, REVIEW_POLICY).map_err(|_| gov())?;
+    for value in ids {
+        let Value::Text(hex) = value else {
+            return Err(gov());
+        };
+        let id = KOID::from_hex(hex).map_err(|_| gov())?;
+        if !seen.insert(id) {
+            return Err(gov());
+        }
+        let head = reads.head(&id)?.ok_or_else(gov)?;
+        if head.metadata.type_name != PROPOSAL_TYPE
+            || head.metadata.tenant.as_deref() != batch[o].tenant
+        {
+            return Err(gov());
+        }
+        let proposal = ProposalDef::from_property_map(&head.properties).map_err(|_| gov())?;
+        if proposal.id(batch[o].tenant).map_err(|_| gov())? != id
+            || proposal.namespace != new.namespace
+            || proposal.basis != Basis::ImportedDeclaration
+            || !matches!(
+                proposal.method.as_str(),
+                "ossie_0_3_import" | "dbt_1_12_import"
+            )
+        {
+            return Err(gov());
+        }
+        let review = review_state(reads, &id)?;
+        let Some(approval_id) = review.decision.filter(|_| review.state == "approved") else {
+            return Err(gov());
+        };
+        let approval = reads.head(&approval_id)?.ok_or_else(gov)?;
+        if approval.metadata.type_name != DECISION_TYPE
+            || approval.metadata.tenant.as_deref() != batch[o].tenant
+            || approval.properties.get("policy_generation")
+                != Some(&Value::Int(policy.generation as i64))
+        {
+            return Err(gov());
+        }
+        if let Some(Value::Map(pins)) = approval.properties.get("evidence_versions") {
+            for (hex, version) in pins {
+                let id = KOID::from_hex(hex).map_err(|_| gov())?;
+                let Some(evidence) = reads.head(&id)? else {
+                    return Err(gov());
+                };
+                if evidence.metadata.tenant.as_deref() != batch[o].tenant
+                    || !matches!(version, Value::Int(want) if *want >= 0 && evidence.version == *want as u64)
+                {
+                    return Err(gov());
+                }
+            }
+        } else {
+            return Err(gov());
+        }
+        if run.is_some_and(|prior| prior != proposal.run) {
+            return Err(gov());
+        }
+        run = Some(proposal.run);
+        match proposal.kind {
+            ProposalKind::Class => "classes",
+            ProposalKind::Property => "property_defs",
+            ProposalKind::Mapping => "mappings",
+            ProposalKind::Relationship => "relationships",
+            ProposalKind::Dimension => "dimensions",
+            ProposalKind::Metric => "metrics",
+            _ => return Err(gov()),
+        };
+        if !matches!(proposal.candidate, Value::Map(_)) {
+            return Err(gov());
+        }
+        proposals.push(proposal);
+    }
+    let expected =
+        import_batch_definition(previous, &proposals, &new.version, batch[o].head.is_some())
+            .map_err(|_| gov())?;
+    if &expected != new {
+        return Err(gov());
+    }
+    Ok(())
+}
+
+/// Build the only ontology shape an imported proposal batch may publish.
+pub(crate) fn import_batch_definition(
+    mut base: OntologyDef,
+    proposals: &[super::proposal::ProposalDef],
+    version: &str,
+    extending: bool,
+) -> KResult<OntologyDef> {
+    use super::ontology::OntologyOrigin;
+    use super::proposal::ProposalKind;
+    base.version = version.into();
+    base.origin = Some(if extending {
+        OntologyOrigin::Hybrid
+    } else {
+        OntologyOrigin::Imported
+    });
+    base.origin_inferred = Some(false);
+    let mut properties = base.to_property_map();
+    for proposal in proposals {
+        let section = match proposal.kind {
+            ProposalKind::Class => "classes",
+            ProposalKind::Property => "property_defs",
+            ProposalKind::Mapping => "mappings",
+            ProposalKind::Relationship => "relationships",
+            ProposalKind::Dimension => "dimensions",
+            ProposalKind::Metric => "metrics",
+            _ => {
+                return Err(KError::InvalidObject(
+                    "unsupported imported proposal kind".into(),
+                ))
+            }
+        };
+        let Some(Value::List(items)) = properties.get_mut(section) else {
+            return Err(KError::InvalidObject(
+                "ontology section is malformed".into(),
+            ));
+        };
+        items.push(proposal.candidate.clone());
+    }
+    OntologyDef::from_property_map(&properties)
 }
 
 /// A proposal's review state, who asked for a pending review, and the decision that set it.

@@ -1541,7 +1541,10 @@ pub(crate) fn handle_http(
         }
     }
     // Read body remainder if Content-Length exceeds what we already got.
-    let req = String::from_utf8_lossy(&buf[..n]);
+    let Some(header_end) = buf[..n].windows(4).position(|w| w == b"\r\n\r\n") else {
+        return;
+    };
+    let req = String::from_utf8_lossy(&buf[..header_end + 4]);
     let first_line = req.lines().next().unwrap_or("");
     let parts: Vec<&str> = first_line.split_whitespace().collect();
     if parts.len() < 2 {
@@ -1550,7 +1553,7 @@ pub(crate) fn handle_http(
     let method = parts[0];
     let path = parts[1];
     let route = path.split('?').next().unwrap_or(path);
-    let mut body_str = req.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+    let mut body_bytes = buf[header_end + 4..n].to_vec();
     // If body truncated, read remainder.
     let hdr_part = req.split("\r\n\r\n").next().unwrap_or("");
     let mut content_len: Option<usize> = None;
@@ -1573,10 +1576,8 @@ pub(crate) fn handle_http(
         );
         return;
     }
-    // MCP over Streamable HTTP and its OAuth endpoints: bodies are capped
-    // before they are read
-    if (route == "/mcp" || route.starts_with("/oauth/"))
-        && content_len.is_some_and(|cl| cl > crate::mcp_http::MAX_BODY)
+    // OAuth bodies are capped before they are read.
+    if route.starts_with("/oauth/") && content_len.is_some_and(|cl| cl > crate::mcp_http::MAX_BODY)
     {
         crate::mcp_http::write_reply(
             stream,
@@ -1592,35 +1593,53 @@ pub(crate) fn handle_http(
         );
         return;
     }
-    // every other body is read whole into memory too: capped as MCP's is, before it is read
-    if route != "/api/v1/documents" && content_len.is_some_and(|cl| cl > crate::mcp_http::MAX_BODY)
-    {
+    // Interchange documents can be 1 MiB decoded but need more wire space for
+    // JSON escaping. MCP can carry the same tool. Other routes keep their cap.
+    let body_limit = if route == "/api/v1/ontology/interchange/import" || route == "/mcp" {
+        aikoql_ingestion::interchange::MAX_REQUEST_BYTES
+    } else {
+        crate::mcp_http::MAX_BODY
+    };
+    if route != "/api/v1/documents" && content_len.is_some_and(|cl| cl > body_limit) {
         crate::mcp_http::write_reply(
             stream,
             (
                 "413 Payload Too Large",
                 vec![],
                 "text/plain; charset=utf-8",
-                format!(
-                    "a request body is at most {} bytes",
-                    crate::mcp_http::MAX_BODY
-                ),
+                format!("a request body is at most {} bytes", body_limit),
             ),
         );
         return;
     }
     if let Some(cl) = content_len {
-        while body_str.len() < cl {
-            let needed = cl - body_str.len();
+        while body_bytes.len() < cl {
+            let needed = cl - body_bytes.len();
             let extra = needed.max(4096);
             let mut rest = vec![0u8; extra];
             match stream.read(&mut rest) {
                 Ok(0) => break,
-                Ok(n) => body_str.push_str(&String::from_utf8_lossy(&rest[..n])),
+                Ok(n) => body_bytes.extend_from_slice(&rest[..n]),
                 Err(_) => break,
             }
         }
+        body_bytes.truncate(cl);
     }
+    let body_str = match String::from_utf8(body_bytes) {
+        Ok(body) => body,
+        Err(_) => {
+            crate::mcp_http::write_reply(
+                stream,
+                (
+                    "400 Bad Request",
+                    vec![],
+                    "text/plain; charset=utf-8",
+                    "request body is not UTF-8".into(),
+                ),
+            );
+            return;
+        }
+    };
 
     // AG-52: the client address for login-rate purposes — XFF only when
     // the peer is the configured trusted proxy (per-IP layer).

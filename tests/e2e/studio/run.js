@@ -228,6 +228,14 @@ async function main() {
 
     // ---- ontology: preview -> explicit save -> CAS save --------------------
     await page.click('button[data-panel="ontology"]'); await page.waitForTimeout(700);
+    await page.fill('#interchange-document', 'version: 0.3.0.dev0\nname: e2e_shop\ndescription: Preview only\ndatasets:\n  - name: customers\n    source: customers\n    fields:\n      - name: id\n        expression: {sql: "\\"id\\""}\n        datatype: Integer\n');
+    await page.fill('#interchange-bindings', '{"customers":"crm"}');
+    await page.click('[data-click="interchangePreview"]'); await page.waitForTimeout(700);
+    ok('interchange preview shows an explicit loss with no publication',
+      /MODEL_DESCRIPTION_UNSUPPORTED/.test(await page.innerText('#interchange-report')) &&
+      !((await (await fetch(BASE + '/api/v1/ontology', { headers: H })).json()).data || {}).properties);
+    await page.locator('#interchange-report [data-click="interchangeLossDetail"]', {hasText: 'MODEL_DESCRIPTION_UNSUPPORTED'}).click();
+    ok('interchange loss explanation opens by click', /model description/.test((await page.innerText('#interchange-loss-detail')).toLowerCase()));
     ok('the raw definition editor is an advanced, collapsed section', await page.evaluate(() => { const d = document.querySelector('#panel-ontology details'); return !!d && !d.open && d.contains(document.getElementById('ontology-yaml-input')); }));
     await page.evaluate(() => { document.querySelector('#panel-ontology details').open = true; });
     await page.click('[data-click="discoverOntology"]'); await page.waitForTimeout(1200);

@@ -900,6 +900,6 @@ evidence = "rt_a_deep_derived_chain_is_bounded_and_never_overflows_the_stack"
 
 [[claim]]
 file = "crates/kernel/src/knowledge/proposal.rs"
-line = 757
+line = 758
 text = "/// What a run skipped and why (bounded, no source values)."
 evidence = "run_warnings_ride_the_record_but_never_its_id"

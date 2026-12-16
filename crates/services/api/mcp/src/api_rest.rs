@@ -78,6 +78,35 @@ pub fn route_v1(
         Err((code, body)) => return json_response(code, &body),
     };
 
+    if method == "POST"
+        && matches!(
+            clean_path,
+            "/api/v1/ontology/interchange/export"
+                | "/api/v1/ontology/interchange/import"
+                | "/api/v1/ontology/interchange/adopt"
+        )
+    {
+        let Some(subject) = crate::http::validate_token(token.as_deref(), sessions) else {
+            return json_response(401, &json!({"error": "login required"}));
+        };
+        let subject = match tenant.as_deref() {
+            Some(tenant) => subject.in_tenant(tenant),
+            None => subject,
+        };
+        let actor = subject.name.clone();
+        let (status, reply) = crate::ontology_interchange::route(
+            kernel,
+            clean_path,
+            &folded_body,
+            subject,
+            tenant.as_deref(),
+        );
+        let outcome = if status == 200 { "ok" } else { "error" };
+        let detail = reply["error"]["code"].as_str().unwrap_or("converted");
+        crate::audit::audit_log(db_path, &actor, clean_path, outcome, detail);
+        return json_response(status, &reply);
+    }
+
     let result: Result<J, String> = route_inner(
         method,
         path,
@@ -178,6 +207,11 @@ const REST_TOOLS: &[(&str, &str, &str)] = &[
     ("POST", "/api/v1/ontology/certify", "certify_element"),
     ("POST", "/api/v1/ontology/review", "review_proposal"),
     ("POST", "/api/v1/ontology/adopt", "adopt_term"),
+    (
+        "POST",
+        "/api/v1/ontology/interchange/adopt",
+        "ontology_adopt_import_batch",
+    ),
     ("POST", "/api/v1/ontology/rollback", "rollback_ontology"),
     ("POST", "/api/v1/remember", "remember"),
     ("POST", "/api/v1/evolve", "evolve"),
@@ -1120,6 +1154,7 @@ fn is_write_route(path: &str, body: &str) -> bool {
             | "/api/v1/ontology/certify"
             | "/api/v1/ontology/review"
             | "/api/v1/ontology/adopt"
+            | "/api/v1/ontology/interchange/adopt"
             | "/api/v1/ontology/rollback"
             | "/api/v1/discover-ontology"
             | "/api/v1/remember"
@@ -1215,6 +1250,8 @@ fn is_admin_route(path: &str) -> bool {
             | "/api/v1/sources/resolve"
             | "/api/v1/sources/import"
             | "/api/v1/sources/proposals"
+            | "/api/v1/ontology/interchange/import"
+            | "/api/v1/ontology/interchange/adopt"
     )
 }
 
@@ -1226,6 +1263,9 @@ fn json_response(code: u16, body: &J) -> (String, String, String) {
         403 => "403 Forbidden",
         404 => "404 Not Found",
         409 => "409 Conflict",
+        413 => "413 Content Too Large",
+        415 => "415 Unsupported Media Type",
+        422 => "422 Unprocessable Content",
         429 => "429 Too Many Requests",
         502 => "502 Bad Gateway",
         503 => "503 Service Unavailable",
@@ -1420,6 +1460,9 @@ fn openapi_spec() -> Result<J, String> {
             "/graph": {"get": {"summary": "Graph data"}},
             "/ontology": {"get": {"summary": "The scope's active ontology"},
                           "post": {"summary": "Save the ontology as its next version"}},
+            "/ontology/interchange/export": {"post": {"summary": "Export a fully readable ontology with its loss report"}},
+            "/ontology/interchange/import": {"post": {"summary": "Preview or record untrusted ontology proposals from a data model"}},
+            "/ontology/interchange/adopt": {"post": {"summary": "Atomically adopt a reviewed import proposal batch"}},
             "/ontology/validate": {"post": {"summary": "Check an ontology without saving it"}},
             "/metrics/query": {"post": {"summary": "Answer a metric question over the published ontology"}},
             "/metrics/answerable": {"post": {"summary": "Whether a metric question could be answered, reading no row"}},
@@ -1437,6 +1480,1599 @@ fn openapi_spec() -> Result<J, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interchange_graph_formats_are_available_through_authenticated_route() {
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("interchange-graph");
+        let (saved, body) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/ontology",
+            serde_json::json!({"definition": m3_def("shop", "Order")}),
+        );
+        assert_eq!(saved, "200 OK", "{body}");
+        for format in ["jsonld", "rdf_turtle"] {
+            let (status, body) = m3_call(
+                &k,
+                &db,
+                "POST",
+                "/api/v1/ontology/interchange/export",
+                serde_json::json!({"format": format, "allow_approximation": true, "allow_drop": true}),
+            );
+            assert_eq!(status, "200 OK", "{format}: {body}");
+            assert_eq!(body["data"]["report"]["format"], format);
+            assert!(!body["data"]["document"].is_null());
+        }
+    }
+
+    #[test]
+    fn interchange_ossie_yaml_export_uses_same_model_as_json() {
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("interchange-yaml-export");
+        let mut def = m3_def("shop", "Order");
+        def["classes"][0]["properties"] = serde_json::json!(["id"]);
+        def["property_defs"] = serde_json::json!([{"name": "id", "value_type": "Int"}]);
+        def["mappings"] = serde_json::json!([{"source": "pg", "physical_type": "orders",
+            "class": "Order", "identity": ["id"]}]);
+        let (status, body) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/ontology",
+            serde_json::json!({"definition": def}),
+        );
+        assert_eq!(status, "200 OK", "{body}");
+        let (status, json) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/ontology/interchange/export",
+            serde_json::json!({"format": "ossie_0_3"}),
+        );
+        assert_eq!(status, "200 OK", "{json}");
+        let (status, yaml) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/ontology/interchange/export",
+            serde_json::json!({"format": "ossie_0_3", "syntax": "yaml"}),
+        );
+        assert_eq!(status, "200 OK", "{yaml}");
+        let text = yaml["data"]["document"].as_str().unwrap();
+        let parsed = aikoql_ingestion::interchange::preflight_import(
+            aikoql_ingestion::interchange::Format::Ossie03,
+            text,
+        )
+        .unwrap();
+        assert_eq!(parsed.document(), &json["data"]["document"]);
+        assert_eq!(yaml["data"]["report"], json["data"]["report"]);
+    }
+
+    #[test]
+    fn interchange_dbt_model_imports_entity_dimension_and_simple_metric_as_proposals() {
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("interchange-dbt");
+        let source = crate::sources::testkit::sqlite_source("dbt_source", None);
+        crate::sources::with_test_sources(vec![source], vec![], || {
+            let document = r#"version: 2
+models:
+  - name: orders
+    semantic_model: true
+    columns:
+      - name: id
+        data_type: integer
+        entity: {type: primary}
+      - name: total
+        data_type: integer
+        dimension: {type: categorical}
+    metrics:
+      - name: order_count
+        type: simple
+        agg: count
+        expr: id
+"#;
+            let (status, body) = m3_call(
+                &k,
+                &db,
+                "POST",
+                "/api/v1/ontology/interchange/import",
+                serde_json::json!({
+                    "format": "dbt_1_12", "document": document,
+                    "source_bindings": {"orders": "dbt_source"}, "persist_proposals": true
+                }),
+            );
+            assert_eq!(status, "200 OK", "{body}");
+            assert_eq!(body["data"]["recorded"]["proposals"], 6);
+            assert_eq!(body["data"]["report"]["format"], "dbt_1_12");
+            assert!(crate::http::active_ontology_for(&k, None).is_none());
+        });
+    }
+
+    #[test]
+    fn interchange_dbt_legacy_top_level_semantic_models_is_unsupported() {
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("interchange-dbt-legacy-layout");
+        let (status, body) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/ontology/interchange/import",
+            serde_json::json!({"format": "dbt_1_12",
+                "document": "version: 2\nsemantic_models:\n  - name: orders\n    model: ref('orders')\n",
+                "source_bindings": {}}),
+        );
+        assert_eq!(status, "415 Unsupported Media Type", "{body}");
+        assert_eq!(body["error"]["code"], "INTERCHANGE_DBT_LAYOUT_UNSUPPORTED");
+    }
+
+    #[test]
+    fn interchange_dbt_binding_names_only_embedded_models() {
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("interchange-dbt-bindings");
+        let source = crate::sources::testkit::sqlite_source("dbt_source", None);
+        crate::sources::with_test_sources(vec![source], vec![], || {
+            let (status, body) = m3_call(
+                &k,
+                &db,
+                "POST",
+                "/api/v1/ontology/interchange/import",
+                serde_json::json!({
+                    "format": "dbt_1_12",
+                    "document": "version: 2\nmodels:\n  - name: orders\n    semantic_model: true\n    columns:\n      - name: id\n        data_type: integer\n",
+                    "source_bindings": {"orders": "dbt_source", "unknown": "dbt_source"},
+                    "persist_proposals": true
+                }),
+            );
+            assert_eq!(status, "400 Bad Request", "{body}");
+            assert_eq!(body["error"]["code"], "INTERCHANGE_ARGUMENT_INVALID");
+            assert!(crate::http::active_ontology_for(&k, None).is_none());
+        });
+    }
+
+    #[test]
+    fn interchange_import_preview_does_not_expose_bound_source_to_viewer() {
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("interchange-import-viewer");
+        let source = crate::sources::testkit::sqlite_source("private_source", None);
+        crate::sources::with_test_sources(vec![source], vec![], || {
+            let (status, body) = m3_call_as(
+                &k,
+                &db,
+                &["viewer"],
+                "POST",
+                "/api/v1/ontology/interchange/import",
+                serde_json::json!({
+                    "format": "dbt_1_12",
+                    "document": "version: 2\nmodels:\n  - name: orders\n    semantic_model: true\n    columns:\n      - name: id\n        data_type: integer\n",
+                    "source_bindings": {"orders": "private_source"}
+                }),
+            );
+            assert_eq!(status, "403 Forbidden", "{body}");
+            assert!(!body.to_string().contains("private_source"));
+            assert!(!body.to_string().contains("losses"));
+        });
+    }
+
+    #[test]
+    fn interchange_future_format_version_is_unsupported() {
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("interchange-version");
+        let (status, body) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/ontology/interchange/import",
+            serde_json::json!({
+                "format": "ossie_0_3",
+                "document": "version: 9.0.0\nname: shop\ndatasets:\n  - name: orders\n    source: orders\n"
+            }),
+        );
+        assert_eq!(status, "415 Unsupported Media Type", "{body}");
+        assert_eq!(body["error"]["code"], "INTERCHANGE_VERSION_UNSUPPORTED");
+        assert!(
+            body.get("losses").is_none(),
+            "a version refusal has no construct report: {body}"
+        );
+    }
+
+    #[test]
+    fn interchange_unmapped_ontology_returns_complete_loss_report() {
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("interchange-unmapped");
+        let (status, body) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/ontology",
+            serde_json::json!({"definition": m3_def("shop", "Unmapped")}),
+        );
+        assert_eq!(status, "200 OK", "{body}");
+        let (status, body) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/ontology/interchange/export",
+            serde_json::json!({"format": "ossie_0_3"}),
+        );
+        assert_eq!(status, "422 Unprocessable Content", "{body}");
+        assert_eq!(body["error"]["code"], "INTERCHANGE_LOSS_REFUSED");
+        assert_eq!(body["report"]["losses"][0]["reason_code"], "UNMAPPED_CLASS");
+    }
+
+    #[test]
+    fn interchange_import_persists_only_proposals_with_imported_basis() {
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("interchange-proposals");
+        let source = crate::sources::testkit::sqlite_source("pg", None);
+        crate::sources::with_test_sources(vec![source], vec![], || {
+            let document = serde_json::json!({
+                "version": "0.3.0.dev0",
+                "name": "shop",
+                "datasets": [{
+                    "name": "orders",
+                    "source": "orders",
+                    "primary_key": ["id"],
+                    "fields": [{"name": "id", "expression": {"sql": "\"id\""}, "datatype": "Integer"}]
+                }]
+            });
+            let (status, body) = m3_call(
+                &k,
+                &db,
+                "POST",
+                "/api/v1/ontology/interchange/import",
+                serde_json::json!({
+                    "format": "ossie_0_3",
+                    "document": document.to_string(),
+                    "source_bindings": {"orders": "pg"},
+                    "persist_proposals": true
+                }),
+            );
+            assert_eq!(status, "200 OK", "{body}");
+            assert!(crate::http::active_ontology_for(&k, None).is_none());
+            let proposals = k
+                .scan_by_type(
+                    &crate::Subject::with_roles("test", &["admin"]),
+                    aikoql_kernel::knowledge::proposal::PROPOSAL_TYPE,
+                )
+                .unwrap();
+            assert_eq!(proposals.len(), 3);
+            for ko in proposals {
+                let proposal = aikoql_kernel::knowledge::proposal::ProposalDef::from_property_map(
+                    &ko.properties,
+                )
+                .unwrap();
+                assert_eq!(proposal.basis.as_str(), "imported_declaration");
+                assert!(
+                    proposal
+                        .source_refs
+                        .iter()
+                        .any(|reference| reference.source == "pg"
+                            && reference.snapshot.as_deref()
+                                == body["data"]["report"]["source_digest"].as_str()),
+                    "each candidate must carry its document and bound source: {proposal:?}"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn interchange_identical_persistent_import_is_idempotent_through_rest() {
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("interchange-repeat-import");
+        let source = crate::sources::testkit::sqlite_source("repeat_source", None);
+        crate::sources::with_test_sources(vec![source], vec![], || {
+            let document = serde_json::json!({
+                "version": "0.3.0.dev0",
+                "name": "shop",
+                "datasets": [{
+                    "name": "orders",
+                    "source": "orders",
+                    "fields": [{"name": "id", "expression": {"sql": "\"id\""}, "datatype": "Integer"}]
+                }]
+            });
+            let request = serde_json::json!({
+                "format": "ossie_0_3",
+                "document": document.to_string(),
+                "source_bindings": {"orders": "repeat_source"},
+                "persist_proposals": true
+            });
+            let (first_status, first) = m3_call(
+                &k,
+                &db,
+                "POST",
+                "/api/v1/ontology/interchange/import",
+                request.clone(),
+            );
+            assert_eq!(first_status, "200 OK", "{first}");
+            let (second_status, second) = m3_call(
+                &k,
+                &db,
+                "POST",
+                "/api/v1/ontology/interchange/import",
+                request.clone(),
+            );
+            assert_eq!(second_status, "200 OK", "{second}");
+            assert_eq!(
+                second["data"]["recorded"]["run"], first["data"]["recorded"]["run"],
+                "identical import in one scope must retain its run identity"
+            );
+            assert_eq!(second["data"]["recorded"]["already_recorded"], true);
+            let proposals = k
+                .scan_by_type(
+                    &crate::Subject::with_roles("test", &["admin"]),
+                    aikoql_kernel::knowledge::proposal::PROPOSAL_TYPE,
+                )
+                .unwrap();
+            assert_eq!(
+                proposals.len(),
+                3,
+                "retry must not create duplicate proposals"
+            );
+            drop(proposals);
+            drop(k);
+            let reopened = crate::Kernel::open(
+                std::sync::Arc::new(aikoql_storage_v2::AikoqlStorageEngineV2::open(&db).unwrap()),
+                std::sync::Arc::new(crate::SystemClock),
+                0,
+            )
+            .unwrap();
+            let (status, after_restart) = m3_call(
+                &reopened,
+                &db,
+                "POST",
+                "/api/v1/ontology/interchange/import",
+                request,
+            );
+            assert_eq!(status, "200 OK", "{after_restart}");
+            assert_eq!(
+                after_restart["data"]["recorded"]["run"],
+                first["data"]["recorded"]["run"]
+            );
+            assert_eq!(after_restart["data"]["recorded"]["already_recorded"], true);
+            let proposals = reopened
+                .scan_by_type(
+                    &crate::Subject::with_roles("test", &["admin"]),
+                    aikoql_kernel::knowledge::proposal::PROPOSAL_TYPE,
+                )
+                .unwrap();
+            assert_eq!(proposals.len(), 3);
+        });
+    }
+
+    #[test]
+    fn interchange_simultaneous_persistent_import_has_one_run_and_one_proposal_batch() {
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("interchange-concurrent-import");
+        let source = crate::sources::testkit::sqlite_source("concurrent_source", None);
+        crate::sources::with_test_sources(vec![source], vec![], || {
+            let document = serde_json::json!({
+                "version": "0.3.0.dev0", "name": "shop",
+                "datasets": [{"name": "orders", "source": "orders",
+                    "fields": [{"name": "id", "expression": {"sql": "\"id\""},
+                        "datatype": "Integer"}]}]
+            });
+            let request = serde_json::json!({
+                "format": "ossie_0_3", "document": document.to_string(),
+                "source_bindings": {"orders": "concurrent_source"},
+                "persist_proposals": true
+            });
+            let replies = std::thread::scope(|scope| {
+                let workers: Vec<_> = (0..8)
+                    .map(|_| {
+                        let request = request.clone();
+                        scope.spawn(|| {
+                            m3_call(
+                                &k,
+                                &db,
+                                "POST",
+                                "/api/v1/ontology/interchange/import",
+                                request,
+                            )
+                        })
+                    })
+                    .collect();
+                workers
+                    .into_iter()
+                    .map(|worker| worker.join().unwrap())
+                    .collect::<Vec<_>>()
+            });
+            let mut runs = std::collections::BTreeSet::new();
+            for (status, body) in replies {
+                assert_eq!(status, "200 OK", "{body}");
+                runs.insert(body["data"]["recorded"]["run"].as_str().unwrap().to_owned());
+            }
+            assert_eq!(
+                runs.len(),
+                1,
+                "concurrent retries created distinct import runs"
+            );
+            let proposals = k
+                .scan_by_type(
+                    &crate::Subject::with_roles("admin", &["admin"]),
+                    aikoql_kernel::knowledge::proposal::PROPOSAL_TYPE,
+                )
+                .unwrap();
+            assert_eq!(
+                proposals.len(),
+                3,
+                "concurrent retries duplicated proposals"
+            );
+            assert!(crate::http::active_ontology_for(&k, None).is_none());
+        });
+    }
+
+    #[test]
+    fn interchange_partial_failure_writes_no_proposal_evidence_or_run() {
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("interchange-partial-failure");
+        let source = crate::sources::testkit::sqlite_source("bound", None);
+        crate::sources::with_test_sources(vec![source], vec![], || {
+            let document = serde_json::json!({"version": "0.3.0.dev0", "name": "shop",
+            "datasets": [
+                {"name": "orders", "source": "orders", "fields": [{"name": "id", "expression": {"sql": "\"id\""}, "datatype": "Integer"}]},
+                {"name": "customers", "source": "customers", "fields": [{"name": "id", "expression": {"sql": "\"id\""}, "datatype": "Integer"}]}
+            ]});
+            let (status, _) = m3_call(
+                &k,
+                &db,
+                "POST",
+                "/api/v1/ontology/interchange/import",
+                serde_json::json!({"format": "ossie_0_3", "document": document.to_string(),
+                    "source_bindings": {"orders": "bound"}, "persist_proposals": true}),
+            );
+            assert_ne!(status, "200 OK");
+            let admin = crate::Subject::with_roles("admin", &["admin"]);
+            for kind in [
+                aikoql_kernel::knowledge::proposal::PROPOSAL_TYPE,
+                aikoql_kernel::knowledge::proposal::EVIDENCE_TYPE,
+                aikoql_kernel::knowledge::proposal::RUN_TYPE,
+            ] {
+                assert!(
+                    k.scan_by_type(&admin, kind).unwrap().is_empty(),
+                    "partial write of {kind}"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn interchange_dbt_top_level_simple_metric_imports_through_rest() {
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("interchange-dbt-top-level-metric");
+        let source = crate::sources::testkit::sqlite_source("metric_source", None);
+        crate::sources::with_test_sources(vec![source], vec![], || {
+            let document =
+                include_str!("../../../../ingestion/tests/fixtures/dbt-1.12-model-embedded.yml");
+            let (status, body) = m3_call(
+                &k,
+                &db,
+                "POST",
+                "/api/v1/ontology/interchange/import",
+                serde_json::json!({
+                    "format": "dbt_1_12",
+                    "document": document,
+                    "source_bindings": {"orders": "metric_source"}
+                }),
+            );
+            assert_eq!(
+                status, "200 OK",
+                "top-level simple metric should map: {body}"
+            );
+            let metrics = body["data"]["definition"]["metrics"]["List"]
+                .as_array()
+                .unwrap();
+            assert_eq!(metrics.len(), 1);
+            assert_eq!(metrics[0]["Map"]["id"]["Text"], "order_count");
+        });
+    }
+
+    #[test]
+    fn interchange_imported_extension_cannot_claim_certified_metric_through_rest() {
+        use aikoql_ingestion::interchange::{self, ossie, Format};
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("interchange-untrusted-certification");
+        let source = crate::sources::testkit::sqlite_source("metric_source", None);
+        crate::sources::with_test_sources(vec![source], vec![], || {
+            let external = serde_json::json!({
+                "version": "0.3.0.dev0", "name": "shop",
+                "datasets": [{"name": "orders", "source": "orders", "fields": [
+                    {"name": "amount", "expression": {"sql": "\"amount\""}, "datatype": "Integer"}]}],
+                "metrics": [{"name": "revenue", "expression": {"sql": "SUM(\"orders\".\"amount\")"}}]
+            });
+            let parsed =
+                interchange::preflight_import(Format::Ossie03, &external.to_string()).unwrap();
+            let definition = ossie::import(
+                &parsed,
+                &std::collections::BTreeMap::from([("orders".into(), "metric_source".into())]),
+                false,
+                false,
+            )
+            .unwrap()
+            .definition;
+            let mut document = ossie::export(&definition.to_property_map(), false, false)
+                .unwrap()
+                .document;
+            let metric = &mut document["nonportable_extensions"][0]["data"]["aikoql_properties"]
+                ["metrics"]["List"][0]["Map"];
+            metric["status"] = serde_json::json!({"Text": "certified"});
+            metric["certification"] = serde_json::json!({"Text": "attacker-claim"});
+            let dataset = document["datasets"][0]["name"].as_str().unwrap().to_owned();
+            let mut bindings = serde_json::Map::new();
+            bindings.insert(dataset, serde_json::json!("metric_source"));
+            let request = serde_json::json!({"format": "ossie_0_3", "document": document.to_string(),
+                "source_bindings": bindings, "persist_proposals": true});
+            let (status, refused) = m3_call(
+                &k,
+                &db,
+                "POST",
+                "/api/v1/ontology/interchange/import",
+                request.clone(),
+            );
+            assert_eq!(status, "422 Unprocessable Content", "{refused}");
+            assert!(refused["report"]["losses"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|loss| loss["reason_code"] == "IMPORTED_GOVERNANCE_UNTRUSTED"));
+            let (status, accepted) = m3_call(
+                &k,
+                &db,
+                "POST",
+                "/api/v1/ontology/interchange/import",
+                serde_json::json!({"format": "ossie_0_3", "document": request["document"],
+                    "source_bindings": request["source_bindings"], "allow_drop": true,
+                    "persist_proposals": true}),
+            );
+            assert_eq!(status, "200 OK", "{accepted}");
+            assert_eq!(
+                accepted["data"]["definition"]["metrics"]["List"][0]["Map"]["status"]["Text"],
+                "draft"
+            );
+            assert!(
+                accepted["data"]["definition"]["metrics"]["List"][0]["Map"]["certification"]
+                    .is_null()
+            );
+        });
+    }
+
+    #[test]
+    fn interchange_request_duplicate_source_binding_key_is_rejected_before_lookup() {
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("interchange-duplicate-binding-key");
+        let source_a = crate::sources::testkit::sqlite_source("source_a", None);
+        let source_b = crate::sources::testkit::sqlite_source("source_b", None);
+        crate::sources::with_test_sources(vec![source_a, source_b], vec![], || {
+            let document = "version: 2\nmodels:\n  - name: orders\n    semantic_model: true\n    columns:\n      - {name: id, data_type: integer}\n";
+            let raw = format!(
+                "{{\"format\":\"dbt_1_12\",\"document\":{},\"source_bindings\":{{\"orders\":\"source_a\",\"orders\":\"source_b\"}}}}",
+                serde_json::to_string(document).unwrap()
+            );
+            let (status, body) = m3_call_raw_as(
+                &k,
+                &db,
+                &["admin"],
+                "POST",
+                "/api/v1/ontology/interchange/import",
+                &raw,
+            );
+            assert_eq!(status, "400 Bad Request", "{body}");
+            assert_eq!(body["error"]["code"], "INTERCHANGE_ARGUMENT_INVALID");
+        });
+    }
+
+    #[test]
+    fn interchange_dbt_wrong_type_description_is_rejected_through_rest() {
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("interchange-dbt-description-type");
+        let source = crate::sources::testkit::sqlite_source("metric_source", None);
+        crate::sources::with_test_sources(vec![source], vec![], || {
+            let document =
+                include_str!("../../../../ingestion/tests/fixtures/dbt-1.12-model-embedded.yml")
+                    .replace(
+                        "semantic_model: true",
+                        "semantic_model: true\n    description: [secret]",
+                    );
+            let (status, body) = m3_call(
+                &k,
+                &db,
+                "POST",
+                "/api/v1/ontology/interchange/import",
+                serde_json::json!({"format": "dbt_1_12", "document": document,
+                    "source_bindings": {"orders": "metric_source"}}),
+            );
+            assert_eq!(status, "400 Bad Request", "{body}");
+            assert_eq!(body["error"]["code"], "INTERCHANGE_DOCUMENT_INVALID");
+        });
+    }
+
+    #[test]
+    fn interchange_rest_and_mcp_preview_return_the_same_candidate_and_report() {
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("interchange-mcp-parity");
+        let source = crate::sources::testkit::sqlite_source("metric_source", None);
+        crate::sources::with_test_sources(vec![source], vec![], || {
+            let request = serde_json::json!({"format": "dbt_1_12",
+                "document": include_str!("../../../../ingestion/tests/fixtures/dbt-1.12-model-embedded.yml"),
+                "source_bindings": {"orders": "metric_source"}});
+            let (status, rest) = m3_call(
+                &k,
+                &db,
+                "POST",
+                "/api/v1/ontology/interchange/import",
+                request.clone(),
+            );
+            assert_eq!(status, "200 OK", "{rest}");
+            let mut session = crate::session::McpSession {
+                roles: vec!["admin".into()],
+                ..Default::default()
+            };
+            let txns: crate::tools::txn::TxnRegistry = Default::default();
+            let mut args = request;
+            args["subject"] = serde_json::json!("admin");
+            args["roles"] = serde_json::json!(["admin"]);
+            let mcp = crate::tool_registry::call_tool(
+                &k,
+                "ontology_import",
+                &args,
+                &db.to_string_lossy(),
+                &mut session,
+                None,
+                &txns,
+            )
+            .unwrap();
+            assert_eq!(mcp["isError"], false, "{mcp}");
+            let text = mcp["content"][0]["text"].as_str().unwrap();
+            let data: serde_json::Value = serde_json::from_str(text).unwrap();
+            assert_eq!(data, rest["data"]);
+        });
+    }
+
+    #[test]
+    fn interchange_rest_and_mcp_graph_export_contracts_match() {
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("interchange-export-parity");
+        let (status, body) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/ontology",
+            serde_json::json!({"definition": m3_def("shop", "Order")}),
+        );
+        assert_eq!(status, "200 OK", "{body}");
+        let request = serde_json::json!({"format": "jsonld", "allow_approximation": true,
+            "allow_drop": true});
+        let (status, rest) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/ontology/interchange/export",
+            request.clone(),
+        );
+        assert_eq!(status, "200 OK", "{rest}");
+        let mut session = crate::session::McpSession {
+            roles: vec!["admin".into()],
+            ..Default::default()
+        };
+        let txns: crate::tools::txn::TxnRegistry = Default::default();
+        let mut args = request;
+        args["subject"] = serde_json::json!("admin");
+        args["roles"] = serde_json::json!(["admin"]);
+        let mcp = crate::tool_registry::call_tool(
+            &k,
+            "ontology_export",
+            &args,
+            &db.to_string_lossy(),
+            &mut session,
+            None,
+            &txns,
+        )
+        .unwrap();
+        assert_eq!(mcp["isError"], false, "{mcp}");
+        let data: serde_json::Value =
+            serde_json::from_str(mcp["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(data, rest["data"]);
+    }
+
+    #[test]
+    fn interchange_dbt_numeric_aggregate_on_text_is_a_loss_with_report() {
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("interchange-dbt-numeric-type");
+        let source = crate::sources::testkit::sqlite_source("metric_source", None);
+        crate::sources::with_test_sources(vec![source], vec![], || {
+            let top = "version: 2\nmodels:\n  - name: orders\n    semantic_model: true\n    columns:\n      - {name: label, data_type: text}\nmetrics:\n  - {name: sum_label, type: simple, agg: sum, expr: label}\n";
+            let local = "version: 2\nmodels:\n  - name: orders\n    semantic_model: true\n    columns:\n      - {name: label, data_type: text}\n    metrics:\n      - {name: sum_label, type: simple, agg: sum, expr: label}\n";
+            let bool_top = "version: 2\nmodels:\n  - name: orders\n    semantic_model: true\n    columns:\n      - {name: flag, data_type: boolean}\nmetrics:\n  - {name: min_flag, type: simple, agg: min, expr: flag}\n";
+            let bool_local = "version: 2\nmodels:\n  - name: orders\n    semantic_model: true\n    columns:\n      - {name: flag, data_type: boolean}\n    metrics:\n      - {name: min_flag, type: simple, agg: min, expr: flag}\n";
+            for (document, path) in [
+                (top, "/metrics/0"),
+                (local, "/models/0/metrics/0"),
+                (bool_top, "/metrics/0"),
+                (bool_local, "/models/0/metrics/0"),
+            ] {
+                let (status, body) = m3_call(
+                    &k,
+                    &db,
+                    "POST",
+                    "/api/v1/ontology/interchange/import",
+                    serde_json::json!({"format": "dbt_1_12", "document": document,
+                        "source_bindings": {"orders": "metric_source"}}),
+                );
+                assert_eq!(status, "422 Unprocessable Content", "{body}");
+                assert!(
+                    body["report"]["losses"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|entry| entry["path"] == path
+                            && entry["reason_code"] == "DBT_METRIC_UNSUPPORTED"),
+                    "{body}"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn interchange_ossie_min_boolean_is_a_loss_with_report() {
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("interchange-ossie-bool-min");
+        let source = crate::sources::testkit::sqlite_source("metric_source", None);
+        crate::sources::with_test_sources(vec![source], vec![], || {
+            let document = serde_json::json!({"version": "0.3.0.dev0", "name": "shop",
+                "datasets": [{"name": "orders", "source": "orders", "fields": [{"name": "flag",
+                    "expression": {"sql": "\"flag\""}, "datatype": "Boolean"}]}],
+                "metrics": [{"name": "min_flag", "expression": {"sql": "MIN(\"orders\".\"flag\")"}}]});
+            let (status, body) = m3_call(
+                &k,
+                &db,
+                "POST",
+                "/api/v1/ontology/interchange/import",
+                serde_json::json!({"format": "ossie_0_3", "document": document.to_string(),
+                    "source_bindings": {"orders": "metric_source"}}),
+            );
+            assert_eq!(status, "422 Unprocessable Content", "{body}");
+            assert!(
+                body["report"]["losses"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|entry| entry["path"] == "/metrics/0"
+                        && entry["reason_code"] == "METRIC_FIELD_TYPE_UNSUPPORTED"),
+                "{body}"
+            );
+        });
+    }
+
+    #[test]
+    fn interchange_ossie_mixed_numeric_arithmetic_reports_metric_loss() {
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("interchange-ossie-mixed-numeric");
+        let source = crate::sources::testkit::sqlite_source("metric_source", None);
+        crate::sources::with_test_sources(vec![source], vec![], || {
+            let document = serde_json::json!({"version": "0.3.0.dev0", "name": "shop",
+                "datasets": [{"name": "orders", "source": "orders", "fields": [{"name": "amount",
+                    "expression": {"sql": "\"amount\""}, "datatype": "Float"}]}],
+                "metrics": [{"name": "bad_arith", "expression": {"sql": "SUM(\"orders\".\"amount\" + 1)"}}]});
+            let (status, body) = m3_call(
+                &k,
+                &db,
+                "POST",
+                "/api/v1/ontology/interchange/import",
+                serde_json::json!({"format": "ossie_0_3", "document": document.to_string(),
+                    "source_bindings": {"orders": "metric_source"}}),
+            );
+            assert_eq!(status, "422 Unprocessable Content", "{body}");
+            assert!(
+                body["report"]["losses"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|entry| entry["path"] == "/metrics/0"
+                        && entry["reason_code"] == "METRIC_FIELD_TYPE_UNSUPPORTED"),
+                "{body}"
+            );
+        });
+    }
+
+    #[test]
+    fn interchange_ossie_unsafe_integer_literal_reports_metric_loss() {
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("interchange-ossie-big-literal");
+        let source = crate::sources::testkit::sqlite_source("metric_source", None);
+        crate::sources::with_test_sources(vec![source], vec![], || {
+            let document = serde_json::json!({"version": "0.3.0.dev0", "name": "shop",
+                "datasets": [{"name": "orders", "source": "orders", "fields": [{"name": "amount", "expression": {"sql": "\"amount\""}, "datatype": "Integer"}]}],
+                "metrics": [{"name": "big", "expression": {"sql": "SUM(\"orders\".\"amount\" + 9007199254740993)"}}]});
+            let (status, body) = m3_call(
+                &k,
+                &db,
+                "POST",
+                "/api/v1/ontology/interchange/import",
+                serde_json::json!({"format": "ossie_0_3", "document": document.to_string(),
+                    "source_bindings": {"orders": "metric_source"}}),
+            );
+            assert_eq!(status, "422 Unprocessable Content", "{body}");
+            assert!(
+                body["report"]["losses"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|entry| entry["path"] == "/metrics/0"
+                        && entry["reason_code"] == "METRIC_FIELD_TYPE_UNSUPPORTED"),
+                "{body}"
+            );
+        });
+    }
+
+    #[test]
+    fn interchange_ossie_closed_metric_expressions_import_through_rest() {
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("interchange-ossie-expressions");
+        let source = crate::sources::testkit::sqlite_source("metric_source", None);
+        crate::sources::with_test_sources(vec![source], vec![], || {
+            let document = serde_json::json!({"version": "0.3.0.dev0", "name": "shop",
+            "datasets": [{"name": "orders", "source": "orders", "fields": [
+                {"name": "price", "expression": {"sql": "\"price\""}, "datatype": "Integer"},
+                {"name": "quantity", "expression": {"sql": "\"quantity\""}, "datatype": "Integer"},
+                {"name": "unit-price", "expression": {"sql": "\"unit-price\""}, "datatype": "Integer"},
+                {"name": "café", "expression": {"sql": "\"café\""}, "datatype": "Integer"}]}],
+            "metrics": [
+                {"name": "distinct_prices", "expression": {"sql": "COUNT(DISTINCT \"orders\".\"price\")"}},
+                {"name": "revenue", "expression": {"sql": "SUM(\"orders\".\"price\" * \"orders\".\"quantity\")"}},
+                {"name": "odd_name", "expression": {"sql": "SUM(\"orders\".\"unit-price\")"}},
+                {"name": "unicode_name", "expression": {"sql": "SUM(\"orders\".\"café\")"}},
+                {"name": "distinct_lowercase", "expression": {"sql": "count(distinct \"orders\".\"price\")"}}
+            ]});
+            let (status, body) = m3_call(
+                &k,
+                &db,
+                "POST",
+                "/api/v1/ontology/interchange/import",
+                serde_json::json!({"format": "ossie_0_3", "document": document.to_string(),
+                    "source_bindings": {"orders": "metric_source"}}),
+            );
+            assert_eq!(status, "200 OK", "{body}");
+            assert_eq!(
+                body["data"]["definition"]["metrics"]["List"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                5,
+                "{body}"
+            );
+        });
+    }
+
+    #[test]
+    fn interchange_under_limit_document_with_escaped_envelope_reaches_loss_report() {
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("interchange-escaped-envelope");
+        let source = crate::sources::testkit::sqlite_source("metric_source", None);
+        crate::sources::with_test_sources(vec![source], vec![], || {
+            let document = serde_json::json!({"version": "0.3.0.dev0", "name": "shop",
+                "description": format!("café{}", "\"".repeat(400_000)),
+                "datasets": [{"name": "orders", "source": "orders", "fields": [{"name": "id",
+                    "expression": {"sql": "\"id\""}, "datatype": "Integer"}]}]})
+            .to_string();
+            assert!(document.len() < aikoql_ingestion::interchange::MAX_DOCUMENT_BYTES);
+            let request = serde_json::json!({"format": "ossie_0_3", "document": document,
+                "source_bindings": {"orders": "metric_source"}});
+            let (status, body) = m3_call(
+                &k,
+                &db,
+                "POST",
+                "/api/v1/ontology/interchange/import",
+                request.clone(),
+            );
+            assert_eq!(status, "422 Unprocessable Content", "{body}");
+            assert!(
+                body["report"]["losses"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|entry| entry["path"] == "/description"),
+                "{body}"
+            );
+            struct TestStream {
+                request: std::io::Cursor<Vec<u8>>,
+                reply: Vec<u8>,
+                first_read_limit: usize,
+            }
+            impl std::io::Read for TestStream {
+                fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                    if self.request.position() == 0 {
+                        let limit = buf.len().min(self.first_read_limit);
+                        std::io::Read::read(&mut self.request, &mut buf[..limit])
+                    } else {
+                        std::io::Read::read(&mut self.request, buf)
+                    }
+                }
+            }
+            impl std::io::Write for TestStream {
+                fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                    self.reply.extend_from_slice(buf);
+                    Ok(buf.len())
+                }
+                fn flush(&mut self) -> std::io::Result<()> {
+                    Ok(())
+                }
+            }
+            let json = request.to_string();
+            assert!(json.len() > crate::mcp_http::MAX_BODY);
+            let wire = format!("POST /api/v1/ontology/interchange/import HTTP/1.1\r\nAuthorization: Bearer tok\r\nContent-Length: {}\r\n\r\n{json}", json.len());
+            let first_read_limit = wire
+                .as_bytes()
+                .windows(2)
+                .position(|pair| pair == [0xc3, 0xa9])
+                .unwrap()
+                + 1;
+            let mut stream = TestStream {
+                request: std::io::Cursor::new(wire.into_bytes()),
+                reply: Vec::new(),
+                first_read_limit,
+            };
+            let sessions = Mutex::new(HashMap::from([(
+                "tok".to_owned(),
+                crate::HttpSession {
+                    username: "admin".into(),
+                    roles: vec!["admin".into()],
+                    created: std::time::Instant::now(),
+                    ttl_secs: 86_400,
+                },
+            )]));
+            let rate = Mutex::new(crate::rate_limiter::RateLimiter::new(false, 1));
+            let auth = crate::http::AuthResolver::new(vec![], None, 86_400);
+            crate::http::handle_http(
+                &mut stream,
+                "127.0.0.1".parse().unwrap(),
+                &k,
+                &sessions,
+                &std::sync::Arc::new(db.to_string_lossy().to_string()),
+                &aikoql_kernel::knowledge::ontology::OntologyRegistry::empty(),
+                &rate,
+                &auth,
+                None,
+                None,
+            );
+            assert!(
+                String::from_utf8_lossy(&stream.reply).starts_with("HTTP/1.0 422"),
+                "{}",
+                String::from_utf8_lossy(&stream.reply[..stream.reply.len().min(300)])
+            );
+            let response = String::from_utf8(stream.reply).unwrap();
+            let actual: serde_json::Value =
+                serde_json::from_str(response.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+            assert_eq!(
+                actual["report"]["source_digest"],
+                body["report"]["source_digest"]
+            );
+        });
+    }
+
+    #[test]
+    fn interchange_approved_import_batch_adopts_atomically() {
+        use aikoql_kernel::knowledge::governance::{Review, ReviewKind};
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("interchange-adopt");
+        let source = crate::sources::testkit::sqlite_source("pg", None);
+        crate::sources::with_test_sources(vec![source], vec![], || {
+            let document = serde_json::json!({"version": "0.3.0.dev0", "name": "shop", "datasets": [
+                {"name": "orders", "source": "orders", "fields": [{"name": "id", "expression": {"sql": "\"id\""}, "datatype": "Integer"}]}
+            ]});
+            let (status, body) = m3_call(
+                &k,
+                &db,
+                "POST",
+                "/api/v1/ontology/interchange/import",
+                serde_json::json!({
+                    "format": "ossie_0_3", "document": document.to_string(), "source_bindings": {"orders": "pg"}, "persist_proposals": true
+                }),
+            );
+            assert_eq!(status, "200 OK", "{body}");
+            let proposals = k
+                .scan_by_type(
+                    &crate::Subject::with_roles("admin", &["admin"]),
+                    aikoql_kernel::knowledge::proposal::PROPOSAL_TYPE,
+                )
+                .unwrap();
+            assert_eq!(proposals.len(), 3);
+            let ids: Vec<_> = proposals.iter().map(|p| p.koid).collect();
+            let input = serde_json::json!({"namespace": "shop", "version": "1", "expected_version": 0,
+                "proposals": ids.iter().map(|id| id.to_hex()).collect::<Vec<_>>()});
+            let (status, _) = m3_call(
+                &k,
+                &db,
+                "POST",
+                "/api/v1/ontology/interchange/adopt",
+                input.clone(),
+            );
+            assert_eq!(status, "403 Forbidden");
+            for id in &ids {
+                k.review(Review {
+                    context: crate::Subject::with_roles("requester", &["admin"]).into(),
+                    target: *id,
+                    kind: ReviewKind::RequestReview,
+                    rationale: None,
+                    evidence: Vec::new(),
+                })
+                .unwrap();
+                k.review(Review {
+                    context: crate::Subject::with_roles("reviewer", &["admin"]).into(),
+                    target: *id,
+                    kind: ReviewKind::Approve,
+                    rationale: None,
+                    evidence: Vec::new(),
+                })
+                .unwrap();
+            }
+            let (status, body) =
+                m3_call(&k, &db, "POST", "/api/v1/ontology/interchange/adopt", input);
+            assert_eq!(status, "200 OK", "{body}");
+            let (head, _) =
+                crate::http::active_ontology_for(&k, None).expect("batch publication active");
+            let def = aikoql_kernel::OntologyDef::from_property_map(&head.properties).unwrap();
+            assert_eq!(def.classes.len(), 1);
+            assert_eq!(def.property_defs.len(), 1);
+            assert_eq!(def.mappings.len(), 1);
+            assert_eq!(
+                def.origin,
+                Some(aikoql_kernel::knowledge::ontology::OntologyOrigin::Imported)
+            );
+            let stale = serde_json::json!({"namespace": "shop", "version": "2",
+                "ontology": head.koid.to_hex(), "expected_version": 0,
+                "proposals": ids.iter().map(|id| id.to_hex()).collect::<Vec<_>>()});
+            let (status, reply) =
+                m3_call(&k, &db, "POST", "/api/v1/ontology/interchange/adopt", stale);
+            assert_eq!(status, "409 Conflict", "{reply}");
+        });
+    }
+
+    #[test]
+    fn cross_tenant_interchange_canary_absent_from_body_log_and_store() {
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("interchange-tenant-canary");
+        let canary = "pr15-private-tenant-canary-8fd3";
+        let mut definition = m3_def("private", "Order");
+        definition["classes"][0]["description"] = serde_json::json!(canary);
+        let (status, body) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/ontology",
+            serde_json::json!({"tenant": "tenant_one", "definition": definition}),
+        );
+        assert_eq!(status, "200 OK", "{body}");
+        let logs = m3_warnings(|| {
+            let (status, body) = m3_call(
+                &k,
+                &db,
+                "POST",
+                "/api/v1/ontology/interchange/export",
+                serde_json::json!({"tenant": "tenant_two", "format": "ossie_0_3",
+                    "allow_drop": true, "allow_approximation": true}),
+            );
+            assert_eq!(status, "404 Not Found", "{body}");
+            assert!(!body.to_string().contains(canary), "{body}");
+        });
+        assert!(!logs.contains(canary), "{logs}");
+        let tenant_two = crate::Subject::with_roles("admin", &["admin"]).in_tenant("tenant_two");
+        let proposals = k
+            .scan_by_type(
+                &tenant_two,
+                aikoql_kernel::knowledge::proposal::PROPOSAL_TYPE,
+            )
+            .unwrap();
+        assert!(proposals.is_empty());
+        assert!(crate::http::active_ontology_for(&k, Some("tenant_two")).is_none());
+    }
+
+    #[test]
+    fn interchange_foreign_source_binding_is_indistinguishable_from_missing_source() {
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("interchange-foreign-source");
+        let foreign = crate::sources::testkit::sqlite_source("hidden_source", Some("tenant_one"));
+        crate::sources::with_test_sources(vec![foreign], vec![], || {
+            let document = serde_json::json!({"version": "0.3.0.dev0", "name": "shop",
+                "datasets": [{"name": "orders", "source": "orders",
+                    "fields": [{"name": "id", "expression": {"sql": "\"id\""},
+                        "datatype": "Integer"}]}]})
+            .to_string();
+            let mut replies = Vec::new();
+            for binding in ["hidden_source", "absent_source"] {
+                let (status, body) = m3_call(
+                    &k,
+                    &db,
+                    "POST",
+                    "/api/v1/ontology/interchange/import",
+                    serde_json::json!({"tenant": "tenant_two", "format": "ossie_0_3",
+                        "document": document.clone(), "source_bindings": {"orders": binding},
+                        "persist_proposals": true}),
+                );
+                assert!(!body.to_string().contains("hidden_source"), "{body}");
+                replies.push((status, body));
+            }
+            assert_eq!(
+                replies[0], replies[1],
+                "foreign source existence leaked through import response"
+            );
+            let tenant_two =
+                crate::Subject::with_roles("admin", &["admin"]).in_tenant("tenant_two");
+            assert!(k
+                .scan_by_type(
+                    &tenant_two,
+                    aikoql_kernel::knowledge::proposal::PROPOSAL_TYPE
+                )
+                .unwrap()
+                .is_empty());
+        });
+    }
+
+    #[test]
+    #[ignore = "million-row SQLite source fixture; dedicated CI zero-source-read gate"]
+    fn interchange_million_row_source_is_never_read() {
+        let _serial = crate::http::ontology_serial();
+        let source_db = crate::sources::testkit::tmp_db("interchange-million-no-read");
+        crate::sources::testkit::make(
+            &source_db,
+            "CREATE TABLE orders (id INTEGER PRIMARY KEY); \
+             WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x<1000000) \
+             INSERT INTO orders SELECT x FROM seq;",
+        );
+        let (k, db) = m3_kernel("interchange-million-no-read");
+        let source = crate::sources::testkit::sqlite_source("million", None);
+        let conn = crate::sources::testkit::conn(&source_db);
+        crate::sources::with_test_sources(vec![source], vec![("million".into(), conn)], || {
+            crate::sources::service::tool_sources_discover(
+                &k,
+                &serde_json::json!({"source": "million"}),
+                &db.to_string_lossy(),
+            )
+            .unwrap();
+            // After discovery, an exclusive database lock makes any connector
+            // read fail. Interchange may use the recorded schema, but cannot
+            // touch the million source rows during proposal creation.
+            let lock = rusqlite::Connection::open(&source_db).unwrap();
+            lock.execute_batch("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE;")
+                .unwrap();
+            assert!(rusqlite::Connection::open(&source_db)
+                .unwrap()
+                .query_row("SELECT id FROM orders LIMIT 1", [], |row| row
+                    .get::<_, i64>(0))
+                .is_err());
+            let document = serde_json::json!({"version": "0.3.0.dev0", "name": "shop",
+                "datasets": [{"name": "orders", "source": "orders", "primary_key": ["id"],
+                    "fields": [{"name": "id", "expression": {"sql": "\"id\""}, "datatype": "Integer"}]}]});
+            let (status, body) = m3_call(
+                &k,
+                &db,
+                "POST",
+                "/api/v1/ontology/interchange/import",
+                serde_json::json!({"format": "ossie_0_3", "document": document.to_string(),
+                    "source_bindings": {"orders": "million"}, "persist_proposals": true}),
+            );
+            assert_eq!(status, "200 OK", "{body}");
+            assert!(body["data"]["recorded"]["run"].is_string(), "{body}");
+            lock.execute_batch("ROLLBACK").unwrap();
+        });
+    }
+
+    #[test]
+    #[ignore = "100k SQLite source load after review and adoption; run in the interchange load gate"]
+    fn interchange_sqlite_100k_rows_import_after_reviewed_adoption() {
+        use aikoql_kernel::knowledge::governance::{Review, ReviewKind};
+        let _serial = crate::http::ontology_serial();
+        let source_db = crate::sources::testkit::tmp_db("interchange-100k");
+        crate::sources::testkit::make(
+            &source_db,
+            "CREATE TABLE orders (id INTEGER PRIMARY KEY); \
+             WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x<100000) \
+             INSERT INTO orders SELECT x FROM seq;",
+        );
+        let (k, db) = m3_kernel("interchange-sqlite-100k");
+        let mut source = crate::sources::testkit::sqlite_source("scale", None);
+        source.timeout_secs = 300;
+        crate::sources::with_test_sources(
+            vec![source],
+            vec![("scale".into(), crate::sources::testkit::conn(&source_db))],
+            || {
+                crate::sources::service::tool_sources_discover(
+                    &k,
+                    &serde_json::json!({"source": "scale"}),
+                    &db.to_string_lossy(),
+                )
+                .unwrap();
+                let document = serde_json::json!({"version": "0.3.0.dev0", "name": "shop",
+                "datasets": [{"name": "orders", "source": "orders", "primary_key": ["id"],
+                    "fields": [{"name": "id", "expression": {"sql": "\"id\""}, "datatype": "Integer"}]}]});
+                let (status, body) = m3_call(
+                    &k,
+                    &db,
+                    "POST",
+                    "/api/v1/ontology/interchange/import",
+                    serde_json::json!({"format": "ossie_0_3", "document": document.to_string(),
+                    "source_bindings": {"orders": "scale"}, "persist_proposals": true}),
+                );
+                assert_eq!(status, "200 OK", "{body}");
+                let proposals = k
+                    .scan_by_type(
+                        &crate::Subject::with_roles("admin", &["admin"]),
+                        aikoql_kernel::knowledge::proposal::PROPOSAL_TYPE,
+                    )
+                    .unwrap();
+                let ids: Vec<_> = proposals.iter().map(|proposal| proposal.koid).collect();
+                for id in &ids {
+                    for (actor, kind) in [
+                        ("requester", ReviewKind::RequestReview),
+                        ("reviewer", ReviewKind::Approve),
+                    ] {
+                        k.review(Review {
+                            context: crate::Subject::with_roles(actor, &["admin"]).into(),
+                            target: *id,
+                            kind,
+                            rationale: None,
+                            evidence: Vec::new(),
+                        })
+                        .unwrap();
+                    }
+                }
+                let (status, body) = m3_call(
+                    &k,
+                    &db,
+                    "POST",
+                    "/api/v1/ontology/interchange/adopt",
+                    serde_json::json!({"namespace": "shop", "version": "1", "expected_version": 0,
+                    "proposals": ids.iter().map(|id| id.to_hex()).collect::<Vec<_>>()}),
+                );
+                assert_eq!(status, "200 OK", "{body}");
+                let imported = crate::sources::import::tool_sources_import(
+                    &k,
+                    &serde_json::json!({"source": "scale", "containers": ["orders"]}),
+                    &db.to_string_lossy(),
+                )
+                .unwrap();
+                assert_eq!(imported["imported"]["orders"], 100_000, "{imported}");
+                assert_eq!(
+                    k.scan_by_type(
+                        &crate::Subject::with_roles("admin", &["admin"]),
+                        "scale:orders"
+                    )
+                    .unwrap()
+                    .len(),
+                    100_000
+                );
+            },
+        );
+    }
+
+    #[test]
+    #[ignore = "requires AIKOQL_PR15_PG_DSN for isolated PostgreSQL load and disconnect gate"]
+    fn interchange_postgres_100k_rows_and_disconnected_concurrent_retry() {
+        use aikoql_kernel::knowledge::governance::{Review, ReviewKind};
+        let _serial = crate::http::ontology_serial();
+        let dsn = std::env::var("AIKOQL_PR15_PG_DSN").expect("set isolated PostgreSQL DSN");
+        let table = format!("pr15_orders_{}", std::process::id());
+        let mut pg = postgres::Client::connect(&dsn, postgres::NoTls).unwrap();
+        pg.batch_execute(&format!(
+            "CREATE TABLE {table} (id INTEGER PRIMARY KEY); \
+            INSERT INTO {table} SELECT generate_series(1,100000);"
+        ))
+        .unwrap();
+        let (k, db) = m3_kernel("interchange-postgres-100k");
+        let mut source = crate::sources::testkit::sqlite_source("scale_pg", None);
+        source.kind = crate::sources::SourceKind::Postgres;
+        source.timeout_secs = 300;
+        let document = serde_json::json!({"version": "0.3.0.dev0", "name": "shop",
+            "datasets": [{"name": table, "source": table, "primary_key": ["id"],
+                "fields": [{"name": "id", "expression": {"sql": "\"id\""}, "datatype": "Integer"}]}]}).to_string();
+        crate::sources::with_test_sources(
+            vec![source.clone()],
+            vec![("scale_pg".into(), dsn)],
+            || {
+                crate::sources::service::tool_sources_discover(
+                    &k,
+                    &serde_json::json!({"source": "scale_pg"}),
+                    &db.to_string_lossy(),
+                )
+                .unwrap();
+                let (status, body) = m3_call(
+                    &k,
+                    &db,
+                    "POST",
+                    "/api/v1/ontology/interchange/import",
+                    serde_json::json!({"format": "ossie_0_3", "document": document,
+                    "source_bindings": {table.clone(): "scale_pg"}, "persist_proposals": true}),
+                );
+                assert_eq!(status, "200 OK", "{body}");
+                let proposals = k
+                    .scan_by_type(
+                        &crate::Subject::with_roles("admin", &["admin"]),
+                        aikoql_kernel::knowledge::proposal::PROPOSAL_TYPE,
+                    )
+                    .unwrap();
+                let ids: Vec<_> = proposals.iter().map(|proposal| proposal.koid).collect();
+                for id in &ids {
+                    for (actor, kind) in [
+                        ("requester", ReviewKind::RequestReview),
+                        ("reviewer", ReviewKind::Approve),
+                    ] {
+                        k.review(Review {
+                            context: crate::Subject::with_roles(actor, &["admin"]).into(),
+                            target: *id,
+                            kind,
+                            rationale: None,
+                            evidence: Vec::new(),
+                        })
+                        .unwrap();
+                    }
+                }
+                let (status, body) = m3_call(
+                    &k,
+                    &db,
+                    "POST",
+                    "/api/v1/ontology/interchange/adopt",
+                    serde_json::json!({"namespace": "shop", "version": "1", "expected_version": 0,
+                    "proposals": ids.iter().map(|id| id.to_hex()).collect::<Vec<_>>()}),
+                );
+                assert_eq!(status, "200 OK", "{body}");
+                let imported = crate::sources::import::tool_sources_import(
+                    &k,
+                    &serde_json::json!({"source": "scale_pg", "containers": [table.clone()]}),
+                    &db.to_string_lossy(),
+                )
+                .unwrap();
+                assert_eq!(imported["imported"][&table], 100_000, "{imported}");
+            },
+        );
+        // The connector is now unreachable. Concurrent declaration imports use
+        // configured identity only and must atomically deduplicate their run.
+        let disconnected = "host=127.0.0.1 port=1 user=none dbname=none".to_owned();
+        crate::sources::with_test_sources(
+            vec![source],
+            vec![("scale_pg".into(), disconnected)],
+            || {
+                let mut other: serde_json::Value = serde_json::from_str(&document).unwrap();
+                other["name"] = serde_json::json!("shop_disconnected");
+                let request = serde_json::json!({"format": "ossie_0_3", "document": other.to_string(),
+                "source_bindings": {table.clone(): "scale_pg"}, "persist_proposals": true});
+                let (first, second) = std::thread::scope(|scope| {
+                    let a = scope.spawn(|| {
+                        m3_call(
+                            &k,
+                            &db,
+                            "POST",
+                            "/api/v1/ontology/interchange/import",
+                            request.clone(),
+                        )
+                    });
+                    let b = scope.spawn(|| {
+                        m3_call(
+                            &k,
+                            &db,
+                            "POST",
+                            "/api/v1/ontology/interchange/import",
+                            request.clone(),
+                        )
+                    });
+                    (a.join().unwrap(), b.join().unwrap())
+                });
+                assert_eq!(first.0, "200 OK", "{}", first.1);
+                assert_eq!(second.0, "200 OK", "{}", second.1);
+                assert_eq!(
+                    first.1["data"]["recorded"]["run"],
+                    second.1["data"]["recorded"]["run"]
+                );
+            },
+        );
+        pg.batch_execute(&format!("DROP TABLE {table}")).unwrap();
+    }
+
+    #[test]
+    fn interchange_never_ignores_requested_ontology_version_or_unknown_option() {
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("interchange-options");
+        let (saved, _) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/ontology",
+            serde_json::json!({"definition": m3_def("shop", "Order")}),
+        );
+        assert_eq!(saved, "200 OK");
+        let (status, body) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/ontology/interchange/export",
+            serde_json::json!({"format": "ossie_0_3", "version": 999}),
+        );
+        assert_eq!(status, "415 Unsupported Media Type", "{body}");
+        let (status, body) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/ontology/interchange/export",
+            serde_json::json!({"format": "ossie_0_3", "surprise": "SECRET-CANARY"}),
+        );
+        assert_eq!(status, "400 Bad Request", "{body}");
+        assert!(!body.to_string().contains("SECRET-CANARY"));
+    }
+
+    #[test]
+    fn interchange_export_reads_the_requested_historical_version() {
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("interchange-history");
+        let (status, body) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/ontology",
+            serde_json::json!({"definition": m3_def("shop", "Order")}),
+        );
+        assert_eq!(status, "200 OK", "{body}");
+        let first = body["data"]["version"].as_u64().unwrap();
+        let (status, body) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/ontology",
+            serde_json::json!({"definition": m3_def("shop", "Customer"), "expected_version": first}),
+        );
+        assert_eq!(status, "200 OK", "{body}");
+        let (status, body) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/ontology/interchange/export",
+            serde_json::json!({
+                "format": "jsonld", "version": first, "allow_approximation": true, "allow_drop": true
+            }),
+        );
+        assert_eq!(status, "200 OK", "{body}");
+        let text = body["data"]["document"].to_string();
+        assert!(
+            text.contains("4f72646572"),
+            "historical Order class missing: {text}"
+        );
+        assert!(
+            !text.contains("437573746f6d6572"),
+            "new Customer class leaked: {text}"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires AIKOQL_BIRD_PREPARED pointing to prepared BIRD dev dbs"]
+    fn interchange_bird_card_games_schema_imports_as_untrusted_proposals() {
+        let _serial = crate::http::ontology_serial();
+        let prepared = std::env::var("AIKOQL_BIRD_PREPARED")
+            .expect("set AIKOQL_BIRD_PREPARED to the prepared BIRD dev dbs directory");
+        let path = std::path::Path::new(&prepared).join("card_games.sqlite");
+        let conn =
+            rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .expect("open prepared BIRD card_games read-only");
+        let mut stmt = conn.prepare("PRAGMA table_info(\"cards\")").unwrap();
+        let columns: Vec<(String, String, i64)> = stmt
+            .query_map([], |row| Ok((row.get(1)?, row.get(2)?, row.get(5)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(columns.len(), 74, "prepared BIRD schema changed");
+        let fields: Vec<_> = columns
+            .iter()
+            .map(|(name, ty, _)| {
+                let datatype = match ty.as_str() {
+                    "INTEGER" => "Integer",
+                    "REAL" => "Float",
+                    "TEXT" => "String",
+                    other => panic!("unexpected BIRD column type {other}"),
+                };
+                serde_json::json!({
+                    "name": name,
+                    "expression": {"sql": format!("\"{}\"", name.replace('"', "\"\""))},
+                    "datatype": datatype
+                })
+            })
+            .collect();
+        let mut keys: Vec<_> = columns
+            .iter()
+            .filter(|(_, _, ordinal)| *ordinal > 0)
+            .collect();
+        keys.sort_by_key(|(_, _, ordinal)| *ordinal);
+        let keys: Vec<_> = keys.into_iter().map(|(name, _, _)| name).collect();
+        let document = serde_json::json!({
+            "version": "0.3.0.dev0",
+            "name": "bird_card_games",
+            "datasets": [{
+                "name": "cards",
+                "source": "cards",
+                "primary_key": keys,
+                "fields": fields
+            }]
+        });
+        let (k, db) = m3_kernel("interchange-bird-card-games");
+        let source = crate::sources::testkit::sqlite_source("bird", None);
+        crate::sources::with_test_sources(vec![source], vec![], || {
+            let (status, body) = m3_call(
+                &k,
+                &db,
+                "POST",
+                "/api/v1/ontology/interchange/import",
+                serde_json::json!({
+                    "format": "ossie_0_3",
+                    "document": document.to_string(),
+                    "source_bindings": {"cards": "bird"},
+                    "persist_proposals": true
+                }),
+            );
+            assert_eq!(status, "200 OK", "{body}");
+            assert_eq!(body["data"]["recorded"]["proposals"], 76);
+            assert_eq!(
+                body["data"]["report"]["losses"].as_array().unwrap().len(),
+                78
+            );
+            assert!(crate::http::active_ontology_for(&k, None).is_none());
+        });
+    }
+
+    #[test]
+    #[ignore = "requires AIKOQL_SPIDER_PREPARED pointing to prepared Spider dbs"]
+    fn interchange_spider_coffee_shop_schema_imports_as_untrusted_proposals() {
+        let _serial = crate::http::ontology_serial();
+        let prepared = std::env::var("AIKOQL_SPIDER_PREPARED")
+            .expect("set AIKOQL_SPIDER_PREPARED to the prepared Spider dbs directory");
+        let path = std::path::Path::new(&prepared).join("coffee_shop.sqlite");
+        let conn =
+            rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .expect("open prepared Spider coffee_shop read-only");
+        let mut datasets = Vec::new();
+        for table in ["happy_hour", "happy_hour_member", "member", "shop"] {
+            let mut stmt = conn
+                .prepare(&format!("PRAGMA table_info(\"{table}\")"))
+                .unwrap();
+            let columns: Vec<(String, String, i64)> = stmt
+                .query_map([], |row| Ok((row.get(1)?, row.get(2)?, row.get(5)?)))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            let fields: Vec<_> = columns.iter().map(|(name, ty, _)| {
+                let datatype = match ty.as_str() { "INT" => "Integer", "REAL" => "Float", "TEXT" => "String", other => panic!("unexpected Spider type {other}") };
+                serde_json::json!({"name": name, "expression": {"sql": format!("\"{}\"", name.replace('"', "\"\""))}, "datatype": datatype})
+            }).collect();
+            let mut keys: Vec<_> = columns
+                .iter()
+                .filter(|(_, _, ordinal)| *ordinal > 0)
+                .collect();
+            keys.sort_by_key(|(_, _, ordinal)| *ordinal);
+            let keys: Vec<_> = keys.into_iter().map(|(name, _, _)| name).collect();
+            datasets.push(serde_json::json!({"name": table, "source": table, "primary_key": keys, "fields": fields}));
+        }
+        assert_eq!(
+            datasets
+                .iter()
+                .map(|d| d["fields"].as_array().unwrap().len())
+                .sum::<usize>(),
+            19
+        );
+        let document = serde_json::json!({"version": "0.3.0.dev0", "name": "spider_coffee_shop", "datasets": datasets});
+        let (k, db) = m3_kernel("interchange-spider-coffee-shop");
+        let source = crate::sources::testkit::sqlite_source("spider", None);
+        crate::sources::with_test_sources(vec![source], vec![], || {
+            let (status, body) = m3_call(
+                &k,
+                &db,
+                "POST",
+                "/api/v1/ontology/interchange/import",
+                serde_json::json!({
+                    "format": "ossie_0_3", "document": document.to_string(),
+                    "source_bindings": {"happy_hour": "spider", "happy_hour_member": "spider", "member": "spider", "shop": "spider"},
+                    "persist_proposals": true
+                }),
+            );
+            assert_eq!(status, "200 OK", "{body}");
+            assert!(body["data"]["recorded"]["proposals"].as_u64().unwrap() >= 20);
+            assert!(crate::http::active_ontology_for(&k, None).is_none());
+        });
+    }
 
     #[test]
     fn a_match_with_named_params_is_a_read_route() {
@@ -1701,6 +3337,17 @@ mod tests {
         path: &str,
         body: serde_json::Value,
     ) -> (String, serde_json::Value) {
+        m3_call_raw_as(k, db, roles, method, path, &body.to_string())
+    }
+
+    fn m3_call_raw_as(
+        k: &crate::Kernel,
+        db: &std::path::Path,
+        roles: &[&str],
+        method: &str,
+        path: &str,
+        body: &str,
+    ) -> (String, serde_json::Value) {
         let sessions = Mutex::new(HashMap::new());
         sessions.lock().unwrap().insert(
             "tok".into(),
@@ -1715,7 +3362,7 @@ mod tests {
         let (status, _ct, out) = route_v1(
             method,
             path,
-            &body.to_string(),
+            body,
             k,
             &db.to_string_lossy(),
             &sessions,

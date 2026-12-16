@@ -229,7 +229,16 @@ pub(crate) fn record_run(
 ) -> Result<RunReport, String> {
     let plan = plan_run(k, ctx, input, MAX_RUN_PROPOSALS)?;
     if !plan.ops.is_empty() {
-        k.transact_records(plan.ops).map_err(|e| e.to_string())?;
+        if let Err(write_error) = k.transact_records(plan.ops) {
+            // Another caller may have committed the same deterministic run
+            // after planning. Only an observed complete run turns this exact
+            // retry into success; unrelated transaction errors stay errors.
+            let after = plan_run(k, ctx, input, MAX_RUN_PROPOSALS)?;
+            if after.report.already_recorded {
+                return Ok(after.report);
+            }
+            return Err(write_error.to_string());
+        }
     }
     Ok(plan.report)
 }
@@ -1086,7 +1095,7 @@ mod tests {
                     })
                     .collect();
                 hs.into_iter()
-                    .filter_map(|h| h.join().unwrap().ok())
+                    .map(|h| h.join().unwrap().expect("identical retry must succeed"))
                     .collect()
             });
             assert!(!reports.is_empty(), "round {round}: someone recorded");

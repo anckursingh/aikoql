@@ -3806,6 +3806,144 @@ impl Kernel {
         })
     }
 
+    /// Adopt a reviewed imported declaration batch in one CAS publication.
+    /// The sealing gate rechecks every approval and the exact candidate set
+    /// under the publication write lock.
+    pub fn adopt_import_batch(
+        &self,
+        a: crate::knowledge::governance::ImportBatchAdoption,
+    ) -> KResult<crate::knowledge::governance::Published> {
+        use crate::knowledge::governance::{
+            import_batch_definition, DecisionInput, Publication, REVIEW_POLICY,
+        };
+        use crate::knowledge::ontology::{OntologyDef, ONTOLOGY_TYPE};
+        use crate::knowledge::proposal::{ProposalDef, PROPOSAL_TYPE};
+        use sha2::{Digest, Sha256};
+        if a.proposals.is_empty()
+            || a.proposals.len() > 10_000
+            || a.namespace.is_empty()
+            || a.version.is_empty()
+        {
+            return Err(KError::InvalidObject("invalid import batch".into()));
+        }
+        let mut digest = Sha256::new();
+        for value in [&a.namespace, &a.version] {
+            digest.update((value.len() as u64).to_le_bytes());
+            digest.update(value.as_bytes());
+        }
+        digest.update(a.expected_version.to_le_bytes());
+        digest.update(
+            a.ontology
+                .map_or_else(|| "new".into(), |id| id.to_hex())
+                .as_bytes(),
+        );
+        for id in &a.proposals {
+            digest.update(id.to_hex().as_bytes());
+        }
+        let retry_key = format!("import_batch:{:x}", digest.finalize());
+        let current = if let Some(id) = a.ontology {
+            let head = self.get(a.context.clone(), &id)?;
+            let stale = || KError::VersionConflict {
+                koid: id,
+                expected: a.expected_version,
+                found: head.version,
+            };
+            if head.metadata.type_name != ONTOLOGY_TYPE {
+                return Err(KError::InvalidObject("ontology version changed".into()));
+            }
+            if head.version == a.expected_version {
+                Some(head)
+            } else if head.version > a.expected_version && a.expected_version > 0 {
+                // A committed retry must rebuild the original transaction body.
+                // Read one indexed historical version only when its transaction
+                // record exists; the writer still compares the full body hash.
+                let scope = a.context.subject.tenant.as_deref().unwrap_or("");
+                let retry_id = format!("publication:{}:{scope}{retry_key}", scope.len());
+                if self.repo.txn_record(&retry_id)?.is_none() {
+                    return Err(stale());
+                }
+                let index = usize::try_from(a.expected_version - 1)
+                    .map_err(|_| KError::InvalidObject("ontology version changed".into()))?;
+                let timestamp = head
+                    .event_refs
+                    .get(index)
+                    .ok_or_else(|| KError::InvalidObject("ontology version changed".into()))?
+                    .commit_ts;
+                let previous = self.get_at(a.context.clone(), &id, timestamp)?;
+                if previous.version != a.expected_version {
+                    return Err(KError::InvalidObject("ontology version changed".into()));
+                }
+                Some(previous)
+            } else {
+                return Err(stale());
+            }
+        } else {
+            if a.expected_version != 0 {
+                return Err(KError::InvalidObject(
+                    "new ontology expects version zero".into(),
+                ));
+            }
+            None
+        };
+        let base = if let Some(head) = &current {
+            let def = OntologyDef::from_property_map(&head.properties)?;
+            if def.namespace != a.namespace {
+                return Err(KError::InvalidObject("ontology namespace changed".into()));
+            }
+            def
+        } else {
+            OntologyDef {
+                namespace: a.namespace.clone(),
+                version: a.version.clone(),
+                ..OntologyDef::default()
+            }
+        };
+        let mut proposals = Vec::with_capacity(a.proposals.len());
+        for id in &a.proposals {
+            let head = self.get(a.context.clone(), id)?;
+            if head.metadata.type_name != PROPOSAL_TYPE
+                || head.metadata.tenant != a.context.subject.tenant
+            {
+                return Err(KError::InvalidObject(
+                    "import proposal is out of scope".into(),
+                ));
+            }
+            proposals.push(ProposalDef::from_property_map(&head.properties)?);
+        }
+        let def = import_batch_definition(base, &proposals, &a.version, current.is_some())?;
+        let metadata = current.as_ref().map_or_else(
+            || Metadata {
+                type_name: ONTOLOGY_TYPE.into(),
+                tenant: a.context.subject.tenant.clone(),
+                schema_version: 1,
+                tags: Vec::new(),
+            },
+            |head| head.metadata.clone(),
+        );
+        let mut publication = Publication::direct(
+            a.context,
+            a.ontology,
+            a.expected_version,
+            metadata,
+            def.to_property_map(),
+        );
+        publication.idempotency_key = Some(retry_key);
+        if let Some(head) = current {
+            publication.security = Some(head.security);
+        }
+        publication.decision = DecisionInput {
+            kind: "import_batch".into(),
+            policy: REVIEW_POLICY.into(),
+            policy_version: 1,
+            rationale: a.rationale,
+            evidence: a.proposals,
+            evidence_versions: BTreeMap::new(),
+            expected_policy_generation: None,
+            proposal: None,
+        };
+        self.publish_ontology(publication)
+    }
+
     /// Adopt an approved term proposal: publish the ontology's next version with the term added.
     ///
     /// The kernel builds the term from the proposal (its label, spellings and evidence) and the
@@ -4305,8 +4443,14 @@ impl Kernel {
             decision.koid = Some(id);
             decision.expected_version = Some(0);
         }
+        let import_targets: Vec<KOID> = if p.decision.kind == "import_batch" {
+            p.decision.evidence.clone()
+        } else {
+            Vec::new()
+        };
         decision.relationships = std::iter::once(koid)
             .chain(p.decision.proposal)
+            .chain(import_targets)
             .map(|target| RelationshipRef {
                 rel_type: crate::knowledge::governance::DECIDES.into(),
                 target,

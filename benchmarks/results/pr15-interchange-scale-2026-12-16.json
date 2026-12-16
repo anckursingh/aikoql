@@ -1,0 +1,11 @@
+{
+  "command": "cargo test -p aikoql-benchmarks --test interchange_scale --offline -- --nocapture",
+  "fixture": "pinned Ossie 0.3.0.dev0 document with one dataset and N direct Integer fields",
+  "metrics": "allocation calls, cumulative allocated bytes, peak live bytes, input/output bytes; no timing threshold",
+  "accepted": [
+    {"fields": 10, "input_bytes": 747, "constructs": 13, "allocation_calls": 6336, "allocated_bytes": 924923, "peak_live_bytes": 483789, "output_bytes": 2278},
+    {"fields": 100, "input_bytes": 6777, "constructs": 103, "allocation_calls": 11399, "allocated_bytes": 2274568, "peak_live_bytes": 1464151, "output_bytes": 16858},
+    {"fields": 1000, "input_bytes": 68877, "constructs": 1003, "allocation_calls": 110682, "allocated_bytes": 20064172, "peak_live_bytes": 14136679, "output_bytes": 166258}
+  ],
+  "refused": {"input_bytes": 10000001, "reason_code": "INTERCHANGE_DOCUMENT_TOO_LARGE"}
+}

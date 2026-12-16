@@ -524,6 +524,16 @@ td a:hover { text-decoration: underline; }
 
       <!-- ── Ontology ── -->
       <div class="panel" id="panel-ontology">
+        <div class="card" id="ontology-interchange">
+          <h3>Import preview</h3>
+          <p style="font-size:11px;color:var(--muted);">Inspect an Ossie or dbt declaration and its conversion losses. Preview does not publish an ontology.</p>
+          <label>Format <select id="interchange-format"><option value="ossie_0_3">Ossie 0.3.0.dev0</option><option value="dbt_1_12">dbt Core 1.12</option></select></label>
+          <label>Source bindings (JSON object) <textarea id="interchange-bindings" rows="2" aria-label="Source bindings">{}</textarea></label>
+          <label>Declaration <textarea id="interchange-document" rows="8" aria-label="Interchange declaration"></textarea></label>
+          <button class="btn btn-pri btn-sm" data-click="interchangePreview">Preview</button>
+          <div id="interchange-report" role="status" aria-live="polite"></div>
+          <div id="interchange-loss-detail" role="status" aria-live="polite"></div>
+        </div>
         <div class="card">
           <h3>Ontology Definition</h3>
           <p style="font-size:11px;color:var(--muted);margin-bottom:12px;">Each ontology defines classes, relationships, property types, and source mappings for semantic querying across PostgreSQL, Neo4j, MongoDB, and Knowledge Objects.</p>
