@@ -147,7 +147,9 @@ Answer each item for the change, with the test that pins the answer:
     existing first-run-wins retry contract for model-assisted discovery, whose output may vary
     under the same run identity. For exact retries, compare reviewer-facing record contents,
     not only content-derived IDs; account explicitly for kernel stamps and observation times.
-    Approval must pin the current version of every mutable record.
+    Approval must pin the current version of every mutable record it relies on, including evidence
+    referenced by a proposal even when the caller's review request leaves its evidence list empty.
+    The adoption seal must reject missing pins as well as changed pinned versions.
 
 Items 11–15 are required review gates for every feature, including adapters, migrations and
 governed writes. The reviewer records the public test or concrete counterexample for each item.

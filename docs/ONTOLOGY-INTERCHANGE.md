@@ -121,7 +121,8 @@ creates a distinct review batch. Proposal source references are bounded before
 any records are written. An idempotent import checks the stored run manifest
 and complete reviewer-facing proposal and evidence contents against the planned
 import, allowing only observation times and kernel-owned stamps to differ. Approval
-pins each proposal's version, including its provenance. Crosswalks
+pins each proposal's version and every referenced evidence version, including
+when the review request supplies no additional evidence. Crosswalks
 use approved identity proposals and require both endpoint sources to be bound
 to tenant-visible mapped datasets. Schema version and inert `x_` top-level
 extension keys are separately reviewed as metadata; other unknown top-level
