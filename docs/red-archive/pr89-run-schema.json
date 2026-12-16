@@ -1,0 +1,9 @@
+{
+  "id": "pr89-run-schema",
+  "pre_fix_commit": "9cc6d1f5a766b51d82b1b244b8e6d675912cd30a",
+  "command": "cargo test -p aikoql-kernel --test ontology_proposal_store a_record_a_newer_server_stored_is_not_overwritten -- --nocapture",
+  "captured_at": "2026-12-16T12:12:56Z",
+  "captured_head": "9cc6d1f5a766b51d82b1b244b8e6d675912cd30a",
+  "exit_code": 101,
+  "note": "An existing run's schema upgrade refusal was misclassified as a structural refusal by the immutability guard."
+}
