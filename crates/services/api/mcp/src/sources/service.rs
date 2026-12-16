@@ -4,6 +4,40 @@ use super::introspect::{introspect_source, profile_ceiling, profile_source, Mode
 use super::{args_obj, audit, find_source, name_arg, store, tenant_arg, INVALID};
 use crate::{json, Kernel, J};
 
+#[cfg(test)]
+mod pr16_history_tests {
+    use super::{tool_sources_discover, tool_sources_list};
+    use crate::sources::testkit::{conn, kernel, make, sqlite_source, tmp_db};
+    use crate::sources::with_test_sources;
+    use serde_json::json;
+
+    #[test]
+    fn source_cards_expose_authorized_table_history_in_bounded_pages() {
+        let db = tmp_db("pr16-schema-history");
+        make(&db, "CREATE TABLE customers (id INTEGER PRIMARY KEY);");
+        let _serial = crate::http::ontology_serial();
+        with_test_sources(vec![sqlite_source("crm", None)], vec![("crm".into(), conn(&db))], || {
+            let k = kernel();
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            let listed = tool_sources_list(&k, &json!({})).unwrap();
+            let table = listed[0]["last"]["container_ids"]["customers"].as_str().expect("Studio must receive the table object ID");
+            let first = super::tool_source_schema_history(&k, &json!({"koid": table, "subject": "admin", "roles": ["admin"], "limit": 1})).unwrap();
+            assert_eq!(first["versions"].as_array().unwrap().len(), 1);
+            assert_eq!(first["versions"][0]["version"], 1);
+            make(&db, "ALTER TABLE customers ADD COLUMN email TEXT;");
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            let newest = super::tool_source_schema_history(&k, &json!({"koid": table, "subject": "admin", "roles": ["admin"], "limit": 1})).unwrap();
+            assert_eq!(newest["versions"][0]["version"], 2);
+            let before = newest["next_before"].as_u64().expect("a next page");
+            let older = super::tool_source_schema_history(&k, &json!({"koid": table, "subject": "admin", "roles": ["admin"], "limit": 1, "before": before})).unwrap();
+            assert_eq!(older["versions"][0]["version"], 1);
+            assert!(older["next_before"].is_null());
+            assert!(super::tool_source_schema_history(&k, &json!({"koid": table, "tenant": "other", "subject": "admin", "roles": ["admin"]})).is_err());
+            assert!(super::tool_source_schema_history(&k, &json!({"koid": table, "subject": "admin", "roles": ["admin"], "limit": 101})).is_err());
+        });
+    }
+}
+
 /// `GET /api/v1/sources`: the sources of the request's tenant with their last run.
 pub(crate) fn tool_sources_list(k: &Kernel, args: &J) -> Result<J, String> {
     let empty = serde_json::Map::new();
@@ -27,6 +61,10 @@ pub(crate) fn tool_sources_list(k: &Kernel, args: &J) -> Result<J, String> {
         }));
     }
     Ok(J::Array(out))
+}
+
+pub(crate) fn tool_source_schema_history(_k: &Kernel, _args: &J) -> Result<J, String> {
+    Err("schema history is not yet available".into())
 }
 
 /// `POST /api/v1/sources/discover {source, mode?, tenant?}`.
