@@ -759,10 +759,39 @@ pub struct RunDef {
     /// Exact proposal IDs recorded atomically with this run. Import adoption
     /// checks membership, since a count alone permits later substitutions.
     pub proposal_ids: Vec<KOID>,
+    /// Input order sealed with exact imports. This matters when an ontology
+    /// lookup gives precedence to the first mapping for a physical type.
+    pub proposal_order: Vec<KOID>,
     pub evidence_count: u64,
     /// What a run skipped and why (bounded, no source values).
     pub warnings: Vec<String>,
     pub extra: Extra,
+}
+
+/// Older import runs predate the ordered manifest. Their per-construct
+/// evidence subject still records the importer's section and list index.
+/// This rank reconstructs the original order without trusting request order.
+pub(crate) fn legacy_import_rank(kind: &ProposalKind, subject: &str) -> Option<(u8, usize)> {
+    let (section, rank) = match kind {
+        ProposalKind::Class => ("classes", 0),
+        ProposalKind::Property => ("property_defs", 1),
+        ProposalKind::Mapping => ("mappings", 2),
+        ProposalKind::Relationship => ("relationships", 3),
+        ProposalKind::Dimension => ("dimensions", 4),
+        ProposalKind::Metric => ("metrics", 5),
+        ProposalKind::Term => ("terms", 6),
+        ProposalKind::Rule => ("rules", 7),
+        ProposalKind::Constraint => ("constraints", 8),
+        ProposalKind::Identity => ("crosswalks", 9),
+        ProposalKind::OntologyMetadata if subject == "/ontology_metadata" => return Some((10, 0)),
+        _ => return None,
+    };
+    let index = subject
+        .strip_prefix('/')?
+        .strip_prefix(section)?
+        .strip_prefix('/')?;
+    let parsed = index.parse::<usize>().ok()?;
+    (parsed.to_string() == index).then_some((rank, parsed))
 }
 
 const RUN_KEYS: &[&str] = &[
@@ -772,6 +801,7 @@ const RUN_KEYS: &[&str] = &[
     "created_at",
     "proposal_count",
     "proposal_ids",
+    "proposal_order",
     "evidence_count",
     "warnings",
 ];
@@ -844,6 +874,17 @@ impl RunDef {
                 ),
             );
         }
+        if !self.proposal_order.is_empty() {
+            m.insert(
+                "proposal_order".into(),
+                Value::List(
+                    self.proposal_order
+                        .iter()
+                        .map(|id| text(&id.to_hex()))
+                        .collect(),
+                ),
+            );
+        }
         if !self.warnings.is_empty() {
             m.insert(
                 "warnings".into(),
@@ -868,6 +909,10 @@ impl RunDef {
             proposal_ids: opt_list(m, "proposal_ids", W)?
                 .iter()
                 .map(|value| koid_of(value, "proposal_ids", W))
+                .collect::<KResult<_>>()?,
+            proposal_order: opt_list(m, "proposal_order", W)?
+                .iter()
+                .map(|value| koid_of(value, "proposal_order", W))
                 .collect::<KResult<_>>()?,
             evidence_count: count("evidence_count")?,
             warnings: text_list(m, "warnings", W)?,

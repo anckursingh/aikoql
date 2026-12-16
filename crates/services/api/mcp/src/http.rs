@@ -251,31 +251,39 @@ fn select_in_scope(
 ) -> Result<Option<(KnowledgeObject, &'static str)>, ExecError> {
     use aikoql_kernel::knowledge::governance::{ActiveOntology, ACTIVE_ONTOLOGY_TYPE};
     let subj = Subject::with_roles("system", &["admin"]).internal();
-    let records: Vec<ActiveOntology> = scan(ACTIVE_ONTOLOGY_TYPE)?
+    let records: Vec<(ActiveOntology, u64)> = scan(ACTIVE_ONTOLOGY_TYPE)?
         .iter()
-        .map(ActiveOntology::of)
+        .map(|record| ActiveOntology::of(record).map(|active| (active, record.commit_ts)))
         .collect::<Result<_, _>>()
         .map_err(ExecError::Kernel)?;
     // from the records, not from what loads: an activated ontology whose version is gone is left
     // out, never brought back at its head
-    let activated: std::collections::BTreeSet<KOID> = records.iter().map(|a| a.ontology).collect();
+    let activated: std::collections::BTreeSet<KOID> =
+        records.iter().map(|(active, _)| active.ontology).collect();
     let mut heads: std::collections::BTreeMap<KOID, KnowledgeObject> = scan(ONTOLOGY_TYPE)?
         .into_iter()
         .map(|ko| (ko.koid, ko))
         .collect();
     let mut kos: Vec<KnowledgeObject> = Vec::with_capacity(records.len());
     let mut lost = false;
-    for a in &records {
+    for (a, activated_at) in &records {
         let found = match heads.remove(&a.ontology) {
             // publication moves the record with every version, so the head is the usual answer
             Some(head) if head.version == a.version => Some(head),
-            _ => k
-                .history(subj.clone(), &a.ontology)
-                .map_err(ExecError::Kernel)?
-                .into_iter()
-                .filter(|(ts, _)| snap.is_none_or(|s| *ts <= s))
-                .map(|(_, ko)| ko)
-                .find(|ko| ko.version == a.version && ko.metadata.tenant.as_deref() == tenant),
+            // A restore or an older unactivated edit may leave the pointer
+            // behind the head. The activation commit pins one point read;
+            // history() would decode every version before selecting it.
+            _ => match k.get_at(subj.clone(), &a.ontology, *activated_at) {
+                Ok(ko)
+                    if ko.version == a.version
+                        && ko.metadata.tenant.as_deref() == tenant
+                        && snap.is_none_or(|s| ko.commit_ts <= s) =>
+                {
+                    Some(ko)
+                }
+                Ok(_) | Err(aikoql_kernel::KError::NotFound(_)) => None,
+                Err(error) => return Err(ExecError::Kernel(error)),
+            },
         };
         match found {
             Some(ko) => kos.push(ko),

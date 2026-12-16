@@ -2,7 +2,9 @@
 //! AikoQL extensions are trusted only after their portable projection is
 //! checked against the caller's document. Bindings come only from the caller.
 
-use super::{ossie, Disposition, Error, ErrorKind, Format, LossEntry, LossReport, Preflight};
+use super::{
+    ossie, BoundedReport, Disposition, Error, ErrorKind, Format, LossEntry, LossReport, Preflight,
+};
 use aikoql_kernel::knowledge::definitions::{
     Aggregation, DefinitionStatus, MetricDef, OnEmpty, SemanticRef,
 };
@@ -35,19 +37,19 @@ fn invalid(code: &'static str, message: &'static str) -> Error {
     }
 }
 
-fn report(parsed: &Preflight) -> LossReport {
-    LossReport {
+fn report(parsed: &Preflight) -> BoundedReport {
+    BoundedReport::new(LossReport {
         format: Format::Ossie03.as_wire().into(),
         format_version: parsed.version.clone(),
         source_digest: parsed.digest.clone(),
         losses: Vec::new(),
-    }
+    })
 }
 
 fn reject(parsed: &Preflight, error: Error) -> ImportFailure {
     ImportFailure {
         error,
-        report: Box::new(report(parsed)),
+        report: Box::new(report(parsed).into()),
     }
 }
 
@@ -130,28 +132,45 @@ fn without_extensions(value: &Value) -> Value {
     }
 }
 
-fn inventory_extensions(actual: &Value, projected: &Value, path: &str, report: &mut LossReport) {
+fn inventory_extensions(actual: &Value, projected: &Value, path: &str, report: &mut BoundedReport) {
+    if report.overflow() {
+        return;
+    }
     match actual {
         Value::Array(items) => {
             for (index, item) in items.iter().enumerate() {
+                if report.overflow() {
+                    break;
+                }
                 inventory_extensions(item, &projected[index], &format!("{path}/{index}"), report);
             }
         }
         Value::Object(object) => {
             for (key, value) in object {
+                if report.overflow() {
+                    break;
+                }
                 if key == "nonportable_extensions" {
                     if let Some(items) = value.as_array() {
+                        // Count each projected extension once; a repeated
+                        // prefix scan makes a bounded input quadratic.
+                        let mut remaining = BTreeMap::<String, usize>::new();
+                        if let Some(expected) = projected.get(key).and_then(Value::as_array) {
+                            for item in expected {
+                                *remaining.entry(item.to_string()).or_default() += 1;
+                            }
+                        }
                         for (index, item) in items.iter().enumerate() {
-                            let expected_count = projected
-                                .get(key)
-                                .and_then(Value::as_array)
-                                .map_or(0, |items| {
-                                    items.iter().filter(|expected| *expected == item).count()
-                                });
-                            let seen_count =
-                                items[..=index].iter().filter(|seen| *seen == item).count();
-                            if item["vendor_name"] != "AIKOQL" || seen_count > expected_count {
-                                report.losses.push(dropped(
+                            if report.overflow() {
+                                break;
+                            }
+                            let count = remaining.entry(item.to_string()).or_default();
+                            let matched = *count > 0;
+                            if matched {
+                                *count -= 1;
+                            }
+                            if item["vendor_name"] != "AIKOQL" || !matched {
+                                report.push(dropped(
                                     format!("{path}/{key}/{index}"),
                                     "extension",
                                     "VENDOR_EXTENSION_UNSUPPORTED",
@@ -174,14 +193,18 @@ fn report_skipped_constructs(
     path: &str,
     code: &str,
     explanation: &str,
-    report: &mut LossReport,
+    report: &mut BoundedReport,
 ) {
-    report
-        .losses
-        .push(dropped(path.into(), "construct", code, explanation));
+    if report.overflow() {
+        return;
+    }
+    report.push(dropped(path.into(), "construct", code, explanation));
     match value {
         Value::Array(items) => {
             for (index, item) in items.iter().enumerate() {
+                if report.overflow() {
+                    break;
+                }
                 report_skipped_constructs(
                     item,
                     &format!("{path}/{index}"),
@@ -193,6 +216,9 @@ fn report_skipped_constructs(
         }
         Value::Object(object) => {
             for (key, item) in object {
+                if report.overflow() {
+                    break;
+                }
                 let key = key.replace('~', "~0").replace('/', "~1");
                 report_skipped_constructs(
                     item,
@@ -212,11 +238,17 @@ fn report_skipped_children(
     path: &str,
     code: &str,
     explanation: &str,
-    report: &mut LossReport,
+    report: &mut BoundedReport,
 ) {
+    if report.overflow() {
+        return;
+    }
     match value {
         Value::Array(items) => {
             for (index, item) in items.iter().enumerate() {
+                if report.overflow() {
+                    break;
+                }
                 report_skipped_constructs(
                     item,
                     &format!("{path}/{index}"),
@@ -228,6 +260,9 @@ fn report_skipped_children(
         }
         Value::Object(object) => {
             for (key, item) in object {
+                if report.overflow() {
+                    break;
+                }
                 let key = key.replace('~', "~0").replace('/', "~1");
                 report_skipped_constructs(
                     item,
@@ -547,7 +582,7 @@ fn dropped(path: String, construct: &str, code: &str, explanation: &str) -> Loss
 fn import_portable(
     parsed: &Preflight,
     bindings: &BTreeMap<String, String>,
-    mut report: LossReport,
+    mut report: BoundedReport,
     allow_approximation: bool,
     allow_drop: bool,
 ) -> Result<Import, ImportFailure> {
@@ -557,16 +592,14 @@ fn import_portable(
         version: "1".into(),
         ..OntologyDef::default()
     };
-    report
-        .losses
-        .push(mapped("/version".into(), "version", "pinned Ossie version"));
-    report.losses.push(mapped(
+    report.push(mapped("/version".into(), "version", "pinned Ossie version"));
+    report.push(mapped(
         "/name".into(),
         "model",
         "Ossie model name is the ontology namespace",
     ));
     if root.get("description").is_some() {
-        report.losses.push(dropped(
+        report.push(dropped(
             "/description".into(),
             "description",
             "MODEL_DESCRIPTION_UNSUPPORTED",
@@ -592,7 +625,7 @@ fn import_portable(
             .as_str()
             .expect("schema validated dataset name");
         let Some(source) = dataset["source"].as_str() else {
-            report.losses.push(binding_loss(
+            report.push(binding_loss(
                 index,
                 "SOURCE_EXPRESSION_UNSUPPORTED",
                 "only a direct string source maps to a physical type",
@@ -635,7 +668,7 @@ fn import_portable(
             }
             let path = format!("/datasets/{index}/fields/{field_index}");
             let Some(physical) = direct_identifier(&field["expression"]) else {
-                report.losses.push(dropped(
+                report.push(dropped(
                     path.clone(),
                     "field",
                     "FIELD_EXPRESSION_UNSUPPORTED",
@@ -659,9 +692,7 @@ fn import_portable(
                 } else {
                     ("FIELD_DATATYPE_UNKNOWN", "field has no declared datatype")
                 };
-                report
-                    .losses
-                    .push(dropped(path.clone(), "field", code, explanation));
+                report.push(dropped(path.clone(), "field", code, explanation));
                 report_skipped_children(
                     field,
                     &path,
@@ -733,7 +764,7 @@ fn import_portable(
                     );
                 }
             }
-            report.losses.push(mapped(
+            report.push(mapped(
                 path,
                 "field",
                 "direct source column maps to an ontology property",
@@ -753,7 +784,7 @@ fn import_portable(
             if exact {
                 mapping.identity = identity;
             }
-            report.losses.push(if exact {
+            report.push(if exact {
                 mapped(
                     format!("/datasets/{index}/primary_key"),
                     "identity",
@@ -786,7 +817,7 @@ fn import_portable(
         }
         definition.classes.insert(name.into(), class);
         definition.mappings.push(mapping);
-        report.losses.push(mapped(
+        report.push(mapped(
             format!("/datasets/{index}"),
             "dataset",
             "dataset maps to a class and physical mapping",
@@ -817,7 +848,7 @@ fn import_portable(
                 || from_columns.len() != 1
                 || to_columns.len() != 1
             {
-                report.losses.push(dropped(
+                report.push(dropped(
                     path.clone(),
                     "relationship",
                     "RELATIONSHIP_JOIN_UNSUPPORTED",
@@ -849,7 +880,7 @@ fn import_portable(
                     .iter()
                     .any(|field| field == to_field)
             {
-                report.losses.push(dropped(
+                report.push(dropped(
                     path.clone(),
                     "relationship",
                     "RELATIONSHIP_FIELD_MISSING",
@@ -911,7 +942,7 @@ fn import_portable(
                 },
             );
             definition.mappings[source_index].links.push(link);
-            report.losses.push(mapped(
+            report.push(mapped(
                 path.clone(),
                 "relationship",
                 "one-column join maps to a physical link and semantic relationship",
@@ -946,7 +977,7 @@ fn import_portable(
                 .as_str()
                 .and_then(simple_metric_expression);
             let Some((function, dataset, arg, fields, aggregation, on_empty)) = converted else {
-                report.losses.push(dropped(
+                report.push(dropped(
                     path.clone(),
                     "metric",
                     "METRIC_EXPRESSION_UNSUPPORTED",
@@ -962,7 +993,7 @@ fn import_portable(
                 continue;
             };
             let Some(class) = definition.classes.get(&dataset) else {
-                report.losses.push(dropped(
+                report.push(dropped(
                     path.clone(),
                     "metric",
                     "METRIC_FIELD_MISSING",
@@ -980,7 +1011,7 @@ fn import_portable(
             if fields.iter().any(|field| {
                 !class.properties.contains(field) || !definition.property_defs.contains_key(field)
             }) {
-                report.losses.push(dropped(
+                report.push(dropped(
                     path.clone(),
                     "metric",
                     "METRIC_FIELD_MISSING",
@@ -1004,7 +1035,7 @@ fn import_portable(
                         || (matches!(function, AggFunc::Min | AggFunc::Max) && value_type == "Bool")
                 })
             {
-                report.losses.push(dropped(
+                report.push(dropped(
                     path.clone(),
                     "metric",
                     "METRIC_FIELD_TYPE_UNSUPPORTED",
@@ -1040,7 +1071,7 @@ fn import_portable(
                 certification: None,
                 status: DefinitionStatus::Draft,
             });
-            report.losses.push(mapped(
+            report.push(mapped(
                 path.clone(),
                 "metric",
                 "closed aggregate maps to a typed metric expression",
@@ -1076,7 +1107,7 @@ fn import_portable(
     for section in ["nonportable_extensions"] {
         if let Some(items) = root.get(section).and_then(Value::as_array) {
             for index in 0..items.len() {
-                report.losses.push(dropped(
+                report.push(dropped(
                     format!("/{section}/{index}"),
                     section,
                     "SECTION_UNSUPPORTED",
@@ -1085,14 +1116,24 @@ fn import_portable(
             }
         }
     }
+    if report.overflow() {
+        return Err(ImportFailure {
+            error: Error {
+                kind: ErrorKind::TooLarge,
+                code: "INTERCHANGE_OUTPUT_TOO_LARGE",
+                message: "conversion output exceeds byte limit",
+            },
+            report: Box::new(report.into()),
+        });
+    }
     report.sort();
-    if let Err(error) = super::bounded_json(&report) {
+    if let Err(error) = super::bounded_json(report.report()) {
         return Err(reject(parsed, error));
     }
     if let Err(error) = report.check(allow_approximation, allow_drop) {
         return Err(ImportFailure {
             error,
-            report: Box::new(report),
+            report: Box::new(report.into()),
         });
     }
     definition.validate().map_err(|_| {
@@ -1104,7 +1145,14 @@ fn import_portable(
             ),
         )
     })?;
-    Ok(Import { definition, report })
+    super::check_import_mapping_keys(&definition).map_err(|error| ImportFailure {
+        error,
+        report: Box::new(report.clone().into()),
+    })?;
+    Ok(Import {
+        definition,
+        report: report.into(),
+    })
 }
 
 pub fn import(
@@ -1146,7 +1194,7 @@ pub fn import(
             ));
         }
         if bindings.get(name).is_none_or(String::is_empty) {
-            report.losses.push(binding_loss(
+            report.push(binding_loss(
                 index,
                 "SOURCE_BINDING_REQUIRED",
                 "dataset requires an explicit source binding",
@@ -1199,7 +1247,7 @@ pub fn import(
         let name = projection.document["datasets"][index]["name"].as_str();
         let bound = name.and_then(|name| bindings.get(name));
         if bound.is_some_and(|source| source != &mapping.source) {
-            report.losses.push(binding_loss(
+            report.push(binding_loss(
                 index,
                 "SOURCE_BINDING_MISMATCH",
                 "explicit source binding differs from the extension",
@@ -1212,7 +1260,7 @@ pub fn import(
     for (index, metric) in definition.metrics.iter_mut().enumerate() {
         if metric.status != DefinitionStatus::Draft {
             changed_metrics.insert(index);
-            report.losses.push(dropped(
+            report.push(dropped(
                 format!("/metrics/{index}/status"),
                 "status",
                 "IMPORTED_GOVERNANCE_UNTRUSTED",
@@ -1222,7 +1270,7 @@ pub fn import(
         }
         if metric.certification.take().is_some() {
             changed_metrics.insert(index);
-            report.losses.push(dropped(
+            report.push(dropped(
                 format!("/metrics/{index}/certification"),
                 "certification",
                 "IMPORTED_GOVERNANCE_UNTRUSTED",
@@ -1231,7 +1279,7 @@ pub fn import(
         }
         if !metric.evidence_refs.is_empty() {
             changed_metrics.insert(index);
-            report.losses.push(dropped(
+            report.push(dropped(
                 format!("/metrics/{index}/evidence_refs"),
                 "evidence",
                 "IMPORTED_GOVERNANCE_UNTRUSTED",
@@ -1242,7 +1290,7 @@ pub fn import(
     }
     for (index, dimension) in definition.dimensions.iter_mut().enumerate() {
         if dimension.status != DefinitionStatus::Draft {
-            report.losses.push(dropped(
+            report.push(dropped(
                 format!("/dimensions/{index}/status"),
                 "status",
                 "IMPORTED_GOVERNANCE_UNTRUSTED",
@@ -1251,7 +1299,7 @@ pub fn import(
             dimension.status = DefinitionStatus::Draft;
         }
         if !dimension.evidence_refs.is_empty() {
-            report.losses.push(dropped(
+            report.push(dropped(
                 format!("/dimensions/{index}/evidence_refs"),
                 "evidence",
                 "IMPORTED_GOVERNANCE_UNTRUSTED",
@@ -1262,7 +1310,7 @@ pub fn import(
     }
     for (index, term) in definition.terms.iter_mut().enumerate() {
         if term.status != DefinitionStatus::Draft {
-            report.losses.push(dropped(
+            report.push(dropped(
                 format!("/terms/{index}/status"),
                 "status",
                 "IMPORTED_GOVERNANCE_UNTRUSTED",
@@ -1271,7 +1319,7 @@ pub fn import(
             term.status = DefinitionStatus::Draft;
         }
         if !term.evidence_refs.is_empty() {
-            report.losses.push(dropped(
+            report.push(dropped(
                 format!("/terms/{index}/evidence_refs"),
                 "evidence",
                 "IMPORTED_GOVERNANCE_UNTRUSTED",
@@ -1282,7 +1330,7 @@ pub fn import(
     }
     for (index, rule) in definition.rules.iter_mut().enumerate() {
         if rule.status != DefinitionStatus::Draft {
-            report.losses.push(dropped(
+            report.push(dropped(
                 format!("/rules/{index}/status"),
                 "status",
                 "IMPORTED_GOVERNANCE_UNTRUSTED",
@@ -1293,7 +1341,7 @@ pub fn import(
     }
     for (index, constraint) in definition.constraints.iter_mut().enumerate() {
         if constraint.status != DefinitionStatus::Draft {
-            report.losses.push(dropped(
+            report.push(dropped(
                 format!("/constraints/{index}/status"),
                 "status",
                 "IMPORTED_GOVERNANCE_UNTRUSTED",
@@ -1302,14 +1350,14 @@ pub fn import(
             constraint.status = DefinitionStatus::Draft;
         }
     }
-    report
-        .losses
-        .extend(projection.report.losses.into_iter().filter(|entry| {
-            !changed_metrics
-                .iter()
-                .any(|index| entry.path == format!("/metrics/{index}/nonportable"))
-        }));
-    report.losses.push(LossEntry {
+    for entry in projection.report.losses.into_iter().filter(|entry| {
+        !changed_metrics
+            .iter()
+            .any(|index| entry.path == format!("/metrics/{index}/nonportable"))
+    }) {
+        report.push(entry);
+    }
+    report.push(LossEntry {
         path: "/nonportable_extensions/AIKOQL".into(),
         construct: "extension".into(),
         disposition: Disposition::Mapped,
@@ -1317,14 +1365,24 @@ pub fn import(
         reason_code: "AIKOQL_EXTENSION".into(),
         explanation: "verified extension preserves typed fields; imported governance claims are reported separately".into(),
     });
+    if report.overflow() {
+        return Err(ImportFailure {
+            error: Error {
+                kind: ErrorKind::TooLarge,
+                code: "INTERCHANGE_OUTPUT_TOO_LARGE",
+                message: "conversion output exceeds byte limit",
+            },
+            report: Box::new(report.into()),
+        });
+    }
     report.sort();
-    if let Err(error) = super::bounded_json(&report) {
+    if let Err(error) = super::bounded_json(report.report()) {
         return Err(reject(parsed, error));
     }
     if let Err(error) = report.check(allow_approximation, allow_drop) {
         return Err(ImportFailure {
             error,
-            report: Box::new(report),
+            report: Box::new(report.into()),
         });
     }
     definition.validate().map_err(|_| {
@@ -1336,5 +1394,12 @@ pub fn import(
             ),
         )
     })?;
-    Ok(Import { definition, report })
+    super::check_import_mapping_keys(&definition).map_err(|error| ImportFailure {
+        error,
+        report: Box::new(report.clone().into()),
+    })?;
+    Ok(Import {
+        definition,
+        report: report.into(),
+    })
 }

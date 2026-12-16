@@ -3821,13 +3821,16 @@ impl Kernel {
     /// under the publication write lock.
     pub fn adopt_import_batch(
         &self,
-        a: crate::knowledge::governance::ImportBatchAdoption,
+        mut a: crate::knowledge::governance::ImportBatchAdoption,
     ) -> KResult<crate::knowledge::governance::Published> {
         use crate::knowledge::governance::{
             import_batch_definition, DecisionInput, Publication, REVIEW_POLICY,
         };
         use crate::knowledge::ontology::{OntologyDef, ONTOLOGY_TYPE};
-        use crate::knowledge::proposal::{ProposalDef, PROPOSAL_TYPE};
+        use crate::knowledge::proposal::{
+            legacy_import_rank, EvidenceDef, ProposalDef, RunDef, EVIDENCE_TYPE, PROPOSAL_TYPE,
+            RUN_TYPE,
+        };
         use sha2::{Digest, Sha256};
         if a.proposals.is_empty()
             || a.proposals.len() > 10_000
@@ -3836,6 +3839,72 @@ impl Kernel {
         {
             return Err(KError::InvalidObject("invalid import batch".into()));
         }
+        // The request is a set of approvals, not a way to choose mapping
+        // precedence. Restore the importer's sealed order before computing
+        // the retry identity or building the ontology.
+        let first = self.get(a.context.clone(), &a.proposals[0])?;
+        if first.metadata.type_name != PROPOSAL_TYPE {
+            return Err(KError::InvalidObject("invalid import proposal".into()));
+        }
+        let first = ProposalDef::from_property_map(&first.properties)?;
+        let run = self.get(a.context.clone(), &first.run)?;
+        if run.metadata.type_name != RUN_TYPE {
+            return Err(KError::InvalidObject("invalid import run".into()));
+        }
+        let run = RunDef::from_property_map(&run.properties)?;
+        let ordered = if run.proposal_order.is_empty() {
+            let mut ranked = Vec::with_capacity(a.proposals.len());
+            for id in &a.proposals {
+                let head = self.get(a.context.clone(), id)?;
+                if head.metadata.type_name != PROPOSAL_TYPE
+                    || head.metadata.tenant != a.context.subject.tenant
+                {
+                    return Err(KError::InvalidObject(
+                        "invalid legacy import proposal".into(),
+                    ));
+                }
+                let proposal = ProposalDef::from_property_map(&head.properties)?;
+                if proposal.run != first.run || proposal.evidence_refs.len() != 1 {
+                    return Err(KError::InvalidObject(
+                        "invalid legacy import evidence".into(),
+                    ));
+                }
+                let evidence_head = self.get(a.context.clone(), &proposal.evidence_refs[0])?;
+                if evidence_head.metadata.type_name != EVIDENCE_TYPE
+                    || evidence_head.metadata.tenant != a.context.subject.tenant
+                {
+                    return Err(KError::InvalidObject(
+                        "invalid legacy import evidence".into(),
+                    ));
+                }
+                let evidence = EvidenceDef::from_property_map(&evidence_head.properties)?;
+                let rank =
+                    legacy_import_rank(&proposal.kind, &evidence.subject).ok_or_else(|| {
+                        KError::InvalidObject("legacy import order is invalid".into())
+                    })?;
+                ranked.push((rank, *id));
+            }
+            ranked.sort_by_key(|(rank, _)| *rank);
+            if ranked.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+                return Err(KError::InvalidObject(
+                    "legacy import order is invalid".into(),
+                ));
+            }
+            ranked.into_iter().map(|(_, id)| id).collect()
+        } else {
+            run.proposal_order
+        };
+        let supplied: std::collections::BTreeSet<_> = a.proposals.iter().copied().collect();
+        let recorded: std::collections::BTreeSet<_> = ordered.iter().copied().collect();
+        if ordered.len() != a.proposals.len()
+            || supplied.len() != a.proposals.len()
+            || supplied != recorded
+        {
+            return Err(KError::InvalidObject(
+                "import proposal order is invalid".into(),
+            ));
+        }
+        a.proposals = ordered;
         let mut digest = Sha256::new();
         for value in [&a.namespace, &a.version] {
             digest.update((value.len() as u64).to_le_bytes());

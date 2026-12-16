@@ -18,6 +18,37 @@ struct ImportSourceIndex<'a> {
     property_classes: BTreeMap<&'a str, BTreeSet<&'a str>>,
 }
 
+struct ExpandedProposalBudget {
+    used: usize,
+}
+
+impl ExpandedProposalBudget {
+    fn charge(&mut self, bytes: usize) -> Result<(), (u16, Value)> {
+        self.used = self.used.saturating_add(bytes);
+        if self.used > interchange::MAX_OUTPUT_BYTES {
+            return Err(failure(
+                &Error {
+                    kind: ErrorKind::TooLarge,
+                    code: "INTERCHANGE_PROPOSAL_TOO_LARGE",
+                    message: "expanded import proposal references exceed output limit",
+                },
+                None,
+            ));
+        }
+        Ok(())
+    }
+
+    fn source_ref(&mut self, source: &SourceRef) -> Result<(), (u16, Value)> {
+        self.charge(
+            source
+                .source
+                .len()
+                .saturating_add(source.container.as_ref().map_or(0, String::len))
+                .saturating_add(source.snapshot.as_ref().map_or(0, String::len)),
+        )
+    }
+}
+
 impl<'a> ImportSourceIndex<'a> {
     fn new(definition: &'a aikoql_kernel::OntologyDef, sources: &'a [SourceRef]) -> Self {
         let mut by_class = BTreeMap::<&str, Vec<&SourceRef>>::new();
@@ -50,13 +81,18 @@ fn candidate_sources(
     section: &str,
     index: usize,
     candidate: &KernelValue,
-) -> Vec<SourceRef> {
+    budget: &mut ExpandedProposalBudget,
+) -> Result<Vec<SourceRef>, (u16, Value)> {
     if section == "mappings" {
-        return sources.get(index).cloned().into_iter().collect();
+        if let Some(source) = sources.get(index) {
+            budget.source_ref(source)?;
+            budget.source_ref(source)?; // the proposal and its evidence each retain a copy
+        }
+        return Ok(sources.get(index).cloned().into_iter().collect());
     }
     if section == "crosswalks" {
         let KernelValue::Map(pair) = candidate else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let mut refs = BTreeMap::new();
         for side in ["a", "b"] {
@@ -68,6 +104,15 @@ fn candidate_sources(
             else {
                 continue;
             };
+            let snapshot = sources
+                .first()
+                .and_then(|reference| reference.snapshot.as_ref());
+            budget.charge(
+                source
+                    .len()
+                    .saturating_add(container.len())
+                    .saturating_add(snapshot.map_or(0, String::len)),
+            )?;
             refs.insert(
                 (source.clone(), container.clone()),
                 SourceRef {
@@ -80,7 +125,10 @@ fn candidate_sources(
                 },
             );
         }
-        return refs.into_values().collect();
+        if let Some(source) = refs.values().next() {
+            budget.source_ref(source)?;
+        }
+        return Ok(refs.into_values().collect());
     }
     let name = match candidate {
         KernelValue::Map(map) => match map.get("name") {
@@ -138,9 +186,17 @@ fn candidate_sources(
     let matched: Vec<_> = classes
         .into_iter()
         .flat_map(|class| source_index.by_class.get(class).into_iter().flatten())
-        .map(|source| (*source).clone())
         .collect();
-    matched
+    for source in &matched {
+        budget.source_ref(source)?;
+    }
+    if let Some(source) = matched.first() {
+        budget.source_ref(source)?;
+    }
+    Ok(matched
+        .into_iter()
+        .map(|source| (*source).clone())
+        .collect())
 }
 
 fn failure(error: &Error, report: Option<&interchange::LossReport>) -> (u16, Value) {
@@ -189,6 +245,19 @@ fn persist_import(
         return Err((403, json!({"error": {"code": "ACCESS_DENIED"}})));
     }
     let properties = definition.to_property_map();
+    let mut expanded_budget = ExpandedProposalBudget { used: 0 };
+    // Sources are retained by the run, its input, and the per-mapping index.
+    // Budget them before the first owned SourceRef is built.
+    for mapping in &definition.mappings {
+        expanded_budget.charge(
+            mapping
+                .source
+                .len()
+                .saturating_add(mapping.physical_type.len())
+                .saturating_add(digest.len())
+                .saturating_mul(3),
+        )?;
+    }
     let sources: Vec<SourceRef> = definition
         .mappings
         .iter()
@@ -239,6 +308,17 @@ fn persist_import(
             continue;
         };
         for (index, candidate) in items.iter().enumerate() {
+            // These strings are retained in every proposal; charge before any clone.
+            expanded_budget.charge(
+                definition
+                    .namespace
+                    .len()
+                    .saturating_add(definition.version.len())
+                    .saturating_add(method.len())
+                    .saturating_add(version.len())
+                    .saturating_add(policy_version.len())
+                    .saturating_add(digest.len()),
+            )?;
             let source_refs = candidate_sources(
                 definition,
                 &sources,
@@ -246,7 +326,8 @@ fn persist_import(
                 section,
                 index,
                 candidate,
-            );
+                &mut expanded_budget,
+            )?;
             total_source_refs = total_source_refs.saturating_add(source_refs.len());
             if total_source_refs > interchange::MAX_CONSTRUCTS {
                 return Err(failure(
@@ -318,6 +399,16 @@ fn persist_import(
         metadata.insert("extra".into(), KernelValue::Map(extra));
     }
     if !metadata.is_empty() {
+        expanded_budget.charge(
+            definition
+                .namespace
+                .len()
+                .saturating_add(definition.version.len())
+                .saturating_add(method.len())
+                .saturating_add(version.len())
+                .saturating_add(policy_version.len())
+                .saturating_add(digest.len()),
+        )?;
         let evidence = EvidenceDef {
             subject: "/ontology_metadata".into(),
             kind: EvidenceKind::Documentation,
@@ -676,17 +767,31 @@ pub(crate) fn route(
                 );
             };
             let before = aikoql_kernel::masked_on_this_thread();
-            let Ok(readable) = kernel.get_at(
-                KnowledgeContext::from(subject.clone()),
-                &selected.koid,
-                snapshot,
-            ) else {
+            let context = KnowledgeContext::from(subject.clone());
+            // Current permissions still govern export if a restored store
+            // holds a newer unactivated head with a revoked ACL.
+            let Ok(current) = kernel.get_at(context.clone(), &selected.koid, snapshot) else {
                 return (403, json!({"error": {"code": "ACCESS_DENIED"}}));
             };
             if aikoql_kernel::masked_on_this_thread() != before {
                 return (403, json!({"error": {"code": "ACCESS_DENIED"}}));
             }
-            if readable.version != selected.version {
+            let readable = if current.version == selected.version {
+                current
+            } else {
+                let Ok(activated) = kernel.get_at(context, &selected.koid, selected.commit_ts)
+                else {
+                    return (403, json!({"error": {"code": "ACCESS_DENIED"}}));
+                };
+                activated
+            };
+            if aikoql_kernel::masked_on_this_thread() != before {
+                return (403, json!({"error": {"code": "ACCESS_DENIED"}}));
+            }
+            if readable.version != selected.version
+                || readable.metadata.tenant.as_deref() != tenant
+                || readable.commit_ts > snapshot
+            {
                 return (
                     409,
                     json!({"error": {"code": "INTERCHANGE_ONTOLOGY_CHANGED"}}),

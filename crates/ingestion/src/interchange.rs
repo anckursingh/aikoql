@@ -3,11 +3,14 @@
 //! proposals or exporting a converted ontology.
 
 use aikoql_kernel::knowledge::kom::{PropertyMap, Value as KernelValue};
+use aikoql_kernel::OntologyDef;
 use serde::ser::{SerializeMap, SerializeSeq};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 use serde_saphyr::{Budget, MergeKeyPolicy, Options};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+use std::ops::{Deref, DerefMut};
 
 pub mod dbt;
 pub mod graph;
@@ -21,6 +24,22 @@ pub const MAX_CONSTRUCTS: usize = 10_000;
 pub const MAX_DEPTH: usize = 32;
 pub const MAX_OUTPUT_BYTES: usize = 4_194_304;
 pub const MAX_STORED_ONTOLOGY_BYTES: usize = 4_194_304;
+
+/// Import previews must be publishable through the registry's physical lookup
+/// key. A second class for the same source/container would change that lookup.
+pub(crate) fn check_import_mapping_keys(definition: &OntologyDef) -> Result<(), Error> {
+    let mut keys = BTreeSet::new();
+    for mapping in &definition.mappings {
+        if !keys.insert((&mapping.source, &mapping.physical_type)) {
+            return Err(Error::new(
+                ErrorKind::Invalid,
+                "INTERCHANGE_MAPPING_COLLISION",
+                "datasets resolve to the same source and physical type",
+            ));
+        }
+    }
+    Ok(())
+}
 
 /// A tagged, byte-exact JSON representation of every kernel `Value`. In
 /// particular, floating values use their IEEE-754 bits: serde_json's normal
@@ -151,6 +170,76 @@ impl LossReport {
             }
         }
         Ok(())
+    }
+}
+
+/// A report whose JSON bytes are charged before each entry is retained.
+/// Import adapters use this while walking caller-controlled nested values.
+#[derive(Clone)]
+pub(crate) struct BoundedReport {
+    inner: LossReport,
+    bytes: usize,
+    overflow: bool,
+}
+
+impl BoundedReport {
+    pub(crate) fn new(inner: LossReport) -> Self {
+        let bytes = serde_json::to_vec(&inner).map_or(MAX_OUTPUT_BYTES, |encoded| encoded.len());
+        Self {
+            inner,
+            bytes,
+            overflow: false,
+        }
+    }
+
+    pub(crate) fn push(&mut self, entry: LossEntry) {
+        if self.overflow {
+            return;
+        }
+        struct Counter(usize, usize);
+        impl std::io::Write for Counter {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                if data.len() > self.1.saturating_sub(self.0) {
+                    return Err(std::io::Error::other("loss report byte limit"));
+                }
+                self.0 += data.len();
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut counter = Counter(0, MAX_OUTPUT_BYTES.saturating_sub(self.bytes + 1));
+        if serde_json::to_writer(&mut counter, &entry).is_err() {
+            self.overflow = true;
+            return;
+        }
+        self.bytes += counter.0 + 1;
+        self.inner.losses.push(entry);
+    }
+
+    pub(crate) fn overflow(&self) -> bool {
+        self.overflow
+    }
+    pub(crate) fn report(&self) -> &LossReport {
+        &self.inner
+    }
+}
+
+impl Deref for BoundedReport {
+    type Target = LossReport;
+    fn deref(&self) -> &LossReport {
+        &self.inner
+    }
+}
+impl DerefMut for BoundedReport {
+    fn deref_mut(&mut self) -> &mut LossReport {
+        &mut self.inner
+    }
+}
+impl From<BoundedReport> for LossReport {
+    fn from(report: BoundedReport) -> Self {
+        report.inner
     }
 }
 

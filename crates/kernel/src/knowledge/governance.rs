@@ -1092,7 +1092,10 @@ fn check_import_batch(
     new: &OntologyDef,
     reads: &dyn SealReads,
 ) -> KResult<()> {
-    use super::proposal::{Basis, ProposalDef, ProposalKind, RunDef, PROPOSAL_TYPE, RUN_TYPE};
+    use super::proposal::{
+        legacy_import_rank, Basis, EvidenceDef, ProposalDef, ProposalKind, RunDef, EVIDENCE_TYPE,
+        PROPOSAL_TYPE, RUN_TYPE,
+    };
     use std::collections::BTreeSet;
     let gov = || diagnostic_at("ONT-GOV-008", Some(&batch[o].koid), "record");
     if text(batch[d].props, "policy").as_deref() != Some(REVIEW_POLICY) {
@@ -1234,10 +1237,57 @@ fn check_import_batch(
     }
     let run_def = RunDef::from_property_map(&run_head.properties).map_err(|_| gov())?;
     let recorded: BTreeSet<_> = run_def.proposal_ids.iter().copied().collect();
+    let order: Vec<_> = proposals
+        .iter()
+        .map(|proposal| proposal.id(batch[o].tenant).map_err(|_| gov()))
+        .collect::<KResult<_>>()?;
+    let legacy_order_valid = if run_def.proposal_order.is_empty() {
+        let mut last = None;
+        let mut valid = true;
+        for proposal in &proposals {
+            let Some(evidence_id) = proposal
+                .evidence_refs
+                .first()
+                .filter(|_| proposal.evidence_refs.len() == 1)
+            else {
+                valid = false;
+                break;
+            };
+            let Some(evidence_head) = reads.head(evidence_id)? else {
+                valid = false;
+                break;
+            };
+            if evidence_head.metadata.type_name != EVIDENCE_TYPE
+                || evidence_head.metadata.tenant.as_deref() != batch[o].tenant
+            {
+                valid = false;
+                break;
+            }
+            let evidence =
+                EvidenceDef::from_property_map(&evidence_head.properties).map_err(|_| gov())?;
+            let Some(rank) = legacy_import_rank(&proposal.kind, &evidence.subject) else {
+                valid = false;
+                break;
+            };
+            if last.is_some_and(|previous| previous >= rank) {
+                valid = false;
+                break;
+            }
+            last = Some(rank);
+        }
+        valid
+    } else {
+        false
+    };
     if run_def.id(batch[o].tenant) != run_id
         || run_def.proposal_count != ids.len() as u64
         || recorded.len() != run_def.proposal_ids.len()
         || recorded != seen
+        || if run_def.proposal_order.is_empty() {
+            !legacy_order_valid
+        } else {
+            run_def.proposal_order != order
+        }
     {
         return Err(gov());
     }
@@ -1323,7 +1373,8 @@ pub(crate) fn import_batch_definition(
         let fields: &[&str] = match section {
             "classes" | "property_defs" => &["name"],
             "relationships" => &["name", "domain"],
-            "mappings" => &["source", "physical_type", "class"],
+            // OntologyRegistry resolves this pair with last-write-wins.
+            "mappings" => &["source", "physical_type"],
             "terms" | "metrics" | "dimensions" | "rules" | "constraints" => &["id"],
             _ => return Err(KError::InvalidObject("unsupported import section".into())),
         };
@@ -1812,9 +1863,56 @@ fn seal_certification(c: &mut Sealing<'_>, now_millis: u64, reads: &dyn SealRead
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::knowledge::ontology::{ClassDef, MappingEntry};
+    use crate::knowledge::proposal::{ProposalDef, ProposalKind};
     use crate::{Metadata, SecurityDescriptor};
     use std::cell::Cell;
     use std::collections::HashMap;
+
+    #[test]
+    fn imported_mapping_cannot_redirect_a_registered_source_key() {
+        let mut base = OntologyDef {
+            namespace: "shop".into(),
+            version: "1".into(),
+            ..Default::default()
+        };
+        for class in ["Order", "ArchivedOrder"] {
+            base.classes.insert(
+                class.into(),
+                ClassDef {
+                    name: class.into(),
+                    ..Default::default()
+                },
+            );
+        }
+        base.mappings.push(MappingEntry {
+            source: "crm".into(),
+            physical_type: "orders".into(),
+            class: "Order".into(),
+            ..Default::default()
+        });
+        let mut candidate = base.clone();
+        candidate.mappings.clear();
+        candidate.mappings.push(MappingEntry {
+            source: "crm".into(),
+            physical_type: "orders".into(),
+            class: "ArchivedOrder".into(),
+            ..Default::default()
+        });
+        let proposal = ProposalDef {
+            kind: ProposalKind::Mapping,
+            candidate: candidate
+                .to_property_map()
+                .get("mappings")
+                .and_then(|value| match value {
+                    Value::List(items) => items.first().cloned(),
+                    _ => None,
+                })
+                .unwrap(),
+            ..Default::default()
+        };
+        assert!(import_batch_definition(base, &[proposal], "2", true).is_err());
+    }
 
     /// Reads from a map, counting every head read.
     struct Counting {

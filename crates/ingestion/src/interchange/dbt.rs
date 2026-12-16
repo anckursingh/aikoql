@@ -1,7 +1,7 @@
 //! Closed, proposal-only projection of dbt Core 1.12 model-embedded semantic YAML.
 
 use super::{
-    bounded_json, Disposition, Error, ErrorKind, Format, LossEntry, LossReport,
+    bounded_json, BoundedReport, Disposition, Error, ErrorKind, Format, LossEntry, LossReport,
     LosslessPropertyMap, Preflight, MAX_OUTPUT_BYTES,
 };
 use aikoql_kernel::knowledge::definitions::{
@@ -24,10 +24,10 @@ pub struct ImportFailure {
     pub report: Box<LossReport>,
 }
 
-fn failure(error: Error, report: LossReport) -> ImportFailure {
+fn failure(error: Error, report: impl Into<LossReport>) -> ImportFailure {
     ImportFailure {
         error,
-        report: Box::new(report),
+        report: Box::new(report.into()),
     }
 }
 
@@ -80,8 +80,8 @@ fn entry(path: String, construct: &str, disposition: Disposition, code: &str) ->
     }
 }
 
-fn mapped(report: &mut LossReport, path: String, construct: &str) {
-    report.losses.push(entry(
+fn mapped(report: &mut BoundedReport, path: String, construct: &str) {
+    report.push(entry(
         path,
         construct,
         Disposition::Mapped,
@@ -89,26 +89,36 @@ fn mapped(report: &mut LossReport, path: String, construct: &str) {
     ));
 }
 
-fn dropped(report: &mut LossReport, path: String, construct: &str, code: &str) {
-    report
-        .losses
-        .push(entry(path, construct, Disposition::Dropped, code));
+fn dropped(report: &mut BoundedReport, path: String, construct: &str, code: &str) {
+    report.push(entry(path, construct, Disposition::Dropped, code));
 }
 
-fn skipped_tree(report: &mut LossReport, value: &Value, path: &str, code: &str) {
+fn skipped_tree(report: &mut BoundedReport, value: &Value, path: &str, code: &str) {
+    if report.overflow() {
+        return;
+    }
     dropped(report, path.into(), "construct", code);
     skipped_children(report, value, path, code);
 }
 
-fn skipped_children(report: &mut LossReport, value: &Value, path: &str, code: &str) {
+fn skipped_children(report: &mut BoundedReport, value: &Value, path: &str, code: &str) {
+    if report.overflow() {
+        return;
+    }
     match value {
         Value::Array(items) => {
             for (index, item) in items.iter().enumerate() {
+                if report.overflow() {
+                    break;
+                }
                 skipped_tree(report, item, &format!("{path}/{index}"), code);
             }
         }
         Value::Object(object) => {
             for (key, item) in object {
+                if report.overflow() {
+                    break;
+                }
                 let key = key.replace('~', "~0").replace('/', "~1");
                 skipped_tree(report, item, &format!("{path}/{key}"), code);
             }
@@ -117,13 +127,20 @@ fn skipped_children(report: &mut LossReport, value: &Value, path: &str, code: &s
     }
 }
 
-fn unknown(report: &mut LossReport, value: &Map<String, Value>, path: &str, allowed: &[&str]) {
-    for key in value.keys() {
+fn unknown(report: &mut BoundedReport, value: &Map<String, Value>, path: &str, allowed: &[&str]) {
+    if report.overflow() {
+        return;
+    }
+    for (key, item) in value {
+        if report.overflow() {
+            break;
+        }
         if !allowed.contains(&key.as_str()) {
-            dropped(
+            let key = key.replace('~', "~0").replace('/', "~1");
+            skipped_tree(
                 report,
-                format!("{path}/{key}"),
-                "extension",
+                item,
+                &format!("{path}/{key}"),
                 "DBT_CONSTRUCT_UNSUPPORTED",
             );
         }
@@ -190,12 +207,12 @@ pub fn import(
     allow_approximation: bool,
     allow_drop: bool,
 ) -> Result<Import, ImportFailure> {
-    let mut report = LossReport {
+    let mut report = BoundedReport::new(LossReport {
         format: Format::Dbt112.as_wire().into(),
         format_version: "1.12".into(),
         source_digest: parsed.digest.clone(),
         losses: Vec::new(),
-    };
+    });
     if parsed.format != Format::Dbt112 {
         return Err(failure(
             error(
@@ -352,7 +369,7 @@ pub fn import(
         }
         let binding = bindings.get(model_name).filter(|s| !s.is_empty());
         if binding.is_none() {
-            report.losses.push(entry(
+            report.push(entry(
                 format!("{path}/source_binding"),
                 "source_binding",
                 Disposition::Unsupported,
@@ -422,20 +439,23 @@ pub fn import(
                 .and_then(Value::as_str)
                 .and_then(type_of)
             else {
-                dropped(
-                    &mut report,
-                    format!("{column_path}/data_type"),
-                    "data_type",
-                    "DBT_DATA_TYPE_UNSUPPORTED",
-                );
-                for key in column
-                    .keys()
-                    .filter(|key| key.as_str() != "name" && key.as_str() != "data_type")
-                {
-                    dropped(
+                if let Some(data_type) = column.get("data_type") {
+                    skipped_tree(
                         &mut report,
-                        format!("{column_path}/{key}"),
-                        key,
+                        data_type,
+                        &format!("{column_path}/data_type"),
+                        "DBT_DATA_TYPE_UNSUPPORTED",
+                    );
+                }
+                for (key, value) in column
+                    .iter()
+                    .filter(|(key, _)| key.as_str() != "name" && key.as_str() != "data_type")
+                {
+                    let key = key.replace('~', "~0").replace('/', "~1");
+                    skipped_tree(
+                        &mut report,
+                        value,
+                        &format!("{column_path}/{key}"),
                         "DBT_COLUMN_CONSTRUCT_UNMAPPED",
                     );
                 }
@@ -476,10 +496,10 @@ pub fn import(
                         );
                     }
                 } else {
-                    dropped(
+                    skipped_tree(
                         &mut report,
-                        format!("{column_path}/entity"),
-                        "entity",
+                        entity,
+                        &format!("{column_path}/entity"),
                         "DBT_ENTITY_TYPE_UNSUPPORTED",
                     );
                 }
@@ -534,10 +554,10 @@ pub fn import(
                         );
                     }
                 } else {
-                    dropped(
+                    skipped_tree(
                         &mut report,
-                        format!("{column_path}/dimension"),
-                        "dimension",
+                        dimension,
+                        &format!("{column_path}/dimension"),
                         "DBT_DIMENSION_UNSUPPORTED",
                     );
                 }
@@ -682,12 +702,14 @@ pub fn import(
         {
             for key in ["agg_time_dimension", "derived_semantics", "primary_entity"] {
                 if object.contains_key(key) {
-                    dropped(
-                        &mut report,
-                        format!("{path}/{key}"),
-                        key,
-                        "DBT_SEMANTICS_UNSUPPORTED",
-                    );
+                    if let Some(value) = object.get(key) {
+                        skipped_tree(
+                            &mut report,
+                            value,
+                            &format!("{path}/{key}"),
+                            "DBT_SEMANTICS_UNSUPPORTED",
+                        );
+                    }
                 }
             }
         }
@@ -865,8 +887,18 @@ pub fn import(
             );
         }
     }
+    if report.overflow() {
+        return Err(failure(
+            error(
+                ErrorKind::TooLarge,
+                "INTERCHANGE_OUTPUT_TOO_LARGE",
+                "conversion output exceeds byte limit",
+            ),
+            report,
+        ));
+    }
     report.sort();
-    if let Err(error) = bounded_json(&report) {
+    if let Err(error) = bounded_json(report.report()) {
         return Err(failure(error, report));
     }
     if let Err(error) = report.check(allow_approximation, allow_drop) {
@@ -882,9 +914,14 @@ pub fn import(
             report,
         ));
     }
+    super::check_import_mapping_keys(&definition)
+        .map_err(|error| failure(error, report.clone()))?;
     bounded_json(&LosslessPropertyMap(&definition.to_property_map()))
         .map_err(|error| failure(error, report.clone()))?;
-    Ok(Import { definition, report })
+    Ok(Import {
+        definition,
+        report: report.into(),
+    })
 }
 
 #[cfg(test)]
@@ -1047,7 +1084,10 @@ models:
 
     #[test]
     fn optional_descriptions_reject_wrong_types_at_every_level() {
-        let baseline = include_str!("../../tests/fixtures/dbt-1.12-model-embedded.yml");
+        // Git checks this fixture out with CRLF on Windows. Normalize before
+        // inserting fields so each case actually exercises the validator.
+        let baseline =
+            include_str!("../../tests/fixtures/dbt-1.12-model-embedded.yml").replace("\r\n", "\n");
         let model = baseline.replace(
             "semantic_model: true",
             "semantic_model: true\n    description: [secret]",
@@ -1064,6 +1104,7 @@ models:
             + "        description: [secret]\n";
         let bindings = BTreeMap::from([("orders".into(), "source".into())]);
         for document in [model, top_metric, local] {
+            assert!(document.contains("description: [secret]"));
             let parsed = super::super::preflight_import(Format::Dbt112, &document).unwrap();
             assert!(
                 import(&parsed, &bindings, false, false).is_err(),

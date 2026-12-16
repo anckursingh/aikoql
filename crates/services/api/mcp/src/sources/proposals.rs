@@ -166,10 +166,25 @@ pub(crate) fn plan_run(
     }
     run.proposal_count = set.len() as u64;
     run.proposal_ids = set.iter().map(|(id, _)| *id).collect();
+    if import_run {
+        run.proposal_order = input
+            .proposals
+            .iter()
+            .map(|proposed| proposed.proposal.id(tenant).map_err(err))
+            .collect::<Result<Vec<_>, _>>()?;
+        if run.proposal_order.len() != run.proposal_ids.len() {
+            return Err("import run repeats a candidate".into());
+        }
+    }
     run.evidence_count = evidence.len() as u64;
     if let Some(ko) = existing_run {
         let mut stored = RunDef::from_property_map(&ko.properties).map_err(|e| e.to_string())?;
         stored.created_at = run.created_at;
+        // Runs written before ordered manifests retain their unchanged retry
+        // contract. They cannot acquire an invented order on an old record.
+        if stored.proposal_order.is_empty() {
+            run.proposal_order.clear();
+        }
         if stored != run {
             return Err("existing discovery run does not match the planned proposal batch".into());
         }
@@ -209,7 +224,17 @@ pub(crate) fn plan_run(
     }
     let mut ops = Vec::new();
     for (id, e) in &evidence {
-        if existing(k, ctx, id, EVIDENCE_TYPE)?.is_none() {
+        if let Some(record) = existing(k, ctx, id, EVIDENCE_TYPE)? {
+            if import_run {
+                let mut saved = EvidenceDef::from_property_map(&record.properties).map_err(err)?;
+                saved.observed_at = e.observed_at;
+                if saved != **e {
+                    return Err(
+                        "existing import evidence differs from the planned observation".into(),
+                    );
+                }
+            }
+        } else {
             let mut r = create(ctx, EVIDENCE_TYPE, tenant, *id);
             r.properties = e.to_property_map();
             // evidence says what was seen in a source's schema, not what was concluded from it
@@ -1147,6 +1172,41 @@ mod tests {
                 "{which} mutation must not be reported as the original import"
             );
         }
+    }
+
+    #[test]
+    fn new_import_run_refuses_reused_evidence_with_changed_review_material() {
+        let k = kernel();
+        let context = ctx(None);
+        let mut first = input(None, "fp-crm", 1_000);
+        for proposed in &mut first.proposals {
+            proposed.proposal.method = "ossie_0_3_import".into();
+        }
+        record_run(&k, &context, &first).unwrap();
+        let mut second = first;
+        second.sources[1].snapshot = Some("fp-shop-2".into());
+        let new_run = run_id(None, &second.sources, &second.policies);
+        for proposed in &mut second.proposals {
+            proposed.proposal.run = new_run;
+        }
+        let evidence_id = second.proposals[0].evidence[0].id(None).unwrap();
+        let stored_evidence = k.get(context.clone(), &evidence_id).unwrap();
+        let mut changed = EvidenceDef::from_property_map(&stored_evidence.properties).unwrap();
+        changed.verification = Some("unreviewed mutation".into());
+        let mut update =
+            RememberRequest::update(context.clone(), evidence_id, stored_evidence.metadata);
+        update.expected_version = Some(stored_evidence.version);
+        update.properties = changed.to_property_map();
+        k.transact_records(vec![TransactionOp::new(context.clone(), update)])
+            .unwrap();
+        let before = head(&k);
+        assert!(record_run(&k, &context, &second).is_err());
+        assert_eq!(
+            head(&k),
+            before,
+            "a refused run must not write partial records"
+        );
+        assert!(matches!(k.get(context, &new_run), Err(KError::NotFound(_))));
     }
 
     /// Nobody approved what discovery proposes: its records are machine-derived, never stamped as
