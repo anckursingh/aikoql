@@ -1594,7 +1594,8 @@ pub(crate) fn handle_http(
         return;
     }
     // Interchange documents can be 1 MiB decoded but need more wire space for
-    // JSON escaping. MCP can carry the same tool. Other routes keep their cap.
+    // JSON escaping. MCP can carry the same tool, so its envelope shares the
+    // 8 MiB wire cap even for other tool calls. Other routes keep 1 MiB.
     let body_limit = if route == "/api/v1/ontology/interchange/import" || route == "/mcp" {
         aikoql_ingestion::interchange::MAX_REQUEST_BYTES
     } else {
