@@ -355,8 +355,9 @@ async function main() {
     await tryClick('[data-click="recordSourceProposals"]');
     const recordedRun = await page.locator('#ontology-review-run').inputValue({timeout: 1000}).catch(() => '');
     ok('Discovery Center records proposals and opens a reviewable run', /^[0-9a-f]{32,64}$/.test(recordedRun), recordedRun);
-    await tryClick('button[data-panel="ontology"]');
-    await tryClick('[data-click="loadReviewRun"]');
+    await tryClick('#sources-msg [data-click="openRecordedReview"]');
+    ok('recording proposals opens their review with keyboard focus', await page.locator('#panel-ontology').evaluate(el => el.classList.contains('active'))
+      && await page.evaluate(() => document.activeElement?.id === 'ontology-review-list'));
     ok('review workbench pages the run instead of loading every proposal', await page.locator('#ontology-review-list [data-click="viewReviewProposal"]').count() > 0);
     await tryClick('#ontology-review-list [data-click="viewReviewProposal"]');
     const reviewText = await page.innerText('#ontology-review-detail', {timeout: 1000}).catch(() => '');
@@ -468,6 +469,17 @@ async function main() {
     ok('explain shows the operators each source runs, and labels the plan as written', /as written/.test(plan) && /Scan[^\n]*clients/.test(plan) && /Scan[^\n]*customers/.test(plan), plan.slice(0, 800));
     // ---- Ontology panel: the class cards show keys and authority; Resolve reconciles ----
     await tryClick('button[data-panel="ontology"]'); await page.waitForTimeout(700);
+    ok('ontology scope is visible before review and edit actions', await page.evaluate(() => {
+      const scope = document.querySelector('#ontology-scope'), review = document.querySelector('#ontology-review'), edit = document.querySelector('#ontology-editor');
+      return !!scope && !!review && !!edit && !!(scope.compareDocumentPosition(review) & Node.DOCUMENT_POSITION_FOLLOWING)
+        && !!(scope.compareDocumentPosition(edit) & Node.DOCUMENT_POSITION_FOLLOWING);
+    }));
+    await page.fill('#semantic-playground-query', 'MATCH Customer RETURN *').catch(() => {});
+    await tryClick('[data-click="runSemanticPlayground"]');
+    ok('semantic playground runs a class query in the selected ontology tenant', /Customer/.test(await page.innerText('#semantic-playground-result').catch(() => '')));
+    await tryClick('[data-click="explainSemanticPlayground"]');
+    ok('semantic playground explains the ontology revision and mappings', /Ontology v/.test(await page.innerText('#semantic-playground-result').catch(() => ''))
+      && /Customer/.test(await page.innerText('#semantic-playground-result').catch(() => '')));
     const ontoText = await page.innerText('#ontology-mappings').catch(() => '');
     ok('the mapping table shows key, links and authority', /Key/.test(ontoText) && /Authority/.test(ontoText) && /Customer \(rank 10\)/.test(ontoText), ontoText.slice(0, 300));
     ok('a class card shows its source key', /key: id/.test(await page.innerText('#ontology-classes').catch(() => '')));
@@ -518,7 +530,17 @@ async function main() {
       ok('a structured class edit receives server validation before saving', /Valid/.test(await page.innerText('#ontology-edit-result')));
       await tryClick('[data-click="publishOntologyDraft"]');
       ok('the class edit saves under the loaded revision', /Edited in the structured workbench/.test(await page.innerText('#ontology-classes')));
+      await page.fill('#ontology-edit-class-description', 'Unpublished keyboard draft');
+      const dismissDraft = dialog => dialog.dismiss();
+      page.on('dialog', dismissDraft);
       await page.selectOption('#ontology-edit-section', 'metrics');
+      page.off('dialog', dismissDraft);
+      ok('switching editor sections cannot silently discard typed changes', await page.inputValue('#ontology-edit-section') === 'classes'
+        && await page.inputValue('#ontology-edit-class-description') === 'Unpublished keyboard draft');
+      const acceptDraft = dialog => dialog.accept();
+      page.on('dialog', acceptDraft);
+      await page.selectOption('#ontology-edit-section', 'metrics');
+      page.off('dialog', acceptDraft);
       ok('metric editing exposes a typed expression field', await page.locator('#ontology-edit-metric-expression').count() === 1);
     }
     await page.selectOption('#ontology-tenant', ''); await page.waitForTimeout(700);
