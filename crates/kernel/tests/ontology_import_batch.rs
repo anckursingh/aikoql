@@ -107,6 +107,7 @@ fn imported_proposal(k: &Kernel, kind: ProposalKind, candidate: Value) -> KOID {
     };
     let id = p.id(None).unwrap();
     run.proposal_ids = vec![id];
+    run.proposal_order = vec![id];
     let mut request = RememberRequest::create(
         Subject::with_roles("importer", &["admin"]),
         Metadata {
