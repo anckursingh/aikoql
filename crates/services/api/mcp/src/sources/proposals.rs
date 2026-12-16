@@ -134,6 +134,27 @@ pub(crate) fn plan_run(
     if input.proposals.iter().any(|p| p.proposal.run != run_id) {
         return Err("a proposal names another discovery run than the one recorded".into());
     }
+    let import_run = input
+        .proposals
+        .iter()
+        .any(|proposed| proposed.proposal.method.ends_with("_import"));
+    let existing_run = existing(k, ctx, &run_id, RUN_TYPE)?;
+    if let Some(ko) = existing_run.as_ref().filter(|_| !import_run) {
+        // Generic discovery keeps its established retry contract: the first
+        // run wins even if a model later suggests different candidates.
+        // Older runs also have no proposal_ids manifest.
+        let stored = RunDef::from_property_map(&ko.properties).map_err(|e| e.to_string())?;
+        return Ok(Plan {
+            ops: Vec::new(),
+            report: RunReport {
+                run: run_id,
+                proposals: stored.proposal_count,
+                evidence: stored.evidence_count,
+                written: 0,
+                already_recorded: true,
+            },
+        });
+    }
     let err = |e: KError| e.to_string();
     let mut set = ProposalSet::new(tenant);
     let mut evidence: BTreeMap<KOID, &EvidenceDef> = BTreeMap::new();
@@ -146,46 +167,38 @@ pub(crate) fn plan_run(
     run.proposal_count = set.len() as u64;
     run.proposal_ids = set.iter().map(|(id, _)| *id).collect();
     run.evidence_count = evidence.len() as u64;
-    let import_run = set
-        .iter()
-        .any(|(_, proposed)| proposed.method.ends_with("_import"));
-    if let Some(ko) = existing(k, ctx, &run_id, RUN_TYPE)? {
+    if let Some(ko) = existing_run {
         let stored = RunDef::from_property_map(&ko.properties).map_err(|e| e.to_string())?;
         if stored.sources != run.sources
             || stored.policies != run.policies
             || stored.proposal_count != run.proposal_count
-            || (stored.proposal_ids != run.proposal_ids
-                && (import_run || !stored.proposal_ids.is_empty()))
+            || stored.proposal_ids != run.proposal_ids
             || stored.evidence_count != run.evidence_count
         {
             return Err("existing discovery run does not match the planned proposal batch".into());
         }
-        if import_run {
-            for (id, proposed) in set.iter() {
-                let Some(record) = existing(k, ctx, id, PROPOSAL_TYPE)? else {
-                    return Err("existing import run is missing a proposal".into());
-                };
-                let saved = ProposalDef::from_property_map(&record.properties).map_err(err)?;
-                if saved.run != run_id
-                    || saved.kind != proposed.kind
-                    || saved.candidate != proposed.candidate
-                    || saved.namespace != proposed.namespace
-                    || saved.policy_version != proposed.policy_version
-                    || saved.basis != proposed.basis
-                    || saved.method != proposed.method
-                    || saved.method_version != proposed.method_version
-                    || saved.source_refs != proposed.source_refs
-                    || saved.evidence_refs != proposed.evidence_refs
-                {
-                    return Err(
-                        "existing import proposal differs from the planned candidate".into(),
-                    );
-                }
+        for (id, proposed) in set.iter() {
+            let Some(record) = existing(k, ctx, id, PROPOSAL_TYPE)? else {
+                return Err("existing import run is missing a proposal".into());
+            };
+            let saved = ProposalDef::from_property_map(&record.properties).map_err(err)?;
+            if saved.run != run_id
+                || saved.kind != proposed.kind
+                || saved.candidate != proposed.candidate
+                || saved.namespace != proposed.namespace
+                || saved.policy_version != proposed.policy_version
+                || saved.basis != proposed.basis
+                || saved.method != proposed.method
+                || saved.method_version != proposed.method_version
+                || saved.source_refs != proposed.source_refs
+                || saved.evidence_refs != proposed.evidence_refs
+            {
+                return Err("existing import proposal differs from the planned candidate".into());
             }
-            for id in evidence.keys() {
-                if existing(k, ctx, id, EVIDENCE_TYPE)?.is_none() {
-                    return Err("existing import run is missing evidence".into());
-                }
+        }
+        for id in evidence.keys() {
+            if existing(k, ctx, id, EVIDENCE_TYPE)?.is_none() {
+                return Err("existing import run is missing evidence".into());
             }
         }
         return Ok(Plan {
@@ -1041,7 +1054,14 @@ mod tests {
     #[test]
     fn existing_run_with_different_manifest_cannot_suppress_import_proposals() {
         let k = kernel();
-        let input = input(None, "fp-crm", 1_000);
+        let mut input = input(None, "fp-crm", 1_000);
+        input.policies = vec!["ossie_0_3_import/0.3.0.dev0/document".into()];
+        let import_run_id = run_id(None, &input.sources, &input.policies);
+        for proposed in &mut input.proposals {
+            proposed.proposal.run = import_run_id;
+            proposed.proposal.method = "ossie_0_3_import".into();
+            proposed.proposal.policy_version = input.policies[0].clone();
+        }
         let context = ctx(None);
         let mut run = RunDef {
             sources: input.sources.clone(),
@@ -1067,14 +1087,7 @@ mod tests {
     #[test]
     fn previous_release_discovery_run_without_manifest_retries_after_upgrade() {
         let k = kernel();
-        let mut input = input(None, "fp-crm", 1_000);
-        input.policies = vec!["ossie_0_3_import/0.3.0.dev0/document".into()];
-        let import_run_id = run_id(None, &input.sources, &input.policies);
-        for proposed in &mut input.proposals {
-            proposed.proposal.run = import_run_id;
-            proposed.proposal.method = "ossie_0_3_import".into();
-            proposed.proposal.policy_version = input.policies[0].clone();
-        }
+        let input = input(None, "fp-crm", 1_000);
         let context = ctx(None);
         let mut previous_release = plan_run(&k, &context, &input, MAX_RUN_PROPOSALS).unwrap();
         for op in &mut previous_release.ops {
@@ -1088,19 +1101,6 @@ mod tests {
         assert_eq!(retry.written, 0);
     }
 
-    /// Nobody approved what discovery proposes: its records are machine-derived, never stamped as
-    /// a person's assertion, and a later run's merge keeps that. Evidence records what was seen.
-    #[test]
-    fn discovery_records_are_machine_derived_not_human_approved() {
-        use aikoql_kernel::knowledge::kom::Origin;
-        use aikoql_kernel::SemanticBlock;
-        let k = kernel();
-        record_run(&k, &ctx(None), &input(None, "fp-crm", 1_000)).unwrap();
-        // the embedder has reached every proposal before the next run merges into them
-        let vector = SemanticBlock {
-            embedding_model: Some("m".into()),
-            embedding: Some(vec![0.5, 0.25]),
-            confidence: None,
     #[test]
     fn generic_discovery_retry_keeps_first_run_when_model_output_changes() {
         let k = kernel();
@@ -1116,6 +1116,19 @@ mod tests {
         assert_eq!(retry.proposals, recorded.proposals);
     }
 
+    /// Nobody approved what discovery proposes: its records are machine-derived, never stamped as
+    /// a person's assertion, and a later run's merge keeps that. Evidence records what was seen.
+    #[test]
+    fn discovery_records_are_machine_derived_not_human_approved() {
+        use aikoql_kernel::knowledge::kom::Origin;
+        use aikoql_kernel::SemanticBlock;
+        let k = kernel();
+        record_run(&k, &ctx(None), &input(None, "fp-crm", 1_000)).unwrap();
+        // the embedder has reached every proposal before the next run merges into them
+        let vector = SemanticBlock {
+            embedding_model: Some("m".into()),
+            embedding: Some(vec![0.5, 0.25]),
+            confidence: None,
             source: None,
             summary: None,
         };
