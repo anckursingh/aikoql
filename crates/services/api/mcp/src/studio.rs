@@ -648,7 +648,7 @@ td a:hover { text-decoration: underline; }
     {"source": "mongodb", "physical_type": "employee", "class": "Employee", "property_map": {"emp_name": "name", "dept_name": "dept"}}
   ]
 }'></textarea>
-          <button class="btn btn-pri" data-click="saveOntology" style="margin-top:8px;">Save Ontology</button>
+          <button class="btn btn-pri" id="ontology-advanced-save" data-click="saveOntology" style="margin-top:8px;" disabled>Save Ontology</button>
           <button class="btn btn-sec" data-click="discoverOntology" style="margin-top:8px;margin-left:4px;">Auto-Discover</button>
           <span id="ontology-save-msg" style="margin-left:12px;font-size:11px;"></span>
         </details>

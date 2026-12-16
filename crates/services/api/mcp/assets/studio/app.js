@@ -1153,6 +1153,28 @@ async function inspectorLoadKOID(koid) {
 // The ontology the compiler uses (GET /api/v1/ontology) — never an arbitrary
 // row. Its version and source are kept for saveOntology's CAS.
 let ontologyVersion = null, ontologySource = null, ontologyKoid = null;
+const advancedState = {scope: null, version: null, koid: null, source: null, dirty: false, stale: true, epoch: 0};
+document.getElementById('ontology-yaml-input').addEventListener('input', () => {
+  advancedState.dirty = true;
+  advancedState.epoch++;
+});
+function adoptAdvancedSnapshot(scope, ko, fill) {
+  const editor = document.getElementById('ontology-yaml-input');
+  const save = document.getElementById('ontology-advanced-save');
+  const version = ko?.version ?? null, koid = ko?.koid ?? null, source = ko?.source ?? null;
+  const same = advancedState.scope === scope && advancedState.version === version
+    && advancedState.koid === koid && advancedState.source === source;
+  if (same && !fill) { advancedState.stale = false; save.disabled = false; return; }
+  if (advancedState.dirty && !window.confirm('Discard unpublished Advanced JSON edits?')) {
+    advancedState.stale = true;
+    save.disabled = true;
+    document.getElementById('ontology-save-msg').textContent = 'This Advanced draft belongs to another ontology context. Return to it or reload to replace the draft.';
+    return;
+  }
+  Object.assign(advancedState, {scope, version, koid, source, dirty: false, stale: false, epoch: advancedState.epoch + 1});
+  editor.value = ko ? JSON.stringify(ko.properties || {}, null, 2) : '';
+  save.disabled = false;
+}
 const reviewState = {scope: null, epoch: 0, run: null, offset: 0, proposal: null, detail: null, evidence: []};
 let ontologyEpoch = 0;
 function resetReviewScope(scope) {
@@ -1173,10 +1195,13 @@ function resetReviewScope(scope) {
 // scope's text there to be saved over this one.
 let playgroundScope = null, playgroundEpoch = 0;
 async function loadOntologyPanel(fill) {
-  const editor = document.getElementById('ontology-yaml-input');
   let requestEpoch;
   try {
     const tenant = document.getElementById('ontology-tenant').value;
+    if (advancedState.scope !== tenant) document.getElementById('ontology-save-msg').textContent = '';
+    advancedState.stale = true;
+    advancedState.epoch++;
+    document.getElementById('ontology-advanced-save').disabled = true;
     if (playgroundScope !== tenant) {
       playgroundScope = tenant;
       playgroundEpoch++;
@@ -1198,7 +1223,7 @@ async function loadOntologyPanel(fill) {
     const epoch = ++ontologyEpoch;
     requestEpoch = epoch;
     const raw = await api('/api/v1/ontology' + (tenant ? '?tenant=' + encodeURIComponent(tenant) : ''));
-    if (epoch !== ontologyEpoch) return;
+    if (epoch !== ontologyEpoch || tenant !== document.getElementById('ontology-tenant').value) return;
     const data = {results: (raw.data || raw).properties ? [raw.data || raw] : []};
     const statusDiv = document.getElementById('ontology-status');
     const classesDiv = document.getElementById('ontology-classes');
@@ -1207,7 +1232,7 @@ async function loadOntologyPanel(fill) {
 
     if (!data.results || data.results.length === 0) {
       ontologyVersion = null; ontologySource = null; ontologyKoid = null;
-      if (fill) editor.value = '';
+      adoptAdvancedSnapshot(tenant, null, fill);
       statusDiv.innerHTML = '<div class="empty-state">No ontology defined yet. Use the form below to create one.</div>';
       classesDiv.innerHTML = ''; relsDiv.innerHTML = ''; mapsDiv.innerHTML = ''; document.getElementById('ontology-definitions').innerHTML = '';
       fillReconcileClasses([]);
@@ -1219,7 +1244,7 @@ async function loadOntologyPanel(fill) {
     }
     const ko = data.results[0];
     ontologyVersion = ko.version; ontologySource = ko.source; ontologyKoid = ko.koid;
-    if (fill) editor.value = JSON.stringify(ko.properties || {}, null, 2);
+    adoptAdvancedSnapshot(tenant, ko, fill);
     window.__ontologyClasses = ((ko.properties||{}).classes||[]).map(c => c && c.name).filter(Boolean);
     fillReconcileClasses((ko.properties || {}).mappings || []);
     const props = ko.properties || {};
@@ -1300,8 +1325,9 @@ async function semanticPlayground(explain) {
     const data = await api(url);
     if (epoch !== playgroundEpoch) return;
     if (data.error) { out.innerHTML = queryErrorHtml(data.error); return; }
+    const executedOntology = explain ? data.semantic?.ontology : data.provenance?.ontology;
     let h = '<div class="mono">'+esc(raw ? 'Raw physical names' : 'Semantic names')+' · '+esc(tenant || 'Global')
-      +' · ontology revision '+esc(ontologyVersion || 'none')+'</div>';
+      +' · ontology revision '+esc(executedOntology?.version ?? 'none')+'</div>';
     if (explain) {
       h += semanticPlanHtml(data.semantic) || '<div class="empty-state">No ontology mapping was reported for this query.</div>';
     } else {
@@ -1329,10 +1355,18 @@ async function loadReviewRun(offset) {
   const scope = document.getElementById('ontology-tenant').value;
   if (reviewState.scope !== scope) resetReviewScope(scope);
   const run = document.getElementById('ontology-review-run').value.trim();
-  if (!run) { reviewStatus('Enter a discovery run ID.', true); return; }
   const epoch = ++reviewState.epoch;
+  if (reviewState.run !== run) {
+    reviewState.run = run;
+    reviewState.offset = 0;
+    reviewState.proposal = null;
+    reviewState.detail = null;
+    reviewState.evidence = [];
+    document.getElementById('ontology-review-list').innerHTML = '';
+    document.getElementById('ontology-review-detail').innerHTML = '';
+  }
+  if (!run) { reviewStatus('Enter a discovery run ID.', true); return; }
   const page = Number.isSafeInteger(offset) && offset >= 0 ? offset : 0;
-  reviewState.run = run;
   reviewStatus('Loading proposals…');
   try {
     const r = (await apiPost('/api/v1/ontology/review-run', reviewBody({run, offset: page, limit: 20}))).data;
@@ -1396,14 +1430,16 @@ function renderReviewProposal() {
       + '<pre class="review-json">'+esc(JSON.stringify(x, null, 2))+'</pre></details>';
   });
   if (r.evidence_total > reviewState.evidence.length) h += '<button class="btn btn-sec btn-sm" data-click="loadReviewEvidence">Load more evidence</button>';
-  h += '<label>Reason <input id="review-rationale" size="44" aria-label="Review reason"></label> '
-    + '<button class="btn btn-sec btn-sm" data-click="decideReviewProposal" data-kind="request_review">Request review</button> ';
-  if (r.evidence_total > reviewState.evidence.length) {
+  h += '<label>Reason <input id="review-rationale" size="44" aria-label="Review reason"></label> ';
+  if (r.next_offset !== null || r.evidence_total !== reviewState.evidence.length) {
+    h += '<button class="btn btn-sec btn-sm" data-click="decideReviewProposal" data-kind="request_review" disabled title="Load all evidence before deciding">Request review</button> ';
     h += '<button class="btn btn-pri btn-sm" data-click="decideReviewProposal" data-kind="approve" disabled title="Load all evidence before approval">Approve</button> ';
+    h += '<button class="btn btn-sec btn-sm" data-click="decideReviewProposal" data-kind="reject" disabled title="Load all evidence before deciding">Reject</button>';
   } else {
+    h += '<button class="btn btn-sec btn-sm" data-click="decideReviewProposal" data-kind="request_review">Request review</button> ';
     h += '<button class="btn btn-pri btn-sm" data-click="decideReviewProposal" data-kind="approve">Approve</button> ';
+    h += '<button class="btn btn-sec btn-sm" data-click="decideReviewProposal" data-kind="reject">Reject</button>';
   }
-  h += '<button class="btn btn-sec btn-sm" data-click="decideReviewProposal" data-kind="reject">Reject</button>';
   if (r.state === 'approved') h += '<p>Approval is recorded. Publication is a separate step: preview and publish source mappings in Data Sources, or adopt other proposal kinds through the ontology adoption API.</p>'
     + '<button class="btn btn-sec btn-sm" data-click="openSourcesFromReview">Open Data Sources</button>';
   document.getElementById('ontology-review-detail').innerHTML = h;
@@ -1416,15 +1452,21 @@ async function loadReviewEvidence() {
   try {
     const next = (await apiPost('/api/v1/ontology/review-run', reviewBody({run: reviewState.run, proposal: reviewState.proposal, offset: r.next_offset, limit: 20}))).data;
     if (epoch !== reviewState.epoch || reviewState.proposal !== next.proposal.koid) return;
+    if (next.proposal.version !== r.proposal.version || next.evidence_total !== r.evidence_total) {
+      reviewStatus('The proposal changed while loading evidence. Inspect it again.', true);
+      return;
+    }
+    const rationale = document.getElementById('review-rationale').value;
     reviewState.evidence.push(...(next.evidence || []));
     r.next_offset = next.next_offset;
     renderReviewProposal();
+    document.getElementById('review-rationale').value = rationale;
   } catch (e) { if (epoch === reviewState.epoch) reviewStatus(e.message, true); }
 }
 async function decideReviewProposal(kind) {
   const r = reviewState.detail;
   if (!r) return;
-  if (kind === 'approve' && r.evidence_total !== reviewState.evidence.length) { reviewStatus('Load all evidence before approval.', true); return; }
+  if (r.next_offset !== null || r.evidence_total !== reviewState.evidence.length) { reviewStatus('Load all evidence before recording a decision.', true); return; }
   const evidence = reviewState.evidence.map(e => e.koid);
   const expected_evidence_versions = Object.fromEntries(reviewState.evidence.map(e => [e.koid, e.version]));
   const rationale = document.getElementById('review-rationale').value.trim();
@@ -1497,6 +1539,7 @@ function editorSelect(id, label, value, choices) {
   return field;
 }
 function renderOntologyEditorFields() {
+  editorState.epoch++;
   const old = editorState.item === 'new' ? {} : (editorItems()[Number(editorState.item)] || {});
   const j = value => JSON.stringify(value, null, 2);
   const fields = document.getElementById('ontology-edit-fields');
@@ -1604,6 +1647,9 @@ function ontologyEditorDraft() {
 }
 async function validateOntologyDraft() {
   const out = document.getElementById('ontology-edit-result');
+  editorState.epoch++;
+  editorState.draft = null;
+  document.getElementById('ontology-edit-publish').disabled = true;
   let draft;
   try { draft = ontologyEditorDraft(); }
   catch (e) { out.innerHTML = '<div role="alert" class="error-text">'+esc(e.message)+'</div>'; return; }
@@ -1968,6 +2014,13 @@ async function discoverOntology(save) {
 async function saveOntology() {
   const msg = document.getElementById('ontology-save-msg');
   const tenant = document.getElementById('ontology-tenant').value;
+  if (advancedState.stale || advancedState.scope !== tenant || advancedState.version !== ontologyVersion
+    || advancedState.koid !== ontologyKoid || advancedState.source !== ontologySource) {
+    document.getElementById('ontology-advanced-save').disabled = true;
+    msg.textContent = 'Reload this tenant’s Advanced draft before saving.';
+    return;
+  }
+  const epoch = advancedState.epoch;
   msg.innerHTML = '<span style="color:var(--muted);">Saving...</span>';
   try {
     const raw = document.getElementById('ontology-yaml-input').value.trim();
@@ -1980,15 +2033,17 @@ async function saveOntology() {
     // identity comes from the bearer token, not from this body.
     const payload = {definition: def};
     if (tenant) payload.tenant = tenant;
-    payload.expected_active_version = ontologyVersion || 0;
-    payload.expected_active_koid = ontologyKoid;
-    if (ontologySource === 'manual') payload.expected_version = ontologyVersion;
+    payload.expected_active_version = advancedState.version || 0;
+    payload.expected_active_koid = advancedState.koid;
+    if (advancedState.source === 'manual') payload.expected_version = advancedState.version;
     const r = await apiPost('/api/v1/ontology', payload);
+    if (epoch !== advancedState.epoch) return;
     const d = r.data || r;
     msg.innerHTML = '<span style="color:var(--green);">✓ Ontology saved (revision '+esc(d.version)+').</span>';
+    advancedState.dirty = false;
     loadOntologyPanel(true);
   } catch(e) {
-    msg.innerHTML = '<span style="color:var(--red);">'+esc(e.message)+' — reload the panel if the ontology changed since you opened it.</span>';
+    if (epoch === advancedState.epoch) msg.innerHTML = '<span style="color:var(--red);">'+esc(e.message)+' — reload the panel if the ontology changed since you opened it.</span>';
   }
 }
 

@@ -3728,6 +3728,14 @@ impl Kernel {
                 "too many review evidence references".into(),
             ));
         }
+        // Evidence pins without a target pin can be checked against an older
+        // proposal before the publication lock, then sealed onto a newer
+        // proposal whose evidence set changed. Callers using conditional
+        // review must pin the proposal as well as its evidence. The legacy
+        // unconditional `review` path supplies neither kind of pin.
+        if !expected_evidence_versions.is_empty() && expected_target_version.is_none() {
+            return Err(evidence_changed(Some(&r.target)));
+        }
         let target = self
             .head_object(&r.target)?
             .ok_or(KError::NotFound(r.target))?;

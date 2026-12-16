@@ -784,7 +784,7 @@ jobs:
             '  </servers>' \
             '</settings>' \
             > ~/.m2/settings.xml
-          mvn -B -DskipTests clean deploy -Dgpg.keyname="$keyid"
+          mvn -B -Pcentral-publish -DskipTests clean deploy -Dgpg.keyname="$keyid"
 
   # ── npm publish, gated on the release + version match ──────────
   # Publishes via npm trusted publishing (GitHub Actions OIDC, no token).
