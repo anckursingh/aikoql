@@ -24,3 +24,4 @@ miss only, not design detail.
 | 2026-12-16 | #89 | Batch adoption checked only proposal count, allowing a later proposal to replace one recorded candidate | Missing immutable membership | Item 15 |
 | 2026-12-16 | #89 | A same-ID stored run bypassed planned manifest comparison and falsely reported a new import as recorded | Unverified retry shortcut | Item 15 |
 | 2026-12-16 | #89 | An approval remained valid after a proposal's provenance changed | Stale approval version | Item 15 |
+| 2026-12-16 | #89 | A new run manifest field broke unchanged retries of previous-release discovery records | Upgrade retry compatibility | Item 4 |

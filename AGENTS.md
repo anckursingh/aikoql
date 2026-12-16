@@ -108,7 +108,9 @@ Answer each item for the change, with the test that pins the answer:
    public API, network handler, CLI), never through hand-built internal state production can't reach?
 4. **Upgrade and restart.** Start from data and config written by the previous release, load them
    with the supported new configuration, read them through the normal path, then restart and repeat
-   any rotation or migration.
+   any rotation or migration. When adding a field to an idempotency record, retry an unchanged
+   previous-release record through its normal entry point; missing new fields must not break that
+   supported retry.
 5. **Bounded before budget.** Is any work, allocation or I/O proportional to data the caller does
    not own, or done before a limit is checked?
 6. **Cross-tenant signals.** Can errors, counts, sizes, budgets, ordering or timing reveal another
