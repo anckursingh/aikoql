@@ -367,6 +367,27 @@ async function main() {
     const decidedText = await page.innerText('#ontology-review-detail', {timeout: 1000}).catch(() => '');
     const decidedStatus = await page.innerText('#ontology-review-status', {timeout: 1000}).catch(() => '');
     ok('a version-pinned review decision reports the approved state', /approved/.test(decidedText), decidedStatus+' '+decidedText.slice(0, 250));
+    const inspectedKoid = await page.locator('#ontology-review-list [data-click="viewReviewProposal"]').first().getAttribute('data-koid');
+    const partialEvidence = Array.from({length: 20}, (_, i) => ({koid: i.toString(16).padStart(32, '0'), version: 1, properties: {subject: 'evidence '+i}}));
+    const partialReviewRoute = route => {
+      const body = route.request().postDataJSON();
+      if (body.proposal !== inspectedKoid) return route.continue();
+      return route.fulfill({contentType: 'application/json', body: JSON.stringify({data: {
+        run: recordedRun, proposal: {koid: inspectedKoid, version: 1, properties: {candidate_definition: {name: 'Customer'}}},
+        state: 'pending', evidence_total: 21, evidence: partialEvidence, next_offset: 20,
+      }})});
+    };
+    await page.route('**/api/v1/ontology/review-run', partialReviewRoute);
+    await tryClick('#ontology-review-list [data-click="viewReviewProposal"]');
+    ok('all decisions require every evidence page', await page.locator('#ontology-review-detail [data-kind="approve"]').isDisabled()
+      && await page.locator('#ontology-review-detail [data-kind="reject"]').isDisabled()
+      && await page.locator('#ontology-review-detail [data-kind="request_review"]').isDisabled());
+    await page.unroute('**/api/v1/ontology/review-run', partialReviewRoute);
+    await page.fill('#ontology-review-run', '00000000000000000000000000000000');
+    await tryClick('[data-click="loadReviewRun"]');
+    ok('loading another run clears the prior proposal even if loading fails', !(await page.innerText('#ontology-review-detail').catch(() => '')).trim());
+    await page.fill('#ontology-review-run', recordedRun);
+    await tryClick('[data-click="loadReviewRun"]');
     await tryClick('button[data-panel="sources"]');
     ok('the Data Sources intro explains Profile', /Profile<\/b> also reads a bounded sample/.test(await page.innerHTML('#panel-sources').catch(() => '')), 'intro');
     ok('a one-table discovery says "1 container"', /weird: 1 container, /.test(await page.innerText('#sources-result').catch(() => '')), await page.innerText('#sources-result').catch(() => 'no panel'));
@@ -477,6 +498,13 @@ async function main() {
     await page.fill('#semantic-playground-query', 'MATCH Customer RETURN *').catch(() => {});
     await tryClick('[data-click="runSemanticPlayground"]');
     ok('semantic playground runs a class query in the selected ontology tenant', /Customer/.test(await page.innerText('#semantic-playground-result').catch(() => '')));
+    const semanticVersionRoute = route => route.fulfill({contentType: 'application/json', body: JSON.stringify({
+      results: [{name: 'Customer'}], provenance: {ontology: {version: 987}},
+    })});
+    await page.route(/\/api\/aikoql\?/, semanticVersionRoute);
+    await tryClick('[data-click="runSemanticPlayground"]');
+    ok('semantic playground labels the executed ontology revision', /ontology revision 987/.test(await page.innerText('#semantic-playground-result').catch(() => '')));
+    await page.unroute(/\/api\/aikoql\?/, semanticVersionRoute);
     await tryClick('[data-click="explainSemanticPlayground"]');
     ok('semantic playground explains the ontology revision and mappings', /Ontology v/.test(await page.innerText('#semantic-playground-result').catch(() => ''))
       && /Customer/.test(await page.innerText('#semantic-playground-result').catch(() => '')));
