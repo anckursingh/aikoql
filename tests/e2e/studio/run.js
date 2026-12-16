@@ -144,6 +144,12 @@ async function main() {
     browser = await chromium.launch({ executablePath: CHROME, headless: true });
     await checkChatDisabledNotice(browser);
     const page = await (await browser.newContext()).newPage();
+    const screenshot = async (name, selector) => {
+      const dir = process.env.PR16_SCREENSHOTS_DIR;
+      if (!dir) return;
+      fs.mkdirSync(dir, {recursive: true});
+      await page.locator(selector).screenshot({path: path.join(dir, name + '.png')});
+    };
     const consoleErrors = [], requests = [], expected404 = new Set();
     let dialogs = 0;
     page.on('console', m => { if (m.type() === 'error') consoleErrors.push(m.text()); });
@@ -394,6 +400,7 @@ async function main() {
     if (await sourceMode.count()) {
       await runMode('crm', 'schema');
       ok('schema choice reads only the schema', /2 containers/.test(await page.innerText('#sources-result')) && !/rows read/.test(await page.innerText('#sources-result')));
+      await screenshot('pr16-source-discovery', '#panel-sources');
       await runMode('crm', 'sample');
       ok('sample choice reports the rows read', /rows read/.test(await page.innerText('#sources-result')));
       await runMode('crm', 'ingest');
@@ -422,6 +429,8 @@ async function main() {
     await tryClick('#ontology-review-list [data-click="viewReviewProposal"]');
     const reviewText = await page.innerText('#ontology-review-detail', {timeout: 1000}).catch(() => '');
     ok('review workbench shows the candidate and evidence with versions', /Candidate/.test(reviewText) && /Evidence/.test(reviewText) && /revision/.test(reviewText), reviewText.slice(0, 400));
+    await screenshot('pr16-review-run', '#ontology-review-list');
+    await screenshot('pr16-evidence-review', '#ontology-review-detail');
     await tryClick('#ontology-review-detail [data-click="decideReviewProposal"][data-kind="approve"]');
     await page.waitForFunction(() => /approved/.test(document.querySelector('#ontology-review-detail')?.innerText || ''), null, {timeout: 4000}).catch(() => {});
     const decidedText = await page.innerText('#ontology-review-detail', {timeout: 1000}).catch(() => '');
@@ -434,7 +443,9 @@ async function main() {
       if (body.proposal !== inspectedKoid) return route.continue();
       return route.fulfill({contentType: 'application/json', body: JSON.stringify({data: {
         run: recordedRun, proposal: {koid: inspectedKoid, version: 1, properties: {candidate_definition: {name: 'Customer'}}},
-        state: 'pending', evidence_total: 21, evidence: partialEvidence, next_offset: 20,
+        state: 'pending', evidence_total: 21,
+        evidence: body.offset === 20 ? [{koid: 'f'.repeat(32), version: 1, properties: {subject: 'last evidence'}}] : partialEvidence,
+        next_offset: body.offset === 20 ? null : 20,
       }})});
     };
     await page.route('**/api/v1/ontology/review-run', partialReviewRoute);
@@ -442,6 +453,10 @@ async function main() {
     ok('all decisions require every evidence page', await page.locator('#ontology-review-detail [data-kind="approve"]').isDisabled()
       && await page.locator('#ontology-review-detail [data-kind="reject"]').isDisabled()
       && await page.locator('#ontology-review-detail [data-kind="request_review"]').isDisabled());
+    await page.fill('#review-rationale', 'Reviewed against the full evidence set');
+    await tryClick('#ontology-review-detail [data-click="loadReviewEvidence"]');
+    ok('loading the last evidence page keeps the typed review reason', await page.inputValue('#review-rationale') === 'Reviewed against the full evidence set'
+      && await page.locator('#ontology-review-detail [data-kind="approve"]').isEnabled());
     await page.unroute('**/api/v1/ontology/review-run', partialReviewRoute);
     await page.fill('#ontology-review-run', '00000000000000000000000000000000');
     await tryClick('[data-click="loadReviewRun"]');
@@ -568,6 +583,7 @@ async function main() {
     await tryClick('[data-click="explainSemanticPlayground"]');
     ok('semantic playground explains the ontology revision and mappings', /Ontology v/.test(await page.innerText('#semantic-playground-result').catch(() => ''))
       && /Customer/.test(await page.innerText('#semantic-playground-result').catch(() => '')));
+    await screenshot('pr16-semantic-playground', '#semantic-playground');
     const ontoText = await page.innerText('#ontology-mappings').catch(() => '');
     ok('the mapping table shows key, links and authority', /Key/.test(ontoText) && /Authority/.test(ontoText) && /Customer \(rank 10\)/.test(ontoText), ontoText.slice(0, 300));
     ok('a class card shows its source key', /key: id/.test(await page.innerText('#ontology-classes').catch(() => '')));
@@ -632,6 +648,7 @@ async function main() {
       await page.fill('#ontology-edit-class-description', 'Edited in the structured workbench');
       await tryClick('[data-click="validateOntologyDraft"]');
       ok('a structured class edit receives server validation before saving', /Valid/.test(await page.innerText('#ontology-edit-result')));
+      await screenshot('pr16-structured-editor', '#ontology-editor');
       await tryClick('[data-click="publishOntologyDraft"]');
       ok('the class edit saves under the loaded revision', /Edited in the structured workbench/.test(await page.innerText('#ontology-classes')));
       await page.selectOption('#ontology-edit-item', 'new');

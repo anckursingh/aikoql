@@ -5,7 +5,8 @@
 use aikoql_kernel::knowledge::governance::{Review, ReviewKind, DECIDES, DECISION_TYPE};
 use aikoql_kernel::knowledge::proposal::{ProposalDef, ProposalKind, RunDef, PROPOSAL_TYPE};
 use aikoql_kernel::*;
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Barrier};
 
 fn kernel() -> Kernel {
     Kernel::open(
@@ -96,6 +97,62 @@ fn state(k: &Kernel, target: &KOID) -> String {
 fn refused(r: KResult<String>, code: &str) {
     let e = r.expect_err(code).to_string();
     assert!(e.contains(code), "{code}: {e}");
+}
+
+#[test]
+fn evidence_only_conditional_review_cannot_race_a_proposal_update() {
+    let k = Arc::new(kernel());
+    let p = proposal(&k, None, "concurrent review");
+    let evidence = k
+        .remember(RememberRequest::create(
+            who("admin", &["admin"], None),
+            Metadata {
+                type_name: "Evidence".into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec![],
+            },
+        ))
+        .unwrap()
+        .koid;
+    let barrier = Arc::new(Barrier::new(3));
+    let updated = {
+        let k = k.clone();
+        let barrier = barrier.clone();
+        std::thread::spawn(move || {
+            barrier.wait();
+            proposal(&k, None, "concurrent review");
+        })
+    };
+    let reviewed = {
+        let k = k.clone();
+        let barrier = barrier.clone();
+        std::thread::spawn(move || {
+            barrier.wait();
+            k.review_with_expectations(
+                Review {
+                    context: who("admin", &["admin"], None).into(),
+                    target: p,
+                    kind: ReviewKind::RequestReview,
+                    rationale: Some("checked".into()),
+                    evidence: vec![evidence],
+                },
+                None,
+                &BTreeMap::from([(evidence, 1)]),
+            )
+        })
+    };
+    barrier.wait();
+    updated.join().unwrap();
+    assert!(
+        reviewed.join().unwrap().is_err(),
+        "evidence pins alone must never seal a conditional review"
+    );
+    assert_eq!(k.inbound_edges(&p, Some(DECIDES)).unwrap().len(), 0);
+    assert_eq!(
+        k.get(who("admin", &["admin"], None), &p).unwrap().version,
+        2
+    );
 }
 
 #[test]
