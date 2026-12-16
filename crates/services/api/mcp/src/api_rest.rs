@@ -2626,6 +2626,68 @@ models:
     }
 
     #[test]
+    fn interchange_swapped_source_bindings_record_distinct_import_runs() {
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("interchange-swapped-bindings");
+        let sources = vec![
+            crate::sources::testkit::sqlite_source("source_one", None),
+            crate::sources::testkit::sqlite_source("source_two", None),
+        ];
+        crate::sources::with_test_sources(sources, vec![], || {
+            let document = serde_json::json!({"version": "0.3.0.dev0", "name": "shop",
+            "datasets": [
+                {"name": "orders", "source": "orders", "fields": [{"name": "id",
+                    "expression": {"sql": "\"id\""}, "datatype": "Integer"}]},
+                {"name": "customers", "source": "customers", "fields": [{"name": "id",
+                    "expression": {"sql": "\"id\""}, "datatype": "Integer"}]}
+            ]})
+            .to_string();
+            let import = |bindings: serde_json::Value| {
+                m3_call(
+                    &k,
+                    &db,
+                    "POST",
+                    "/api/v1/ontology/interchange/import",
+                    serde_json::json!({
+                    "format": "ossie_0_3", "document": document,
+                    "source_bindings": bindings, "persist_proposals": true}),
+                )
+            };
+            let (status, first) = import(serde_json::json!({
+                "orders": "source_one", "customers": "source_two"}));
+            assert_eq!(status, "200 OK", "{first}");
+            let (status, swapped) = import(serde_json::json!({
+                "orders": "source_two", "customers": "source_one"}));
+            assert_eq!(status, "200 OK", "{swapped}");
+            assert_ne!(
+                first["data"]["recorded"]["run"], swapped["data"]["recorded"]["run"],
+                "swapped binding assignment reused a proposal run"
+            );
+            assert_eq!(swapped["data"]["recorded"]["already_recorded"], false);
+            let proposals = k
+                .scan_by_type(
+                    &crate::Subject::with_roles("admin", &["admin"]),
+                    aikoql_kernel::knowledge::proposal::PROPOSAL_TYPE,
+                )
+                .unwrap();
+            let mut by_run = std::collections::BTreeMap::new();
+            for record in proposals {
+                let proposal = aikoql_kernel::knowledge::proposal::ProposalDef::from_property_map(
+                    &record.properties,
+                )
+                .unwrap();
+                *by_run.entry(proposal.run).or_insert(0_usize) += 1;
+            }
+            assert_eq!(
+                by_run.len(),
+                2,
+                "the two imports merged proposals across runs"
+            );
+            assert!(by_run.values().all(|count| *count == 5), "{by_run:?}");
+        });
+    }
+
+    #[test]
     fn interchange_ossie_reports_root_context_and_supported_expression_dialects() {
         let _serial = crate::http::ontology_serial();
         let (k, db) = m3_kernel("interchange-ossie-dialect-loss");
