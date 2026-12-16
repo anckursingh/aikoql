@@ -118,7 +118,8 @@ Answer each item for the change, with the test that pins the answer:
 7. **Consistency.** Is every read in one answer taken at the snapshot or version the docs promise,
    including index walks and metadata reads?
 8. **Error classification.** Can a failed lookup or a permission error silently become a different
-   action (skip, fallback, retry, default)?
+   action (skip, fallback, retry, default)? When a new guard also matches an older invalid record,
+   keep the documented error precedence; run the previous-release record tests.
 9. **Feature interaction.** When branches merge, do the claims each branch makes still hold in the
    merged code?
 10. **No shortcuts on boundaries.** A known limit on a security, tenant, resource or network boundary
