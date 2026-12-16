@@ -9,6 +9,13 @@ chosen tables. After publishing, `MATCH Customer` reads every source mapped to
 
 Supported kinds: `postgres`, `mongodb`, `neo4j`, `sqlite`, `clickhouse`.
 
+In Studio, each configured source has a **Next action** selector. **Schema only**
+records table and field metadata without reading rows; **Sample/profile** reads a
+bounded sample and reports measurements; **Import rows** requires selecting
+containers and copies their rows under the source's import limits. These are
+separate server operations. Switching the Studio tenant clears its pending
+source preview and merge draft before another tenant's sources are loaded.
+
 ## Configure
 
 ```toml
