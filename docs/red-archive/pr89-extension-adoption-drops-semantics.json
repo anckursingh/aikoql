@@ -1,0 +1,9 @@
+{
+  "id": "pr89-extension-adoption-drops-semantics",
+  "pre_fix_commit": "66c4f9e6a6efb4ecee95b059f97b0dfe9a70b22b",
+  "command": "cargo test -p aikoql interchange_extension_adoption_keeps_reviewed_semantics_after_restart -- --nocapture",
+  "captured_at": "2026-12-16T10:53:58.417423+00:00",
+  "captured_head": "66c4f9e6a6efb4ecee95b059f97b0dfe9a70b22b",
+  "exit_code": 101,
+  "note": "Public REST export, import, approval, adoption and restart: approved extension term is silently absent after adoption."
+}

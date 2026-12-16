@@ -2527,6 +2527,115 @@ models:
     }
 
     #[test]
+    fn interchange_extension_adoption_keeps_reviewed_semantics_after_restart() {
+        use aikoql_kernel::knowledge::governance::{Review, ReviewKind};
+        let _serial = crate::http::ontology_serial();
+        let (source_kernel, source_db) = m3_kernel("interchange-extension-source");
+        let mut original = m3_def("shop", "Order");
+        original["classes"][0]["properties"] = serde_json::json!(["id"]);
+        original["property_defs"] = serde_json::json!([{"name": "id", "value_type": "Int"}]);
+        original["mappings"] = serde_json::json!([{"source": "pg", "physical_type": "orders",
+            "class": "Order", "identity": ["id"]}]);
+        original["terms"] = serde_json::json!([{"id": "order", "label": "Order",
+            "refers_to": {"kind": "class", "class": "Order"}, "status": "draft"}]);
+        original["constraints"] = serde_json::json!([{"id": "mapped_order",
+            "check": {"kind": "requires_mapping", "class": "Order"},
+            "severity": "error", "status": "draft"}]);
+        original["rules"] = serde_json::json!([{"id": "order_rule", "name": "Orders are mapped",
+            "statement": "Every order has a mapping", "applies_to": {"kind": "class", "class": "Order"},
+            "constraints": ["mapped_order"], "status": "draft"}]);
+        original["x_external_note"] = serde_json::json!({"value": "kept"});
+        let (status, body) = m3_call(
+            &source_kernel,
+            &source_db,
+            "POST",
+            "/api/v1/ontology",
+            serde_json::json!({"definition": original}),
+        );
+        assert_eq!(status, "200 OK", "{body}");
+        let (status, exported) = m3_call(
+            &source_kernel,
+            &source_db,
+            "POST",
+            "/api/v1/ontology/interchange/export",
+            serde_json::json!({"format": "ossie_0_3", "allow_drop": true,
+                "allow_approximation": true}),
+        );
+        assert_eq!(status, "200 OK", "{exported}");
+        let (k, db) = m3_kernel("interchange-extension-destination");
+        let source = crate::sources::testkit::sqlite_source("pg", None);
+        crate::sources::with_test_sources(vec![source], vec![], || {
+            let dataset = exported["data"]["document"]["datasets"][0]["name"]
+                .as_str()
+                .unwrap();
+            let bindings = serde_json::json!({dataset: "pg"});
+            let (status, imported) = m3_call(
+                &k,
+                &db,
+                "POST",
+                "/api/v1/ontology/interchange/import",
+                serde_json::json!({"format": "ossie_0_3",
+                    "document": exported["data"]["document"].to_string(),
+                    "source_bindings": bindings, "allow_drop": true,
+                    "allow_approximation": true,
+                    "persist_proposals": true}),
+            );
+            assert_eq!(status, "200 OK", "{imported}");
+            let proposals = k
+                .scan_by_type(
+                    &crate::Subject::with_roles("admin", &["admin"]),
+                    aikoql_kernel::knowledge::proposal::PROPOSAL_TYPE,
+                )
+                .unwrap();
+            let ids: Vec<_> = proposals.iter().map(|p| p.koid).collect();
+            for id in &ids {
+                for (actor, kind) in [
+                    ("requester", ReviewKind::RequestReview),
+                    ("reviewer", ReviewKind::Approve),
+                ] {
+                    k.review(Review {
+                        context: crate::Subject::with_roles(actor, &["admin"]).into(),
+                        target: *id,
+                        kind,
+                        rationale: None,
+                        evidence: Vec::new(),
+                    })
+                    .unwrap();
+                }
+            }
+            let (status, adopted) = m3_call(
+                &k,
+                &db,
+                "POST",
+                "/api/v1/ontology/interchange/adopt",
+                serde_json::json!({"namespace": "shop",
+                    "version": "1", "expected_version": 0,
+                    "proposals": ids.iter().map(|id| id.to_hex()).collect::<Vec<_>>()}),
+            );
+            assert_eq!(status, "200 OK", "{adopted}");
+            let (head, _) = crate::http::active_ontology_for(&k, None).unwrap();
+            let def = aikoql_kernel::OntologyDef::from_property_map(&head.properties).unwrap();
+            assert_eq!(def.terms.len(), 1);
+            assert_eq!(def.rules.len(), 1);
+            assert_eq!(def.constraints.len(), 1);
+            assert!(def.extra.get("x_external_note").is_some());
+            drop(k);
+            let reopened = crate::Kernel::open(
+                std::sync::Arc::new(aikoql_storage_v2::AikoqlStorageEngineV2::open(&db).unwrap()),
+                std::sync::Arc::new(crate::SystemClock),
+                0,
+            )
+            .unwrap();
+            let (head, _) = crate::http::active_ontology_for(&reopened, None).unwrap();
+            let def = aikoql_kernel::OntologyDef::from_property_map(&head.properties).unwrap();
+            assert_eq!(def.terms.len(), 1);
+            assert_eq!(def.rules.len(), 1);
+            assert_eq!(def.constraints.len(), 1);
+            assert!(def.extra.get("x_external_note").is_some());
+        });
+    }
+
+    #[test]
     fn cross_tenant_interchange_canary_absent_from_body_log_and_store() {
         let _serial = crate::http::ontology_serial();
         let (k, db) = m3_kernel("interchange-tenant-canary");
