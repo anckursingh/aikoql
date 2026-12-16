@@ -26,3 +26,4 @@ miss only, not design detail.
 | 2026-12-16 | #89 | An approval remained valid after a proposal's provenance changed | Stale approval version | Item 15 |
 | 2026-12-16 | #89 | A new run manifest field broke unchanged retries of previous-release discovery records | Upgrade retry compatibility | Item 4 |
 | 2026-12-16 | #89 | Exact import retry checks also rejected generic model-assisted discovery retries with changed outputs | Retry semantics by run type | Item 15 |
+| 2026-12-16 | #89 | Exact import retries accepted changed reviewer-facing evidence and proposal metadata under stable content IDs | Incomplete record comparison | Item 15 |

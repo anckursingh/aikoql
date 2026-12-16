@@ -119,7 +119,8 @@ proposals only add declarations. A recorded run identifies the document,
 format version and each dataset-to-source assignment, so changing a binding
 creates a distinct review batch. Proposal source references are bounded before
 any records are written. An idempotent import checks the stored run manifest
-and its proposal and evidence records against the planned import. Approval
+and complete reviewer-facing proposal and evidence contents against the planned
+import, allowing only observation times and kernel-owned stamps to differ. Approval
 pins each proposal's version, including its provenance. Crosswalks
 use approved identity proposals and require both endpoint sources to be bound
 to tenant-visible mapped datasets. Schema version and inert `x_` top-level
