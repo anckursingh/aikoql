@@ -1,0 +1,10 @@
+{
+  "id": "pr16-source-startup",
+  "pre_fix_commit": "d9275b4c",
+  "command": "E2E_TRACE=1 RUST_LOG=info node tests/e2e/studio/run.js",
+  "captured_at": "2026-12-16T23:54:59Z",
+  "captured_head": "d9275b4c",
+  "exit_code": 1,
+  "passed": 266,
+  "total": 268
+}
