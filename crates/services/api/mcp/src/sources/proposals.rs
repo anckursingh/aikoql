@@ -168,45 +168,40 @@ pub(crate) fn plan_run(
     run.proposal_ids = set.iter().map(|(id, _)| *id).collect();
     run.evidence_count = evidence.len() as u64;
     if let Some(ko) = existing_run {
-        let stored = RunDef::from_property_map(&ko.properties).map_err(|e| e.to_string())?;
-        if stored.sources != run.sources
-            || stored.policies != run.policies
-            || stored.proposal_count != run.proposal_count
-            || stored.proposal_ids != run.proposal_ids
-            || stored.evidence_count != run.evidence_count
-        {
+        let mut stored = RunDef::from_property_map(&ko.properties).map_err(|e| e.to_string())?;
+        stored.created_at = run.created_at;
+        if stored != run {
             return Err("existing discovery run does not match the planned proposal batch".into());
         }
         for (id, proposed) in set.iter() {
             let Some(record) = existing(k, ctx, id, PROPOSAL_TYPE)? else {
                 return Err("existing import run is missing a proposal".into());
             };
-            let saved = ProposalDef::from_property_map(&record.properties).map_err(err)?;
-            if saved.run != run_id
-                || saved.kind != proposed.kind
-                || saved.candidate != proposed.candidate
-                || saved.namespace != proposed.namespace
-                || saved.policy_version != proposed.policy_version
-                || saved.basis != proposed.basis
-                || saved.method != proposed.method
-                || saved.method_version != proposed.method_version
-                || saved.source_refs != proposed.source_refs
-                || saved.evidence_refs != proposed.evidence_refs
-            {
+            let mut saved = ProposalDef::from_property_map(&record.properties).map_err(err)?;
+            saved.created_at = proposed.created_at;
+            let mut saved_properties = saved.to_property_map();
+            // The governance seal stamps this kernel-owned pin on write.
+            saved_properties.remove("governance_policy");
+            if saved_properties != proposed.to_property_map() {
                 return Err("existing import proposal differs from the planned candidate".into());
             }
         }
-        for id in evidence.keys() {
-            if existing(k, ctx, id, EVIDENCE_TYPE)?.is_none() {
+        for (id, planned) in &evidence {
+            let Some(record) = existing(k, ctx, id, EVIDENCE_TYPE)? else {
                 return Err("existing import run is missing evidence".into());
+            };
+            let mut saved = EvidenceDef::from_property_map(&record.properties).map_err(err)?;
+            saved.observed_at = planned.observed_at;
+            if saved != **planned {
+                return Err("existing import evidence differs from the planned observation".into());
             }
         }
         return Ok(Plan {
             ops: Vec::new(),
             report: RunReport {
                 run: run_id,
-                proposals: stored.proposal_count,
-                evidence: stored.evidence_count,
+                proposals: run.proposal_count,
+                evidence: run.evidence_count,
                 written: 0,
                 already_recorded: true,
             },
@@ -1111,6 +1106,11 @@ mod tests {
         changed.proposals.pop();
         let retry = record_run(&k, &context, &changed).unwrap();
         assert_eq!(retry.run, recorded.run);
+        assert!(retry.already_recorded);
+        assert_eq!(retry.written, 0);
+        assert_eq!(retry.proposals, recorded.proposals);
+    }
+
     #[test]
     fn import_retry_rejects_changed_review_material_under_same_ids() {
         for which in ["evidence", "proposal"] {
@@ -1147,11 +1147,6 @@ mod tests {
                 "{which} mutation must not be reported as the original import"
             );
         }
-    }
-
-        assert!(retry.already_recorded);
-        assert_eq!(retry.written, 0);
-        assert_eq!(retry.proposals, recorded.proposals);
     }
 
     /// Nobody approved what discovery proposes: its records are machine-derived, never stamped as
