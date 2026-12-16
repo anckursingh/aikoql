@@ -296,6 +296,10 @@ pub struct Published {
 
 /// The edge from a decision or a certification to the object it is about.
 pub const DECIDES: &str = "DECIDES";
+/// A bounded review cycle keeps a run page from decoding unlimited prior decisions.
+pub(crate) const MAX_REVIEW_DECISIONS: usize = 64;
+/// Certification histories are also bounded before the governance index walk.
+pub(crate) const MAX_CERTIFICATION_RECORDS: usize = 20_000;
 /// The edge from an impact report to the ontology whose version it describes.
 pub const DESCRIBES: &str = "DESCRIBES";
 /// The policy of a review decision on a proposal.
@@ -1570,6 +1574,11 @@ fn seal_review(d: &mut Sealing<'_>, now_millis: u64, reads: &dyn SealReads) -> K
         Some(Value::Int(expected)) if *expected >= 0 && proposal.version == *expected as u64 => {}
         _ => return Err(gov("ONT-GOV-010")),
     }
+    if reads.referrers(&target, DECIDES)?.len() >= MAX_REVIEW_DECISIONS {
+        return Err(KError::InvalidObject(format!(
+            "review decision history limit of {MAX_REVIEW_DECISIONS} reached"
+        )));
+    }
     let kind = text(d.props, "kind")
         .and_then(|k| ReviewKind::from_text(&k))
         .ok_or_else(|| gov("ONT-GOV-008"))?;
@@ -1811,6 +1820,11 @@ fn seal_certification(c: &mut Sealing<'_>, now_millis: u64, reads: &dyn SealRead
         .head(&ontology)?
         .filter(|h| h.metadata.type_name == ONTOLOGY_TYPE)
         .ok_or_else(|| gov("ONT-GOV-008"))?;
+    if reads.referrers(&ontology, CERTIFIES)?.len() >= MAX_CERTIFICATION_RECORDS {
+        return Err(KError::InvalidObject(format!(
+            "certification history limit of {MAX_CERTIFICATION_RECORDS} reached"
+        )));
+    }
     let current = super::evolution::element(&head.properties, &section, &element);
     let newest = newest_certification(reads, &ontology, &section, &element)?;
     let state = status_of(newest.as_ref(), current.as_ref(), now_millis)?.state;

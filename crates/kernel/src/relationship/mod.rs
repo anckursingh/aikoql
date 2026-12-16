@@ -51,4 +51,13 @@ impl RelationshipManager {
     pub fn inbound(&self, koid: &KOID, rel_type: Option<&str>) -> KResult<Vec<(String, KOID)>> {
         self.repo.scan_inbound(koid, rel_type)
     }
+
+    pub fn inbound_bounded(
+        &self,
+        koid: &KOID,
+        rel_type: &str,
+        max: usize,
+    ) -> KResult<Vec<(String, KOID)>> {
+        self.repo.scan_inbound_bounded(koid, rel_type, max)
+    }
 }

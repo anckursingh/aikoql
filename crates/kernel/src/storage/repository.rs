@@ -509,6 +509,30 @@ impl KnowledgeRepository {
         Ok(out)
     }
 
+    /// Read at most `max + 1` inbound index rows before deciding whether a
+    /// governance history is within its budget. The storage engine seeks to
+    /// this prefix and stops at the page limit.
+    pub fn scan_inbound_bounded(
+        &self,
+        dst: &KOID,
+        rel_type: &str,
+        max: usize,
+    ) -> KResult<Vec<(String, KOID)>> {
+        let prefix = rel_in_prefix_dst_type(dst, rel_type);
+        let rows = self.engine().scan_page(&prefix, None, max + 1)?;
+        if rows.len() > max {
+            return Err(KError::InvalidObject(format!(
+                "{rel_type} history exceeds {max} records"
+            )));
+        }
+        rows.into_iter()
+            .map(|(key, _)| {
+                let (_dst, rel, src) = decode_rel_in_key(&key)?;
+                Ok((rel, src))
+            })
+            .collect()
+    }
+
     // -----------------------------------------------------------------------
     // Type index (R9: scoped scans)
     // -----------------------------------------------------------------------

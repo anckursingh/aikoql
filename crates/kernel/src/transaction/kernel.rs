@@ -459,9 +459,15 @@ impl crate::knowledge::governance::SealReads for SealView<'_> {
     }
 
     fn referrers(&self, koid: &KOID, rel: &str) -> KResult<Vec<KOID>> {
+        let max = if rel == crate::knowledge::governance::DECIDES {
+            crate::knowledge::governance::MAX_REVIEW_DECISIONS
+        } else {
+            crate::knowledge::governance::MAX_CERTIFICATION_RECORDS
+        };
         Ok(self
             .0
-            .inbound_edges(koid, Some(rel))?
+            .relationships
+            .inbound_bounded(koid, rel, max)?
             .into_iter()
             .map(|(_, from)| from)
             .collect())

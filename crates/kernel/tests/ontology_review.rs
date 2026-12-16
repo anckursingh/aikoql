@@ -99,6 +99,27 @@ fn refused(r: KResult<String>, code: &str) {
 }
 
 #[test]
+fn review_decision_history_is_capped_before_a_new_decision() {
+    let k = kernel();
+    let p = proposal(&k, None, "many reviews");
+    let requester = who("alice", &["admin"], None);
+    let reviewer = who("bob", &["ontology-reviewer"], None);
+    for _ in 0..21 {
+        review(&k, requester.clone(), p, ReviewKind::RequestReview).unwrap();
+        review(&k, reviewer.clone(), p, ReviewKind::Approve).unwrap();
+        review(&k, reviewer.clone(), p, ReviewKind::Reject).unwrap();
+    }
+    review(&k, requester, p, ReviewKind::RequestReview).unwrap();
+    assert_eq!(k.inbound_edges(&p, Some(DECIDES)).unwrap().len(), 64);
+    let over = review(&k, reviewer, p, ReviewKind::Approve);
+    assert!(
+        over.is_err(),
+        "the 65th decision must be refused before an unbounded review-state read"
+    );
+    assert_eq!(k.inbound_edges(&p, Some(DECIDES)).unwrap().len(), 64);
+}
+
+#[test]
 fn a_proposal_moves_through_review_and_never_changes() {
     let k = kernel();
     let p = proposal(&k, None, "turnover");
