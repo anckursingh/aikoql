@@ -8,6 +8,10 @@ use crate::{
 use std::sync::LazyLock;
 
 use crate::session::*;
+/// Serializes service ontology writers while they select the active scope head
+/// and publish. Storage excludes a second writer process; the kernel still
+/// checks same-object expected versions under its own write lock.
+pub(crate) static ONTOLOGY_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// The one indexed project, for a lookup that does not name it: an agent cannot be expected to know a 32-character id.
 /// Nothing indexed, or several, is an error that says what to do.
 fn only_indexed_project(k: &Kernel, args: &J) -> Result<String, String> {
@@ -801,6 +805,7 @@ pub(crate) fn tool_discover_ontology(k: &Kernel, args: &J) -> Result<J, String> 
     if preview {
         return Ok(summary(false, None, None, false));
     }
+    let _ontology_write = ONTOLOGY_WRITE.lock().unwrap_or_else(|e| e.into_inner());
     crate::http::refuse_newer_ontology_in_scope(k, tenant.as_deref())?;
     // nothing to discover: an ontology without classes is not an ontology
     if def.classes.is_empty() {
@@ -1128,14 +1133,32 @@ pub(crate) fn save_ontology(k: &Kernel, args: &J, op: SaveOp) -> Result<J, Strin
         crate::observability::record_ontology_refusal();
         format!("invalid ontology: {e}")
     })?;
-    // the read-then-create below must be atomic: unserialised, two first saves each see
-    // "no manual ontology" and each create one, the later silently shadowing the earlier.
-    // A process-local lock is enough: storage holds an exclusive file lock on the data
-    // directory (a second writer process fails closed) and HA standbys are read-only.
-    static SAVE_ONTOLOGY: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _one_save_at_a_time = SAVE_ONTOLOGY.lock().unwrap_or_else(|e| e.into_inner());
+    // Include rediscovery and adoption in this lock: they can otherwise move
+    // the active auto-discovered head after a first manual edit checks its pin.
+    let _ontology_write = ONTOLOGY_WRITE.lock().unwrap_or_else(|e| e.into_inner());
     crate::http::refuse_newer_ontology_in_scope(k, tenant.as_deref())?;
     let active = crate::http::active_ontology_for(k, tenant.as_deref());
+    // A first manual edit may be based on an auto-discovered head. It has no
+    // manual expected_version yet, so pin the active object separately while
+    // the save lock is held. Older callers may omit this pair.
+    if let Some(raw_version) = args.get("expected_active_version") {
+        let version = raw_version
+            .as_u64()
+            .ok_or("bad expected_active_version: a whole number")?;
+        let expected_id = match args.get("expected_active_koid") {
+            Some(J::String(hex)) => {
+                Some(crate::KOID::from_hex(hex).map_err(|_| "bad expected_active_koid")?)
+            }
+            Some(J::Null) | None if version == 0 => None,
+            _ => return Err("bad expected_active_koid: required with an active version".into()),
+        };
+        let current = active.as_ref().map(|(ko, _)| (ko.koid, ko.version));
+        if current != expected_id.map(|id| (id, version)) {
+            return Err(
+                "VERSION_CONFLICT: active ontology changed; reload before publishing".into(),
+            );
+        }
+    }
     let (origin, inferred) = origin_for_save(op, active.as_ref());
     props.insert("origin".into(), Value::Text(origin.as_str().into()));
     if inferred {

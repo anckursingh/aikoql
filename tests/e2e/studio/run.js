@@ -514,8 +514,24 @@ async function main() {
     ok('changing source tenant clears the pending preview and its Publish action',
       (await page.innerText('#sources-preview')).trim() === '' && await page.locator('#sources-preview [data-click="applySourceOntology"]').count() === 0);
     await page.selectOption('#sources-tenant', ''); await page.waitForTimeout(600);
-    // ---- structured ontology editing: one selected element, server validation, CAS ----
+    // The same published source ontology can now be certified and rolled back.
     await tryClick('button[data-panel="ontology"]');
+    await page.selectOption('#cert-section', 'classes');
+    await page.selectOption('#cert-element', 'Customer');
+    await tryClick('[data-click="certifyElement"]');
+    ok('the discovered, reviewed and published Customer class can be certified', /Customer: certified/.test(await page.innerText('#cert-msg').catch(() => '')));
+    const beforeRollback = Number(((await (await fetch(BASE + '/api/v1/ontology', {headers: H})).json()).data || {}).version);
+    page.removeAllListeners('dialog');
+    page.on('dialog', dialog => { dialogs++; dialog.accept().catch(() => {}); });
+    await tryClick('#ontology-history [data-click="rollbackOntology"][data-version="1"]');
+    page.removeAllListeners('dialog');
+    page.on('dialog', dialog => { dialogs++; dialog.dismiss().catch(() => {}); });
+    const afterRollback = ((await (await fetch(BASE + '/api/v1/ontology', {headers: H})).json()).data || {});
+    ok('the full lifecycle ends in a new rollback revision', afterRollback.version === beforeRollback + 1
+      && (afterRollback.properties?.classes || []).some(c => c.name === 'Widget')
+      && !(afterRollback.properties?.classes || []).some(c => c.name === 'Customer'));
+    ok('Resolve is hidden when the rolled-back ontology declares no authority', await page.locator('#reconcile-run').isHidden());
+    // ---- structured ontology editing: one selected element, server validation, CAS ----
     await page.selectOption('#ontology-tenant', 'acme'); await page.waitForTimeout(700);
     const hasStructuredEditor = await page.locator('#ontology-edit-section').count() === 1;
     ok('Ontology offers structured class, relationship, mapping and metric editors', hasStructuredEditor);
@@ -531,16 +547,15 @@ async function main() {
       await tryClick('[data-click="publishOntologyDraft"]');
       ok('the class edit saves under the loaded revision', /Edited in the structured workbench/.test(await page.innerText('#ontology-classes')));
       await page.fill('#ontology-edit-class-description', 'Unpublished keyboard draft');
-      const dismissDraft = dialog => dialog.dismiss();
-      page.on('dialog', dismissDraft);
+      // The suite's normal dialog handler dismisses this discard request.
       await page.selectOption('#ontology-edit-section', 'metrics');
-      page.off('dialog', dismissDraft);
       ok('switching editor sections cannot silently discard typed changes', await page.inputValue('#ontology-edit-section') === 'classes'
         && await page.inputValue('#ontology-edit-class-description') === 'Unpublished keyboard draft');
-      const acceptDraft = dialog => dialog.accept();
-      page.on('dialog', acceptDraft);
+      page.removeAllListeners('dialog');
+      page.on('dialog', dialog => { dialogs++; dialog.accept().catch(() => {}); });
       await page.selectOption('#ontology-edit-section', 'metrics');
-      page.off('dialog', acceptDraft);
+      page.removeAllListeners('dialog');
+      page.on('dialog', dialog => { dialogs++; dialog.dismiss().catch(() => {}); });
       ok('metric editing exposes a typed expression field', await page.locator('#ontology-edit-metric-expression').count() === 1);
     }
     await page.selectOption('#ontology-tenant', ''); await page.waitForTimeout(700);

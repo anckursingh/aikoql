@@ -547,6 +547,9 @@ fn adopt_import_batch(kernel: &Kernel, args: &Value, subject: Subject) -> (u16, 
         proposals: ids,
         rationale,
     };
+    let _ontology_write = crate::tools::ONTOLOGY_WRITE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     match kernel.adopt_import_batch(adoption) {
         Ok(published) => {
             crate::http::refresh_ontologies(kernel);

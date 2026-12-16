@@ -208,6 +208,7 @@ const REST_TOOLS: &[(&str, &str, &str)] = &[
     ),
     ("POST", "/api/v1/ontology/certify", "certify_element"),
     ("POST", "/api/v1/ontology/review", "review_proposal"),
+    ("POST", "/api/v1/ontology/review-run", "review_run"),
     ("POST", "/api/v1/ontology/adopt", "adopt_term"),
     ("POST", "/api/v1/ontology/rollback", "rollback_ontology"),
     ("POST", "/api/v1/remember", "remember"),
@@ -350,6 +351,10 @@ fn route_inner(
             need_auth()?;
             crate::sources::service::tool_sources_discover(k, &args(), db_path)
         }
+        ("POST", "/api/v1/sources/schema-history") => {
+            need_auth()?;
+            crate::sources::service::tool_source_schema_history(k, &args())
+        }
         ("POST", "/api/v1/sources/profiles") => {
             need_auth()?;
             crate::sources::service::tool_sources_profiles(k, &args(), db_path)
@@ -435,6 +440,10 @@ fn route_inner(
             audited(db_path, "review_proposal", &args(), |a| {
                 crate::tools::governance::tool_review_proposal(k, a)
             })
+        }
+        ("POST", "/api/v1/ontology/review-run") => {
+            need_auth()?;
+            crate::tools::governance::tool_review_run(k, &args())
         }
         ("POST", "/api/v1/ontology/adopt") => {
             need_auth()?;
@@ -1242,6 +1251,7 @@ fn is_admin_route(path: &str) -> bool {
             | "/api/v1/verify-backup"
             | "/api/v1/sources"
             | "/api/v1/sources/discover"
+            | "/api/v1/sources/schema-history"
             | "/api/v1/sources/profiles"
             | "/api/v1/sources/ontology"
             | "/api/v1/sources/resolve"
@@ -1467,6 +1477,8 @@ fn openapi_spec() -> Result<J, String> {
             "/ontology/certification": {"post": {"summary": "Certification status of the ontology's elements"}},
             "/ontology/certify": {"post": {"summary": "Certify, renew or revoke an element (reviewer)"}},
             "/ontology/review": {"post": {"summary": "Request review of, approve or reject a proposal"}},
+            "/ontology/review-run": {"post": {"summary": "Page through an authorized run's proposals or one proposal's evidence"}},
+            "/sources/schema-history": {"post": {"summary": "Page through one source table's schema revisions or read an exact revision"}},
             "/ontology/adopt": {"post": {"summary": "Adopt an approved term proposal"}},
             "/ontology/rollback": {"post": {"summary": "Reinstate an earlier version as the next one"}},
             "/openapi.json": {"get": {"summary": "This spec"}},

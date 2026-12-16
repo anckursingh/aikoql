@@ -1,0 +1,9 @@
+{
+  "id": "pr16-review-pin-bypass",
+  "pre_fix_commit": "e83e0781c5a5cac2890e141107a6f695984cf5ba",
+  "command": "cargo test -p aikoql --test pr16_redteam_public -- --nocapture",
+  "captured_at": "2026-12-16T20:30:00Z",
+  "captured_head": "e83e0781c5a5cac2890e141107a6f695984cf5ba",
+  "exit_code": 101,
+  "note": "Transcript excerpt retained by the independent Stage 2 reviewer from the pre-fix public REST run; the full raw tool output was not saved."
+}

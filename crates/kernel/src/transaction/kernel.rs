@@ -3656,8 +3656,28 @@ impl Kernel {
         &self,
         r: crate::knowledge::governance::Review,
     ) -> KResult<crate::knowledge::governance::Reviewed> {
+        self.review_with_expectations(r, None, &BTreeMap::new())
+    }
+
+    /// Record a review only if the proposal and evidence still have the versions shown to
+    /// the reviewer. The proposal pin is checked by the governance seal under the publication
+    /// lock; evidence pins are checked before and again under that lock.
+    pub fn review_with_expectations(
+        &self,
+        r: crate::knowledge::governance::Review,
+        expected_target_version: Option<u64>,
+        expected_evidence_versions: &BTreeMap<KOID, u64>,
+    ) -> KResult<crate::knowledge::governance::Reviewed> {
         use crate::knowledge::governance::{ReviewKind, DECIDES, DECISION_TYPE};
         use crate::knowledge::proposal::{Basis, ProposalDef, PROPOSAL_TYPE};
+        const MAX_REVIEW_EVIDENCE: usize = 20_000;
+        if r.evidence.len() > MAX_REVIEW_EVIDENCE
+            || expected_evidence_versions.len() > MAX_REVIEW_EVIDENCE
+        {
+            return Err(KError::InvalidObject(
+                "too many review evidence references".into(),
+            ));
+        }
         let target = self
             .head_object(&r.target)?
             .ok_or(KError::NotFound(r.target))?;
@@ -3674,13 +3694,37 @@ impl Kernel {
                 evidence.dedup();
             }
         }
+        if evidence.len() > MAX_REVIEW_EVIDENCE {
+            return Err(KError::InvalidObject(
+                "too many review evidence references".into(),
+            ));
+        }
+        let evidence_ids: BTreeSet<KOID> = evidence.iter().copied().collect();
+        // A conditional decision must pin the whole evidence set, not just a
+        // caller-chosen subset. Otherwise a forged request can omit a changed
+        // observation and still approve the proposal shown in Studio.
+        if (expected_target_version.is_some() || !expected_evidence_versions.is_empty())
+            && expected_evidence_versions
+                .keys()
+                .copied()
+                .collect::<BTreeSet<_>>()
+                != evidence_ids
+        {
+            return Err(evidence_changed(None));
+        }
         let pins = self.check_evidence(
             &r.context.subject,
             &evidence,
             target.metadata.tenant.as_deref(),
-            &BTreeMap::new(),
+            expected_evidence_versions,
         )?;
         let mut props = PropertyMap::new();
+        if let Some(version) = expected_target_version {
+            props.insert(
+                "expected_target_version".into(),
+                Value::Int(i64::try_from(version).map_err(|_| evidence_changed(Some(&r.target)))?),
+            );
+        }
         props.insert(EVIDENCE_VERSIONS.into(), pins);
         props.insert("target".into(), Value::Text(r.target.to_hex()));
         props.insert("kind".into(), Value::Text(r.kind.as_str().into()));
@@ -6022,6 +6066,62 @@ impl Kernel {
         Ok(out)
     }
 
+    /// A newest-first history page. Both the current head and every returned version must be
+    /// readable at one snapshot. The cursor is an exclusive commit timestamp; each page
+    /// examines at most `limit + 1` versions, regardless of the object's revision count.
+    pub fn history_page(
+        &self,
+        ctx: impl Into<KnowledgeContext>,
+        koid: &KOID,
+        before: Option<u64>,
+        limit: usize,
+    ) -> KResult<(Vec<(u64, KnowledgeObject)>, Option<u64>)> {
+        if !(1..=100).contains(&limit) {
+            return Err(KError::InvalidObject(
+                "history page limit must be 1–100".into(),
+            ));
+        }
+        let ctx = ctx.into();
+        let snap = self.snapshot_now();
+        let head = self.object_at(koid, snap)?.ok_or(KError::NotFound(*koid))?;
+        self.auth
+            .read()
+            .unwrap()
+            .authorize(&ctx.subject, &head, Action::Read)?;
+        let mut at = match before {
+            Some(0) => return Ok((vec![], None)),
+            Some(ts) => ts - 1,
+            None => u64::MAX,
+        }
+        .min(snap);
+        let mut out = Vec::new();
+        let mut last_scanned = None;
+        for index in 0..=limit {
+            let Some((ts, _)) = self.repo.get_version_at(koid, at)? else {
+                return Ok((out, None));
+            };
+            if index == limit {
+                return Ok((out, last_scanned));
+            }
+            last_scanned = Some(ts);
+            match self.get_at(ctx.clone(), koid, ts) {
+                Ok(ko)
+                    if ko.metadata.tenant == head.metadata.tenant
+                        && ko.lifecycle.state != LifecycleState::Deleted =>
+                {
+                    out.push((ts, ko))
+                }
+                Ok(_) | Err(KError::AccessDenied { .. }) => {}
+                Err(e) => return Err(e),
+            }
+            at = match ts.checked_sub(1) {
+                Some(earlier) => earlier,
+                None => return Ok((out, None)),
+            };
+        }
+        Ok((out, None))
+    }
+
     // ---- v0.3 K3: derivation (anti-CRUD-cosplay, review H4/H6) ---------------
 
     /// Derive a new KO from premise KOs. This is a real operation, not a
@@ -8229,6 +8329,55 @@ mod tests {
         assert_eq!(old.version, 1);
         let new = k.get(&alice, &r.koid).unwrap();
         assert_eq!(new.version, 2);
+    }
+
+    #[test]
+    fn history_page_seeks_within_a_thousand_revisions_and_checks_both_acls() {
+        let (k, _) = kernel();
+        let alice = Subject::new("alice");
+        let bob = Subject::new("bob");
+        let created = k
+            .remember(RememberRequest::create(alice.clone(), meta("fact")))
+            .unwrap();
+        for i in 2..=1001 {
+            let mut req = RememberRequest::update(alice.clone(), created.koid, meta("fact"));
+            req.properties.insert("n".into(), Value::Int(i));
+            if i == 1001 {
+                req.security = Some(SecurityDescriptor {
+                    owner: "alice".into(),
+                    acl: vec![AclEntry {
+                        principal: "bob".into(),
+                        action: Action::Read,
+                        effect: Effect::Allow,
+                    }],
+                    classification: None,
+                });
+            }
+            k.remember(req).unwrap();
+        }
+        let (first, cursor) = k.history_page(&alice, &created.koid, None, 20).unwrap();
+        assert_eq!(first.len(), 20);
+        assert_eq!(first[0].1.version, 1001);
+        assert_eq!(first[19].1.version, 982);
+        let (second, _) = k.history_page(&alice, &created.koid, cursor, 20).unwrap();
+        assert_eq!(second[0].1.version, 981);
+        let (bob_page, _) = k.history_page(&bob, &created.koid, None, 20).unwrap();
+        assert_eq!(bob_page.len(), 1, "older versions' ACLs still apply");
+        assert_eq!(bob_page[0].1.version, 1001);
+        let mut revoke = RememberRequest::update(alice.clone(), created.koid, meta("fact"));
+        revoke.security = Some(SecurityDescriptor {
+            owner: "alice".into(),
+            acl: vec![],
+            classification: None,
+        });
+        k.remember(revoke).unwrap();
+        assert!(
+            matches!(
+                k.history_page(&bob, &created.koid, None, 20),
+                Err(KError::AccessDenied { .. })
+            ),
+            "the old readable revision cannot bypass current-head revocation"
+        );
     }
 
     #[test]

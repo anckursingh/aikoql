@@ -518,20 +518,149 @@ fn tool_review_proposal_inner(k: &Kernel, args: &crate::J) -> Result<crate::J, S
         .get("tenant")
         .and_then(|t| t.as_str())
         .map(str::to_string);
+    let expected_target = opt_u64(args, "expected_target_version")?;
+    let mut expected_evidence = BTreeMap::new();
+    if let Some(raw) = args.get("expected_evidence_versions") {
+        let pins = raw
+            .as_object()
+            .ok_or("bad expected_evidence_versions: an object of id to version")?;
+        if pins.len() > crate::sources::proposals::MAX_RUN_PROPOSALS {
+            return Err("too many evidence versions".into());
+        }
+        for (hex, version) in pins {
+            let id = KOID::from_hex(hex).map_err(|_| "bad evidence id")?;
+            let version = version
+                .as_u64()
+                .filter(|v| *v > 0)
+                .ok_or("bad evidence version")?;
+            expected_evidence.insert(id, version);
+        }
+    }
     let out = k
-        .review(Review {
-            context: subject.into(),
-            target,
-            kind,
-            rationale: opt_text(args, "rationale"),
-            evidence: evidence(args)?,
-        })
+        .review_with_expectations(
+            Review {
+                context: subject.into(),
+                target,
+                kind,
+                rationale: opt_text(args, "rationale"),
+                evidence: evidence(args)?,
+            },
+            expected_target,
+            &expected_evidence,
+        )
         .map_err(|e| e.to_string())?;
     Ok(serde_json::json!({ "decision": out.decision.to_hex(), "state": out.state }))
 }
 
-pub(crate) fn tool_review_run(_k: &Kernel, _args: &crate::J) -> Result<crate::J, String> {
-    Err("review run detail is not yet available".into())
+/// A bounded, authorized view of one recorded run or one proposal's evidence.
+/// It never scans proposals by type or treats a caller-supplied proposal as run membership.
+pub(crate) fn tool_review_run(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
+    use aikoql_kernel::knowledge::proposal::{
+        ProposalDef, RunDef, EVIDENCE_TYPE, PROPOSAL_TYPE, RUN_TYPE,
+    };
+    crate::session::reject_empty_tenant(args)?;
+    let run_id = koid_arg(args, "run")?;
+    let offset = opt_u64(args, "offset")?.unwrap_or(0);
+    let limit = opt_u64(args, "limit")?.unwrap_or(20);
+    if !(1..=100).contains(&limit) {
+        return Err("bad limit: use 1–100".into());
+    }
+    let mut subject = crate::session::subject_of(args);
+    subject.tenant = args
+        .get("tenant")
+        .and_then(|t| t.as_str())
+        .map(str::to_string);
+    let run_ko = k
+        .get(subject.clone(), &run_id)
+        .map_err(|_| "review run not found")?;
+    if run_ko.metadata.type_name != RUN_TYPE || run_ko.metadata.tenant != subject.tenant {
+        return Err("review run not found".into());
+    }
+    let run = RunDef::from_property_map(&run_ko.properties).map_err(|e| e.to_string())?;
+    if run.proposal_ids.len() > crate::sources::proposals::MAX_RUN_PROPOSALS
+        || run.proposal_count != run.proposal_ids.len() as u64
+    {
+        return Err("review run has no bounded proposal manifest".into());
+    }
+    let ids = if run.proposal_order.is_empty() {
+        &run.proposal_ids
+    } else {
+        &run.proposal_order
+    };
+    if ids.len() != run.proposal_ids.len() {
+        return Err("review run manifest is inconsistent".into());
+    }
+    let listed: BTreeSet<KOID> = run.proposal_ids.iter().copied().collect();
+    let ordered: BTreeSet<KOID> = ids.iter().copied().collect();
+    if listed.len() != ids.len() || listed != ordered {
+        return Err("review run manifest is inconsistent".into());
+    }
+    let start = usize::try_from(offset).unwrap_or(usize::MAX).min(ids.len());
+    let end = start.saturating_add(limit as usize).min(ids.len());
+    if let Some(hex) = args.get("proposal") {
+        let hex = hex.as_str().ok_or("bad proposal: not an object id")?;
+        let id = KOID::from_hex(hex).map_err(|_| "bad proposal: not an object id")?;
+        if !ids.contains(&id) {
+            return Err("proposal not found in review run".into());
+        }
+        let ko = k
+            .get(subject.clone(), &id)
+            .map_err(|_| "proposal not found in review run")?;
+        if ko.metadata.type_name != PROPOSAL_TYPE || ko.metadata.tenant != run_ko.metadata.tenant {
+            return Err("proposal not found in review run".into());
+        }
+        let proposal = ProposalDef::from_property_map(&ko.properties).map_err(|e| e.to_string())?;
+        // A content-addressed proposal can be reused by later runs. Its current
+        // record then names the later run while this manifest still proves membership.
+        if proposal.evidence_refs.len() > crate::sources::proposals::MAX_RUN_PROPOSALS {
+            return Err("proposal evidence exceeds the run bound".into());
+        }
+        let evidence_start = usize::try_from(offset)
+            .unwrap_or(usize::MAX)
+            .min(proposal.evidence_refs.len());
+        let evidence_end = evidence_start
+            .saturating_add(limit as usize)
+            .min(proposal.evidence_refs.len());
+        let mut evidence = Vec::new();
+        for id in &proposal.evidence_refs[evidence_start..evidence_end] {
+            let observed = k
+                .get(subject.clone(), id)
+                .map_err(|_| "review evidence not found")?;
+            if observed.metadata.type_name != EVIDENCE_TYPE
+                || observed.metadata.tenant != ko.metadata.tenant
+            {
+                return Err("review evidence not found".into());
+            }
+            evidence.push(crate::helpers::ko_json(&observed));
+        }
+        let state = k.review_state(&subject, &id).map_err(|e| e.to_string())?;
+        return Ok(serde_json::json!({
+            "run": run_id.to_hex(), "proposal": crate::helpers::ko_json(&ko),
+            "state": state, "evidence": evidence,
+            "evidence_total": proposal.evidence_refs.len(), "offset": offset,
+            "next_offset": (evidence_end < proposal.evidence_refs.len()).then_some(evidence_end),
+        }));
+    }
+    let mut proposals = Vec::new();
+    for id in &ids[start..end] {
+        let ko = k
+            .get(subject.clone(), id)
+            .map_err(|_| "review proposal not found")?;
+        if ko.metadata.type_name != PROPOSAL_TYPE || ko.metadata.tenant != run_ko.metadata.tenant {
+            return Err("review proposal not found".into());
+        }
+        let def = ProposalDef::from_property_map(&ko.properties).map_err(|e| e.to_string())?;
+        let state = k.review_state(&subject, id).map_err(|e| e.to_string())?;
+        proposals.push(serde_json::json!({
+            "koid": id.to_hex(), "version": ko.version, "kind": def.kind.as_str(),
+            "state": state, "score": def.score, "evidence_total": def.evidence_refs.len(),
+            "current_run": def.run.to_hex(),
+        }));
+    }
+    Ok(serde_json::json!({
+        "run": run_id.to_hex(), "total": ids.len(), "proposals": proposals,
+        "offset": offset, "next_offset": (end < ids.len()).then_some(end),
+    }))
 }
 
 /// POST /api/v1/ontology/adopt, MCP `adopt_term`: put an approved term proposal into the scope's
@@ -545,6 +674,9 @@ pub(crate) fn tool_adopt_term(k: &Kernel, args: &crate::J) -> Result<crate::J, S
 fn tool_adopt_term_inner(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
     use aikoql_kernel::knowledge::definitions::SemanticRef;
     use aikoql_kernel::knowledge::governance::Adoption;
+    let _ontology_write = crate::tools::ONTOLOGY_WRITE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let (head, subject) = scope(k, args)?;
     let proposal = koid_arg(args, "proposal")?;
     let refers_to = args
@@ -586,9 +718,57 @@ mod pr16_review_tests {
     use serde_json::json;
 
     #[test]
+    fn first_manual_edit_rejects_a_stale_discovered_head() {
+        use crate::tools::{tool_discover_ontology, tool_save_ontology};
+        use crate::{Metadata, RememberRequest, Subject};
+        let k = kernel();
+        k.remember(RememberRequest::create(
+            Subject::with_roles("admin", &["admin"]),
+            Metadata {
+                type_name: "Widget".into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec![],
+            },
+        ))
+        .unwrap();
+        let _discovered =
+            tool_discover_ontology(&k, &json!({"subject":"admin","roles":["admin"]})).unwrap();
+        let active = crate::http::active_ontology_for(&k, None).unwrap().0;
+        let definition = json!({"namespace":"ns","version":"1","classes":[{"name":"Widget"}],"relationships":[],"mappings":[]});
+        let stale = tool_save_ontology(
+            &k,
+            &json!({
+                "subject":"admin","roles":["admin"], "definition": definition,
+                "expected_active_koid": active.koid.to_hex(),
+                "expected_active_version": active.version + 1
+            }),
+        );
+        assert!(
+            stale.is_err(),
+            "a stale discovered head must not be overwritten: {stale:?}"
+        );
+        let accepted = tool_save_ontology(
+            &k,
+            &json!({
+                "subject":"admin","roles":["admin"], "definition": definition,
+                "expected_active_koid": active.koid.to_hex(),
+                "expected_active_version": active.version
+            }),
+        );
+        assert!(
+            accepted.is_ok(),
+            "the matching discovered head can be edited: {accepted:?}"
+        );
+    }
+
+    #[test]
     fn run_detail_is_bounded_and_review_requires_the_displayed_versions() {
         let db = tmp_db("pr16-review");
-        make(&db, "CREATE TABLE Customers (id INTEGER PRIMARY KEY, name TEXT);");
+        make(
+            &db,
+            "CREATE TABLE Customers (id INTEGER PRIMARY KEY, name TEXT);",
+        );
         let _serial = crate::http::ontology_serial();
         with_test_sources(
             vec![sqlite_source("crm", None)],
@@ -603,27 +783,88 @@ mod pr16_review_tests {
                 )
                 .unwrap();
                 let run = created["run"].as_str().unwrap();
-                let page = tool_review_run(&k, &json!({"run": run, "subject": "admin", "roles": ["admin"], "limit": 1})).unwrap();
+                let page = tool_review_run(
+                    &k,
+                    &json!({"run": run, "subject": "admin", "roles": ["admin"], "limit": 1}),
+                )
+                .unwrap();
                 assert_eq!(page["proposals"].as_array().unwrap().len(), 1);
                 assert!(page["total"].as_u64().unwrap() >= 1);
                 let proposal = page["proposals"][0]["koid"].as_str().unwrap();
                 let detail = tool_review_run(&k, &json!({"run": run, "proposal": proposal, "subject": "admin", "roles": ["admin"]})).unwrap();
                 assert_eq!(detail["proposal"]["koid"], proposal);
                 assert!(detail["proposal"]["version"].as_u64().is_some());
-                let bad = tool_review_run(&k, &json!({"run": run, "proposal": run, "subject": "admin", "roles": ["admin"]}));
+                assert!(detail["evidence_total"].as_u64().unwrap() > 0);
+                let evidence = detail["evidence"][0]["koid"].as_str().unwrap();
+                let evidence_version = detail["evidence"][0]["version"].as_u64().unwrap();
+                let mut pins = serde_json::Map::new();
+                pins.insert(evidence.to_string(), json!(evidence_version));
+                let mut stale_pins = pins.clone();
+                stale_pins.insert(evidence.to_string(), json!(evidence_version + 1));
+                let bad = tool_review_run(
+                    &k,
+                    &json!({"run": run, "proposal": run, "subject": "admin", "roles": ["admin"]}),
+                );
                 assert!(bad.is_err(), "a forged run member must be refused");
-                let wrong = tool_review_proposal(&k, &json!({
-                    "proposal": proposal, "kind": "approve", "subject": "admin", "roles": ["admin"],
-                    "expected_target_version": 9999
-                }));
-                assert!(wrong.is_err(), "stale displayed proposal must not be approved");
+                let wrong_scope = tool_review_run(
+                    &k,
+                    &json!({"run": run, "tenant": "other", "subject": "admin", "roles": ["admin"]}),
+                );
+                assert_eq!(wrong_scope.unwrap_err(), "review run not found");
+                let wrong = tool_review_proposal(
+                    &k,
+                    &json!({
+                        "proposal": proposal, "kind": "approve", "subject": "admin", "roles": ["admin"],
+                        "expected_target_version": 9999
+                    }),
+                );
+                assert!(
+                    wrong.is_err(),
+                    "stale displayed proposal must not be approved"
+                );
+                let wrong_evidence = tool_review_proposal(
+                    &k,
+                    &json!({
+                        "proposal": proposal, "kind": "approve", "subject": "admin", "roles": ["admin"],
+                        "expected_target_version": detail["proposal"]["version"],
+                        "evidence": [evidence],
+                        "expected_evidence_versions": stale_pins
+                    }),
+                );
+                assert!(
+                    wrong_evidence.is_err(),
+                    "stale displayed evidence must not be approved"
+                );
                 let exact = detail["proposal"]["version"].as_u64().unwrap();
-                let approved = tool_review_proposal(&k, &json!({
-                    "proposal": proposal, "kind": "approve", "subject": "admin", "roles": ["admin"],
-                    "expected_target_version": exact
-                }));
+                let approved = tool_review_proposal(
+                    &k,
+                    &json!({
+                        "proposal": proposal, "kind": "approve", "subject": "admin", "roles": ["admin"],
+                        "expected_target_version": exact, "evidence": [evidence],
+                        "expected_evidence_versions": pins
+                    }),
+                );
                 assert_eq!(approved.unwrap()["state"], "approved");
-                assert!(tool_review_run(&k, &json!({"run": run, "subject": "admin", "roles": ["admin"], "limit": 101})).is_err());
+                assert!(tool_review_run(
+                    &k,
+                    &json!({"run": run, "subject": "admin", "roles": ["admin"], "limit": 101})
+                )
+                .is_err());
+                make(&db, "CREATE TABLE Orders (id INTEGER PRIMARY KEY);");
+                tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+                let later = tool_sources_proposals(
+                    &k,
+                    &json!({"sources": ["crm"], "subject": "admin", "roles": ["admin"]}),
+                    "x",
+                )
+                .unwrap();
+                let later_run = later["run"].as_str().unwrap();
+                assert_ne!(later_run, run);
+                let reused = tool_review_run(
+                    &k,
+                    &json!({"run": later_run, "subject": "admin", "roles": ["admin"], "limit": 100}),
+                );
+                assert!(reused.is_ok(), "a later run must still show proposals it shares with an earlier run: {reused:?}");
             },
         );
     }

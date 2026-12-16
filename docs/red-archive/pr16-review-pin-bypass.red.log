@@ -1,0 +1,10 @@
+running 1 test
+test schema_history_refuses_unbounded_and_rounded_cursors_at_rest_boundary ... FAILED
+
+thread 'schema_history_refuses_unbounded_and_rounded_cursors_at_rest_boundary' panicked at crates/services/api/mcp/tests/pr16_redteam_public.rs:208:5:
+assertion 'left != right' failed: approved without evidence pins: {"data":{"decision":"01a2808d85610000000000000000a9c9","state":"approved"}}
+left: 200
+right: 200
+
+test result: FAILED. 0 passed; 1 failed
+EXIT=101

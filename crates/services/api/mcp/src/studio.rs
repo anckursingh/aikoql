@@ -170,6 +170,14 @@ body { font-family: var(--font); background: var(--bg); color: var(--text); heig
 .panel { display: none; }
 .panel.active { display: block; }
 .card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin-bottom: 12px; }
+.review-json { max-height: 320px; max-width: 100%; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; padding: 10px; background: var(--bg); border: 1px solid var(--border); border-radius: 5px; font-size: 11px; }
+#ontology-review input { max-width: 100%; padding: 7px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 5px; }
+.ontology-edit-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 10px; margin: 10px 0; }
+.ontology-edit-grid label { display: block; min-width: 0; font-size: 11px; color: var(--muted); }
+.ontology-edit-grid input, .ontology-edit-grid select, .ontology-edit-grid textarea { display: block; width: 100%; min-width: 0; margin-top: 4px; padding: 7px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 5px; font: 12px var(--font); }
+.ontology-edit-grid textarea { min-height: 84px; font-family: var(--font-mono); }
+.ontology-edit-grid .wide { grid-column: 1 / -1; }
+.ontology-edit-grid input:disabled { color: var(--muted); }
 .card h3 { font-size: 12px; font-weight: 600; color: var(--text); margin-bottom: 10px; }
 .input-row { display: flex; gap: 6px; margin-bottom: 8px; }
 .input-row input, .input-row select { flex: 1; padding: 7px 10px; background: var(--bg); border: 1px solid var(--border); color: var(--text); border-radius: 5px; font-size: 12px; font-family: var(--font); }
@@ -524,6 +532,34 @@ td a:hover { text-decoration: underline; }
 
       <!-- ── Ontology ── -->
       <div class="panel" id="panel-ontology">
+        <div class="card" id="ontology-scope">
+          <label>Ontology tenant <select id="ontology-tenant" data-change="loadOntologyPanel"><option value="">Global</option></select></label>
+          <p style="font-size:11px;color:var(--muted);">Review, edit, publish, and inspect this tenant's ontology below.</p>
+          <div id="ontology-status"><div class="loading">Loading ontology...</div></div>
+        </div>
+        <div class="card" id="ontology-review">
+          <h3>Review discovery evidence</h3>
+          <p style="font-size:11px;color:var(--muted);">Open a recorded discovery run, inspect each proposed definition and its evidence, then request review or decide. A changed proposal or evidence is refused at decision time.</p>
+          <label>Run ID <input id="ontology-review-run" class="mono" aria-label="Discovery run ID" size="42" autocomplete="off"></label>
+          <button class="btn btn-sec btn-sm" data-click="loadReviewRun">Load run</button>
+          <div id="ontology-review-status" role="status" aria-live="polite"></div>
+          <div id="ontology-review-list" role="region" aria-label="Run proposals"></div>
+          <div id="ontology-review-detail" role="region" aria-label="Proposal and evidence"></div>
+        </div>
+        <div class="card" id="ontology-editor">
+          <h3>Edit ontology</h3>
+          <p style="font-size:11px;color:var(--muted);">Choose one class, relationship, mapping or metric. Check the draft with the server, then publish it against the revision shown above. The full JSON editor is under Advanced.</p>
+          <div class="ontology-edit-grid">
+            <label>Section <select id="ontology-edit-section" data-change="ontologyEditorSectionChanged"><option value="classes">Classes</option><option value="relationships">Relationships</option><option value="mappings">Mappings</option><option value="metrics">Metrics</option></select></label>
+            <label>Element <select id="ontology-edit-item" data-change="ontologyEditorItemChanged"></select></label>
+            <label>Namespace <input id="ontology-edit-namespace" data-input="ontologyEditorChanged" autocomplete="off"></label>
+            <label>Semantic version <input id="ontology-edit-version" data-input="ontologyEditorChanged" autocomplete="off"></label>
+          </div>
+          <div id="ontology-edit-fields" class="ontology-edit-grid"></div>
+          <button class="btn btn-sec btn-sm" data-click="validateOntologyDraft">Check draft</button>
+          <button class="btn btn-pri btn-sm" id="ontology-edit-publish" data-click="publishOntologyDraft" disabled>Publish checked draft</button>
+          <div id="ontology-edit-result" role="status" aria-live="polite"></div>
+        </div>
         <div class="card" id="ontology-interchange">
           <h3>Import preview</h3>
           <p style="font-size:11px;color:var(--muted);">Inspect an Ossie or dbt declaration and its conversion losses. Preview does not publish an ontology.</p>
@@ -537,14 +573,22 @@ td a:hover { text-decoration: underline; }
         <div class="card">
           <h3>Ontology Definition</h3>
           <p style="font-size:11px;color:var(--muted);margin-bottom:12px;">Each ontology defines classes, relationships, property types, and source mappings for semantic querying across PostgreSQL, Neo4j, MongoDB, and Knowledge Objects.</p>
-          <label style="font-size:11px;color:var(--muted);">Tenant <select id="ontology-tenant" data-change="loadOntologyPanel"><option value="">Global</option></select></label>
-          <div id="ontology-status"><div class="loading">Loading ontology...</div></div>
           <div id="ontology-classes"></div>
           <div id="ontology-relationships"></div>
           <div id="ontology-mappings"></div>
           <div id="ontology-definitions"></div>
           <button class="btn btn-sm" data-click="checkOntology">Check</button>
           <div id="ontology-check" role="status" aria-live="polite"></div>
+        </div>
+        <div class="card" id="semantic-playground">
+          <h3>Try a semantic query</h3>
+          <p style="font-size:11px;color:var(--muted);">Use the ontology tenant selected above. Semantic mode resolves class and canonical property names through the published mappings. Raw mode shows each source's physical names. Ctrl/Cmd+Enter runs the query.</p>
+          <label for="semantic-playground-query">Query</label>
+          <textarea id="semantic-playground-query" rows="3" placeholder="MATCH Customer RETURN *" spellcheck="false"></textarea>
+          <label><input id="semantic-playground-raw" type="checkbox"> Use raw physical names</label>
+          <button class="btn btn-pri btn-sm" data-click="runSemanticPlayground">Run</button>
+          <button class="btn btn-sec btn-sm" data-click="explainSemanticPlayground">Explain mappings</button>
+          <div id="semantic-playground-result" role="status" aria-live="polite"></div>
         </div>
         <div class="card" id="ontology-ask">
           <h3>Ask a metric</h3>
@@ -687,10 +731,12 @@ td a:hover { text-decoration: underline; }
         <div id="sources-list"><div class="loading">Loading sources...</div></div>
         <div class="card" style="margin:12px 0;">
           <button class="btn btn-sec btn-sm" data-click="previewSourceOntology">Preview ontology for the checked sources</button>
+          <button class="btn btn-sec btn-sm" data-click="recordSourceProposals">Record proposals for review</button>
           <div id="sources-msg" style="margin-top:8px;font-size:12px;" role="status"></div>
         </div>
         <div id="sources-result"></div>
         <div id="sources-preview"></div>
+        <div class="card" id="sources-schema-history" role="region" aria-label="Source schema history" style="display:none;"></div>
       </div>
 
       <!-- ── Ask ── -->

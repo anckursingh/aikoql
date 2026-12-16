@@ -2,7 +2,7 @@
 
 use super::introspect::{introspect_source, profile_ceiling, profile_source, Mode};
 use super::{args_obj, audit, find_source, name_arg, store, tenant_arg, INVALID};
-use crate::{json, Kernel, J};
+use crate::{json, Kernel, J, KOID};
 
 #[cfg(test)]
 mod pr16_history_tests {
@@ -16,25 +16,45 @@ mod pr16_history_tests {
         let db = tmp_db("pr16-schema-history");
         make(&db, "CREATE TABLE customers (id INTEGER PRIMARY KEY);");
         let _serial = crate::http::ontology_serial();
-        with_test_sources(vec![sqlite_source("crm", None)], vec![("crm".into(), conn(&db))], || {
-            let k = kernel();
-            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
-            let listed = tool_sources_list(&k, &json!({})).unwrap();
-            let table = listed[0]["last"]["container_ids"]["customers"].as_str().expect("Studio must receive the table object ID");
-            let first = super::tool_source_schema_history(&k, &json!({"koid": table, "subject": "admin", "roles": ["admin"], "limit": 1})).unwrap();
-            assert_eq!(first["versions"].as_array().unwrap().len(), 1);
-            assert_eq!(first["versions"][0]["version"], 1);
-            make(&db, "ALTER TABLE customers ADD COLUMN email TEXT;");
-            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
-            let newest = super::tool_source_schema_history(&k, &json!({"koid": table, "subject": "admin", "roles": ["admin"], "limit": 1})).unwrap();
-            assert_eq!(newest["versions"][0]["version"], 2);
-            let before = newest["next_before"].as_u64().expect("a next page");
-            let older = super::tool_source_schema_history(&k, &json!({"koid": table, "subject": "admin", "roles": ["admin"], "limit": 1, "before": before})).unwrap();
-            assert_eq!(older["versions"][0]["version"], 1);
-            assert!(older["next_before"].is_null());
-            assert!(super::tool_source_schema_history(&k, &json!({"koid": table, "tenant": "other", "subject": "admin", "roles": ["admin"]})).is_err());
-            assert!(super::tool_source_schema_history(&k, &json!({"koid": table, "subject": "admin", "roles": ["admin"], "limit": 101})).is_err());
-        });
+        with_test_sources(
+            vec![sqlite_source("crm", None)],
+            vec![("crm".into(), conn(&db))],
+            || {
+                let k = kernel();
+                tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+                let listed = tool_sources_list(&k, &json!({})).unwrap();
+                let table = listed[0]["last"]["container_ids"]["customers"]
+                    .as_str()
+                    .expect("Studio must receive the table object ID");
+                let first = super::tool_source_schema_history(
+                    &k,
+                    &json!({"koid": table, "subject": "admin", "roles": ["admin"], "limit": 1}),
+                )
+                .unwrap();
+                assert_eq!(first["versions"].as_array().unwrap().len(), 1);
+                assert_eq!(first["versions"][0]["version"], 1);
+                make(&db, "ALTER TABLE customers ADD COLUMN email TEXT;");
+                tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+                let newest = super::tool_source_schema_history(
+                    &k,
+                    &json!({"koid": table, "subject": "admin", "roles": ["admin"], "limit": 1}),
+                )
+                .unwrap();
+                assert_eq!(newest["versions"][0]["version"], 2);
+                let before = newest["next_before"].as_str().expect("a next page");
+                let older = super::tool_source_schema_history(&k, &json!({"koid": table, "subject": "admin", "roles": ["admin"], "limit": 1, "before": before})).unwrap();
+                assert_eq!(older["versions"][0]["version"], 1);
+                assert!(older["next_before"].is_null());
+                let exact = super::tool_source_schema_history(&k, &json!({"koid": table, "subject": "admin", "roles": ["admin"], "at": older["versions"][0]["commit_ts"]})).unwrap();
+                assert_eq!(exact["object"]["version"], 1);
+                assert!(super::tool_source_schema_history(&k, &json!({"koid": table, "tenant": "other", "subject": "admin", "roles": ["admin"]})).is_err());
+                assert!(super::tool_source_schema_history(
+                    &k,
+                    &json!({"koid": table, "subject": "admin", "roles": ["admin"], "limit": 101})
+                )
+                .is_err());
+            },
+        );
     }
 }
 
@@ -63,8 +83,91 @@ pub(crate) fn tool_sources_list(k: &Kernel, args: &J) -> Result<J, String> {
     Ok(J::Array(out))
 }
 
-pub(crate) fn tool_source_schema_history(_k: &Kernel, _args: &J) -> Result<J, String> {
-    Err("schema history is not yet available".into())
+/// A source-table's newest-first version page or one exact commit-timestamp read.
+/// The object ID comes from the source card, and the kernel checks both current and
+/// historical read access. No all-versions scan is used.
+pub(crate) fn tool_source_schema_history(k: &Kernel, args: &J) -> Result<J, String> {
+    let o = args_obj(args)?;
+    let tenant = tenant_arg(o)?;
+    let hex = o.get("koid").and_then(J::as_str).ok_or("missing koid")?;
+    let id = KOID::from_hex(hex).map_err(|_| "bad koid")?;
+    let opt_number = |key| -> Result<Option<u64>, String> {
+        match o.get(key) {
+            None | Some(J::Null) => Ok(None),
+            Some(value) => value
+                .as_u64()
+                .map(Some)
+                .ok_or_else(|| format!("bad {key}: a whole number")),
+        }
+    };
+    let limit = opt_number("limit")?.unwrap_or(20);
+    if !(1..=100).contains(&limit) {
+        return Err("bad limit: use 1–100".into());
+    }
+    let stamp = |key| -> Result<Option<u64>, String> {
+        match o.get(key) {
+            None | Some(J::Null) => Ok(None),
+            Some(J::String(s)) if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) => s
+                .parse::<u64>()
+                .map(Some)
+                .map_err(|_| format!("bad {key}: a commit timestamp")),
+            _ => Err(format!("bad {key}: a decimal timestamp string")),
+        }
+    };
+    let before = stamp("before")?;
+    let at = stamp("at")?;
+    if before.is_some() && at.is_some() {
+        return Err("choose before or at".into());
+    }
+    let mut subject = crate::session::subject_of(args);
+    subject.tenant = tenant.clone();
+    let head = k
+        .get(subject.clone(), &id)
+        .map_err(|_| "schema history not found")?;
+    if head.metadata.type_name != store::T_TABLE || head.metadata.tenant != tenant {
+        return Err("schema history not found".into());
+    }
+    let source = head
+        .properties
+        .get("source")
+        .and_then(|v| match v {
+            crate::Value::Text(s) => Some(s.as_str()),
+            _ => None,
+        })
+        .ok_or("schema history not found")?;
+    find_source(source, tenant.as_deref()).map_err(|_| "schema history not found")?;
+    if let Some(ts) = at {
+        let before = ts.checked_add(1);
+        let (mut versions, _) = k
+            .history_page(subject, &id, before, 1)
+            .map_err(|_| "schema history not found")?;
+        let Some((found, version)) = versions.pop() else {
+            return Err("schema history not found".into());
+        };
+        if found != ts
+            || version.metadata.type_name != store::T_TABLE
+            || version.metadata.tenant != tenant
+        {
+            return Err("schema history not found".into());
+        }
+        return Ok(json!({"koid": id.to_hex(), "object": crate::helpers::ko_json(&version)}));
+    }
+    let (page, next) = k
+        .history_page(subject, &id, before, limit as usize)
+        .map_err(|e| e.to_string())?;
+    let versions: Vec<J> = page
+        .into_iter()
+        .map(|(ts, ko)| {
+            json!({
+                "version": ko.version, "commit_ts": ts.to_string(),
+                "name": ko.properties.get("name").map(crate::helpers::value_to_json),
+                "hash": ko.properties.get("hash").map(crate::helpers::value_to_json),
+            })
+        })
+        .collect();
+    Ok(
+        json!({"koid": id.to_hex(), "versions": versions, "next_before": next.map(|ts| ts.to_string())}),
+    )
 }
 
 /// `POST /api/v1/sources/discover {source, mode?, tenant?}`.

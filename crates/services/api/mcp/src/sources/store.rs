@@ -602,12 +602,14 @@ pub(crate) fn last_summary(k: &Kernel, src: &SourceConfig) -> Result<J, String> 
         None => J::Null,
         Some(ko) => {
             let tables = owned(k, src, T_TABLE)?;
-            let mut names: Vec<String> = tables
+            let mut entries: Vec<(String, String)> = tables
                 .iter()
-                .filter_map(|t| text(t, "name").map(String::from))
+                .filter_map(|t| text(t, "name").map(|name| (name.to_string(), t.koid.to_hex())))
                 .collect();
-            names.sort();
-            names.truncate(500);
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            entries.truncate(500);
+            let names: Vec<String> = entries.iter().map(|(name, _)| name.clone()).collect();
+            let ids: BTreeMap<String, String> = entries.into_iter().collect();
             let seen = ConnectorMetadata {
                 containers: tables
                     .iter()
@@ -620,6 +622,7 @@ pub(crate) fn last_summary(k: &Kernel, src: &SourceConfig) -> Result<J, String> 
                 "containers": json_of(&ko, "containers"),
                 "truncated": json_of(&ko, "truncated"),
                 "container_names": names,
+                "container_ids": ids,
                 "warnings": super::service::warnings(src.kind, &seen),
             })
         }

@@ -1565,6 +1565,11 @@ fn seal_review(d: &mut Sealing<'_>, now_millis: u64, reads: &dyn SealReads) -> K
         .head(&target)?
         .filter(|h| h.metadata.type_name == super::proposal::PROPOSAL_TYPE)
         .ok_or_else(|| gov("ONT-GOV-008"))?;
+    match d.props.get("expected_target_version") {
+        None => {}
+        Some(Value::Int(expected)) if *expected >= 0 && proposal.version == *expected as u64 => {}
+        _ => return Err(gov("ONT-GOV-010")),
+    }
     let kind = text(d.props, "kind")
         .and_then(|k| ReviewKind::from_text(&k))
         .ok_or_else(|| gov("ONT-GOV-008"))?;
