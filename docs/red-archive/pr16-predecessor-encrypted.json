@@ -1,0 +1,8 @@
+{
+  "id": "pr16-predecessor-encrypted",
+  "pre_fix_commit": "a156fb2b",
+  "command": "cargo test -p aikoql-kernel encrypted_predecessor_forwards_one_seek_without_whole_scan --lib",
+  "captured_at": "2026-12-16T21:00:02Z",
+  "captured_head": "a156fb2b428f9f48bf7fef52fe4b79b88d17567d",
+  "exit_code": 101
+}

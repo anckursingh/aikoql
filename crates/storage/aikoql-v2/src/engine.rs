@@ -188,6 +188,10 @@ impl StorageEngine for AikoqlStorageEngineV2 {
         self.db.scan_from(prefix, start).map_err(se)
     }
 
+    fn predecessor(&self, prefix: &[u8], at: &[u8]) -> KResult<Option<(Vec<u8>, Vec<u8>)>> {
+        self.db.predecessor(prefix, at).map_err(se)
+    }
+
     fn scan_page(
         &self,
         prefix: &[u8],
@@ -313,5 +317,73 @@ mod purge_tests {
         assert_eq!(e.get(b"b").unwrap().as_deref(), Some(&b"other"[..]));
         drop(e);
         let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+#[cfg(test)]
+mod predecessor_tests {
+    use super::*;
+
+    #[test]
+    fn predecessor_matches_visible_rows_across_flushes_and_tombstones() {
+        let dir = std::env::temp_dir().join(format!(
+            "aikoql-v2-predecessor-parity-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = AikoqlStorageEngineV2::open(&dir).unwrap();
+        let mut first = WriteBatch::new();
+        for i in 0..50u8 {
+            first.put(vec![b'h', b'/', i], vec![i]);
+        }
+        first.put(b"i/foreign".to_vec(), b"other".to_vec());
+        store.write_batch(&first).unwrap();
+        store.db().flush().unwrap();
+        let mut second = WriteBatch::new();
+        second.del(vec![b'h', b'/', 20]);
+        second.put(vec![b'h', b'/', 30], b"new".to_vec());
+        second.put(vec![b'h', b'/', 51], b"last".to_vec());
+        store.write_batch(&second).unwrap();
+        store.db().flush().unwrap();
+        let visible = store.scan(b"h/").unwrap();
+        for at in (0..=60u8).map(|i| vec![b'h', b'/', i]) {
+            let expected = visible.iter().rev().find(|(key, _)| key <= &at).cloned();
+            assert_eq!(
+                store.predecessor(b"h/", &at).unwrap(),
+                expected,
+                "at {at:?}"
+            );
+        }
+        assert_eq!(store.predecessor(b"h/", b"g/").unwrap(), None);
+        drop(store);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn predecessor_seeks_one_end_block_instead_of_decoding_history() {
+        let dir = std::env::temp_dir().join(format!(
+            "aikoql-v2-predecessor-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = AikoqlStorageEngineV2::open(&dir).unwrap();
+        let mut batch = WriteBatch::new();
+        for i in 0..4096u32 {
+            batch.put(format!("gdec/target/{i:08}").into_bytes(), vec![7; 256]);
+        }
+        store.write_batch(&batch).unwrap();
+        store.db().flush().unwrap();
+        let before = store.read_path_stats().unwrap().entries_decoded;
+        let row = store
+            .predecessor(b"gdec/target/", b"gdec/target/99999999")
+            .unwrap()
+            .unwrap();
+        let decoded = store.read_path_stats().unwrap().entries_decoded - before;
+        assert_eq!(row.0, b"gdec/target/00004095");
+        assert!(decoded < 512, "predecessor decoded {decoded} history rows");
+        drop(store);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

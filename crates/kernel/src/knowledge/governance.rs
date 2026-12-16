@@ -865,6 +865,17 @@ pub(crate) fn review_decision_index_entries(ko: &KnowledgeObject) -> Option<(i64
         _ => return None,
     };
     let kind = text(&ko.properties, "kind");
+    let batch_evidence: Option<std::collections::HashSet<&str>> =
+        (kind.as_deref() == Some("import_batch")).then(|| match ko.properties.get("evidence") {
+            Some(Value::List(ids)) => ids
+                .iter()
+                .filter_map(|id| match id {
+                    Value::Text(id) => Some(id.as_str()),
+                    _ => None,
+                })
+                .collect(),
+            _ => std::collections::HashSet::new(),
+        });
     let mut targets = Vec::new();
     for rel in &ko.relationships {
         if rel.rel_type != DECIDES || rel.direction != crate::Direction::Outbound {
@@ -873,8 +884,9 @@ pub(crate) fn review_decision_index_entries(ko: &KnowledgeObject) -> Option<(i64
         let hex = rel.target.to_hex();
         let valid = (kind.as_deref() == Some(ADOPT)
             && text(&ko.properties, "proposal").as_deref() == Some(hex.as_str()))
-            || (kind.as_deref() == Some("import_batch")
-                && matches!(ko.properties.get("evidence"), Some(Value::List(ids)) if ids.contains(&Value::Text(hex.clone()))))
+            || batch_evidence
+                .as_ref()
+                .is_some_and(|ids| ids.contains(hex.as_str()))
             || (text(&ko.properties, "policy").as_deref() == Some(REVIEW_POLICY)
                 && text(&ko.properties, "target").as_deref() == Some(hex.as_str()));
         if valid {
@@ -1983,6 +1995,39 @@ mod tests {
         );
         ko.properties = props;
         ko
+    }
+
+    #[test]
+    fn import_batch_index_handles_maximum_evidence_without_rescanning_each_target() {
+        const N: u32 = 10_000;
+        let decision_id = KOID::from_bytes([0x55; 16]);
+        let mut props = PropertyMap::new();
+        props.insert("kind".into(), Value::Text("import_batch".into()));
+        props.insert("decided_at".into(), Value::Int(123));
+        let mut decision = ko(decision_id, DECISION_TYPE, props);
+        let mut evidence = Vec::with_capacity(N as usize);
+        for i in 0..N {
+            let mut bytes = [0; 16];
+            bytes[12..].copy_from_slice(&i.to_be_bytes());
+            let target = KOID::from_bytes(bytes);
+            evidence.push(Value::Text(target.to_hex()));
+            decision.relationships.push(crate::RelationshipRef {
+                rel_type: DECIDES.into(),
+                target,
+                direction: crate::Direction::Outbound,
+            });
+        }
+        decision
+            .properties
+            .insert("evidence".into(), Value::List(evidence));
+        let (at, targets) = review_decision_index_entries(&decision).unwrap();
+        assert_eq!(at, 123);
+        assert_eq!(targets.len(), N as usize);
+        assert_eq!(targets[0], decision.relationships[0].target);
+        assert_eq!(
+            targets[N as usize - 1],
+            decision.relationships[N as usize - 1].target
+        );
     }
 
     /// Listing every certification of an ontology reads each record once, however many
