@@ -233,7 +233,7 @@ knowledge document; each re-stamp commit below is reconciled via
 the A8 `reconcile` tool against that document.
 
 - knowledge document KOID: `01a1a46481840000000000000000a9c9`
-- reconciled re-stamp commits: 485 (first 236fdc5, last 7577e94)
+- reconciled re-stamp commits: 486 (first 66c4f9e, last 7577e94)
 - trace answers: `R3-003->finding: R3-003 | R3-005->re-stamping`
 
 The trace pins the requirement leg (the finding is found by query).
@@ -253,5 +253,5 @@ follow-up, not this milestone.
 | R3-005 | 01a274fa59000000000000000000a9c9 | FIXED | closed |
 | R2-008 | 01a274fa59050000000000000000a9c9 | CLOSED | closed |
 
-compiled-head: 4f1b9039df80ecd55b118033263a0462ae9f5121
+compiled-head: 58262e024b87ce9aa797e27f76a53f9efe507007
 <!-- DOGFOOD-COMPILED-END -->
