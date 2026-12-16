@@ -111,7 +111,9 @@ tests parse JSON-LD and Turtle independently and compare their canonical
 triples. Ossie JSON and YAML exports parse to the same typed document and
 report. The import round-trip test compares the supported portable subset;
 the exact AikoQL property map remains in the explicitly nonportable vendor
-extension.
+extension. A separate REST test loads the previous-release
+`ontology-legacy/multi_mapping.json` property map, reopens the storage engine,
+and exports its three datasets through the normal route.
 
 The BIRD dev `card_games.cards` and Spider `coffee_shop` tests run against
 prepared SQLite datasets in place. The 100,000-row SQLite and PostgreSQL

@@ -2941,6 +2941,48 @@ models:
     }
 
     #[test]
+    fn interchange_exports_previous_release_stored_ontology_after_restart() {
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("interchange-legacy-export");
+        // This fixture was written before schema_version existed; do not
+        // regenerate it through the current ontology encoder.
+        let stored: aikoql_kernel::kom::PropertyMap = serde_json::from_str(include_str!(
+            "../../../../kernel/tests/fixtures/ontology-legacy/multi_mapping.json"
+        ))
+        .unwrap();
+        assert!(!stored.contains_key("schema_version"));
+        let plain = crate::helpers::value_to_json(&crate::Value::Map(stored));
+        crate::tools::tool_remember(
+            &k.clone_handle()
+                .with_unvalidated_ontology_writes(true)
+                .with_ungoverned_ontology_writes(true),
+            &serde_json::json!({"subject": "admin", "roles": ["admin"],
+                "type_name": "Ontology", "properties": plain}),
+        )
+        .unwrap();
+        drop(k);
+        let reopened = b_open(&db);
+        let (status, body) = m3_call(
+            &reopened,
+            &db,
+            "POST",
+            "/api/v1/ontology/interchange/export",
+            serde_json::json!({"format": "ossie_0_3", "allow_drop": true,
+                "allow_approximation": true}),
+        );
+        assert_eq!(status, "200 OK", "{body}");
+        assert_eq!(body["data"]["document"]["name"], "crm");
+        assert_eq!(
+            body["data"]["document"]["datasets"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+        m3_cleanup(reopened, db);
+    }
+
+    #[test]
     #[ignore = "requires AIKOQL_BIRD_PREPARED pointing to prepared BIRD dev dbs"]
     fn interchange_bird_card_games_schema_imports_as_untrusted_proposals() {
         let _serial = crate::http::ontology_serial();
