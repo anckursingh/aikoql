@@ -345,6 +345,11 @@ async function main() {
     ok('Discover reports the container count', /2 containers/.test(await page.innerText('#sources-result').catch(() => '')), await page.innerText('#sources-result').catch(() => 'no panel'));
     await runMode('shop', 'schema');
     await runMode('weird', 'schema');
+    await tryClick('.source-card [data-click="showSourceSchemaHistory"][data-name="customers"]');
+    ok('schema history lists the recorded table revision', /Schema history: customers/.test(await page.innerText('#sources-schema-history').catch(() => ''))
+      && /Revision/.test(await page.innerText('#sources-schema-history').catch(() => '')));
+    await tryClick('#sources-schema-history [data-click="viewSourceSchemaVersion"]');
+    ok('schema history reads one exact revision with its fields', /"id"/.test(await page.innerText('#sources-schema-version').catch(() => '')));
     await page.locator('.src-pick[data-name="crm"]').check();
     await page.locator('.src-pick[data-name="shop"]').check();
     await tryClick('[data-click="recordSourceProposals"]');
@@ -357,7 +362,10 @@ async function main() {
     const reviewText = await page.innerText('#ontology-review-detail', {timeout: 1000}).catch(() => '');
     ok('review workbench shows the candidate and evidence with versions', /Candidate/.test(reviewText) && /Evidence/.test(reviewText) && /revision/.test(reviewText), reviewText.slice(0, 400));
     await tryClick('#ontology-review-detail [data-click="decideReviewProposal"][data-kind="approve"]');
-    ok('a version-pinned review decision reports the approved state', /approved/.test(await page.innerText('#ontology-review-detail', {timeout: 1000}).catch(() => '')));
+    await page.waitForFunction(() => /approved/.test(document.querySelector('#ontology-review-detail')?.innerText || ''), null, {timeout: 4000}).catch(() => {});
+    const decidedText = await page.innerText('#ontology-review-detail', {timeout: 1000}).catch(() => '');
+    const decidedStatus = await page.innerText('#ontology-review-status', {timeout: 1000}).catch(() => '');
+    ok('a version-pinned review decision reports the approved state', /approved/.test(decidedText), decidedStatus+' '+decidedText.slice(0, 250));
     await tryClick('button[data-panel="sources"]');
     ok('the Data Sources intro explains Profile', /Profile<\/b> also reads a bounded sample/.test(await page.innerHTML('#panel-sources').catch(() => '')), 'intro');
     ok('a one-table discovery says "1 container"', /weird: 1 container, /.test(await page.innerText('#sources-result').catch(() => '')), await page.innerText('#sources-result').catch(() => 'no panel'));
@@ -494,6 +502,26 @@ async function main() {
     ok('changing source tenant clears the pending preview and its Publish action',
       (await page.innerText('#sources-preview')).trim() === '' && await page.locator('#sources-preview [data-click="applySourceOntology"]').count() === 0);
     await page.selectOption('#sources-tenant', ''); await page.waitForTimeout(600);
+    // ---- structured ontology editing: one selected element, server validation, CAS ----
+    await tryClick('button[data-panel="ontology"]');
+    await page.selectOption('#ontology-tenant', 'acme'); await page.waitForTimeout(700);
+    const hasStructuredEditor = await page.locator('#ontology-edit-section').count() === 1;
+    ok('Ontology offers structured class, relationship, mapping and metric editors', hasStructuredEditor);
+    if (hasStructuredEditor) {
+      const sections = await page.locator('#ontology-edit-section option').evaluateAll(options => options.map(o => o.value));
+      ok('the editor covers all four semantic sections', JSON.stringify(sections) === '["classes","relationships","mappings","metrics"]', sections.join(','));
+      await page.selectOption('#ontology-edit-section', 'classes');
+      await page.selectOption('#ontology-edit-item', '0');
+      ok('an existing class keeps its permanent name', await page.inputValue('#ontology-edit-class-name') === 'Widget' && await page.locator('#ontology-edit-class-name').isDisabled());
+      await page.fill('#ontology-edit-class-description', 'Edited in the structured workbench');
+      await tryClick('[data-click="validateOntologyDraft"]');
+      ok('a structured class edit receives server validation before saving', /Valid/.test(await page.innerText('#ontology-edit-result')));
+      await tryClick('[data-click="publishOntologyDraft"]');
+      ok('the class edit saves under the loaded revision', /Edited in the structured workbench/.test(await page.innerText('#ontology-classes')));
+      await page.selectOption('#ontology-edit-section', 'metrics');
+      ok('metric editing exposes a typed expression field', await page.locator('#ontology-edit-metric-expression').count() === 1);
+    }
+    await page.selectOption('#ontology-tenant', ''); await page.waitForTimeout(700);
     // ---- Ask: a grounded answer, a refusal, a koid link, a hostile answer ---
     const askSubmit = async q => {
       await page.fill('#ask-question', q, { timeout: 1500 }).catch(() => {});
