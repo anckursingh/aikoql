@@ -1438,7 +1438,7 @@ mod tests {
         let a = page_for_tests()
             .find("async function saveOntology()")
             .expect("saveOntology");
-        let body = &page_for_tests()[a..a + 1800];
+        let body: String = page_for_tests()[a..].chars().take(1800).collect();
         assert!(body.contains("/api/v1/ontology"), "{body}");
         assert!(body.contains("expected_version"), "{body}");
         assert!(!body.contains("/api/v1/remember"), "{body}");

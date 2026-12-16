@@ -1306,7 +1306,7 @@ async function semanticPlayground(explain) {
       h += semanticPlanHtml(data.semantic) || '<div class="empty-state">No ontology mapping was reported for this query.</div>';
     } else {
       const rows = Array.isArray(data.results) ? data.results : [];
-      h += '<div>'+esc(rows.length)+' rows'+(rows.length > 20 ? ' (first 20 shown)' : '')+'</div>';
+      h += '<div>'+esc(rows.length)+' rows'+esc(rows.length > 20 ? ' (first 20 shown)' : '')+'</div>';
       h += '<pre class="review-json">'+esc(JSON.stringify(rows.slice(0, 20), null, 2))+'</pre>';
       h += warningsHtml(data.warnings);
     }
@@ -1321,7 +1321,9 @@ function reviewBody(extra) {
   return reviewState.scope ? Object.assign({tenant: reviewState.scope}, extra) : extra;
 }
 function reviewStatus(message, bad) {
-  document.getElementById('ontology-review-status').innerHTML = '<div '+(bad ? 'role="alert" class="error-text"' : 'role="status"')+'>'+esc(message)+'</div>';
+  const status = document.getElementById('ontology-review-status');
+  if (bad) status.innerHTML = '<div role="alert" class="error-text">'+esc(message)+'</div>';
+  else status.innerHTML = '<div role="status">'+esc(message)+'</div>';
 }
 async function loadReviewRun(offset) {
   const scope = document.getElementById('ontology-tenant').value;
@@ -1341,7 +1343,9 @@ async function loadReviewRun(offset) {
     else {
       h += '<table><thead><tr><th>Kind</th><th>State</th><th>Score</th><th>Evidence</th><th></th></tr></thead><tbody>';
       (r.proposals || []).forEach(p => {
-        h += '<tr><td>'+esc(p.kind)+(p.current_run !== run ? ' <span class="badge badge-orange">updated later</span>' : '')+'</td><td>'+esc(p.state)+'</td><td>'+esc(p.score == null ? '—' : Number(p.score).toFixed(2))+'</td><td>'+esc(p.evidence_total)+'</td>'
+        h += '<tr><td>'+esc(p.kind);
+        if (p.current_run !== run) h += ' <span class="badge badge-orange">updated later</span>';
+        h += '</td><td>'+esc(p.state)+'</td><td>'+esc(p.score == null ? '—' : Number(p.score).toFixed(2))+'</td><td>'+esc(p.evidence_total)+'</td>'
           + '<td><button class="btn btn-sec btn-sm" data-click="viewReviewProposal" data-koid="'+esc(p.koid)+'">Inspect</button></td></tr>';
       });
       h += '</tbody></table>';
@@ -1377,10 +1381,11 @@ function renderReviewProposal() {
   const p = r.proposal.properties || {};
   const c = p.candidate_definition || {};
   const candidateName = c.name || c.id || c.class || c.physical_type || '(unnamed)';
+  const score = p.score == null ? '' : ' · score '+Number(p.score).toFixed(2);
   let h = '<h4>'+esc(p.kind || 'Proposal')+' · '+esc(r.state)+' · revision '+esc(r.proposal.version)+'</h4>'
     + '<div style="font-size:11px;color:var(--muted);">'+esc(r.proposal.koid)+' · '+esc(p.inference_method || '')+' '+esc(p.method_version || '')+'</div>'
     + '<p>Proposes '+esc(p.kind || 'definition')+' <b>'+esc(candidateName)+'</b> · '+esc(p.compatibility_impact || 'impact unknown')
-    +' · '+esc(p.basis || 'basis unknown')+(p.score == null ? '' : ' · score '+esc(Number(p.score).toFixed(2)))+'</p>'
+    +' · '+esc(p.basis || 'basis unknown')+esc(score)+'</p>'
     + '<h4>Candidate</h4><pre class="review-json">'+esc(JSON.stringify(p.candidate_definition, null, 2))+'</pre>';
   if (p.discovery_run_id && p.discovery_run_id !== r.run) h += '<div class="error-text" style="color:var(--orange);">This proposal was updated in another run. The current candidate and evidence are shown.</div>';
   if ((p.warnings || []).length) h += '<div role="status">Warnings: '+esc(p.warnings.join('; '))+'</div>';
@@ -1392,10 +1397,13 @@ function renderReviewProposal() {
   });
   if (r.evidence_total > reviewState.evidence.length) h += '<button class="btn btn-sec btn-sm" data-click="loadReviewEvidence">Load more evidence</button>';
   h += '<label>Reason <input id="review-rationale" size="44" aria-label="Review reason"></label> '
-    + '<button class="btn btn-sec btn-sm" data-click="decideReviewProposal" data-kind="request_review">Request review</button> '
-    + '<button class="btn btn-pri btn-sm" data-click="decideReviewProposal" data-kind="approve"'
-    + (r.evidence_total > reviewState.evidence.length ? ' disabled title="Load all evidence before approval"' : '')+'>Approve</button> '
-    + '<button class="btn btn-sec btn-sm" data-click="decideReviewProposal" data-kind="reject">Reject</button>';
+    + '<button class="btn btn-sec btn-sm" data-click="decideReviewProposal" data-kind="request_review">Request review</button> ';
+  if (r.evidence_total > reviewState.evidence.length) {
+    h += '<button class="btn btn-pri btn-sm" data-click="decideReviewProposal" data-kind="approve" disabled title="Load all evidence before approval">Approve</button> ';
+  } else {
+    h += '<button class="btn btn-pri btn-sm" data-click="decideReviewProposal" data-kind="approve">Approve</button> ';
+  }
+  h += '<button class="btn btn-sec btn-sm" data-click="decideReviewProposal" data-kind="reject">Reject</button>';
   if (r.state === 'approved') h += '<p>Approval is recorded. Publication is a separate step: preview and publish source mappings in Data Sources, or adopt other proposal kinds through the ontology adoption API.</p>'
     + '<button class="btn btn-sec btn-sm" data-click="openSourcesFromReview">Open Data Sources</button>';
   document.getElementById('ontology-review-detail').innerHTML = h;
@@ -1464,53 +1472,66 @@ function renderOntologyEditorItems() {
 }
 function editorField(id, label, value, options) {
   const o = options || {};
-  const attr = o.disabled ? ' disabled' : '';
-  const width = o.wide ? ' class="wide"' : '';
-  const body = o.multiline
-    ? '<textarea id="'+id+'" data-input="ontologyEditorChanged" rows="'+esc(o.rows || 3)+'">'+esc(value == null ? '' : value)+'</textarea>'
-    : '<input id="'+id+'" value="'+esc(value == null ? '' : value)+'" data-input="ontologyEditorChanged" autocomplete="off"'+attr+'>';
-  return '<label'+width+'>'+esc(label)+body+'</label>';
+  const field = document.createElement('label');
+  if (o.wide) field.classList.add('wide');
+  field.append(document.createTextNode(label));
+  const control = document.createElement(o.multiline ? 'textarea' : 'input');
+  control.id = id;
+  control.setAttribute('data-input', 'ontologyEditorChanged');
+  control.value = value == null ? '' : String(value);
+  if (o.multiline) control.rows = o.rows || 3;
+  else control.autocomplete = 'off';
+  control.disabled = !!o.disabled;
+  field.append(control);
+  return field;
 }
 function editorSelect(id, label, value, choices) {
-  return '<label>'+esc(label)+'<select id="'+id+'" data-change="ontologyEditorChanged">'
-    + choices.map(([v, name]) => '<option value="'+esc(v)+'"'+(v === value ? ' selected' : '')+'>'+esc(name)+'</option>').join('')+'</select></label>';
+  const field = document.createElement('label');
+  field.append(document.createTextNode(label));
+  const select = document.createElement('select');
+  select.id = id;
+  select.setAttribute('data-change', 'ontologyEditorChanged');
+  choices.forEach(([v, name]) => select.add(new Option(String(name), String(v))));
+  select.value = value;
+  field.append(select);
+  return field;
 }
 function renderOntologyEditorFields() {
   const old = editorState.item === 'new' ? {} : (editorItems()[Number(editorState.item)] || {});
   const j = value => JSON.stringify(value, null, 2);
-  let h = '';
+  const fields = document.getElementById('ontology-edit-fields');
+  fields.replaceChildren();
   switch (editorState.section) {
     case 'classes':
-      h += editorField('ontology-edit-class-name', 'Permanent class name', old.name, {disabled: editorState.item !== 'new'});
-      h += editorField('ontology-edit-class-parent', 'Parent class', old.parent);
-      h += editorField('ontology-edit-class-description', 'Description', old.description, {wide: true});
-      h += editorField('ontology-edit-class-properties', 'Declared properties (comma-separated names)', (old.properties || []).join(', '), {wide: true});
+      fields.append(editorField('ontology-edit-class-name', 'Permanent class name', old.name, {disabled: editorState.item !== 'new'}));
+      fields.append(editorField('ontology-edit-class-parent', 'Parent class', old.parent));
+      fields.append(editorField('ontology-edit-class-description', 'Description', old.description, {wide: true}));
+      fields.append(editorField('ontology-edit-class-properties', 'Declared properties (comma-separated names)', (old.properties || []).join(', '), {wide: true}));
       break;
     case 'relationships':
-      h += editorField('ontology-edit-relationship-name', 'Relationship name', old.name);
-      h += editorField('ontology-edit-relationship-domain', 'From class', old.domain);
-      h += editorField('ontology-edit-relationship-range', 'To class', old.range);
-      h += editorSelect('ontology-edit-relationship-cardinality', 'Cardinality', old.cardinality || '', [['', 'Unspecified'], ['1:1', '1:1'], ['1:N', '1:N'], ['N:1', 'N:1'], ['N:M', 'N:M']]);
+      fields.append(editorField('ontology-edit-relationship-name', 'Relationship name', old.name));
+      fields.append(editorField('ontology-edit-relationship-domain', 'From class', old.domain));
+      fields.append(editorField('ontology-edit-relationship-range', 'To class', old.range));
+      fields.append(editorSelect('ontology-edit-relationship-cardinality', 'Cardinality', old.cardinality || '', [['', 'Unspecified'], ['1:1', '1:1'], ['1:N', '1:N'], ['N:1', 'N:1'], ['N:M', 'N:M']]));
       break;
     case 'mappings':
-      h += editorField('ontology-edit-mapping-source', 'Source', old.source);
-      h += editorField('ontology-edit-mapping-physical', 'Physical type', old.physical_type);
-      h += editorField('ontology-edit-mapping-class', 'Canonical class', old.class);
-      h += editorField('ontology-edit-mapping-identity', 'Identity columns (comma-separated)', (old.identity || []).join(', '));
-      h += editorField('ontology-edit-mapping-properties', 'Physical column → canonical property (JSON object)', j(old.property_map || {}), {wide: true, multiline: true, rows: 4});
+      fields.append(editorField('ontology-edit-mapping-source', 'Source', old.source));
+      fields.append(editorField('ontology-edit-mapping-physical', 'Physical type', old.physical_type));
+      fields.append(editorField('ontology-edit-mapping-class', 'Canonical class', old.class));
+      fields.append(editorField('ontology-edit-mapping-identity', 'Identity columns (comma-separated)', (old.identity || []).join(', ')));
+      fields.append(editorField('ontology-edit-mapping-properties', 'Physical column → canonical property (JSON object)', j(old.property_map || {}), {wide: true, multiline: true, rows: 4}));
       break;
     case 'metrics':
-      h += editorField('ontology-edit-metric-id', 'Permanent metric ID', old.id, {disabled: editorState.item !== 'new'});
-      h += editorField('ontology-edit-metric-name', 'Metric name', old.name);
-      h += editorSelect('ontology-edit-metric-status', 'Status', old.status || 'draft', ['discovered','draft','review_required','approved','certified','published','deprecated'].map(x => [x, x]));
-      h += editorField('ontology-edit-metric-dimensions', 'Dimensions (comma-separated IDs)', (old.dimensions || []).join(', '));
-      h += editorField('ontology-edit-metric-expression', 'Typed expression (JSON)', j(old.expression || {op: 'count', arg: {op: 'property', class: '', property: ''}}), {wide: true, multiline: true, rows: 6});
-      h += editorField('ontology-edit-metric-grain', 'Grain (JSON array)', j(old.grain || []), {wide: true, multiline: true});
-      h += editorField('ontology-edit-metric-aggregation', 'Aggregation (JSON object)', j(old.aggregation || {class: 'additive'}), {wide: true, multiline: true});
-      h += editorField('ontology-edit-metric-empty', 'When no rows contribute', old.on_empty || 'zero');
+      fields.append(editorField('ontology-edit-metric-id', 'Permanent metric ID', old.id, {disabled: editorState.item !== 'new'}));
+      fields.append(editorField('ontology-edit-metric-name', 'Metric name', old.name));
+      fields.append(editorSelect('ontology-edit-metric-status', 'Status', old.status || 'draft', ['discovered','draft','review_required','approved','certified','published','deprecated'].map(x => [x, x])));
+      fields.append(editorField('ontology-edit-metric-dimensions', 'Dimensions (comma-separated IDs)', (old.dimensions || []).join(', ')));
+      fields.append(editorField('ontology-edit-metric-expression', 'Typed expression (JSON)', j(old.expression || {op: 'count', arg: {op: 'property', class: '', property: ''}}), {wide: true, multiline: true, rows: 6}));
+      fields.append(editorField('ontology-edit-metric-grain', 'Grain (JSON array)', j(old.grain || []), {wide: true, multiline: true}));
+      fields.append(editorField('ontology-edit-metric-aggregation', 'Aggregation (JSON object)', j(old.aggregation || {class: 'additive'}), {wide: true, multiline: true}));
+      fields.append(editorField('ontology-edit-metric-empty', 'When no rows contribute', old.on_empty || 'zero'));
       break;
   }
-  document.getElementById('ontology-edit-fields').innerHTML = h;
   editorState.dirty = false;
   editorState.draft = null;
   document.getElementById('ontology-edit-publish').disabled = true;
@@ -1592,7 +1613,7 @@ async function validateOntologyDraft() {
     const r = (await apiPost('/api/v1/ontology/validate', editorState.scope ? {tenant: editorState.scope, definition: draft} : {definition: draft})).data;
     if (epoch !== editorState.epoch) return;
     const findings = r.diagnostics || [];
-    let h = '<div class="'+(r.valid ? '' : 'error-text')+'">'+esc(r.valid ? 'Valid draft' : 'Draft has errors')+'</div>';
+    let h = r.valid ? '<div>Valid draft</div>' : '<div class="error-text">Draft has errors</div>';
     if (findings.length) h += '<ul>'+findings.map(d => '<li>'+esc(d.code)+' · '+esc(d.remediation || d.message || '')+'</li>').join('')+'</ul>';
     out.innerHTML = h;
     if (r.valid) { editorState.draft = draft; document.getElementById('ontology-edit-publish').disabled = false; }
@@ -2989,8 +3010,12 @@ function renderSourceCard(s) {
     + '<div style="font-size:11px;color:var(--muted);">Schema and sample use this source. Table checks below apply only to Import.</div>'
     + (last && last.containers === 0 ? '<div class="empty-state">No tables to import yet. Add a table to this source, then discover again.</div>' : '')
     + '<div style="margin:8px 0;font-size:11px;">'
-    + names.map(n => '<span style="display:inline-block;margin-right:12px;"><label><input type="checkbox" class="imp-pick" data-source="'+esc(s.name)+'" data-name="'+esc(n)+'"> '+esc(n)+'</label>'
-      + ((last.container_ids || {})[n] ? ' <button class="btn btn-sec btn-sm" data-click="showSourceSchemaHistory" data-koid="'+esc(last.container_ids[n])+'" data-name="'+esc(n)+'">History</button>' : '')+'</span>').join('')
+    + names.map(n => {
+      let h = '<span style="display:inline-block;margin-right:12px;"><label><input type="checkbox" class="imp-pick" data-source="'+esc(s.name)+'" data-name="'+esc(n)+'"> '+esc(n)+'</label>';
+      const schemaId = (last.container_ids || {})[n];
+      if (schemaId) h += ' <button class="btn btn-sec btn-sm" data-click="showSourceSchemaHistory" data-koid="'+esc(schemaId)+'" data-name="'+esc(n)+'">History</button>';
+      return h+'</span>';
+    }).join('')
     + '</div>'
     + '</div>';
 }
