@@ -540,7 +540,7 @@ td a:hover { text-decoration: underline; }
         <div class="card" id="ontology-review">
           <h3>Review discovery evidence</h3>
           <p style="font-size:11px;color:var(--muted);">Open a recorded discovery run, inspect each proposed definition and its evidence, then request review or decide. A changed proposal or evidence is refused at decision time.</p>
-          <label>Run ID <input id="ontology-review-run" class="mono" aria-label="Discovery run ID" size="42" autocomplete="off"></label>
+          <label>Run ID <input id="ontology-review-run" class="mono" data-input="reviewRunInputChanged" aria-label="Discovery run ID" size="42" autocomplete="off"></label>
           <button class="btn btn-sec btn-sm" data-click="loadReviewRun">Load run</button>
           <div id="ontology-review-status" role="status" aria-live="polite"></div>
           <div id="ontology-review-list" role="region" aria-label="Run proposals"></div>
@@ -584,8 +584,8 @@ td a:hover { text-decoration: underline; }
           <h3>Try a semantic query</h3>
           <p style="font-size:11px;color:var(--muted);">Use the ontology tenant selected above. Semantic mode resolves class and canonical property names through the published mappings. Raw mode shows each source's physical names. Ctrl/Cmd+Enter runs the query.</p>
           <label for="semantic-playground-query">Query</label>
-          <textarea id="semantic-playground-query" rows="3" placeholder="MATCH Customer RETURN *" spellcheck="false"></textarea>
-          <label><input id="semantic-playground-raw" type="checkbox"> Use raw physical names</label>
+          <textarea id="semantic-playground-query" data-input="invalidateSemanticPlayground" rows="3" placeholder="MATCH Customer RETURN *" spellcheck="false"></textarea>
+          <label><input id="semantic-playground-raw" data-change="invalidateSemanticPlayground" type="checkbox"> Use raw physical names</label>
           <button class="btn btn-pri btn-sm" data-click="runSemanticPlayground">Run</button>
           <button class="btn btn-sec btn-sm" data-click="explainSemanticPlayground">Explain mappings</button>
           <div id="semantic-playground-result" role="status" aria-live="polite"></div>
@@ -628,7 +628,7 @@ td a:hover { text-decoration: underline; }
         <details class="card">
           <summary><b>Advanced: Create / Replace Ontology</b> <span style="font-size:11px;color:var(--muted);">(raw definition)</span></summary>
           <p style="font-size:11px;color:var(--muted);margin-bottom:8px;">Paste an ontology definition as YAML-like JSON. Saves to the tenant chosen above (Global by default); an existing ontology there is replaced.</p>
-          <textarea id="ontology-yaml-input" style="width:100%;min-height:240px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:5px;padding:10px;font-size:11px;font-family:'JetBrains Mono',monospace;" placeholder='{
+          <textarea id="ontology-yaml-input" data-input="advancedEditorChanged" style="width:100%;min-height:240px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:5px;padding:10px;font-size:11px;font-family:'JetBrains Mono',monospace;" placeholder='{
   "namespace": "enterprise",
   "version": "1.0",
   "classes": [

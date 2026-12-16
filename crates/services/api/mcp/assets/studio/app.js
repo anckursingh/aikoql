@@ -1154,10 +1154,10 @@ async function inspectorLoadKOID(koid) {
 // row. Its version and source are kept for saveOntology's CAS.
 let ontologyVersion = null, ontologySource = null, ontologyKoid = null;
 const advancedState = {scope: null, version: null, koid: null, source: null, dirty: false, stale: true, epoch: 0};
-document.getElementById('ontology-yaml-input').addEventListener('input', () => {
+function advancedEditorChanged() {
   advancedState.dirty = true;
   advancedState.epoch++;
-});
+}
 function adoptAdvancedSnapshot(scope, ko, fill) {
   const editor = document.getElementById('ontology-yaml-input');
   const save = document.getElementById('ontology-advanced-save');
@@ -1339,6 +1339,10 @@ async function semanticPlayground(explain) {
     out.innerHTML = h;
   } catch (e) { if (epoch === playgroundEpoch) out.innerHTML = queryErrorHtml(e.message); }
 }
+function invalidateSemanticPlayground() {
+  playgroundEpoch++;
+  document.getElementById('semantic-playground-result').textContent = '';
+}
 document.getElementById('semantic-playground-query').addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); semanticPlayground(false); }
 });
@@ -1350,6 +1354,17 @@ function reviewStatus(message, bad) {
   const status = document.getElementById('ontology-review-status');
   if (bad) status.innerHTML = '<div role="alert" class="error-text">'+esc(message)+'</div>';
   else status.innerHTML = '<div role="status">'+esc(message)+'</div>';
+}
+function reviewRunInputChanged() {
+  reviewState.epoch++;
+  reviewState.run = null;
+  reviewState.offset = 0;
+  reviewState.proposal = null;
+  reviewState.detail = null;
+  reviewState.evidence = [];
+  document.getElementById('ontology-review-list').textContent = '';
+  document.getElementById('ontology-review-detail').textContent = '';
+  reviewStatus('Load this run to inspect its proposals.');
 }
 async function loadReviewRun(offset) {
   const scope = document.getElementById('ontology-tenant').value;
@@ -3599,9 +3614,12 @@ const ACTIONS = Object.assign(Object.create(null), {
   loadGraphAll: el => loadGraphAll(),
   renderExplorerTree: el => renderExplorerTree(),
   saveOntology: el => saveOntology(),
+  advancedEditorChanged: el => advancedEditorChanged(),
   loadOntologyPanel: el => loadOntologyPanel(true),
   runSemanticPlayground: el => semanticPlayground(false),
   explainSemanticPlayground: el => semanticPlayground(true),
+  invalidateSemanticPlayground: el => invalidateSemanticPlayground(),
+  reviewRunInputChanged: el => reviewRunInputChanged(),
   ontologyEditorSectionChanged: el => ontologyEditorSectionChanged(),
   ontologyEditorItemChanged: el => ontologyEditorItemChanged(),
   ontologyEditorChanged: el => ontologyEditorChanged(),
