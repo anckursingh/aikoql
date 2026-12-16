@@ -4,7 +4,8 @@
 //! `initialize` opens a session (`Mcp-Session-Id`), every request carries
 //! `Authorization: Bearer <--tcp-token>`; DELETE ends the session; GET is the
 //! session's event stream. Foreign `Origin`s are refused (DNS rebinding),
-//! bodies are capped at 1 MiB.
+//! bodies are capped at 8 MiB on the MCP HTTP surface (to carry a 1 MiB
+//! interchange document after JSON escaping).
 
 use rustls::pki_types::{pem::PemObject, CertificateDer, ServerName};
 use serde_json::{json, Value as J};
@@ -418,13 +419,13 @@ fn h008_bodies_are_read_whole_up_to_the_cap() {
         got["properties"]["big"].as_str().map(str::len),
         Some(200_000)
     );
-    // over 1 MiB: refused before it is read
+    // Over the MCP wire cap: refused before the declared body is read.
     let mut s = TcpStream::connect(("127.0.0.1", srv.port)).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
     let head = format!(
         "POST /mcp HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer http-tok\r\nMcp-Session-Id: {sid}\r\n\
          Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        2 * 1024 * 1024
+        aikoql_ingestion::interchange::MAX_REQUEST_BYTES + 1
     );
     s.write_all(head.as_bytes()).unwrap();
     let mut raw = Vec::new();
