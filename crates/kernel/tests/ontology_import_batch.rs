@@ -1,7 +1,7 @@
 //! Imported ontology candidates can be published only through approved batch adoption.
 
 use aikoql_kernel::knowledge::governance::{ImportBatchAdoption, Publication, Review, ReviewKind};
-use aikoql_kernel::knowledge::ontology::{ClassDef, OntologyDef, ONTOLOGY_TYPE};
+use aikoql_kernel::knowledge::ontology::{ClassDef, OntologyDef, PropertyDef, ONTOLOGY_TYPE};
 use aikoql_kernel::knowledge::proposal::{
     Basis, ProposalDef, ProposalKind, RunDef, PROPOSAL_TYPE, RUN_TYPE,
 };
@@ -77,6 +77,14 @@ fn direct_publication_cannot_claim_imported_origin() {
 }
 
 fn imported_class_proposal(k: &Kernel) -> KOID {
+    imported_proposal(
+        k,
+        ProposalKind::Class,
+        Value::Map([("name".into(), Value::Text("Order".into()))].into()),
+    )
+}
+
+fn imported_proposal(k: &Kernel, kind: ProposalKind, candidate: Value) -> KOID {
     let run = RunDef {
         proposal_count: 1,
         created_at: 10_000,
@@ -86,8 +94,8 @@ fn imported_class_proposal(k: &Kernel) -> KOID {
     let run_id = run.id(None);
     let p = ProposalDef {
         namespace: "shop".into(),
-        kind: ProposalKind::Class,
-        candidate: Value::Map([("name".into(), Value::Text("Order".into()))].into()),
+        kind,
+        candidate,
         method: "ossie_0_3_import".into(),
         method_version: "0.3.0.dev0".into(),
         basis: Basis::ImportedDeclaration,
@@ -229,6 +237,109 @@ fn extending_import_batch_exact_retry_returns_first_version() {
     let published = k.adopt_import_batch(attempted.clone()).unwrap();
     assert_eq!(k.adopt_import_batch(attempted).unwrap(), published);
     assert_eq!(published.version, first.version + 1);
+}
+
+#[test]
+fn imported_class_cannot_replace_an_existing_class_during_batch_adoption() {
+    let k = kernel();
+    let mut existing = definition();
+    existing.classes.get_mut("Order").unwrap().description = Some("legacy declaration".into());
+    let first = k.publish_ontology(publication(existing, None, 0)).unwrap();
+    let proposal = imported_class_proposal(&k);
+    for (actor, kind) in [
+        ("requester", ReviewKind::RequestReview),
+        ("reviewer", ReviewKind::Approve),
+    ] {
+        k.review(Review {
+            context: Subject::with_roles(actor, &["admin"]).into(),
+            target: proposal,
+            kind,
+            rationale: None,
+            evidence: Vec::new(),
+        })
+        .unwrap();
+    }
+    let attempt = ImportBatchAdoption {
+        context: Subject::with_roles("publisher", &["admin"]).into(),
+        ontology: Some(first.koid),
+        expected_version: first.version,
+        namespace: "shop".into(),
+        version: "2".into(),
+        proposals: vec![proposal],
+        rationale: None,
+    };
+    assert!(
+        k.adopt_import_batch(attempt).is_err(),
+        "import must not replace an existing class through an additive proposal"
+    );
+    let head = k
+        .get(Subject::with_roles("publisher", &["admin"]), &first.koid)
+        .unwrap();
+    let current = OntologyDef::from_property_map(&head.properties).unwrap();
+    assert_eq!(
+        current.classes["Order"].description.as_deref(),
+        Some("legacy declaration")
+    );
+}
+
+#[test]
+fn imported_property_cannot_replace_an_existing_type() {
+    let k = kernel();
+    let mut existing = definition();
+    existing
+        .classes
+        .get_mut("Order")
+        .unwrap()
+        .properties
+        .push("amount".into());
+    existing.property_defs.insert(
+        "amount".into(),
+        PropertyDef {
+            name: "amount".into(),
+            value_type: "Text".into(),
+            ..PropertyDef::default()
+        },
+    );
+    let first = k.publish_ontology(publication(existing, None, 0)).unwrap();
+    let proposal = imported_proposal(
+        &k,
+        ProposalKind::Property,
+        Value::Map(
+            [
+                ("name".into(), Value::Text("amount".into())),
+                ("type".into(), Value::Text("Int".into())),
+            ]
+            .into(),
+        ),
+    );
+    for (actor, kind) in [
+        ("requester", ReviewKind::RequestReview),
+        ("reviewer", ReviewKind::Approve),
+    ] {
+        k.review(Review {
+            context: Subject::with_roles(actor, &["admin"]).into(),
+            target: proposal,
+            kind,
+            rationale: None,
+            evidence: Vec::new(),
+        })
+        .unwrap();
+    }
+    let attempt = ImportBatchAdoption {
+        context: Subject::with_roles("publisher", &["admin"]).into(),
+        ontology: Some(first.koid),
+        expected_version: first.version,
+        namespace: "shop".into(),
+        version: "2".into(),
+        proposals: vec![proposal],
+        rationale: None,
+    };
+    assert!(k.adopt_import_batch(attempt).is_err());
+    let head = k
+        .get(Subject::with_roles("publisher", &["admin"]), &first.koid)
+        .unwrap();
+    let current = OntologyDef::from_property_map(&head.properties).unwrap();
+    assert_eq!(current.property_defs["amount"].value_type, "Text");
 }
 
 #[test]
