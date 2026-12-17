@@ -175,6 +175,62 @@ fn pr16_public_review_and_schema_history_boundaries() {
         assert_ne!(status, 200, "accepted {bad}: {result}");
     }
 
+    srv.shutdown();
+    let srv = spawn(&root, &cfg, &source);
+    assert!(
+        common::wait_health(srv.port, Instant::now() + Duration::from_secs(60)).contains(" 200 ")
+    );
+    let (_, login) = post(
+        srv.port,
+        "/api/login",
+        "",
+        json!({"username":"admin","password":"pw"}),
+    );
+    let token = login["token"].as_str().expect("admin token after restart");
+    let (status, reopened) = post(
+        srv.port,
+        "/api/v1/sources/schema-history",
+        token,
+        json!({"koid":id,"limit":1}),
+    );
+    assert_eq!(status, 200, "{reopened}");
+    let mut seen = vec![reopened["data"]["versions"][0]["version"].as_u64().unwrap()];
+    let mut cursor = reopened["data"]["next_before"].as_str().map(str::to_owned);
+    for _ in 0..4 {
+        let Some(before) = cursor.take() else {
+            break;
+        };
+        let (status, older_page) = post(
+            srv.port,
+            "/api/v1/sources/schema-history",
+            token,
+            json!({"koid":id,"limit":1,"before":before}),
+        );
+        assert_eq!(status, 200, "{older_page}");
+        seen.extend(
+            older_page["data"]["versions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v["version"].as_u64().unwrap()),
+        );
+        cursor = older_page["data"]["next_before"]
+            .as_str()
+            .map(str::to_owned);
+    }
+    assert!(
+        seen.contains(&2) && seen.contains(&1),
+        "restarted pages lost a prior version: {seen:?}"
+    );
+    let (status, reopened_exact) = post(
+        srv.port,
+        "/api/v1/sources/schema-history",
+        token,
+        json!({"koid":id,"at":stamp}),
+    );
+    assert_eq!(status, 200, "{reopened_exact}");
+    assert_eq!(reopened_exact["data"]["object"]["version"], 1);
+
     let (status, recorded) = post(
         srv.port,
         "/api/v1/sources/proposals",

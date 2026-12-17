@@ -315,6 +315,34 @@ async function main() {
     ok('a committed Save reloads its ontology even after a newer Preview begins', savedHeadReloaded);
     await page.unroute('**/api/v1/discover-ontology', holdCommittedSave);
     await page.unroute(/\/api\/v1\/ontology$/, watchSaveRefresh);
+    await page.click('[data-click="discoverOntology"]');
+    await page.waitForSelector('[data-click="discoverOntologySave"]');
+    let releaseOldSaveReload, oldSaveReloadStarted, saveReloadCalls = 0;
+    const oldSaveReloadRequest = new Promise(resolve => { oldSaveReloadStarted = resolve; });
+    const holdOldSaveReload = route => {
+      saveReloadCalls++;
+      if (saveReloadCalls === 1) { releaseOldSaveReload = () => route.continue(); oldSaveReloadStarted(); return; }
+      return route.continue();
+    };
+    const stubCommittedSave = route => route.request().postDataJSON().preview ? route.continue()
+      : route.fulfill({contentType: 'application/json', body: JSON.stringify({data: {classes: 1, relationships: 0, mappings: 0, changed: true}})});
+    await page.route(/\/api\/v1\/ontology$/, holdOldSaveReload);
+    await page.route('**/api/v1/discover-ontology', stubCommittedSave);
+    await page.click('[data-click="discoverOntologySave"]');
+    await Promise.race([oldSaveReloadRequest, sleep(5000).then(() => { throw new Error('old Save reload did not start'); })]);
+    await page.click('button[data-panel="ontology"]');
+    await page.waitForFunction(() => /Ontology loaded/.test(document.querySelector('#ontology-status')?.innerText || ''), null, {timeout: 5000});
+    await page.evaluate(() => {
+      window.__lateSavedWrites = 0;
+      window.__lateSavedObserver = new MutationObserver(() => { window.__lateSavedWrites++; });
+      window.__lateSavedObserver.observe(document.getElementById('ontology-save-msg'), {childList: true, subtree: true, characterData: true});
+    });
+    await releaseOldSaveReload(); await page.waitForTimeout(200);
+    ok('an older Save reload cannot repaint status after a newer ontology load', await page.evaluate(() => {
+      window.__lateSavedObserver.disconnect(); return window.__lateSavedWrites === 0;
+    }));
+    await page.unroute('**/api/v1/discover-ontology', stubCommittedSave);
+    await page.unroute(/\/api\/v1\/ontology$/, holdOldSaveReload);
     const originText = async () => (await page.textContent('#ontology-origin').catch(() => '')) || '';
     ok('the panel shows a discovered origin', /origin: discovered/.test(await originText()), await originText());
     const def = v => JSON.stringify({ namespace: 'e2e-ns', version: v, classes: [{ name: 'Widget' }], relationships: [], mappings: [] });
@@ -901,6 +929,26 @@ async function main() {
     ok('loading another run clears the prior proposal even if loading fails', !(await page.innerText('#ontology-review-detail').catch(() => '')).trim());
     await page.fill('#ontology-review-run', recordedRun);
     await tryClick('[data-click="loadReviewRun"]');
+    await page.waitForSelector('#ontology-review-list [data-click="viewReviewProposal"]');
+    await page.click('#ontology-review-list [data-click="viewReviewProposal"]');
+    await page.waitForSelector('#ontology-review-detail [data-click="decideReviewProposal"]');
+    let releaseHiddenReview, hiddenReviewStarted;
+    const hiddenReviewRequest = new Promise(resolve => { hiddenReviewStarted = resolve; });
+    const holdHiddenReview = route => { releaseHiddenReview = () => route.continue(); hiddenReviewStarted(); };
+    await page.route('**/api/v1/ontology/review-run', holdHiddenReview);
+    await page.click('[data-click="loadReviewRun"]');
+    await Promise.race([hiddenReviewRequest, sleep(5000).then(() => { throw new Error('hidden review request did not start'); })]);
+    await page.click('button[data-panel="sources"]');
+    await page.selectOption('#tenant-context', 't1');
+    await releaseHiddenReview(); await page.waitForTimeout(200);
+    ok('header tenant change invalidates a hidden review request', await page.inputValue('#ontology-tenant') === 't1'
+      && (await page.innerText('#ontology-review-list')).trim() === ''
+      && await page.locator('#ontology-review-detail [data-click="decideReviewProposal"]').count() === 0);
+    await page.unroute('**/api/v1/ontology/review-run', holdHiddenReview);
+    await page.selectOption('#tenant-context', '');
+    await page.click('button[data-panel="ontology"]');
+    await page.fill('#ontology-review-run', recordedRun);
+    await page.click('[data-click="loadReviewRun"]');
     await page.waitForSelector('#ontology-review-list [data-click="viewReviewProposal"]');
     await page.click('#ontology-review-list [data-click="viewReviewProposal"]');
     await page.waitForSelector('#ontology-review-detail [data-click="decideReviewProposal"]');
