@@ -683,6 +683,25 @@ impl KnowledgeRepository {
         Ok(page_koids(&prefix, rows))
     }
 
+    /// Page a tenant's type index from a typed object ID. Callers never supply raw index keys.
+    pub fn scan_tenant_type_page_after_koid(
+        &self,
+        tenant: Option<&str>,
+        type_name: &str,
+        after: Option<&KOID>,
+        limit: usize,
+    ) -> KResult<TypePage> {
+        self.tenant_index_built()?;
+        let prefix = ttype_prefix(tenant, type_name);
+        let cursor = after.map(|id| ttype_key(tenant, type_name, id));
+        let rows = self.engine().scan_page(&prefix, cursor.as_deref(), limit)?;
+        let page = page_koids(&prefix, rows);
+        if page.koids.len() != page.examined {
+            return Err(KError::Codec("invalid tenant type index entry".into()));
+        }
+        Ok(page)
+    }
+
     /// `scan_type` over `tenant`'s entries only.
     pub fn scan_tenant_type(&self, tenant: Option<&str>, type_name: &str) -> KResult<Vec<KOID>> {
         self.tenant_index_built()?;

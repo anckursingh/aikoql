@@ -116,6 +116,21 @@ fn pr16_public_review_and_schema_history_boundaries() {
     let id = list["data"][0]["last"]["container_ids"]["customers"]
         .as_str()
         .expect("table id");
+    let (status, catalog) = post(
+        srv.port,
+        "/api/v1/sources/schema-tables",
+        token,
+        json!({"source":"crm","limit":1}),
+    );
+    assert_eq!(status, 200, "{catalog}");
+    assert_eq!(catalog["data"]["tables"][0]["koid"], id);
+    let (status, bad_catalog) = post(
+        srv.port,
+        "/api/v1/sources/schema-tables",
+        token,
+        json!({"source":"crm","limit":101}),
+    );
+    assert_ne!(status, 200, "{bad_catalog}");
     let (status, page) = post(
         srv.port,
         "/api/v1/sources/schema-history",
@@ -187,6 +202,14 @@ fn pr16_public_review_and_schema_history_boundaries() {
         json!({"username":"admin","password":"pw"}),
     );
     let token = login["token"].as_str().expect("admin token after restart");
+    let (status, reopened_catalog) = post(
+        srv.port,
+        "/api/v1/sources/schema-tables",
+        token,
+        json!({"source":"crm"}),
+    );
+    assert_eq!(status, 200, "{reopened_catalog}");
+    assert_eq!(reopened_catalog["data"]["tables"][0]["koid"], id);
     let (status, reopened) = post(
         srv.port,
         "/api/v1/sources/schema-history",

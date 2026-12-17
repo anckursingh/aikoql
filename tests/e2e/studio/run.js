@@ -721,6 +721,22 @@ async function main() {
       && /Revision/.test(await page.innerText('#sources-schema-history').catch(() => '')));
     await tryClick('#sources-schema-history [data-click="viewSourceSchemaVersion"]');
     ok('schema history reads one exact revision with its fields', /"id"/.test(await page.innerText('#sources-schema-version').catch(() => '')));
+    const schemaCatalogRoute = route => {
+      const after = route.request().postDataJSON().after;
+      const data = after
+        ? {tables: [{name: 'table_104', koid: 'b'.repeat(32), deleted: false}], next_after: null}
+        : {tables: [{name: 'removed_customers', koid: 'a'.repeat(32), deleted: true}], next_after: 'a'.repeat(32)};
+      return route.fulfill({contentType: 'application/json', body: JSON.stringify({data})});
+    };
+    await page.route('**/api/v1/sources/schema-tables', schemaCatalogRoute);
+    await page.click('.source-card [data-click="listSourceSchemaTables"][data-source="crm"]');
+    await page.waitForSelector('#sources-schema-history [data-click="sourceSchemaTablesPage"]');
+    ok('recorded table catalog exposes a dropped table independently of import choices', /removed_customers/.test(await page.innerText('#sources-schema-history'))
+      && /Dropped/.test(await page.innerText('#sources-schema-history')));
+    await page.click('#sources-schema-history [data-click="sourceSchemaTablesPage"]');
+    await page.waitForFunction(() => /table_104/.test(document.querySelector('#sources-schema-history')?.innerText || ''));
+    ok('recorded table catalog pages beyond the live import choices', /table_104/.test(await page.innerText('#sources-schema-history')));
+    await page.unroute('**/api/v1/sources/schema-tables', schemaCatalogRoute);
     // Same table, different selections: slow responses must not replace the
     // page or exact revision the reviewer chose most recently.
     let releaseOlderHistory, olderHistoryStarted;
@@ -1388,9 +1404,11 @@ async function main() {
     ok('the document graph states completeness and which page it draws', /complete in the knowledge base/.test(banner) && /Drawing 1–\d+ of \d+ entities/.test(banner) && /Browse all as a table/.test(banner), banner);
     ok('the graph offers a picker of saved documents, with this one selected', await page.evaluate(() => { const sel = document.getElementById('graph-document'); return sel.style.display !== 'none' && [...sel.options].some(o => /story[.]txt/.test(o.text) && o.selected); }));
     const savedDocumentKoid = await page.inputValue('#graph-document');
-    const wrongGraphScope = await page.evaluate(async koid => (await fetch('/api/graph?detail=1&document='
-      + encodeURIComponent(koid) + '&tenant=t1')).status, savedDocumentKoid);
-    ok('document graph rejects a mismatched tenant filter at the public API', wrongGraphScope === 404, wrongGraphScope);
+    const wrongGraphScope = await page.evaluate(async koid => {
+      const response = await fetch('/api/graph?detail=1&document=' + encodeURIComponent(koid) + '&tenant=t1', {headers:authHeaders()});
+      return {status:response.status, body:await response.text()};
+    }, savedDocumentKoid);
+    ok('document graph rejects a mismatched tenant filter at the public API', wrongGraphScope.status === 404, JSON.stringify(wrongGraphScope));
     // "Browse all as a table" on the graph must take the user to the table (it lives on the Documents page)
     await page.click('#graph-banner [data-click="browseDocument"]'); await page.waitForTimeout(1500);
     ok('Browse all from the graph opens the Documents page with the table showing', await page.evaluate(() => document.getElementById('panel-documents').classList.contains('active') && /Everything saved for this document/.test(document.getElementById('doc-browse').innerText)), await page.evaluate(() => location.hash));
@@ -1942,6 +1960,26 @@ async function main() {
       JSON.stringify(startupGraphRequests));
     if (releaseGraphTenants) await releaseGraphTenants();
     await startupGraphPage.close();
+    const staleOntologyPage = await page.context().newPage();
+    staleOntologyPage.on('dialog', dialog => dialog.dismiss().catch(() => {}));
+    await staleOntologyPage.goto(BASE + '/studio#/ontology');
+    await staleOntologyPage.waitForSelector('#ontology-tenant option[value="acme"]', {timeout: 10000});
+    await staleOntologyPage.selectOption('#ontology-tenant', 'acme');
+    await staleOntologyPage.waitForFunction(() => /Ontology loaded/.test(document.querySelector('#ontology-status')?.innerText || ''));
+    await staleOntologyPage.selectOption('#ontology-edit-item', '0');
+    await staleOntologyPage.fill('#ontology-edit-class-description', 'Preserved draft after another write');
+    const advancedForWrite = JSON.parse(await staleOntologyPage.inputValue('#ontology-yaml-input'));
+    advancedForWrite.namespace += '-new-head';
+    await staleOntologyPage.fill('#ontology-yaml-input', JSON.stringify(advancedForWrite));
+    await staleOntologyPage.click('[data-click="saveOntology"]');
+    await staleOntologyPage.waitForFunction(() => /Ontology changed/.test(document.querySelector('#ontology-status')?.innerText || ''));
+    ok('declining post-write refresh clears stale ontology details while retaining the typed draft',
+      await staleOntologyPage.inputValue('#ontology-edit-class-description') === 'Preserved draft after another write'
+      && await staleOntologyPage.locator('#ontology-edit-publish').isDisabled()
+      && (await staleOntologyPage.innerText('#ontology-classes')).trim() === ''
+      && (await staleOntologyPage.innerText('#ontology-history')).trim() === ''
+      && (await staleOntologyPage.innerText('#ontology-review-detail')).trim() === '');
+    await staleOntologyPage.close();
     const ssoPage = await page.context().newPage();
     await ssoPage.goto(BASE + '/studio');
     const handoff = await ssoPage.evaluate(() => {

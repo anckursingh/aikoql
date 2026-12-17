@@ -404,6 +404,13 @@ function queryErrorHtml(msg) {
 function warningsHtml(warnings) {
   return (warnings || []).map(w => '<div class="error-text" style="color:var(--muted);">'+esc(w.code)+': '+esc(w.message)+'</div>').join('');
 }
+function createdQueryHtml(data) {
+  return '<div class="card"><span class="badge badge-green">Created</span> '+esc(data.created)+' v'+esc(data.version)+'</div>';
+}
+function acknowledgeStaleQueryWrite(data, query, tenant) {
+  pushHistory(query, true);
+  toast('success', 'Created ' + data.created + ' v' + data.version + ' in ' + (tenant || 'default') + ' tenant from the earlier query.');
+}
 async function runQuery() {
   const query = window.__cmGetValue().trim();
   if (!query) return;
@@ -419,10 +426,7 @@ async function runQuery() {
     const data = await api(url);
     if (session !== authEpoch) return;
     if (epoch !== queryEpoch) {
-      if (data.created) {
-        pushHistory(query, true);
-        toast('success', 'Created ' + data.created + ' v' + data.version + ' in ' + (requestTenant || 'default') + ' tenant from the earlier query.');
-      }
+      if (data.created) acknowledgeStaleQueryWrite(data, query, requestTenant);
       return;
     }
     pushHistory(query, !data.error);
@@ -430,7 +434,7 @@ async function runQuery() {
       resDiv.innerHTML = queryErrorHtml(data.error);
       return;
     }
-    if (data.created) { resDiv.innerHTML = '<div class="card"><span class="badge badge-green">Created</span> '+esc(data.created)+' v'+esc(data.version)+'</div>'; return; }
+    if (data.created) { resDiv.innerHTML = createdQueryHtml(data); return; }
     if (data.results && data.results.length > 0) {
       renderResults(resDiv, data.results, Math.round(performance.now() - started));
     } else { resDiv.innerHTML = '<div class="empty-state">Query returned 0 results.</div>'; }
@@ -620,6 +624,8 @@ async function streamQuery() {
   if (!query) return;
   invalidateQueryContext();
   const epoch = queryEpoch;
+  const session = authEpoch;
+  const requestTenant = document.getElementById('query-tenant').value;
   const resDiv = document.getElementById('query-results');
   resDiv.innerHTML = '<div class="loading">Running; rows will be shown in chunks of 100 (client-side)...</div>';
   let chunks = [];
@@ -628,8 +634,13 @@ async function streamQuery() {
   // For now: run the query and chunk the results client-side.
   try {
     const data = await api(queryUrl('/api/aikoql', query));
-    if (epoch !== queryEpoch) return;
+    if (session !== authEpoch) return;
+    if (epoch !== queryEpoch) {
+      if (data.created) acknowledgeStaleQueryWrite(data, query, requestTenant);
+      return;
+    }
     if (data.error) { resDiv.innerHTML = '<div class="error-text">'+esc(data.error)+'</div>'; return; }
+    if (data.created) { pushHistory(query, true); resDiv.innerHTML = createdQueryHtml(data); return; }
     if (!data.results || data.results.length === 0) { resDiv.innerHTML = '<div class="empty-state">0 results.</div>'; return; }
     const all = data.results;
     const CHUNK = 100;
@@ -863,7 +874,14 @@ function loadGraphAll() { graphDocView = null; document.getElementById('graph-se
 // One saved document drawn a page at a time (the knowledge base holds all of it; a browser draws a page).
 let graphDocView = null;
 function viewDocumentGraph(koid, tenant) {
-  if (tenant !== undefined) document.getElementById('graph-tenant').value = tenant;
+  if (tenant !== undefined) {
+    const selector = document.getElementById('graph-tenant');
+    // Documents can open before the tenant-list request finishes. Keep the
+    // document's real tenant visible and use it in the Graph request.
+    if (tenant && ![...selector.options].some(option => option.value === tenant))
+      selector.add(new Option(tenant, tenant));
+    selector.value = tenant;
+  }
   graphDocView = {koid: koid, kind: 'entity', offset: 0, size: 200};
   switchPanel('graph');
   return loadGraph();
@@ -1302,12 +1320,29 @@ function invalidateLoadedOntologyAfterWrite() {
   ontologyLoadedScope = null;
   governanceEpoch = -1;
   ontologyEpoch++;
+  certificationEpoch++; metricEpoch++; reconcileEpoch++; checkEpoch++;
+  playgroundEpoch++;
+  ontologyHistory = [];
+  ontologyVersion = null; ontologySource = null; ontologyKoid = null; ontologyProps = {};
+  window.__ontologyClasses = [];
+  for (const id of ['ontology-history', 'ontology-history-detail', 'ontology-certifications', 'cert-msg',
+    'ontology-check', 'reconcile-result', 'metric-ask-result', 'semantic-playground-result',
+    'ontology-classes', 'ontology-relationships', 'ontology-mappings', 'ontology-definitions'])
+    document.getElementById(id).textContent = '';
+  document.getElementById('ontology-status').textContent = 'Ontology changed. Reload to view the current revision.';
+  document.getElementById('cert-element').replaceChildren();
+  document.querySelector('[data-click="certifyElement"]').disabled = true;
+  fillReconcileClasses([]);
+  fillAskMetrics({});
+  resetReviewScope(document.getElementById('ontology-tenant').value);
+  invalidateInterchangePreview();
   advancedState.stale = true;
   advancedState.epoch++;
   document.getElementById('ontology-advanced-save').disabled = true;
   editorState.epoch++;
   editorState.draft = null;
   document.getElementById('ontology-edit-publish').disabled = true;
+  document.getElementById('ontology-edit-result').textContent = 'Ontology changed. Reload to validate this draft against the current revision.';
 }
 function ontologyWriteCommitted(scope) {
   const selected = document.getElementById('ontology-tenant').value;
@@ -3340,6 +3375,7 @@ function renderSourceCard(s) {
     + '<label style="font-size:11px;">Next action <select class="source-mode" data-change="sourceModeChanged" data-name="'+esc(s.name)+'" aria-label="Action for '+esc(s.name)+'">'
     + '<option value="schema">Schema only (no rows)</option><option value="sample">Bounded sample and profile</option><option value="ingest">Import checked tables</option></select></label> '
     + '<button class="btn btn-pri btn-sm" data-click="runSourceMode" data-name="'+esc(s.name)+'">Run selected action</button>'
+    + ' <button class="btn btn-sec btn-sm" data-click="listSourceSchemaTables" data-source="'+esc(s.name)+'">Recorded table history</button>'
     + '<div style="font-size:11px;color:var(--muted);">Schema and sample use this source. Table checks below apply only to Import.</div>'
     + (last && last.containers === 0 ? '<div class="empty-state">No tables to import yet. Add a table to this source, then discover again.</div>' : '')
     + '<div style="margin:8px 0;font-size:11px;">'
@@ -3378,6 +3414,32 @@ function runSourceMode(el) {
   sourcesMsg('Choose a source action first.');
 }
 const schemaHistoryState = {koid: null, name: null, pageEpoch: 0, revisionEpoch: 0};
+async function listSourceSchemaTables(el, after) {
+  const source = el.dataset.source;
+  schemaHistoryState.koid = null;
+  schemaHistoryState.name = null;
+  const pageEpoch = ++schemaHistoryState.pageEpoch;
+  ++schemaHistoryState.revisionEpoch;
+  const epoch = sourcesState.epoch;
+  const out = document.getElementById('sources-schema-history');
+  out.style.display = '';
+  out.innerHTML = '<div class="loading">Loading recorded tables…</div>';
+  try {
+    const body = sourcesBody({source, limit: 20});
+    if (after) body.after = after;
+    const r = (await apiPost('/api/v1/sources/schema-tables', body)).data;
+    if (epoch !== sourcesState.epoch || pageEpoch !== schemaHistoryState.pageEpoch) return;
+    let h = '<h3>Recorded table history: '+esc(source)+'</h3>';
+    if (!r.tables.length) h += '<div class="empty-state">No tables for this source on this page.</div>';
+    r.tables.forEach(t => {
+      h += '<div>'+esc(t.name);
+      if (t.deleted) h += ' <span class="badge">Dropped</span>';
+      h += ' <button class="btn btn-sec btn-sm" data-click="showSourceSchemaHistory" data-koid="'+esc(t.koid)+'" data-name="'+esc(t.name)+'">History</button></div>';
+    });
+    if (r.next_after) h += '<button class="btn btn-sec btn-sm" data-click="sourceSchemaTablesPage" data-source="'+esc(source)+'" data-after="'+esc(r.next_after)+'">Next tables</button>';
+    out.innerHTML = h;
+  } catch (e) { if (epoch === sourcesState.epoch && pageEpoch === schemaHistoryState.pageEpoch) out.innerHTML = '<div role="alert" class="error-text">'+esc(e.message)+'</div>'; }
+}
 async function showSourceSchemaHistory(el, before) {
   const koid = el.dataset.koid, name = el.dataset.name;
   schemaHistoryState.koid = koid;
@@ -4021,6 +4083,8 @@ const ACTIONS = Object.assign(Object.create(null), {
   sourceModeChanged: el => sourceModeChanged(),
   runSourceMode: el => runSourceMode(el),
   showSourceSchemaHistory: el => showSourceSchemaHistory(el),
+  listSourceSchemaTables: el => listSourceSchemaTables(el),
+  sourceSchemaTablesPage: el => listSourceSchemaTables(el, el.dataset.after),
   sourceSchemaHistoryPage: el => showSourceSchemaHistory(el, el.dataset.before),
   viewSourceSchemaVersion: el => viewSourceSchemaVersion(el),
   previewSourceOntology: el => previewSources(),

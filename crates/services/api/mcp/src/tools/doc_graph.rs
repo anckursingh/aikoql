@@ -862,7 +862,12 @@ pub(crate) fn document_graph(
 ) -> Result<String, String> {
     let koid = KOID::from_hex(doc_hex).map_err(|e| format!("bad koid: {e}"))?;
     let ctx = KnowledgeContext::from(subject.clone());
-    let doc_ko = k.get(ctx, &koid).map_err(|e| e.to_string())?;
+    let doc_ko = k.get(ctx, &koid).map_err(|e| match e {
+        aikoql_kernel::KError::NotFound(_) | aikoql_kernel::KError::AccessDenied { .. } => {
+            "document not found in selected tenant".to_string()
+        }
+        other => other.to_string(),
+    })?;
     if expected_tenant.is_some_and(|tenant| doc_ko.metadata.tenant.as_deref() != Some(tenant)) {
         return Err("document not found in selected tenant".into());
     }

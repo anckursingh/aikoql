@@ -355,6 +355,10 @@ fn route_inner(
             need_auth()?;
             crate::sources::service::tool_source_schema_history(k, &args())
         }
+        ("POST", "/api/v1/sources/schema-tables") => {
+            need_auth()?;
+            crate::sources::service::tool_source_schema_tables(k, &args())
+        }
         ("POST", "/api/v1/sources/profiles") => {
             need_auth()?;
             crate::sources::service::tool_sources_profiles(k, &args(), db_path)
@@ -1252,6 +1256,7 @@ fn is_admin_route(path: &str) -> bool {
             | "/api/v1/sources"
             | "/api/v1/sources/discover"
             | "/api/v1/sources/schema-history"
+            | "/api/v1/sources/schema-tables"
             | "/api/v1/sources/profiles"
             | "/api/v1/sources/ontology"
             | "/api/v1/sources/resolve"
@@ -1479,6 +1484,7 @@ fn openapi_spec() -> Result<J, String> {
             "/ontology/review": {"post": {"summary": "Request review of, approve or reject a proposal"}},
             "/ontology/review-run": {"post": {"summary": "Page through an authorized run's proposals or one proposal's evidence"}},
             "/sources/schema-history": {"post": {"summary": "Page through one source table's schema revisions or read an exact revision"}},
+            "/sources/schema-tables": {"post": {"summary": "Page through recorded source tables, including dropped tables"}},
             "/ontology/adopt": {"post": {"summary": "Adopt an approved term proposal"}},
             "/ontology/rollback": {"post": {"summary": "Reinstate an earlier version as the next one"}},
             "/openapi.json": {"get": {"summary": "This spec"}},

@@ -6550,6 +6550,18 @@ impl Kernel {
             .scan_tenant_type_page(tenant, type_name, after, limit)
     }
 
+    /// A bounded tenant type page with an object-ID cursor for external catalog readers.
+    pub fn tenant_type_koids_page_after_koid(
+        &self,
+        tenant: Option<&str>,
+        type_name: &str,
+        after: Option<&KOID>,
+        limit: usize,
+    ) -> KResult<crate::storage::repository::TypePage> {
+        self.repo
+            .scan_tenant_type_page_after_koid(tenant, type_name, after, limit)
+    }
+
     /// Whether `tenant`'s type index holds `koid` under `type_name`: one point read, the same for
     /// another tenant's object and for one that never existed.
     pub fn tenant_type_contains(

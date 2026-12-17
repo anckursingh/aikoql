@@ -15,29 +15,47 @@ mod pr16_history_tests {
     fn recorded_table_catalog_pages_past_live_summary_and_retains_dropped_tables() {
         let db = tmp_db("pr16-schema-catalog");
         for i in 0..105 {
-            make(&db, &format!("CREATE TABLE table_{i:03} (id INTEGER PRIMARY KEY);"));
+            make(
+                &db,
+                &format!("CREATE TABLE table_{i:03} (id INTEGER PRIMARY KEY);"),
+            );
         }
         let _serial = crate::http::ontology_serial();
-        with_test_sources(vec![sqlite_source("crm", None)], vec![("crm".into(), conn(&db))], || {
-            let k = kernel();
-            tool_sources_discover(&k, &json!({"source":"crm"}), "x").unwrap();
-            make(&db, "DROP TABLE table_000;");
-            tool_sources_discover(&k, &json!({"source":"crm"}), "x").unwrap();
-            let mut after = None;
-            let mut found = Vec::new();
-            loop {
-                let mut args = json!({"source":"crm", "subject":"admin", "roles":["admin"], "limit":20});
-                if let Some(cursor) = after { args["after"] = cursor; }
-                let page = super::tool_source_schema_tables(&k, &args).unwrap();
-                found.extend(page["tables"].as_array().unwrap().iter().cloned());
-                after = page["next_after"].as_str().map(str::to_owned);
-                if after.is_none() { break; }
-            }
-            assert_eq!(found.len(), 105);
-            assert!(found.iter().any(|t| t["name"] == "table_000" && t["deleted"] == true));
-            assert!(found.iter().any(|t| t["name"] == "table_104"));
-            assert!(super::tool_source_schema_tables(&k, &json!({"source":"crm", "subject":"admin", "roles":["admin"], "limit":101})).is_err());
-        });
+        with_test_sources(
+            vec![sqlite_source("crm", None)],
+            vec![("crm".into(), conn(&db))],
+            || {
+                let k = kernel();
+                tool_sources_discover(&k, &json!({"source":"crm"}), "x").unwrap();
+                make(&db, "DROP TABLE table_000;");
+                tool_sources_discover(&k, &json!({"source":"crm"}), "x").unwrap();
+                let mut after: Option<String> = None;
+                let mut found = Vec::new();
+                loop {
+                    let mut args =
+                        json!({"source":"crm", "subject":"admin", "roles":["admin"], "limit":20});
+                    if let Some(cursor) = after {
+                        args["after"] = json!(cursor);
+                    }
+                    let page = super::tool_source_schema_tables(&k, &args).unwrap();
+                    found.extend(page["tables"].as_array().unwrap().iter().cloned());
+                    after = page["next_after"].as_str().map(str::to_owned);
+                    if after.is_none() {
+                        break;
+                    }
+                }
+                assert_eq!(found.len(), 105);
+                assert!(found
+                    .iter()
+                    .any(|t| t["name"] == "table_000" && t["deleted"] == true));
+                assert!(found.iter().any(|t| t["name"] == "table_104"));
+                assert!(super::tool_source_schema_tables(
+                    &k,
+                    &json!({"source":"crm", "subject":"admin", "roles":["admin"], "limit":101})
+                )
+                .is_err());
+            },
+        );
     }
 
     #[test]
@@ -128,6 +146,65 @@ pub(crate) fn tool_sources_list(k: &Kernel, args: &J) -> Result<J, String> {
         }));
     }
     Ok(J::Array(out))
+}
+
+/// A bounded catalog of recorded source tables, including heads that were tombstoned.
+/// The cursor advances over index entries, so unrelated sources cannot force an unbounded scan.
+pub(crate) fn tool_source_schema_tables(k: &Kernel, args: &J) -> Result<J, String> {
+    let o = args_obj(args)?;
+    let tenant = tenant_arg(o)?;
+    let source = name_arg(o.get("source"), "source")?;
+    find_source(&source, tenant.as_deref()).map_err(|_| "source not found")?;
+    let limit = match o.get("limit") {
+        None | Some(J::Null) => 20,
+        Some(v) => v.as_u64().ok_or("bad limit: use 1–100")?,
+    };
+    if !(1..=100).contains(&limit) {
+        return Err("bad limit: use 1–100".into());
+    }
+    let after = match o.get("after") {
+        None | Some(J::Null) => None,
+        Some(J::String(s)) => Some(KOID::from_hex(s).map_err(|_| "bad after")?),
+        _ => return Err("bad after".into()),
+    };
+    let mut subject = crate::session::subject_of(args);
+    subject.tenant = tenant.clone();
+    let page = k
+        .tenant_type_koids_page_after_koid(
+            tenant.as_deref(),
+            store::T_TABLE,
+            after.as_ref(),
+            limit as usize + 1,
+        )
+        .map_err(|e| e.to_string())?;
+    let has_more = page.koids.len() > limit as usize;
+    let mut tables = Vec::new();
+    let mut next_after = None;
+    for id in page.koids.into_iter().take(limit as usize) {
+        next_after = Some(id.to_hex());
+        let ko = k
+            .get(subject.clone(), &id)
+            .map_err(|_| "schema table not found")?;
+        if ko.metadata.type_name != store::T_TABLE
+            || ko.metadata.tenant != tenant
+            || ko.security.owner != "system"
+            || !ko.security.acl.is_empty()
+            || ko.security.classification.is_some()
+        {
+            return Err("schema table not found".into());
+        }
+        let Some(crate::Value::Text(recorded_source)) = ko.properties.get("source") else {
+            return Err("schema table not found".into());
+        };
+        if recorded_source != &source {
+            continue;
+        }
+        let Some(crate::Value::Text(name)) = ko.properties.get("name") else {
+            return Err("schema table not found".into());
+        };
+        tables.push(json!({"koid": id.to_hex(), "name": name, "deleted": ko.lifecycle.state == crate::LifecycleState::Deleted}));
+    }
+    Ok(json!({"tables": tables, "next_after": if has_more { next_after } else { None }}))
 }
 
 /// A source-table's newest-first version page or one exact commit-timestamp read.
