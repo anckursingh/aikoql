@@ -4501,6 +4501,19 @@ models:
         m3_call_as(k, db, &["admin"], method, path, body)
     }
 
+    #[test]
+    fn malformed_create_is_a_client_error_on_the_rest_entry_point() {
+        let (k, db) = m3_kernel("fabric-compile-error");
+        let (status, body) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/aikoql",
+            serde_json::json!({"query": "CREATE District { district_code: 33 }"}),
+        );
+        assert_eq!(status, "400 Bad Request", "{body}");
+    }
+
     fn m3_call_as(
         k: &crate::Kernel,
         db: &std::path::Path,
