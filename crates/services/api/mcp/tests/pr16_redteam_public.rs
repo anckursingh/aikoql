@@ -135,6 +135,10 @@ fn pr16_public_review_and_schema_history_boundaries() {
         ),
         (
             "/api/v1/remember",
+            json!({"type_name":"aikoql:discovery_run","properties":{"proposal_ids":[id],"proposal_count":1},"owner":"system"}),
+        ),
+        (
+            "/api/v1/remember",
             json!({"koid":id,"type_name":"aikoql:source-table","properties":{"source":"crm","name":"fake"}}),
         ),
         (

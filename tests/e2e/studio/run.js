@@ -762,6 +762,25 @@ async function main() {
     await page.waitForFunction(() => /table_104/.test(document.querySelector('#sources-schema-history')?.innerText || ''));
     ok('recorded table catalog pages beyond the live import choices', /table_104/.test(await page.innerText('#sources-schema-history')));
     await page.unroute('**/api/v1/sources/schema-tables', schemaCatalogRoute);
+    const emptySourceList = route => route.fulfill({contentType: 'application/json', body: JSON.stringify({data: []})});
+    const retainedCatalog = route => route.fulfill({contentType: 'application/json', body: JSON.stringify({data: {
+      tables: [{name: 'removed_customers', koid: 'a'.repeat(32), deleted: true}], next_after: null
+    }})});
+    await page.route('**/api/v1/sources', emptySourceList);
+    await page.route('**/api/v1/sources/schema-tables', retainedCatalog);
+    await page.dispatchEvent('#sources-tenant', 'change');
+    await page.waitForFunction(() => /No sources configured/.test(document.querySelector('#sources-list')?.innerText || ''));
+    ok('removed source has no active card', await page.locator('.source-card').count() === 0);
+    ok('recorded history has an independent source lookup', await page.locator('#sources-history-source').count() === 1);
+    if (await page.locator('#sources-history-source').count()) {
+      await page.fill('#sources-history-source', 'crm');
+      await page.click('[data-click="lookupSourceSchemaTables"]');
+      await page.waitForFunction(() => /removed_customers/.test(document.querySelector('#sources-schema-history')?.innerText || ''));
+      ok('recorded schema history remains reachable after source removal', /Dropped/.test(await page.innerText('#sources-schema-history')));
+    }
+    await page.unroute('**/api/v1/sources/schema-tables', retainedCatalog);
+    await page.unroute('**/api/v1/sources', emptySourceList);
+    await page.dispatchEvent('#sources-tenant', 'change');
     const legacyCatalogRequests = [];
     const legacyCatalogRoute = route => {
       const body = route.request().postDataJSON();
