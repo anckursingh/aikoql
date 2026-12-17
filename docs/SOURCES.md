@@ -503,8 +503,8 @@ discovery input. A trusted record is refused by the legacy history path, and an 
 is refused by the trusted history path. Historical revision reads check the current head and every
 examined revision for tenant and read access. The legacy list scans at most `limit + 1` IDs in the
 tenant's type index per call, so sparse sources can have an empty page with a next cursor.
-It checks a deployed type-wide Read Deny before scanning, including when a source has no legacy
-tables. If any candidate or lookahead row is unreadable, it refuses the page without returning a
+Both catalogs check a deployed type-wide Read Deny before scanning, including when a source has no
+tables. If any candidate or lookahead row is unreadable, they refuse the page without returning a
 cursor or count.
 The upgrade removes old trusted-index keys in bounded pages. Subsequent discovery retains tombstoned table
 heads in the source catalog. Discovery metadata is
