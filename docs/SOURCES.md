@@ -241,6 +241,9 @@ adds them to the metrics scrape (`aikoql_source_discoveries_total{mode}`, `aikoq
   rest of the pass goes on. A database whose ontology was saved before this fix may keep returning
   `409 VERSION_CONFLICT` on every save until it is recreated: its active-version record already carries an
   enrichment version.
+- **Field keys follow stored tenant identity.** An unscoped admin reading an ordinary encrypted
+  object's history uses that object's recorded tenant key. A reader's absent tenant scope must not
+  select the default key for a tenant object; the key-roll tests cover current and retired keys.
 - **Governed records carry no field encryption.** An `[encryption.policies]` entry naming a governed type is
   refused when the config loads. An ontology saved with such a policy before governed writes holds ciphertext.
   To upgrade such a database:
