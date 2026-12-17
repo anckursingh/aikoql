@@ -121,6 +121,9 @@ Answer each item for the change, with the test that pins the answer:
 6. **Cross-tenant signals.** Can errors, counts, sizes, budgets, ordering or timing reveal another
    tenant's data or existence? A history cursor must not expose an unreadable revision or its
    timestamp. Test an object with one readable version against one with a hidden older version.
+   A UI session change must discard the prior user's DOM results, exports and pending callbacks
+   before the next user sees the app; test sign-out and sign-in in the same tab. Consume SSO
+   hand-off credentials from the URL before showing the app so a reload cannot replay them.
 7. **Consistency.** Is every read in one answer taken at the snapshot or version the docs promise,
    including index walks and metadata reads? If a historical/activated version is selected,
    re-read that exact version for the caller while applying current-head access revocations.
@@ -203,13 +206,18 @@ Answer each item for the change, with the test that pins the answer:
     surface, including Query exports, Graph nodes/tooltips and Ask answers, a clear-on-change
     path and a post-await generation check. Test direct panel selectors and header propagation
     with a held response; re-enable controls whose previous request was invalidated. Two requests
-    for the same tenant, run, or source can
-    finish in reverse order. A changed checkbox, declaration, or editor field invalidates a
+    for the same tenant, run, or source can finish in reverse order. A changed checkbox,
+    declaration, or editor field invalidates a
     preview and its publish pins immediately; a successful write invalidates the old loaded
     revision even when the owner declines to discard another form's unsaved draft. Treat a
     confirmed server write separately from stale UI rendering: a newer input or request may
-    suppress an old success message, but must never suppress revision invalidation. Serialize
-    repeat Publish clicks while a write is in flight. Capture
+    suppress an old success message, but must never suppress revision invalidation. Successful
+    query writes also need an origin-labelled acknowledgement if their result panel
+    was invalidated. A same-tenant ontology reload invalidates semantic playground answers.
+    Graph document pickers and document views must honor the selected tenant, including entry
+    from another panel. Rebuilding tenant selectors after an asynchronous list response must
+    preserve local choices made while that response was pending. Serialize repeat Publish clicks
+    while a write is in flight. Capture
     input values just before replacing their controls after an awaited preview. Include the
     selected tenant explicitly in every write or discovery body, including previews.
     Label results with the version in the

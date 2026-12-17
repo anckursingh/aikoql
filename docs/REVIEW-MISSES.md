@@ -75,3 +75,10 @@ miss only, not design detail.
 | 2026-12-17 | #90 (stage-5 re-review) | A Save continuation could repaint status after a newer same-tenant load completed | Post-refresh result attribution | Item 16 and held-reload browser regression |
 | 2026-12-17 | #90 (stage-5 re-review) | Schema history was tested on a persisted server only before restart | Restart read coverage | Item 4 and public HTTP reopen/page/exact regression |
 | 2026-12-17 | #90 (stage-5 reviews) | Hidden Query, Graph and Ask panels kept results and accepted delayed replies after a tenant change | Cross-panel result attribution | Item 16 and held-response Chrome panel tests |
+| 2026-12-17 | #90 (stage-5 review) | A delayed successful query write lost its acknowledgement after the query context changed | Committed-write acknowledgement | Item 16 and held CREATE Chrome test |
+| 2026-12-17 | #90 (stage-5 review) | Editing an Ask question did not invalidate its pending answer | Pre-submit input invalidation | Item 16 and held Ask Chrome test |
+| 2026-12-17 | #90 (red team) | A document graph ignored the selected Graph tenant and its picker mixed tenant labels | Document view scope mismatch | Item 16 and public graph filter plus Chrome picker tests |
+| 2026-12-17 | #90 (second stage-5 review) | Signing in again reused prior session DOM results and pending work | Session boundary reset | Items 6 and 16 and browser sign-out/sign-in regression |
+| 2026-12-17 | #90 (strict re-review) | A same-tenant ontology reload kept a previous playground answer and pending request alive | Same-scope result invalidation | Item 16 and held reload Chrome test |
+| 2026-12-17 | #90 (strict re-review) | A delayed tenant-list response overwrote a local Ontology review selection | Startup response ordering | Item 16 and held tenant refresh Chrome test |
+| 2026-12-17 | #90 (auth re-review) | An SSO hand-off credential remained in the URL and could replay after sign-out | Session credential replay | Item 6 and browser hand-off URL regression |
