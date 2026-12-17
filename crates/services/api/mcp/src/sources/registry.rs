@@ -66,7 +66,7 @@ fn text<'a>(ko: &'a KnowledgeObject, key: &str) -> Option<&'a str> {
 
 /// An active registration as the source it registers, in its record's tenant. A record that no
 /// longer decodes or validates is left out and logged, never served.
-fn decode(ko: &KnowledgeObject) -> Option<SourceConfig> {
+pub(super) fn decode(ko: &KnowledgeObject) -> Option<SourceConfig> {
     if text(ko, "state") != Some(ACTIVE) {
         return None;
     }
@@ -78,44 +78,111 @@ fn decode(ko: &KnowledgeObject) -> Option<SourceConfig> {
             registered: true,
             ..c
         })
-        .filter(|c| {
-            c.validate().is_ok()
-                && text(ko, "name") == Some(c.name.as_str())
-                && source_registration_koid(c.tenant.as_deref(), &c.name) == ko.koid
-        });
+        .filter(|c| c.validate().is_ok() && text(ko, "name") == Some(c.name.as_str()));
     if cfg.is_none() {
         tracing::warn!(koid = %ko.koid.to_hex(), "a source registration does not decode; it is not served");
     }
     cfg
 }
 
-/// Every active registration with its record version, ordered by tenant and name.
-pub(crate) fn registrations(k: &Kernel) -> Vec<(SourceConfig, u64)> {
-    let kos = match k.scan_by_type(&system(None), SOURCE_REGISTRATION_TYPE) {
-        Ok(kos) => kos,
-        Err(e) => {
-            // shortcut: a store that can't be read serves the file's sources only; a caller sees
-            // "source not found" for a registered one until the store reads again
-            tracing::warn!(error = %e, "source registrations could not be read");
-            return Vec::new();
+pub(super) fn trusted_decode(
+    k: &Kernel,
+    ko: &KnowledgeObject,
+) -> Result<Option<SourceConfig>, String> {
+    match k
+        .source_registration_trust_version(&ko.koid)
+        .map_err(|e| e.to_string())?
+    {
+        Some(first) if first > 0 && first <= ko.version => {
+            let Some(cfg) = decode(ko) else {
+                return Ok(None);
+            };
+            let id = k
+                .source_registration_name_koid(cfg.tenant.as_deref(), &cfg.name)
+                .map_err(|e| e.to_string())?
+                .unwrap_or_else(|| source_registration_koid(cfg.tenant.as_deref(), &cfg.name));
+            Ok((id == ko.koid).then_some(cfg))
         }
-    };
-    let mut out: Vec<(SourceConfig, u64)> = kos
-        .iter()
-        .filter_map(|ko| decode(ko).map(|c| (c, ko.version)))
-        .collect();
+        _ => Ok(None),
+    }
+}
+
+/// Every active registration in one tenant with its record version, ordered by name.
+pub(crate) fn registrations_for(
+    k: &Kernel,
+    tenant: Option<&str>,
+) -> Result<Vec<(SourceConfig, u64)>, String> {
+    const PAGE: usize = 128;
+    const MAX_SCOPE: usize = 256;
+    let mut out = Vec::new();
+    let mut after = None;
+    let mut examined = 0usize;
+    loop {
+        let page = k
+            .active_source_registration_page(tenant, after.as_ref(), PAGE)
+            .map_err(|e| e.to_string())?;
+        if page.koids.is_empty() {
+            break;
+        }
+        examined += page.koids.len();
+        if examined > MAX_SCOPE {
+            return Err(precondition(
+                "source registry exceeds 256 names in this tenant".into(),
+            ));
+        }
+        after = page.koids.last().cloned();
+        for koid in page.koids {
+            match k.get(KnowledgeContext::from(system(tenant)), &koid) {
+                Ok(ko) => {
+                    if let Some(cfg) = trusted_decode(k, &ko)? {
+                        out.push((cfg, ko.version));
+                    }
+                }
+                Err(KError::NotFound(_)) => {} // stale index entry from a prior retype
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        if after.is_none() {
+            break;
+        }
+    }
     out.sort_by(|(a, _), (b, _)| (&a.tenant, &a.name).cmp(&(&b.tenant, &b.name)));
-    out
+    Ok(out)
+}
+
+fn registration_capacity(k: &Kernel, tenant: Option<&str>) -> Result<(), String> {
+    let page = k
+        .active_source_registration_page(tenant, None, 256)
+        .map_err(|e| e.to_string())?;
+    if page.koids.len() >= 256 {
+        return Err(precondition(
+            "source registry is full (256 names per tenant)".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Every active registration, as sources.
-pub(crate) fn registered(k: &Kernel) -> Vec<SourceConfig> {
-    registrations(k).into_iter().map(|(c, _)| c).collect()
+pub(crate) fn registered_for(
+    k: &Kernel,
+    tenant: Option<&str>,
+) -> Result<Vec<SourceConfig>, String> {
+    Ok(registrations_for(k, tenant)?
+        .into_iter()
+        .map(|(c, _)| c)
+        .collect())
 }
 
 /// The registration record of `name` in `tenant`, active or removed.
-fn head(k: &Kernel, tenant: Option<&str>, name: &str) -> Result<Option<KnowledgeObject>, String> {
-    let koid = source_registration_koid(tenant, name);
+pub(super) fn head(
+    k: &Kernel,
+    tenant: Option<&str>,
+    name: &str,
+) -> Result<Option<KnowledgeObject>, String> {
+    let indexed = k
+        .source_registration_name_koid(tenant, name)
+        .map_err(|e| e.to_string())?;
+    let koid = indexed.unwrap_or_else(|| source_registration_koid(tenant, name));
     match k.get(KnowledgeContext::from(system(tenant)), &koid) {
         Ok(ko) => Ok(Some(ko)),
         Err(KError::NotFound(_)) => Ok(None),
@@ -640,9 +707,27 @@ fn register(k: &Kernel, args: &J) -> Result<(J, String), String> {
         )));
     }
     let expected = match head(k, tenant.as_deref(), &cfg.name)? {
+        // A caller may own an unrelated object at the old predictable ID. It is not a
+        // registration to reclaim; the kernel assigns a fresh ID without changing it.
+        Some(h)
+            if h.metadata.type_name != SOURCE_REGISTRATION_TYPE
+                || h.metadata.tenant.as_deref() != tenant.as_deref()
+                || text(&h, "name") != Some(cfg.name.as_str()) =>
+        {
+            0
+        }
+        // Prior releases allowed caller-created records of this type. They have no writer marker:
+        // an admin reclaims the name through a full connection test and the head's version pin.
+        Some(h)
+            if k.source_registration_trust_version(&h.koid)
+                .map_err(|e| e.to_string())?
+                .is_none() =>
+        {
+            h.version
+        }
         Some(h) if text(&h, "state") == Some(REMOVED) => h.version,
         Some(h) => {
-            if decode(&h).as_ref() == Some(&cfg) {
+            if trusted_decode(k, &h)?.as_ref() == Some(&cfg) {
                 let fp = fingerprint(&stored_config(&cfg)?);
                 let mut out = reply(&cfg, h.version, &fp);
                 out["unchanged"] = json!(true);
@@ -655,8 +740,11 @@ fn register(k: &Kernel, args: &J) -> Result<(J, String), String> {
         }
         None => 0,
     };
+    registration_capacity(k, tenant.as_deref())?;
     let containers = test_connection(&cfg)?;
-    let (version, fp) = write(k, &who, &cfg, expected, ACTIVE, "register", &|| Ok(()))?;
+    let (version, fp) = write(k, &who, &cfg, expected, ACTIVE, "register", &|| {
+        registration_capacity(k, tenant.as_deref())
+    })?;
     let mut out = reply(&cfg, version, &fp);
     out["tested"] = json!({"containers": containers});
     let detail = format!(
@@ -680,7 +768,7 @@ fn current(k: &Kernel, tenant: Option<&str>, name: &str) -> Result<(SourceConfig
         )));
     }
     let h = head(k, tenant, name)?.ok_or_else(|| NOT_FOUND.to_string())?;
-    let cfg = decode(&h).ok_or_else(|| NOT_FOUND.to_string())?;
+    let cfg = trusted_decode(k, &h)?.ok_or_else(|| NOT_FOUND.to_string())?;
     Ok((cfg, h.version))
 }
 
@@ -745,26 +833,28 @@ fn update(k: &Kernel, args: &J) -> Result<(J, String), String> {
 /// maps nothing until it is activated. An active ontology that can't be read, or a scope whose
 /// ontologies can't be read, refuses the removal: no one can say it does not map it.
 fn mapped_by(k: &Kernel, src: &SourceConfig) -> Result<Vec<String>, String> {
-    use aikoql_kernel::knowledge::ontology::ONTOLOGY_TYPE;
     let (tenant, name) = (src.tenant.as_deref(), src.name.as_str());
     // the active ontology of `scope`: Ok(None) when the scope has none; refused when it has
     // ontologies but none that can be read as active
     let active = |scope: Option<&str>| -> Result<Option<aikoql_kernel::OntologyDef>, String> {
-        let unreadable = || {
-            precondition(format!(
-                "an active ontology that can read source {name} can't be read, so it can't be shown not to map it"
-            ))
+        let limits = aikoql_kernel::metric_exec::Limits {
+            max_index_entries: 1024,
+            ..Default::default()
         };
-        let any = k
-            .scan_by_type(&system(None), ONTOLOGY_TYPE)
-            .map_err(|e| e.to_string())?
-            .iter()
-            .any(|ko| ko.metadata.tenant.as_deref() == scope);
-        match crate::http::active_ontology_for(k, scope) {
+        let mut budget = aikoql_kernel::metric_exec::IndexBudget::start(&limits, None);
+        match crate::http::active_ontology_bounded(k, scope, k.snapshot_now(), &mut budget)
+            .map_err(|e| {
+                precondition(format!(
+                    "the active ontology for source {name} could not be checked: {e:?}"
+                ))
+            })? {
             Some((ko, _)) => aikoql_kernel::OntologyDef::from_ko(&ko)
                 .map(Some)
-                .map_err(|_| unreadable()),
-            None if any => Err(unreadable()),
+                .map_err(|e| {
+                    precondition(format!(
+                        "the active ontology for source {name} is invalid: {e}"
+                    ))
+                }),
             None => Ok(None),
         }
     };
@@ -777,16 +867,9 @@ fn mapped_by(k: &Kernel, src: &SourceConfig) -> Result<Vec<String>, String> {
         },
         (None, None) => return Ok(Vec::new()),
     };
-    let containers: Option<std::collections::BTreeSet<String>> =
-        super::store::latest_snapshot(k, src)?
-            .map(|m| m.containers.into_iter().map(|c| c.name).collect());
-    let reads = |m: &aikoql_kernel::MappingEntry| {
-        m.source == name
-            || (m.source == src.kind.as_str()
-                && containers
-                    .as_ref()
-                    .is_none_or(|c| c.contains(&m.physical_type)))
-    };
+    // A kind mapping can read this source after a later schema refresh adds a table. Treat it
+    // as a dependency already; the decisive check stays bounded by the ontology's own budget.
+    let reads = |m: &aikoql_kernel::MappingEntry| m.source == name || m.source == src.kind.as_str();
     let classes: std::collections::BTreeSet<String> = def
         .mappings
         .iter()

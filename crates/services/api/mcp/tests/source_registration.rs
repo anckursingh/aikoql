@@ -238,13 +238,21 @@ fn runtime_registration_end_to_end_with_restart_tenants_roles_and_no_secret_anyw
         json!({"source": "crm", "tenant": "globex"}),
     );
     assert_eq!(foreign.status, 404, "{}", foreign.body);
-    // duplicate is a 409, a literal secret a 400, a viewer a 403
+    // An exact retry is idempotent, a literal secret is 400, a viewer is 403.
     let dup = live.admin(
         "POST",
         "/api/v1/sources/register",
         json!({"name": "crm", "kind": "sqlite", "connection": "env:SRCREG_CRM"}),
     );
-    assert_eq!(dup.status, 409, "{}", dup.body);
+    assert_eq!(dup.status, 200, "{}", dup.body);
+    let original: J = serde_json::from_str(&reg.body).unwrap();
+    let retry: J = serde_json::from_str(&dup.body).unwrap();
+    assert_eq!(retry["data"]["version"], original["data"]["version"]);
+    assert_eq!(
+        retry["data"]["fingerprint"],
+        original["data"]["fingerprint"]
+    );
+    assert_eq!(retry["data"]["unchanged"], true);
     let literal = live.admin(
         "POST",
         "/api/v1/sources/register",
@@ -315,4 +323,42 @@ fn runtime_registration_end_to_end_with_restart_tenants_roles_and_no_secret_anyw
             f.display()
         );
     }
+}
+
+#[test]
+fn exact_public_source_registration_retry_keeps_the_same_version() {
+    let w = world("exact-retry-redteam");
+    let live = serve(&w);
+    let body = json!({"name": "crm", "kind": "sqlite", "connection": "env:SRCREG_CRM"});
+    let first = live.admin("POST", "/api/v1/sources/register", body.clone());
+    assert_eq!(first.status, 200, "{}", first.body);
+    let second = live.admin("POST", "/api/v1/sources/register", body.clone());
+    assert_eq!(second.status, 200, "exact retry: {}", second.body);
+    let first: J = serde_json::from_str(&first.body).unwrap();
+    let second: J = serde_json::from_str(&second.body).unwrap();
+    assert_eq!(first["data"]["version"], second["data"]["version"]);
+    assert_eq!(first["data"]["fingerprint"], second["data"]["fingerprint"]);
+    assert_eq!(second["data"]["unchanged"], true);
+    let discovered = live.admin("POST", "/api/v1/sources/discover", json!({"source":"crm"}));
+    assert_eq!(discovered.status, 200, "{}", discovered.body);
+    let after_discovery = live.admin("POST", "/api/v1/sources/register", body.clone());
+    assert_eq!(
+        after_discovery.status, 200,
+        "retry after discover: {}",
+        after_discovery.body
+    );
+    let after_discovery: J = serde_json::from_str(&after_discovery.body).unwrap();
+    assert_eq!(first["data"]["version"], after_discovery["data"]["version"]);
+    let imported = live.admin(
+        "POST",
+        "/api/v1/sources/import",
+        json!({"source":"crm","containers":["customers"]}),
+    );
+    assert_eq!(imported.status, 200, "{}", imported.body);
+    let after_import = live.admin("POST", "/api/v1/sources/register", body);
+    assert_eq!(
+        after_import.status, 200,
+        "retry after import: {}",
+        after_import.body
+    );
 }

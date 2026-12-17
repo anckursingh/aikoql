@@ -89,7 +89,11 @@ import and every other sources call see it at once.
 
 An exact `register_source` retry returns the existing version and fingerprint without testing the
 connection again or writing another registry version. A different descriptor with the same name
-is refused; use `source_update` with `expected_version` to change it.
+is refused; use `source_update` with `expected_version` to change it. The runtime registry accepts
+up to 256 active names per tenant; removal frees a slot while preserving history. Registration
+refuses the next active name before connection testing, and source listing stays bounded by that limit.
+An admin can reclaim a prior-release unverified registration name by registering it again; the
+server tests the connection and writes a new trusted version. The old row stays in history.
 
 **Secrets by reference only.** `connection` says where the connection string is, never what it is:
 

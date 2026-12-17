@@ -791,13 +791,13 @@ td a:hover { text-decoration: underline; }
         </div>
         <div class="card" style="margin-bottom:12px;">
           <label style="font-size:11px;color:var(--muted);">Entity (published class)
-            <input id="fabric-entity" type="text" placeholder="District" autocomplete="off" style="width:100%;margin-top:4px;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:12px;font-family:var(--font-mono);" />
+            <input id="fabric-entity" type="text" placeholder="District" autocomplete="off" data-input="fabricInvalidateQuery" style="width:100%;margin-top:4px;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:12px;font-family:var(--font-mono);" />
           </label>
           <label style="font-size:11px;color:var(--muted);display:block;margin-top:8px;">Datasets (every dataset the plan may read)
-            <select id="fabric-datasets" multiple size="6" style="width:100%;margin-top:4px;padding:6px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:12px;font-family:var(--font-mono);"></select>
+            <select id="fabric-datasets" multiple size="6" data-change="fabricInvalidateQuery" style="width:100%;margin-top:4px;padding:6px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:12px;font-family:var(--font-mono);"></select>
           </label>
           <label style="font-size:11px;color:var(--muted);display:block;margin-top:8px;">Limit
-            <input id="fabric-limit" type="number" min="1" value="100" style="width:120px;margin-top:4px;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:12px;" />
+            <input id="fabric-limit" type="number" min="1" value="100" data-input="fabricInvalidateQuery" style="width:120px;margin-top:4px;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;" />
           </label>
           <div style="margin-top:10px;"><button class="btn btn-pri btn-sm" data-click="fabricRunQuery">Run governed query</button>
             <span id="fabric-query-msg" style="margin-left:8px;font-size:11px;color:var(--muted);" role="status"></span></div>

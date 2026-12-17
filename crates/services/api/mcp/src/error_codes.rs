@@ -110,6 +110,11 @@ impl ErrorCode {
         if msg.starts_with(FAILED_PRECONDITION) {
             return ErrorCode::FailedPrecondition;
         }
+        // Compiler diagnostics can quote caller-controlled tokens. Classify their structured
+        // diagnostic code before looking for words such as "conflict" or "unauthorized".
+        if msg.starts_with("AIKOQL1") {
+            return ErrorCode::CompileError;
+        }
         let lower = msg.to_lowercase();
         if lower.contains("not leader") {
             ErrorCode::NotLeader
@@ -221,6 +226,20 @@ mod tests {
         );
         assert_eq!(out["error"]["code"], "COMPILE_ERROR", "{out}");
         assert_eq!(out["error"]["retryable"], false);
+    }
+
+    #[test]
+    fn caller_words_inside_parser_diagnostics_do_not_change_the_error_code() {
+        let k = crate::sources::testkit::kernel();
+        for word in ["conflict", "unauthorized", "not found", "too many requests"] {
+            let out = mcp_call(
+                &k,
+                "aikoql",
+                json!({"query": format!("MATCH \"{word}\""), "subject": "fabric-probe", "roles": ["admin"]}),
+            );
+            assert_eq!(out["error"]["code"], "COMPILE_ERROR", "{word}: {out}");
+            assert_eq!(out["error"]["retryable"], false, "{word}: {out}");
+        }
     }
 
     #[test]

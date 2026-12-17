@@ -415,18 +415,19 @@ pub(crate) fn tool_sources_list(k: &Kernel, args: &J) -> Result<J, String> {
         args_obj(args)?
     };
     let tenant = tenant_arg(o)?;
-    let registered: std::collections::BTreeMap<String, u64> = super::registry::registrations(k)
-        .into_iter()
-        .filter(|(s, _)| s.tenant == tenant)
-        .map(|(s, v)| (s.name, v))
-        .collect();
+    let registered: std::collections::BTreeMap<String, u64> =
+        super::registry::registrations_for(k, tenant.as_deref())?
+            .into_iter()
+            .filter(|(s, _)| s.tenant == tenant)
+            .map(|(s, v)| (s.name, v))
+            .collect();
     let in_file: std::collections::BTreeSet<String> = super::from_file()
         .into_iter()
         .filter(|s| s.tenant == tenant)
         .map(|s| s.name)
         .collect();
     let mut out = Vec::new();
-    for s in super::configured(k)
+    for s in super::configured(k, tenant.as_deref())?
         .into_iter()
         .filter(|s| s.tenant == tenant)
     {

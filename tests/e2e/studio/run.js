@@ -2239,6 +2239,70 @@ async function main() {
       && (await staleOntologyPage.innerText('#ontology-history')).trim() === ''
       && (await staleOntologyPage.innerText('#ontology-review-detail')).trim() === '');
     await staleOntologyPage.close();
+    // Fabric uses the same Studio session and delegated controls. A newer catalog/query context
+    // must win over a held response, and an HTTP 200 with bad JSON is never shown as executed.
+    const fabricCatalog = {generated_at:'2026-01-01T00:00:00Z', counts:{total:1,usable:1},
+      principal:{id:'admin',verified:true}, datasets:[{dataset_id:'LGD_DISTRICTS',manifest_status:'LOADED',usable:true}]};
+    let releaseOldFabricCatalog, oldFabricCatalogStarted;
+    const oldFabricCatalog = new Promise(resolve => { oldFabricCatalogStarted = resolve; });
+    let fabricCatalogCalls = 0;
+    const catalogRoute = route => {
+      fabricCatalogCalls++;
+      if (fabricCatalogCalls === 1) {
+        releaseOldFabricCatalog = () => route.fulfill({contentType:'application/json', body:JSON.stringify({...fabricCatalog, note:'stale catalog'})});
+        oldFabricCatalogStarted();
+      } else route.fulfill({contentType:'application/json', body:JSON.stringify({...fabricCatalog, note:'current catalog'})});
+    };
+    await page.route('**/fabric/v1/catalog', catalogRoute);
+    await page.click('button[data-panel="fabric"]');
+    await Promise.race([oldFabricCatalog, sleep(10000).then(() => { throw new Error('Fabric catalog request never started'); })]);
+    await page.click('[data-click="fabricLoadCatalog"]');
+    await page.waitForFunction(() => document.getElementById('fabric-catalog').textContent.includes('current catalog'));
+    await releaseOldFabricCatalog();
+    await page.waitForTimeout(100);
+    ok('Fabric catalog ignores a held older response', (await page.innerText('#fabric-catalog')).includes('current catalog') && !(await page.innerText('#fabric-catalog')).includes('stale catalog'));
+    await screenshot('pr90-fabric-catalog', '#panel-fabric');
+    await page.click('#fabric-catalog [data-click="fabricOpen"]');
+    const refusedFabricPreview = route => route.fulfill({status:401, headers:{'X-Aikoql-Fabric-Upstream':'1','Content-Type':'application/json'}, body:JSON.stringify({error:'preview policy refused'})});
+    await page.route('**/fabric/v1/sources/LGD_DISTRICTS/rows/stream*', refusedFabricPreview);
+    await page.click('[data-click="fabricPreview"]');
+    await page.waitForFunction(() => document.getElementById('fabric-preview').textContent.includes('Preview failed'));
+    ok('Fabric preview upstream 401 does not end the Studio session', await page.isHidden('#login-overlay'));
+    await page.unroute('**/fabric/v1/sources/LGD_DISTRICTS/rows/stream*', refusedFabricPreview);
+    await page.unroute('**/fabric/v1/catalog', catalogRoute);
+    const refusedFabricCatalog = route => route.fulfill({status:401, headers:{'X-Aikoql-Fabric-Upstream':'1','Content-Type':'application/json'}, body:JSON.stringify({error:'bridge assertion refused'})});
+    await page.route('**/fabric/v1/catalog', refusedFabricCatalog);
+    await page.click('[data-click="fabricLoadCatalog"]');
+    await page.waitForFunction(() => document.getElementById('fabric-msg').textContent.includes('Unavailable'));
+    ok('Fabric upstream 401 shows a bridge error without ending the Studio session',
+      await page.isHidden('#login-overlay') && (await page.innerText('#fabric-catalog')).includes('bridge assertion refused'));
+    await page.unroute('**/fabric/v1/catalog', refusedFabricCatalog);
+    await page.route('**/fabric/v1/catalog', catalogRoute);
+    await page.click('button[data-panel="fabric-query"]');
+    await page.fill('#fabric-entity', 'District');
+    await page.selectOption('#fabric-datasets', 'LGD_DISTRICTS');
+    const malformedFabricQuery = route => route.fulfill({contentType:'application/json', body:'{broken'});
+    await page.route('**/fabric/v1/query', malformedFabricQuery);
+    await page.click('[data-click="fabricRunQuery"]');
+    await page.waitForFunction(() => document.getElementById('fabric-query-msg').textContent.includes('Refused'));
+    ok('Fabric malformed success response is refused, never shown as executed',
+      !(await page.innerText('#fabric-query-msg')).includes('Executed') && (await page.innerText('#fabric-plan')).trim() === '');
+    await page.unroute('**/fabric/v1/query', malformedFabricQuery);
+    let releaseOldFabricQuery, oldFabricQueryStarted;
+    const oldFabricQuery = new Promise(resolve => { oldFabricQueryStarted = resolve; });
+    const heldFabricQuery = route => {
+      releaseOldFabricQuery = () => route.fulfill({contentType:'application/json', body:JSON.stringify({policy:'stale',plan:{text:'stale plan'},result:{results:[]}})});
+      oldFabricQueryStarted();
+    };
+    await page.route('**/fabric/v1/query', heldFabricQuery);
+    await page.click('[data-click="fabricRunQuery"]');
+    await Promise.race([oldFabricQuery, sleep(10000).then(() => { throw new Error('Fabric query request never started'); })]);
+    await page.fill('#fabric-entity', 'NewDistrict');
+    await releaseOldFabricQuery();
+    await page.waitForTimeout(100);
+    ok('editing a Fabric query invalidates its held response', !(await page.innerText('#fabric-query-msg')).includes('Executed') && !(await page.innerText('#fabric-plan')).includes('stale plan'));
+    await page.unroute('**/fabric/v1/query', heldFabricQuery);
+    await page.unroute('**/fabric/v1/catalog', catalogRoute);
     const ssoPage = await page.context().newPage();
     await ssoPage.goto(BASE + '/studio');
     const handoff = await ssoPage.evaluate(() => {

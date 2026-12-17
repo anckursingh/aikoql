@@ -521,20 +521,26 @@ pub(crate) fn from_file() -> Vec<SourceConfig> {
 /// Every source: the server file's, then the runtime registrations read from the store now, so a
 /// registration is seen by the next call, on this node and on a replica, with no restart. A
 /// registration whose name the file also gives in its scope is left out: the file wins.
-pub(crate) fn configured(k: &crate::Kernel) -> Vec<SourceConfig> {
-    let mut all = from_file();
+pub(crate) fn configured(
+    k: &crate::Kernel,
+    tenant: Option<&str>,
+) -> Result<Vec<SourceConfig>, String> {
+    let mut all: Vec<SourceConfig> = from_file()
+        .into_iter()
+        .filter(|s| s.tenant.as_deref() == tenant)
+        .collect();
     let taken: std::collections::BTreeSet<(Option<String>, String)> = all
         .iter()
         .map(|s| (s.tenant.clone(), s.name.clone()))
         .collect();
-    for r in registry::registered(k) {
+    for r in registry::registered_for(k, tenant)? {
         if taken.contains(&(r.tenant.clone(), r.name.clone())) {
             tracing::warn!(source = %r.name, "a registered source has the name of one in the server file; the file's is used");
             continue;
         }
         all.push(r);
     }
-    all
+    Ok(all)
 }
 
 /// Errors every `/api/v1/sources*` handler returns, and the HTTP status each maps to.
@@ -622,10 +628,16 @@ pub(crate) fn find_source(
     name: &str,
     tenant: Option<&str>,
 ) -> Result<SourceConfig, String> {
-    configured(k)
+    if let Some(s) = from_file()
         .into_iter()
         .find(|s| s.name == name && s.tenant.as_deref() == tenant)
-        .ok_or_else(|| "source not found".to_string())
+    {
+        return Ok(s);
+    }
+    let Some(ko) = registry::head(k, tenant, name)? else {
+        return Err("source not found".into());
+    };
+    registry::trusted_decode(k, &ko)?.ok_or_else(|| "source not found".to_string())
 }
 
 #[cfg(test)]

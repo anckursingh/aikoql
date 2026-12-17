@@ -152,7 +152,9 @@ Answer each item for the change, with the test that pins the answer:
    Maintenance rotations must not create operator-visible domain revisions when the domain
    writer did not run; retain old decrypt keys where needed and verify the revision after restart.
 5. **Bounded before budget.** Is any work, allocation or I/O proportional to data the caller does
-   not own, or done before a limit is checked?
+   not own, or done before a limit is checked? A named lookup should use a point read; a tenant
+   list must walk that tenant's index, not materialize all tenants before filtering. Repeat the
+   check inside commit locks, where a global scan also stalls unrelated writes.
 6. **Cross-tenant signals.** Can errors, counts, sizes, budgets, ordering or timing reveal another
    tenant's data or existence, or reveal an unreadable object within the same tenant? Preflight
    a type-wide Read Deny before walking an index, including for an empty result. Authorize the
@@ -174,7 +176,9 @@ Answer each item for the change, with the test that pins the answer:
    a Read Deny must not block a permitted Delete, and a Delete Deny must not be bypassed.
    For text-based error classification, match explicit codes or phrases, not fragments that can
    occur in another message or its hint. Pin both the intended error and a nearby false match
-   through the public tool and REST entry points, including retryability.
+   through the public tool and REST entry points, including retryability. Structured parser codes
+   take precedence over quoted caller words; a directory or index read error must not become an
+   empty registry, and an upstream service 401 must not be presented as a local session expiry.
 9. **Feature interaction.** When branches merge, do the claims each branch makes still hold in the
    merged code? When one mode of a shared endpoint gains an access guard, test the other mode and
    an empty result under the same policy. When a public tool changes, regenerate its committed
@@ -300,7 +304,15 @@ Answer each item for the change, with the test that pins the answer:
     change one field and require an explicit update or conflict. Check audit and external effects
     as well as the response, and repeat after restart when the registration is durable.
 
-Items 11–18 are required review gates for every feature, including adapters, migrations and
+19. **Cross-service identity and response state.** Before relaying a request, bind the asserted
+    tenant and roles to live server-side grants; refuse deleted users, failed grant reads, URL
+    credentials and upstream redirects. A browser panel must invalidate held responses when its
+    session, tenant, selection or input changes, refuse malformed success bodies, and cap work
+    before building DOM. Test a real relay and held browser responses.
+    For cookie writes, exempt a URL credential from CSRF only after parsing an exact credential
+    key and proving that credential is the one used. Never use substring matches on raw paths.
+
+Items 11–19 are required review gates for every feature, including adapters, migrations and
 governed writes. The reviewer records the public test or concrete counterexample for each item.
 
 Docs, config and release changes use the same list. For example: does the doc claim more than the

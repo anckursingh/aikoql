@@ -7,14 +7,16 @@
 //! Security posture:
 //! - the upstream host comes from the process environment, never from the request;
 //! - only the paths in [`allowed`] are relayed, and every dataset segment is validated;
-//! - the Studio cookie is **never** forwarded; an optional service credential is added from
+//! - the Studio cookie is **never** forwarded; a signed per-user assertion is derived from
 //!   `AIKOQL_FABRIC_TOKEN`;
 //! - responses are capped, and timeouts are short.
 //!
 //! Without `AIKOQL_FABRIC_URL` the mount answers 503 with an actionable message instead of 404, so
 //! the Fabric panel can explain how to configure it.
 
+use std::collections::HashMap;
 use std::io::Read;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -26,15 +28,65 @@ use sha2::Sha256;
 type HmacSha256 = Hmac<Sha256>;
 
 const MAX_BODY: usize = 8 << 20; // 8 MiB: a preview or a bounded query result, not a dump.
+const MAX_IN_FLIGHT: usize = 8; // preserve HTTP workers for Studio, health and REST
+const MAX_PER_TENANT: usize = 2;
+static IN_FLIGHT: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+
+fn flights() -> &'static Mutex<HashMap<String, usize>> {
+    IN_FLIGHT.get_or_init(|| Mutex::new(HashMap::new()))
+}
+struct FabricPermit(String);
+impl FabricPermit {
+    fn acquire(tenant: &str) -> Option<Self> {
+        let mut counts = flights().lock().ok()?;
+        if counts.values().sum::<usize>() >= MAX_IN_FLIGHT
+            || counts.get(tenant).copied().unwrap_or(0) >= MAX_PER_TENANT
+        {
+            return None;
+        }
+        *counts.entry(tenant.to_owned()).or_default() += 1;
+        Some(Self(tenant.to_owned()))
+    }
+}
+impl Drop for FabricPermit {
+    fn drop(&mut self) {
+        if let Ok(mut counts) = flights().lock() {
+            if let Some(n) = counts.get_mut(&self.0) {
+                *n -= 1;
+                if *n == 0 {
+                    counts.remove(&self.0);
+                }
+            }
+        }
+    }
+}
 
 /// The configured fabric base URL, without a trailing slash.
 pub(crate) fn base_url() -> Option<String> {
     let raw = std::env::var("AIKOQL_FABRIC_URL").ok()?;
+    validated_base_url(&raw)
+}
+
+fn validated_base_url(raw: &str) -> Option<String> {
     let trimmed = raw.trim().trim_end_matches('/');
-    if trimmed.is_empty() {
+    let parsed = url::Url::parse(trimmed).ok()?;
+    let host = parsed.host_str()?;
+    let local = host.eq_ignore_ascii_case("localhost")
+        || host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    if !matches!(parsed.scheme(), "http" | "https")
+        || (parsed.scheme() == "http" && !local)
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
         return None;
     }
-    Some(trimmed.to_string())
+    Some(trimmed.to_owned())
 }
 
 /// The bridge secret: the same value as the fabric's `FABRIC_TOKEN_SPEC` token. Studio uses it to
@@ -48,16 +100,39 @@ pub(crate) fn bridge_secret() -> Option<String> {
     Some(trimmed.to_string())
 }
 
-/// The organisation a Studio session asserts. The session's tenant wins; a deployment default is
-/// next; `local` is the single-machine case, where there is no tenant directory.
-pub(crate) fn resolve_org(tenant: Option<&str>, configured: Option<&str>) -> String {
-    if let Some(t) = tenant.map(str::trim).filter(|t| !t.is_empty()) {
-        return t.to_string();
+/// Bind the asserted organisation to the live Studio entitlement. A deployment default is
+/// available only for community/config-file logins, which have no enterprise tenant directory.
+pub(crate) fn select_org(
+    requested: Option<&str>,
+    admin: bool,
+    grants: &[String],
+    community_default: Option<&str>,
+) -> Result<String, &'static str> {
+    if let Some(t) = requested {
+        if !crate::users::valid_tenant(t) {
+            return Err("invalid tenant");
+        }
+        if admin
+            || grants.iter().any(|g| g == t)
+            || (grants.is_empty() && community_default == Some(t))
+        {
+            return Ok(t.to_owned());
+        }
+        return Err("tenant is not assigned to this user");
     }
-    if let Some(c) = configured.map(str::trim).filter(|c| !c.is_empty()) {
-        return c.to_string();
+    if !admin {
+        match grants {
+            [only] => return Ok(only.clone()),
+            [_, _, ..] => return Err("select a tenant"),
+            [] if community_default.is_none() => return Err("tenant is not assigned to this user"),
+            [] => {}
+        }
     }
-    "local".to_string()
+    let org = community_default.unwrap_or("local");
+    if !crate::users::valid_tenant(org) {
+        return Err("invalid tenant");
+    }
+    Ok(org.to_owned())
 }
 
 /// Build the short-lived assertion the fabric verifies:
@@ -136,6 +211,14 @@ pub(crate) fn target(base: &str, path: &str) -> Option<String> {
     if rest.contains("..") || rest.contains('\\') || rest.chars().any(|c| c.is_control()) {
         return None;
     }
+    if rest.split_once('?').is_some_and(|(_, query)| {
+        query.split('&').any(|pair| {
+            let key = pair.split_once('=').map_or(pair, |(key, _)| key);
+            crate::http::url_decode(key).eq_ignore_ascii_case("token")
+        })
+    }) {
+        return None;
+    }
     Some(format!("{base}{rest}"))
 }
 
@@ -189,6 +272,13 @@ pub(crate) fn route(
     body: &str,
     subject: &crate::Subject,
 ) -> crate::mcp_http::Reply {
+    let Some(_permit) = FabricPermit::acquire(subject.tenant.as_deref().unwrap_or("local")) else {
+        return error_reply(
+            "429 Too Many Requests",
+            "fabric relay busy",
+            "retry after an in-flight request completes",
+        );
+    };
     let Some(base) = base_url() else {
         return error_reply(
             "503 Service Unavailable",
@@ -205,6 +295,18 @@ pub(crate) fn route(
              Studio signs a short-lived statement of the signed-in user with it",
         );
     };
+    route_configured(method, route, path, body, subject, &base, &secret)
+}
+
+fn route_configured(
+    method: &str,
+    route: &str,
+    path: &str,
+    body: &str,
+    subject: &crate::Subject,
+    base: &str,
+    secret: &str,
+) -> crate::mcp_http::Reply {
     if !allowed(method, route) {
         return error_reply(
             "404 Not Found",
@@ -212,17 +314,16 @@ pub(crate) fn route(
             "the Studio fabric mount relays only the paths the Fabric panel uses",
         );
     }
-    let Some(url) = target(&base, path) else {
+    let Some(url) = target(base, path) else {
         return error_reply("400 Bad Request", "invalid fabric path", "");
     };
 
-    let configured_org = std::env::var("AIKOQL_FABRIC_TENANT").ok();
-    let org = resolve_org(subject.tenant.as_deref(), configured_org.as_deref());
+    let org = subject.tenant.as_deref().unwrap_or("local");
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let assertion = match bridge_assertion(&secret, &subject.name, &org, &subject.roles, now, 60) {
+    let assertion = match bridge_assertion(secret, &subject.name, org, &subject.roles, now, 60) {
         Ok(a) => a,
         Err(e) => {
             return error_reply(
@@ -280,7 +381,7 @@ pub(crate) fn route(
         ),
         Ok(_) => (
             status,
-            Vec::new(),
+            vec![("X-Aikoql-Fabric-Upstream", "1".to_string())],
             ct,
             String::from_utf8_lossy(&buf).into_owned(),
         ),
@@ -332,13 +433,147 @@ mod tests {
     }
 
     #[test]
+    fn configured_fabric_url_refuses_embedded_credentials_and_query() {
+        assert_eq!(
+            validated_base_url("http://localhost:9000"),
+            Some("http://localhost:9000".into())
+        );
+        for raw in [
+            "http://user:pass@localhost:9000",
+            "http://localhost:9000?token=x",
+            "http://localhost:9000/#fragment",
+            "file:///tmp/fabric",
+            "http://example.org:9000",
+        ] {
+            assert!(validated_base_url(raw).is_none(), "{raw}");
+        }
+        assert_eq!(
+            validated_base_url("https://example.org:9000"),
+            Some("https://example.org:9000".into())
+        );
+    }
+
+    #[test]
+    fn one_tenant_cannot_fill_the_fabric_relay_capacity() {
+        let a1 = FabricPermit::acquire("capacity-a").unwrap();
+        let a2 = FabricPermit::acquire("capacity-a").unwrap();
+        assert!(FabricPermit::acquire("capacity-a").is_none());
+        let b = FabricPermit::acquire("capacity-b").expect("another tenant retains admission");
+        drop(a1);
+        assert!(FabricPermit::acquire("capacity-a").is_some());
+        drop(a2);
+        drop(b);
+    }
+
+    #[test]
     fn tenant_binding_requires_a_grant_and_an_unambiguous_selection() {
-        assert_eq!(select_org(Some("alpha"), false, &["alpha".into(), "beta".into()], None), Ok("alpha".into()));
+        assert_eq!(
+            select_org(Some("alpha"), false, &["alpha".into(), "beta".into()], None),
+            Ok("alpha".into())
+        );
         assert!(select_org(Some("beta"), false, &["alpha".into()], None).is_err());
         assert!(select_org(None, false, &["alpha".into(), "beta".into()], None).is_err());
-        assert_eq!(select_org(None, false, &["alpha".into()], None), Ok("alpha".into()));
+        assert_eq!(
+            select_org(None, false, &["alpha".into()], None),
+            Ok("alpha".into())
+        );
         assert_eq!(select_org(Some("beta"), true, &[], None), Ok("beta".into()));
         assert!(select_org(Some("aikoql:catalog"), true, &[], None).is_err());
+    }
+
+    #[test]
+    fn relay_sends_only_a_signed_identity_and_refuses_a_redirect() {
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpListener;
+        let destination = TcpListener::bind("127.0.0.1:0").unwrap();
+        destination.set_nonblocking(true).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let location = format!("http://{}/stolen", destination.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap();
+            let wire = String::from_utf8_lossy(&buf[..n]);
+            let lower = wire.to_ascii_lowercase();
+            assert!(lower.contains("x-fabric-assertion:"));
+            assert!(!lower.contains("cookie:"));
+            assert!(!lower.contains("authorization:"));
+            let assertion = wire
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("x-fabric-assertion")
+                        .then_some(value.trim())
+                })
+                .unwrap();
+            let payload = assertion.split_once('.').unwrap().0;
+            let claims: serde_json::Value =
+                serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).unwrap()).unwrap();
+            assert_eq!(claims["sub"], "priya");
+            assert_eq!(claims["org"], "alpha");
+            let response =
+                format!("HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n");
+            stream.write_all(response.as_bytes()).unwrap();
+        });
+        let subject =
+            crate::Subject::scoped("priya".into(), vec!["analyst".into()], Some("alpha".into()));
+        let reply = route_configured(
+            "GET",
+            "/fabric/v1/catalog",
+            "/fabric/v1/catalog",
+            "",
+            &subject,
+            &base,
+            "bridge-secret",
+        );
+        server.join().unwrap();
+        assert_eq!(reply.0, "502 Bad Gateway");
+        assert!(
+            destination.accept().is_err(),
+            "redirect leaked assertion to another origin"
+        );
+    }
+
+    #[test]
+    fn relay_caps_an_upstream_response_before_returning_it() {
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut request = [0u8; 1024];
+            assert!(stream.read(&mut request).unwrap() > 0);
+            let payload = vec![b'x'; MAX_BODY + 1];
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+                payload.len()
+            );
+            stream.write_all(header.as_bytes()).unwrap();
+            stream.write_all(&payload).unwrap();
+        });
+        let subject =
+            crate::Subject::scoped("priya".into(), vec!["analyst".into()], Some("alpha".into()));
+        let reply = route_configured(
+            "GET",
+            "/fabric/v1/catalog",
+            "/fabric/v1/catalog",
+            "",
+            &subject,
+            &base,
+            "bridge-secret",
+        );
+        server.join().unwrap();
+        assert_eq!(reply.0, "502 Bad Gateway");
+        assert!(reply.3.contains("too large"));
+        assert!(!reply.3.contains(&"x".repeat(1024)));
     }
 
     #[test]
@@ -415,14 +650,6 @@ mod tests {
         )
         .unwrap();
         assert_ne!(assertion, other);
-    }
-
-    #[test]
-    fn the_asserted_org_has_an_explicit_default() {
-        assert_eq!(resolve_org(Some("acme"), Some("fallback")), "acme");
-        assert_eq!(resolve_org(None, Some("fallback")), "fallback");
-        assert_eq!(resolve_org(Some("   "), None), "local");
-        assert_eq!(resolve_org(None, None), "local");
     }
 
     #[test]

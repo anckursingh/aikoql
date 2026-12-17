@@ -4673,13 +4673,21 @@ impl Kernel {
     ) -> KResult<Remembered> {
         use crate::knowledge::governance::{source_registration_koid, SOURCE_REGISTRATION_TYPE};
         let tenant = subject.tenant.as_deref();
-        let koid = source_registration_koid(tenant, name);
+        let deterministic = source_registration_koid(tenant, name);
         if !subject.is_admin() {
             return Err(KError::AccessDenied {
                 subject: subject.name.clone(),
                 action: Action::Write,
-                koid,
+                koid: deterministic,
             });
+        }
+        let indexed = self.repo.source_registration_name_koid(tenant, name)?;
+        let mut koid = indexed.unwrap_or(deterministic);
+        // A caller on an older release could create an unrelated head at the predictable ID,
+        // even in another tenant. The registry writer never overwrites it; a private name index
+        // points to a fresh ID instead, atomically with the new registration.
+        if expected_version == 0 && indexed.is_none() && self.head_object(&koid)?.is_some() {
+            koid = self.idgen.lock().unwrap().next(self.clock.millis());
         }
         let named = matches!(props.get("name"), Some(Value::Text(n)) if n == name);
         if name.is_empty()
@@ -4714,8 +4722,38 @@ impl Kernel {
         req.origin = Origin::Human;
         let op = TransactionOp::new(subject.clone(), req);
         Self::refuse_managed_extensions(&op.request)?;
+        let guarded = || {
+            let current = self.repo.source_registration_name_koid(tenant, name)?;
+            if current.is_some_and(|id| id != koid) || (expected_version == 0 && current.is_some())
+            {
+                return Err(KError::InvalidObject(
+                    "source name was registered concurrently".into(),
+                ));
+            }
+            if expected_version > 0 {
+                let mut old = self.head_object(&koid)?.ok_or_else(|| {
+                    KError::InvalidObject("source registration head is missing".into())
+                })?;
+                if old.metadata.type_name != SOURCE_REGISTRATION_TYPE
+                    || old.metadata.tenant.as_deref() != tenant
+                {
+                    return Err(KError::InvalidObject(
+                        "source registration update targets an unrelated object".into(),
+                    ));
+                }
+                if let Some(fc) = &self.field_crypto {
+                    self.decrypt_read(fc, tenant, &mut old)?;
+                }
+                if !matches!(old.properties.get("name"), Some(Value::Text(n)) if n == name) {
+                    return Err(KError::InvalidObject(
+                        "source registration update targets an unrelated object".into(),
+                    ));
+                }
+            }
+            check()
+        };
         let mut out = self
-            .transact_guarded(vec![op], None, None, Writer::SourceRegistry, Some(check))?
+            .transact_guarded(vec![op], None, None, Writer::SourceRegistry, Some(&guarded))?
             .0;
         out.pop()
             .ok_or_else(|| KError::Store("a source registration write stored nothing".into()))
@@ -5678,6 +5716,26 @@ impl Kernel {
                 &ko.metadata.type_name,
                 &koid,
             );
+            if writer == Writer::SourceRegistry {
+                self.repo
+                    .record_source_registration_trust(&mut batch, &koid, ko.version)?;
+                let active =
+                    matches!(ko.properties.get("state"), Some(Value::Text(s)) if s == "active");
+                self.repo.write_active_source_registration_index(
+                    &mut batch,
+                    ko.metadata.tenant.as_deref(),
+                    &koid,
+                    active,
+                );
+                if let Some(Value::Text(name)) = ko.properties.get("name") {
+                    self.repo.write_source_registration_name(
+                        &mut batch,
+                        ko.metadata.tenant.as_deref(),
+                        name,
+                        &koid,
+                    )?;
+                }
+            }
             self.repo.put_event(&mut batch, seq, &ke);
             events.push(ke);
             prev_audit = audit;
@@ -7084,6 +7142,28 @@ impl Kernel {
     /// First revision written through the connector capability, if any.
     pub fn source_schema_trust_version(&self, koid: &KOID) -> KResult<Option<u64>> {
         self.repo.source_schema_trust_version(koid)
+    }
+
+    pub fn source_registration_trust_version(&self, koid: &KOID) -> KResult<Option<u64>> {
+        self.repo.source_registration_trust_version(koid)
+    }
+
+    pub fn active_source_registration_page(
+        &self,
+        tenant: Option<&str>,
+        after: Option<&KOID>,
+        limit: usize,
+    ) -> KResult<crate::storage::repository::TypePage> {
+        self.repo
+            .active_source_registration_page(tenant, after, limit)
+    }
+
+    pub fn source_registration_name_koid(
+        &self,
+        tenant: Option<&str>,
+        name: &str,
+    ) -> KResult<Option<KOID>> {
+        self.repo.source_registration_name_koid(tenant, name)
     }
 
     /// Whether `tenant`'s type index holds `koid` under `type_name`: one point read, the same for
@@ -8843,6 +8923,7 @@ mod tests {
         let props = |name: &str| {
             let mut p = PropertyMap::new();
             p.insert("name".into(), Value::Text(name.into()));
+            p.insert("state".into(), Value::Text("active".into()));
             p
         };
         let held = std::cell::Cell::new(false);
@@ -8851,6 +8932,26 @@ mod tests {
             Ok(())
         })
         .unwrap();
+        let trusted = crate::knowledge::governance::source_registration_koid(None, "crm");
+        assert_eq!(
+            k.source_registration_trust_version(&trusted).unwrap(),
+            Some(1)
+        );
+        assert_eq!(
+            k.active_source_registration_page(None, None, 10)
+                .unwrap()
+                .koids,
+            vec![trusted]
+        );
+        let mut removed = props("crm");
+        removed.insert("state".into(), Value::Text("removed".into()));
+        k.write_source_registration_checked(&admin, "crm", 1, removed, &|| Ok(()))
+            .unwrap();
+        assert!(k
+            .active_source_registration_page(None, None, 10)
+            .unwrap()
+            .koids
+            .is_empty());
         assert!(held.get(), "the check ran while the commit lock was held");
         // a write every other check accepts: only the guard refuses it
         let ran = std::cell::Cell::new(false);
@@ -8865,10 +8966,96 @@ mod tests {
             "the guard's refusal: {refused:?}"
         );
         let koid = crate::knowledge::governance::source_registration_koid(None, "crm2");
+        assert_eq!(k.source_registration_trust_version(&koid).unwrap(), None);
         assert!(matches!(
             k.get(KnowledgeContext::from(admin.clone()), &koid),
             Err(KError::NotFound(_))
         ));
+    }
+
+    #[test]
+    fn a_foreign_object_at_the_predictable_registration_id_cannot_block_a_tenant() {
+        let (k, _) = kernel();
+        let wanted = crate::knowledge::governance::source_registration_koid(Some("acme"), "crm");
+        let foreign = Subject::with_roles("other", &["admin"]).in_tenant("other");
+        let mut req = RememberRequest::create(
+            foreign.clone(),
+            Metadata {
+                type_name: "Note".into(),
+                tenant: Some("other".into()),
+                schema_version: 1,
+                tags: vec![],
+            },
+        );
+        req.koid = Some(wanted);
+        req.expected_version = Some(0);
+        k.remember(req).unwrap();
+        let admin = Subject::with_roles("ops", &["admin"]).in_tenant("acme");
+        let mut props = PropertyMap::new();
+        props.insert("name".into(), Value::Text("crm".into()));
+        props.insert("state".into(), Value::Text("active".into()));
+        let reg = k
+            .write_source_registration_checked(&admin, "crm", 0, props, &|| Ok(()))
+            .unwrap();
+        assert_ne!(reg.koid, wanted);
+        assert_eq!(
+            k.source_registration_name_koid(Some("acme"), "crm")
+                .unwrap(),
+            Some(reg.koid)
+        );
+        let keys = k.repo.engine().scan_page(b"srname/", None, 10).unwrap();
+        assert_eq!(keys.len(), 1);
+        assert!(!keys[0].0.windows(3).any(|w| w == b"crm"));
+        assert_eq!(
+            k.get(KnowledgeContext::from(foreign), &wanted)
+                .unwrap()
+                .metadata
+                .type_name,
+            "Note"
+        );
+        assert_eq!(
+            k.active_source_registration_page(Some("acme"), None, 10)
+                .unwrap()
+                .koids,
+            vec![reg.koid]
+        );
+    }
+
+    #[test]
+    fn a_source_writer_cannot_retype_an_unrelated_same_tenant_head() {
+        let (k, _) = kernel();
+        let wanted = crate::knowledge::governance::source_registration_koid(Some("acme"), "crm");
+        let admin = Subject::with_roles("ops", &["admin"]).in_tenant("acme");
+        let mut req = RememberRequest::create(
+            admin.clone(),
+            Metadata {
+                type_name: "Note".into(),
+                tenant: Some("acme".into()),
+                schema_version: 1,
+                tags: vec![],
+            },
+        );
+        req.koid = Some(wanted);
+        req.expected_version = Some(0);
+        req.properties
+            .insert("name".into(), Value::Text("crm".into()));
+        k.remember(req).unwrap();
+        let mut props = PropertyMap::new();
+        props.insert("name".into(), Value::Text("crm".into()));
+        assert!(k
+            .write_source_registration_checked(&admin, "crm", 1, props.clone(), &|| Ok(()))
+            .is_err());
+        let reg = k
+            .write_source_registration_checked(&admin, "crm", 0, props, &|| Ok(()))
+            .unwrap();
+        assert_ne!(reg.koid, wanted);
+        assert_eq!(
+            k.get(KnowledgeContext::from(admin), &wanted)
+                .unwrap()
+                .metadata
+                .type_name,
+            "Note"
+        );
     }
 
     #[test]

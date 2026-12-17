@@ -332,9 +332,12 @@ function applyTenantContext(preserve = null, previous = null) {
   if (g && g.value !== tenantContext) g.value = tenantContext;
 }
 function setTenantContext(el) {
+  if (tenantContext !== el.value) clearFabricWorkspace();
   tenantContext = el.value;
   store.set('tenant', tenantContext);
   applyTenantContext();
+  if (activePanel === 'fabric') loadFabricCatalog();
+  if (activePanel === 'fabric-query') loadFabricQueryPanel();
   // the panel on screen re-reads its data under the new tenant
   const sel = document.getElementById(activePanel + '-tenant');
   if (sel) sel.dispatchEvent(new Event('change', {bubbles: true}));
@@ -368,11 +371,17 @@ function loadTenants() {
     at.value = askCur;
     const gctx = document.getElementById('tenant-context');
     gctx.innerHTML = '<option value="">Each panel’s default</option>' + [...tenants].map(t => '<option value="'+esc(t)+'">'+esc(t)+'</option>').join('');
+    const fabricTenantBeforeLoad = tenantContext;
     tenantContext = store.get('tenant', '');
     const gt = document.getElementById('graph-tenant'), graphCur = gt.value;
     gt.innerHTML = '<option value="">All tenants</option>' + [...tenants].map(t => '<option>'+esc(t)+'</option>').join('');
     gt.value = graphCur;
     applyTenantContext(changedDuringLoad, beforeRebuild);
+    if (fabricTenantBeforeLoad !== tenantContext) {
+      clearFabricWorkspace();
+      if (activePanel === 'fabric') loadFabricCatalog();
+      if (activePanel === 'fabric-query') loadFabricQueryPanel();
+    }
     // The active panel may already have loaded under its initial selector.
     // Applying a remembered tenant programmatically does not fire change.
     if (activePanel === 'ontology' && ot.value !== cur) ot.dispatchEvent(new Event('change', {bubbles: true}));
@@ -4190,6 +4199,7 @@ const ACTIONS = Object.assign(Object.create(null), {
   fabricOpen: el => openFabricDataset(el.dataset.source),
   fabricPreview: el => previewFabricDataset(el.dataset.source),
   fabricRunQuery: el => runFabricQuery(),
+  fabricInvalidateQuery: el => invalidateFabricQuery(),
   signInSso: el => location.href = '/api/login/sso',
 });
 function dispatchAction(attr, ev) {

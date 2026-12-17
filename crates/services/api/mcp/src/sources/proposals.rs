@@ -342,7 +342,7 @@ pub(crate) fn record_drift(
     }
     // the run reads every recorded schema of the scope and the published version it checks
     let mut snapshots: Vec<(super::SourceConfig, String)> = Vec::new();
-    for src in super::configured(k)
+    for src in super::configured(k, tenant)?
         .into_iter()
         .filter(|s| s.tenant.as_deref() == tenant)
     {
@@ -3110,7 +3110,8 @@ mod identity_real_world_tests {
                     )
                     .unwrap();
                 for s in ["lgd", "udyam"] {
-                    let src = crate::sources::configured(&k)
+                    let src = crate::sources::configured(&k, None)
+                        .unwrap()
                         .into_iter()
                         .find(|c| c.name == s)
                         .unwrap();

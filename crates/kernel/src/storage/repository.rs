@@ -63,6 +63,9 @@ const P_SOURCE_TABLE: &[u8] = b"stable/";
 const K_SOURCE_TABLE_INDEX: &[u8] = b"meta/source_table_trusted_index";
 const K_SOURCE_TABLE_SECRET: &[u8] = b"meta/source_table_index_secret";
 const P_SOURCE_AUTH: &[u8] = b"ssauth/";
+const P_SOURCE_REG_AUTH: &[u8] = b"srgauth/";
+const P_ACTIVE_SOURCE_REG: &[u8] = b"sractive/";
+const P_SOURCE_REG_NAME: &[u8] = b"srname/";
 /// Written last by the tenant-index backfill; a read without it refuses (never answers empty).
 const K_TENANT_TYPE_INDEX: &[u8] = b"meta/tenant_type_index";
 /// Heads read and written per backfill batch: one page at a time, never the whole store.
@@ -250,6 +253,15 @@ fn source_table_prefix(secret: &[u8; 32], tenant: Option<&str>, source: &str) ->
     v.extend_from_slice(P_SOURCE_TABLE);
     v.extend_from_slice(&digest);
     v
+}
+fn source_registration_name_key(secret: &[u8; 32], tenant: Option<&str>, name: &str) -> Vec<u8> {
+    let tag = tenant_tag(tenant);
+    let mut message = Vec::with_capacity(19 + tag.len() + 4 + name.len());
+    message.extend_from_slice(b"source-registration\0");
+    message.extend_from_slice(&tag);
+    message.extend_from_slice(&(name.len() as u32).to_be_bytes());
+    message.extend_from_slice(name.as_bytes());
+    [P_SOURCE_REG_NAME, hmac_sha256(secret, &message).as_slice()].concat()
 }
 fn source_table_key(secret: &[u8; 32], tenant: Option<&str>, source: &str, koid: &KOID) -> Vec<u8> {
     let mut v = source_table_prefix(secret, tenant, source);
@@ -568,6 +580,99 @@ impl KnowledgeRepository {
                 Ok(u64::from_be_bytes(bytes))
             })
             .transpose()
+    }
+
+    /// The first registration version written by the kernel's source registry writer. The key is
+    /// stored atomically with the object version; older caller-created rows have no marker.
+    pub fn source_registration_trust_version(&self, id: &KOID) -> KResult<Option<u64>> {
+        self.engine()
+            .get(&[P_SOURCE_REG_AUTH, id.as_bytes()].concat())?
+            .map(|raw| {
+                let bytes: [u8; 8] = raw
+                    .try_into()
+                    .map_err(|_| KError::Codec("invalid source registration provenance".into()))?;
+                Ok(u64::from_be_bytes(bytes))
+            })
+            .transpose()
+    }
+
+    pub fn record_source_registration_trust(
+        &self,
+        batch: &mut WriteBatch,
+        id: &KOID,
+        version: u64,
+    ) -> KResult<()> {
+        if self.source_registration_trust_version(id)?.is_none() {
+            batch.put(
+                [P_SOURCE_REG_AUTH, id.as_bytes()].concat(),
+                version.to_be_bytes().to_vec(),
+            );
+        }
+        Ok(())
+    }
+
+    pub fn write_active_source_registration_index(
+        &self,
+        batch: &mut WriteBatch,
+        tenant: Option<&str>,
+        id: &KOID,
+        active: bool,
+    ) {
+        let key = [P_ACTIVE_SOURCE_REG, &tenant_tag(tenant), id.as_bytes()].concat();
+        if active {
+            batch.put(key, vec![]);
+        } else {
+            batch.del(key);
+        }
+    }
+
+    pub fn active_source_registration_page(
+        &self,
+        tenant: Option<&str>,
+        after: Option<&KOID>,
+        limit: usize,
+    ) -> KResult<TypePage> {
+        let prefix = [P_ACTIVE_SOURCE_REG, &tenant_tag(tenant)].concat();
+        let cursor = after.map(|id| [prefix.as_slice(), id.as_bytes()].concat());
+        let page = page_koids(
+            &prefix,
+            self.engine().scan_page(&prefix, cursor.as_deref(), limit)?,
+        );
+        if page.koids.len() != page.examined {
+            return Err(KError::Codec("invalid active source registry index".into()));
+        }
+        Ok(page)
+    }
+
+    pub fn source_registration_name_koid(
+        &self,
+        tenant: Option<&str>,
+        name: &str,
+    ) -> KResult<Option<KOID>> {
+        let key = source_registration_name_key(&self.source_table_secret()?, tenant, name);
+        self.engine()
+            .get(&key)?
+            .map(|raw| {
+                let bytes: [u8; KOID_LEN] = raw
+                    .try_into()
+                    .map_err(|_| KError::Codec("invalid source registry name index".into()))?;
+                Ok(KOID::from_bytes(bytes))
+            })
+            .transpose()
+    }
+
+    pub fn write_source_registration_name(
+        &self,
+        batch: &mut WriteBatch,
+        tenant: Option<&str>,
+        name: &str,
+        id: &KOID,
+    ) -> KResult<()> {
+        batch.put(
+            source_registration_name_key(&self.source_table_secret()?, tenant, name),
+            id.as_bytes().to_vec(),
+        );
+        Ok(())
     }
 
     pub fn record_source_schema_trust(

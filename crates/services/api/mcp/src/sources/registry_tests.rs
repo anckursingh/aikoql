@@ -20,6 +20,95 @@ struct Rig {
     dir: PathBuf,
 }
 
+#[test]
+fn markerless_registration_is_reclaimed_after_restart() {
+    use aikoql_kernel::storage::store::{StorageEngine, WriteBatch};
+    let store = tmp_db("reg-reclaim-store").with_extension("v2");
+    let engine = Arc::new(aikoql_storage_v2::AikoqlStorageEngineV2::open(&store).unwrap());
+    let k = Arc::new(Kernel::open(engine.clone(), Arc::new(crate::SystemClock), 0).unwrap());
+    let rig = Rig::on(k.clone(), "reg-reclaim");
+    let db = crm_db("reg-reclaim-db");
+    let file = rig.secret("global", "crm.url", db.to_str().unwrap());
+    let global = dir_str(&rig.dir.join("global"));
+    with_policy(vec![], &[], &[&global], || {
+        rig.admin(
+            "source_register",
+            None,
+            sqlite("crm", &format!("file:{file}")),
+        )
+        .unwrap();
+    });
+    drop(rig);
+    drop(k);
+    let id = aikoql_kernel::knowledge::governance::source_registration_koid(None, "crm");
+    let mut legacy = WriteBatch::new();
+    legacy.del([b"srgauth/".as_slice(), id.as_bytes()].concat());
+    engine.write_batch(&legacy).unwrap();
+    drop(engine);
+    let open = || {
+        let engine = Arc::new(aikoql_storage_v2::AikoqlStorageEngineV2::open(&store).unwrap());
+        Arc::new(Kernel::open(engine, Arc::new(crate::SystemClock), 0).unwrap())
+    };
+    let rig = Rig::on(open(), "reg-reclaim-reopen");
+    with_policy(vec![], &[], &[&global], || {
+        assert!(rig.names(None).is_empty());
+        let out = rig
+            .admin(
+                "source_register",
+                None,
+                sqlite("crm", &format!("file:{file}")),
+            )
+            .unwrap();
+        assert_eq!(out["version"], 2);
+        assert_eq!(rig.names(None), ["crm"]);
+    });
+    drop(rig);
+    let rig = Rig::on(open(), "reg-reclaim-final");
+    with_policy(vec![], &[], &[&global], || {
+        assert_eq!(rig.names(None), ["crm"])
+    });
+}
+
+#[test]
+fn a_same_tenant_note_at_the_predictable_id_is_preserved_by_source_register() {
+    use aikoql_kernel::{Metadata, RememberRequest};
+    let rig = Rig::new("reg-collision");
+    let id = aikoql_kernel::knowledge::governance::source_registration_koid(Some("acme"), "crm");
+    let admin = crate::Subject::with_roles("ops", &["admin"]).in_tenant("acme");
+    let mut req = RememberRequest::create(
+        admin.clone(),
+        Metadata {
+            type_name: "Note".into(),
+            tenant: Some("acme".into()),
+            schema_version: 1,
+            tags: vec![],
+        },
+    );
+    req.koid = Some(id);
+    req.expected_version = Some(0);
+    req.properties
+        .insert("name".into(), crate::Value::Text("crm".into()));
+    rig.k.remember(req).unwrap();
+    let db = crm_db("reg-collision-db");
+    let file = rig.secret("acme", "crm.url", db.to_str().unwrap());
+    let tenant_dir = format!("{}/{{tenant}}", dir_str(&rig.dir));
+    with_policy(vec![], &[], &[&tenant_dir], || {
+        rig.admin(
+            "source_register",
+            Some("acme"),
+            sqlite("crm", &format!("file:{file}")),
+        )
+        .unwrap();
+        assert_eq!(rig.names(Some("acme")), ["crm"]);
+    });
+    let note = rig
+        .k
+        .get(crate::KnowledgeContext::from(admin), &id)
+        .unwrap();
+    assert_eq!(note.metadata.type_name, "Note");
+    assert_eq!(note.version, 1);
+}
+
 impl Rig {
     fn new(tag: &str) -> Rig {
         Rig::on(kernel(), tag)
@@ -1299,7 +1388,8 @@ fn no_ordinary_tool_forges_a_registration() {
 
 /// A mapping may name a source by its kind (`"sqlite"`): it then reads every source of that kind
 /// that has the container. Such a mapping is live for the registered source too, so removal is
-/// refused; a kind mapping to a container this source does not have does not hold it.
+/// refused; a kind mapping holds even a source without that container because a later schema
+/// refresh could add it.
 #[test]
 fn a_mapping_that_names_the_sources_kind_also_blocks_removal() {
     let _serial = crate::http::ontology_serial();
@@ -1339,7 +1429,7 @@ fn a_mapping_that_names_the_sources_kind_also_blocks_removal() {
         assert_eq!(code(&e), "FAILED_PRECONDITION", "{e}");
         assert!(e.contains("Customer"), "{e}");
         assert_eq!(rig.names(Some("acme")), ["crm", "other"]);
-        // a sqlite source without a `customers` container is not read by that mapping
+        // A later schema refresh could add `customers`, so the mapping still holds this source.
         let shop = super::testkit::shop_db("reg-kind-mapped-shop");
         let shop_file = rig.secret("acme", "shop.url", shop.to_str().unwrap());
         rig.admin(
@@ -1350,8 +1440,10 @@ fn a_mapping_that_names_the_sources_kind_also_blocks_removal() {
         .unwrap();
         rig.admin("discover_source", Some("acme"), json!({"source": "shop"}))
             .unwrap();
-        rig.admin("source_remove", Some("acme"), json!({"name": "shop"}))
-            .unwrap_or_else(|e| panic!("shop has no customers container: {e}"));
+        let e = rig
+            .admin("source_remove", Some("acme"), json!({"name": "shop"}))
+            .unwrap_err();
+        assert_eq!(code(&e), "FAILED_PRECONDITION", "{e}");
     });
 }
 
