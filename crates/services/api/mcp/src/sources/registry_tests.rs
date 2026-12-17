@@ -1873,6 +1873,10 @@ fn a_secret_file_whose_path_holds_an_at_sign_registers() {
     let rig = Rig::new("reg-at-path");
     let db = crm_db("reg-at-path-db");
     let file = rig.secret("glob@l", "crm@prod.url", db.to_str().unwrap());
+    // The operator's allow-list is canonical (verbatim on Windows); callers may use
+    // the ordinary spelling of the same absolute path.
+    #[cfg(windows)]
+    let file = file.strip_prefix(r"\\?\").unwrap_or(&file).to_owned();
     let global = dir_str(&rig.dir.join("glob@l"));
     with_policy(vec![], &[], &[&global], || {
         rig.admin(

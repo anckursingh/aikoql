@@ -149,3 +149,5 @@ miss only, not design detail.
 | 2026-12-17 | #90 (CI) | A source-registration test record no longer matched the accepted writer format | Stale test fixture | Item 3 and kernel writer acceptance test |
 | 2026-12-17 | #90 (CI and red team) | Native file paths were interpolated into TOML and a Windows path with `@` matched a credential shape | Cross-platform path handling | Item 4 and public registration plus path-shape tests |
 | 2026-12-17 | #90 (CI) | Mixed separators in a verbatim Windows allow-list path rejected an otherwise allowed secret file | Windows path component normalization | Item 4 and public runtime-registration tests on Windows |
+| 2026-12-17 | #90 (red team) | A canonical verbatim Windows allow-list path rejected the same file named by an ordinary drive path | Equivalent absolute path spellings | Item 4 and public Windows ordinary-path registration test |
+| 2026-12-17 | #90 (red team re-review) | An ordinary path under a junction's canonical target was refused by the lexical allow-list check | Canonical target path spellings | Item 4 and Windows written-form coverage |

@@ -347,6 +347,37 @@ fn inside(path: &std::path::Path, dirs: &[PathBuf]) -> bool {
     dirs.iter().any(|d| path.starts_with(d) && path != d)
 }
 
+/// A canonical Windows allow-list directory has a verbatim prefix, while a caller may
+/// write the equivalent ordinary drive or UNC path. Both spellings must pass the
+/// lexical precheck; the canonical check below still decides the final containment.
+#[cfg(windows)]
+fn written_forms(dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut forms = vec![dir.to_path_buf()];
+    if let Some(rest) = dir.to_str().and_then(|d| d.strip_prefix(r"\\?\")) {
+        if let Some(unc) = rest.strip_prefix("UNC\\") {
+            forms.push(PathBuf::from(format!(r"\\{unc}")));
+        } else {
+            forms.push(PathBuf::from(rest));
+        }
+    }
+    forms
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn written_forms_accepts_ordinary_drive_and_unc_spellings() {
+    let drive = written_forms(std::path::Path::new(r"\\?\C:\sources\acme"));
+    assert!(inside(
+        std::path::Path::new(r"C:\sources\acme\crm.url"),
+        &drive
+    ));
+    let unc = written_forms(std::path::Path::new(r"\\?\UNC\server\share\sources"));
+    assert!(inside(
+        std::path::Path::new(r"\\server\share\sources\crm.url"),
+        &unc
+    ));
+}
+
 /// The secret reference `conn` as `(url_env, url_file)`, once it is inside the allow-list for
 /// `tenant`. The file is named by its canonical path. No error echoes the reference.
 fn parse_reference(
@@ -383,8 +414,26 @@ fn parse_reference(
         // the allow-list gets one answer whether or not it exists
         let written: Vec<PathBuf> = file_entries(policy, tenant)
             .into_iter()
-            .map(PathBuf::from)
-            .chain(dirs.iter().cloned())
+            .flat_map(|d| {
+                #[cfg(windows)]
+                {
+                    written_forms(std::path::Path::new(&d))
+                }
+                #[cfg(not(windows))]
+                {
+                    vec![PathBuf::from(d)]
+                }
+            })
+            .chain(dirs.iter().flat_map(|d| {
+                #[cfg(windows)]
+                {
+                    written_forms(d)
+                }
+                #[cfg(not(windows))]
+                {
+                    vec![d.clone()]
+                }
+            }))
             .collect();
         if !inside(std::path::Path::new(path), &written) {
             return not_allowed("file");

@@ -134,7 +134,9 @@ Answer each item for the change, with the test that pins the answer:
    Build filesystem fixtures from native absolute paths and serialize them into TOML instead of
    interpolating paths into quoted strings; exercise a Windows drive path containing `@` through
    the public source-registration path. Compare configured and canonical paths by native
-   components after normalizing accepted separator forms, including verbatim Windows paths.
+   components after normalizing accepted separator forms, including ordinary and verbatim
+   Windows spellings of the same absolute path. Apply equivalent spellings to canonical
+   allow-list targets too, including a configured directory that resolves through a junction.
    If a new index uses a field that a previous release could encrypt, ensure migration never
    exposes its plaintext and fail closed for unverified legacy rows. An in-place restore must
    refresh any store-derived cached secret or index state before serving reads or writes.
