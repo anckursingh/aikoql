@@ -55,3 +55,6 @@ miss only, not design detail.
 | 2026-12-17 | #90 (second re-review) | Same-table history and revision responses could overwrite a later page or version choice | Same-identity selection race | Item 16 and held-response Studio Chrome history tests |
 | 2026-12-17 | #90 (whole-feature re-review) | A stored startup tenant changed the selector without reloading the ontology | Startup context attribution | Item 16 and both-order Studio Chrome startup tests |
 | 2026-12-17 | #90 (second re-review) | The startup tenant fix covered Ontology but left Global source cards under a tenant selector | Cross-panel startup attribution | Item 16 and both-order Data Sources startup Chrome tests |
+| 2026-12-17 | #90 (strict re-review) | Recording a cross-tenant run preassigned review scope and suppressed ontology display clearing | Programmatic scope sentinel collision | Item 16 and held-load Studio Chrome recorded-run test |
+| 2026-12-17 | #90 (strict re-review) | Same-run page navigation left prior proposal decisions usable | Page transition invalidation | Item 16 and held-page Studio Chrome test |
+| 2026-12-17 | #90 (strict re-review) | A new scope or revision could silently replace a dirty structured form | Async draft/base mismatch | Item 16 and declined-discard Studio Chrome tests |

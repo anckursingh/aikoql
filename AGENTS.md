@@ -179,11 +179,16 @@ Answer each item for the change, with the test that pins the answer:
     invalidation as user events, including during startup on every panel with a tenant-attributed
     read; check both the active panel's loaded content and its selector. Version each request when a user
     selects a different page or revision of the same record; a matching ID alone does not
-    identify the current selection. Test both response orders with held browser requests.
+    identify the current selection. Clear old detail and decision controls before loading
+    another page of the same run, even if that load fails. Test both response orders with held browser requests.
     If an action submits a version-pinned set from paged data,
     keep every decision unavailable until all pages are loaded and recheck completeness in its
     handler. Bind each editable draft to its own scope and base revision; a delayed validation
-    cannot enable publishing after a selection change. Label results with the version in the
+    cannot enable publishing after a selection change. Before a reload replaces dirty form
+    fields, ask whether to discard them; if the user declines after a newer head arrives,
+    keep the text visible and block validation and publication under the changed base.
+    Programmatically opening another scope must clear that scope's ontology display before
+    a failed or delayed load. Label results with the version in the
     response that produced them, never a cached panel version. Exercise these cases through the
     real browser; the Studio Chrome suite runs in `scripts/prepush.sh` for every feature.
 17. **Build-stage isolation.** Does a test or local build load publishing-only extensions or
