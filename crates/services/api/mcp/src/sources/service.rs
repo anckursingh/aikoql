@@ -12,6 +12,35 @@ mod pr16_history_tests {
     use serde_json::json;
 
     #[test]
+    fn recorded_table_catalog_pages_past_live_summary_and_retains_dropped_tables() {
+        let db = tmp_db("pr16-schema-catalog");
+        for i in 0..105 {
+            make(&db, &format!("CREATE TABLE table_{i:03} (id INTEGER PRIMARY KEY);"));
+        }
+        let _serial = crate::http::ontology_serial();
+        with_test_sources(vec![sqlite_source("crm", None)], vec![("crm".into(), conn(&db))], || {
+            let k = kernel();
+            tool_sources_discover(&k, &json!({"source":"crm"}), "x").unwrap();
+            make(&db, "DROP TABLE table_000;");
+            tool_sources_discover(&k, &json!({"source":"crm"}), "x").unwrap();
+            let mut after = None;
+            let mut found = Vec::new();
+            loop {
+                let mut args = json!({"source":"crm", "subject":"admin", "roles":["admin"], "limit":20});
+                if let Some(cursor) = after { args["after"] = cursor; }
+                let page = super::tool_source_schema_tables(&k, &args).unwrap();
+                found.extend(page["tables"].as_array().unwrap().iter().cloned());
+                after = page["next_after"].as_str().map(str::to_owned);
+                if after.is_none() { break; }
+            }
+            assert_eq!(found.len(), 105);
+            assert!(found.iter().any(|t| t["name"] == "table_000" && t["deleted"] == true));
+            assert!(found.iter().any(|t| t["name"] == "table_104"));
+            assert!(super::tool_source_schema_tables(&k, &json!({"source":"crm", "subject":"admin", "roles":["admin"], "limit":101})).is_err());
+        });
+    }
+
+    #[test]
     fn source_cards_expose_authorized_table_history_in_bounded_pages() {
         let db = tmp_db("pr16-schema-history");
         make(&db, "CREATE TABLE customers (id INTEGER PRIMARY KEY);");
