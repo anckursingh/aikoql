@@ -1,0 +1,10 @@
+FAIL - same-tenant ontology reload invalidates a held playground result
+FAIL - opening a document from Documents aligns the Graph tenant selector
+FAIL - editing a pending Ask question rejects its old answer
+FAIL - Graph document picker includes only the selected tenant
+FAIL - a committed CREATE still acknowledges its original tenant after a selector change
+FAIL - late tenant-list refresh preserves a local Ontology review scope and run
+FAIL - signing out clears the login credentials
+FAIL - a new session cannot see or export prior-session query rows
+309/317 passed
+EXIT=1

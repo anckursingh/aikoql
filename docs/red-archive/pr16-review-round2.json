@@ -1,0 +1,9 @@
+{
+  "id": "pr16-review-round2",
+  "pre_fix_commit": "4f160973",
+  "command": "E2E_TRACE=1 AIKOQL_BIN=target/debug/aikoql node tests/e2e/studio/run.js",
+  "captured_at": "2026-12-17T02:20:27Z",
+  "captured_head": "4f160973",
+  "exit_code": 1,
+  "note": "The eight failing browser assertions are retained in the paired log; the tested binary embeds the pre-fix Studio assets."
+}
