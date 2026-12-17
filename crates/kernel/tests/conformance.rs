@@ -1030,6 +1030,41 @@ fn t12_acl_allow_deny_precedence_and_admin_role() {
     assert!(k.verify(&root, &id, Action::Delete).is_ok());
 }
 
+#[test]
+fn history_refuses_versions_after_current_head_revokes_reader() {
+    let (k, _c) = mk();
+    let readable = SecurityDescriptor {
+        owner: "alice".into(),
+        acl: vec![AclEntry {
+            principal: "bob".into(),
+            action: Action::Read,
+            effect: Effect::Allow,
+        }],
+        classification: None,
+    };
+    let mut create = RememberRequest::create(alice(), meta("fact"));
+    create.security = Some(readable);
+    let id = k.remember(create).unwrap().koid;
+    let bob = Subject::new("bob");
+    assert_eq!(k.history(&bob, &id).unwrap().len(), 1);
+
+    let mut revoke = RememberRequest::update(alice(), id, meta("fact"));
+    revoke.security = Some(SecurityDescriptor {
+        owner: "alice".into(),
+        acl: vec![],
+        classification: None,
+    });
+    k.remember(revoke).unwrap();
+    assert!(matches!(
+        k.history(&bob, &id),
+        Err(KError::AccessDenied { .. })
+    ));
+    assert!(matches!(
+        k.history_page(&bob, &id, None, 1),
+        Err(KError::AccessDenied { .. })
+    ));
+}
+
 /// AG-11: "*" in an ACL entry names every principal — inside tenant
 /// confinement, which runs first: a shared object never reaches another
 /// tenant, and "*" never grants a write the entry does not name.

@@ -262,6 +262,23 @@ fn e05_field_level_encrypt_remember_decrypt_get() {
         );
     }
 
+    for scanned in [
+        k.scan_by_type_range(&alice, "employee", &[remembered.koid])
+            .unwrap(),
+        k.scan_by_type_range_at(&alice, "employee", &[remembered.koid], remembered.commit_ts)
+            .unwrap(),
+    ] {
+        assert_eq!(scanned.len(), 1);
+        assert_eq!(
+            scanned[0].properties.get("salary"),
+            Some(&Value::Int(150000))
+        );
+        assert_eq!(
+            scanned[0].properties.get("ssn"),
+            Some(&Value::Text("123-45-6789".into()))
+        );
+    }
+
     // Read via raw_object_at — storage still has encrypted ciphertext.
     let raw = k
         .raw_object_at(&remembered.koid, remembered.commit_ts)

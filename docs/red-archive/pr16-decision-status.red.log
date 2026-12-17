@@ -546,3 +546,4 @@ PASS - a one-table source says "1 container", not "1 containers"
 PASS - sign in again over a stale session cookie 
 
 272/273 passed
+EXIT=1

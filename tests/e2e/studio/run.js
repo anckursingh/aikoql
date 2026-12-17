@@ -293,6 +293,27 @@ async function main() {
     ok('Auto-Discover shows a proposal, nothing saved', /Proposal/.test(await page.innerText('#ontology-save-msg')) && !((await (await fetch(BASE + '/api/v1/ontology', { headers: H })).json()).data || {}).properties);
     await page.click('[data-click="discoverOntologySave"]'); await page.waitForTimeout(1500);
     ok('Save discovered ontology persists it', !!((await (await fetch(BASE + '/api/v1/ontology', { headers: H })).json()).data || {}).properties);
+    await page.click('[data-click="discoverOntology"]');
+    await page.waitForSelector('[data-click="discoverOntologySave"]');
+    let releaseHeldSave, heldSaveStarted, refreshAfterSaveStarted;
+    const heldSaveRequest = new Promise(resolve => { heldSaveStarted = resolve; });
+    const refreshAfterSaveRequest = new Promise(resolve => { refreshAfterSaveStarted = resolve; });
+    const holdCommittedSave = route => {
+      if (route.request().postDataJSON().preview) return route.continue();
+      releaseHeldSave = () => route.fulfill({contentType: 'application/json', body: JSON.stringify({data: {classes: 1, relationships: 0, mappings: 0, changed: true}})});
+      heldSaveStarted();
+    };
+    const watchSaveRefresh = route => { refreshAfterSaveStarted(); return route.continue(); };
+    await page.route('**/api/v1/discover-ontology', holdCommittedSave);
+    await page.route(/\/api\/v1\/ontology$/, watchSaveRefresh);
+    await page.click('[data-click="discoverOntologySave"]');
+    await Promise.race([heldSaveRequest, sleep(5000).then(() => { throw new Error('held discovery Save did not start'); })]);
+    await page.click('[data-click="discoverOntology"]');
+    await releaseHeldSave();
+    const savedHeadReloaded = await Promise.race([refreshAfterSaveRequest.then(() => true), sleep(5000).then(() => false)]);
+    ok('a committed Save reloads its ontology even after a newer Preview begins', savedHeadReloaded);
+    await page.unroute('**/api/v1/discover-ontology', holdCommittedSave);
+    await page.unroute(/\/api\/v1\/ontology$/, watchSaveRefresh);
     const originText = async () => (await page.textContent('#ontology-origin').catch(() => '')) || '';
     ok('the panel shows a discovered origin', /origin: discovered/.test(await originText()), await originText());
     const def = v => JSON.stringify({ namespace: 'e2e-ns', version: v, classes: [{ name: 'Widget' }], relationships: [], mappings: [] });
@@ -610,6 +631,22 @@ async function main() {
     const sourceMode = page.locator('.source-mode[data-name="crm"]');
     ok('Discovery Center names schema, bounded sample and import as distinct choices', await sourceMode.count() === 1
       && JSON.stringify(await sourceMode.locator('option').evaluateAll(options => options.map(o => o.value))) === '["schema","sample","ingest"]');
+    let releaseHiddenDiscovery, hiddenDiscoveryStarted;
+    const hiddenDiscoveryRequest = new Promise(resolve => { hiddenDiscoveryStarted = resolve; });
+    const holdHiddenDiscovery = route => {
+      releaseHiddenDiscovery = () => route.continue(); hiddenDiscoveryStarted();
+    };
+    await page.route('**/api/v1/sources/discover', holdHiddenDiscovery);
+    await runMode('crm', 'schema');
+    await Promise.race([hiddenDiscoveryRequest, sleep(5000).then(() => { throw new Error('hidden-panel discovery did not start'); })]);
+    await page.click('button[data-panel="ontology"]');
+    await page.selectOption('#tenant-context', 't1');
+    await releaseHiddenDiscovery(); await page.waitForTimeout(200);
+    ok('header tenant change invalidates a hidden Sources request', await page.inputValue('#sources-tenant') === 't1'
+      && (await page.innerText('#sources-result')).trim() === '');
+    await page.unroute('**/api/v1/sources/discover', holdHiddenDiscovery);
+    await page.selectOption('#tenant-context', '');
+    await page.click('button[data-panel="sources"]'); await page.waitForSelector('.src-pick[data-name="crm"]');
     if (await sourceMode.count()) {
       let releaseOldDiscovery, oldDiscoveryStarted;
       const oldDiscoveryRequest = new Promise(resolve => { oldDiscoveryStarted = resolve; });
@@ -856,6 +893,7 @@ async function main() {
     await tryClick('[data-click="loadReviewRun"]');
     await tryClick('button[data-panel="sources"]');
     ok('the Data Sources intro explains Profile', /Profile<\/b> also reads a bounded sample/.test(await page.innerHTML('#panel-sources').catch(() => '')), 'intro');
+    await runMode('weird', 'schema');
     ok('a one-table discovery says "1 container"', /weird: 1 container, /.test(await page.innerText('#sources-result').catch(() => '')), await page.innerText('#sources-result').catch(() => 'no panel'));
     // ---- profiles: what was read, and unknown never shown as a number ----
     await runMode('crm', 'sample');
