@@ -112,6 +112,8 @@ Answer each item for the change, with the test that pins the answer:
 2. **Enforcement layer.** Is each rule enforced at the lowest layer that every path goes through,
    or only in one front end that another path skips? Preflight every protected input of a
    composite operation before its first persistent write, including both sides of a conflict.
+   When adding a shared resource reservation, enumerate every public creator of that resource
+   (CLI, REST/MCP, shell and background paths) and prove they use the same atomic boundary.
 3. **Production entry point.** Does every test enter through the real entry point (config loader,
    public API, network handler, CLI), never through hand-built internal state production can't reach?
 4. **Upgrade and restart.** Start from data and config written by the previous release, load them
