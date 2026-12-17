@@ -323,6 +323,60 @@ async function main() {
     ok('tenant switch empties the editor when that tenant has no ontology', (await page.inputValue('#ontology-yaml-input')) === '', await page.inputValue('#ontology-yaml-input'));
     await page.fill('#ontology-yaml-input', def('t1').replace('e2e-ns', 'acme-ns')); await page.click('[data-click="saveOntology"]'); await page.waitForTimeout(1200);
     ok('tenant save loads its own definition back', /acme-ns/.test(await page.inputValue('#ontology-yaml-input')), await page.inputValue('#ontology-yaml-input'));
+    const tenantDiscoveryBodies = [];
+    const inspectTenantDiscovery = route => {
+      const body = route.request().postDataJSON(); tenantDiscoveryBodies.push(body);
+      return route.fulfill({contentType: 'application/json', body: JSON.stringify({data: {classes: 1, relationships: 0, mappings: 0,
+        types_discovered: ['AcmeOnly'], changed: false}})});
+    };
+    await page.route('**/api/v1/discover-ontology', inspectTenantDiscovery);
+    await page.click('[data-click="discoverOntology"]');
+    await page.waitForSelector('[data-click="discoverOntologySave"]');
+    await page.click('[data-click="discoverOntologySave"]'); await page.waitForTimeout(200);
+    ok('tenant Auto-Discover preview and save both request that tenant', tenantDiscoveryBodies.length === 2
+      && tenantDiscoveryBodies.every(b => b.tenant === 'acme'), JSON.stringify(tenantDiscoveryBodies));
+    await page.unroute('**/api/v1/discover-ontology', inspectTenantDiscovery);
+    let releaseOldCertList, oldCertListStarted, certListCalls = 0;
+    const oldCertListRequest = new Promise(resolve => { oldCertListStarted = resolve; });
+    const outOfOrderCertList = route => {
+      certListCalls++;
+      if (certListCalls === 1) {
+        releaseOldCertList = () => route.fulfill({contentType: 'application/json', body: JSON.stringify({data: {certifications: []}})});
+        oldCertListStarted(); return;
+      }
+      return route.fulfill({contentType: 'application/json', body: JSON.stringify({data: {certifications: [
+        {section: 'classes', element: 'NEW_CERT', state: 'certified', level: 'trusted', ontology_version: 1},
+      ]}})});
+    };
+    await page.route('**/api/v1/ontology/certification', outOfOrderCertList);
+    await page.route('**/api/v1/ontology/certify', route => route.fulfill({contentType: 'application/json', body: JSON.stringify({data: {status: {element: 'Widget', state: 'certified'}}})}));
+    await page.click('button[data-panel="ontology"]');
+    await Promise.race([oldCertListRequest, sleep(5000).then(() => { throw new Error('old certification list did not start'); })]);
+    await page.selectOption('#cert-section', 'classes'); await page.selectOption('#cert-element', 'Widget');
+    await page.click('[data-click="certifyElement"]');
+    await page.waitForFunction(() => /NEW_CERT/.test(document.querySelector('#ontology-certifications')?.innerText || ''), null, {timeout: 5000});
+    await releaseOldCertList(); await page.waitForTimeout(200);
+    ok('late pre-certification list cannot replace the newer certification result', /NEW_CERT/.test(await page.innerText('#ontology-certifications')));
+    await page.unroute('**/api/v1/ontology/certification', outOfOrderCertList);
+    await page.unroute('**/api/v1/ontology/certify');
+    let releaseOldCheckSameScope, oldCheckSameScopeStarted, checkCalls = 0;
+    const oldCheckSameScopeRequest = new Promise(resolve => { oldCheckSameScopeStarted = resolve; });
+    const outOfOrderChecks = route => {
+      checkCalls++;
+      const code = checkCalls === 1 ? 'OLD_CHECK' : 'NEW_CHECK';
+      const reply = () => route.fulfill({contentType: 'application/json', body: JSON.stringify({data: {active: {}, valid: false,
+        diagnostics: [{code, severity: 'error', section: 'classes', item: 0, remediation: code}]}})});
+      if (checkCalls === 1) { releaseOldCheckSameScope = reply; oldCheckSameScopeStarted(); return; }
+      return reply();
+    };
+    await page.route('**/api/v1/ontology/validate', outOfOrderChecks);
+    await page.click('[data-click="checkOntology"]');
+    await Promise.race([oldCheckSameScopeRequest, sleep(5000).then(() => { throw new Error('old same-scope check did not start'); })]);
+    await page.click('[data-click="checkOntology"]');
+    await page.waitForFunction(() => /NEW_CHECK/.test(document.querySelector('#ontology-check')?.innerText || ''), null, {timeout: 5000});
+    await releaseOldCheckSameScope(); await page.waitForTimeout(200);
+    ok('late same-tenant check cannot replace the newer result', /NEW_CHECK/.test(await page.innerText('#ontology-check')));
+    await page.unroute('**/api/v1/ontology/validate', outOfOrderChecks);
     let releaseOldHistory, oldHistoryStarted;
     const oldHistoryRequest = new Promise(resolve => { oldHistoryStarted = resolve; });
     const holdGlobalHistory = route => {
@@ -512,10 +566,45 @@ async function main() {
     await page.waitForTimeout(700);
     const listText = await page.innerText('#sources-list').catch(() => '');
     ok('Data Sources lists the configured sources', /crm/.test(listText) && /shop/.test(listText) && /weird/.test(listText), listText.slice(0, 200));
+    let releaseOldSourceList, oldSourceListStarted, sourceListCalls = 0;
+    const oldSourceListRequest = new Promise(resolve => { oldSourceListStarted = resolve; });
+    const outOfOrderSourceList = route => {
+      sourceListCalls++;
+      if (sourceListCalls === 1) {
+        releaseOldSourceList = () => route.fulfill({contentType: 'application/json', body: JSON.stringify({data: [{name: 'OLD_ONLY', kind: 'sqlite', last: null}]})});
+        oldSourceListStarted(); return;
+      }
+      return route.continue();
+    };
+    await page.route(/\/api\/v1\/sources$/, outOfOrderSourceList);
+    await page.click('button[data-panel="sources"]');
+    await Promise.race([oldSourceListRequest, sleep(5000).then(() => { throw new Error('old source list did not start'); })]);
+    await page.click('button[data-panel="sources"]');
+    await page.waitForSelector('.src-pick[data-name="crm"]');
+    await releaseOldSourceList(); await page.waitForTimeout(200);
+    ok('late same-tenant source list cannot overwrite newer cards', await page.locator('.src-pick[data-name="OLD_ONLY"]').count() === 0);
+    await page.unroute(/\/api\/v1\/sources$/, outOfOrderSourceList);
+    await page.click('button[data-panel="sources"]'); await page.waitForSelector('.src-pick[data-name="crm"]');
     const sourceMode = page.locator('.source-mode[data-name="crm"]');
     ok('Discovery Center names schema, bounded sample and import as distinct choices', await sourceMode.count() === 1
       && JSON.stringify(await sourceMode.locator('option').evaluateAll(options => options.map(o => o.value))) === '["schema","sample","ingest"]');
     if (await sourceMode.count()) {
+      let releaseOldDiscovery, oldDiscoveryStarted;
+      const oldDiscoveryRequest = new Promise(resolve => { oldDiscoveryStarted = resolve; });
+      const outOfOrderDiscovery = route => {
+        if (route.request().postDataJSON().source === 'crm') {
+          releaseOldDiscovery = () => route.continue(); oldDiscoveryStarted(); return;
+        }
+        return route.continue();
+      };
+      await page.route('**/api/v1/sources/discover', outOfOrderDiscovery);
+      await runMode('crm', 'schema');
+      await Promise.race([oldDiscoveryRequest, sleep(5000).then(() => { throw new Error('old discovery did not start'); })]);
+      await runMode('shop', 'schema');
+      await page.waitForFunction(() => /shop:/.test(document.querySelector('#sources-result')?.innerText || ''), null, {timeout: 5000});
+      await releaseOldDiscovery(); await page.waitForTimeout(200);
+      ok('late schema action cannot overwrite the newer source result', /shop:/.test(await page.innerText('#sources-result')));
+      await page.unroute('**/api/v1/sources/discover', outOfOrderDiscovery);
       await runMode('crm', 'schema');
       ok('schema choice reads only the schema', /2 containers/.test(await page.innerText('#sources-result')) && !/rows read/.test(await page.innerText('#sources-result')));
       await screenshot('pr16-source-discovery', '#panel-sources');
@@ -601,7 +690,26 @@ async function main() {
     await page.selectOption('#tenant-context', '');
     await page.click('button[data-panel="sources"]'); await page.waitForTimeout(300);
     await page.locator('.src-pick[data-name="crm"]').check();
+    let releaseFirstRecord, firstRecordStarted, recordCalls = 0;
+    const firstRecordRequest = new Promise(resolve => { firstRecordStarted = resolve; });
+    const newestRun = 'a'.repeat(32), olderRun = 'f'.repeat(32);
+    const outOfOrderRecord = route => {
+      recordCalls++;
+      if (recordCalls === 1) {
+        releaseFirstRecord = () => route.fulfill({contentType: 'application/json', body: JSON.stringify({data: {run: olderRun, proposals: 1}})});
+        firstRecordStarted(); return;
+      }
+      return route.fulfill({contentType: 'application/json', body: JSON.stringify({data: {run: newestRun, proposals: 2}})});
+    };
+    await page.route('**/api/v1/sources/proposals', outOfOrderRecord);
+    await page.click('[data-click="recordSourceProposals"]');
+    await Promise.race([firstRecordRequest, sleep(5000).then(() => { throw new Error('first record request did not start'); })]);
     await page.locator('.src-pick[data-name="shop"]').check();
+    await page.click('[data-click="recordSourceProposals"]');
+    await page.waitForFunction(run => document.querySelector('#ontology-review-run')?.value === run, newestRun);
+    await releaseFirstRecord(); await page.waitForTimeout(200);
+    ok('late same-tenant recording cannot replace the newer run', await page.inputValue('#ontology-review-run') === newestRun);
+    await page.unroute('**/api/v1/sources/proposals', outOfOrderRecord);
     await tryClick('[data-click="recordSourceProposals"]');
     const recordedRun = await page.locator('#ontology-review-run').inputValue({timeout: 1000}).catch(() => '');
     ok('Discovery Center records proposals and opens a reviewable run', /^[0-9a-f]{32,64}$/.test(recordedRun), recordedRun);
@@ -766,6 +874,57 @@ async function main() {
     ok('Preview proposes one class per table, as new', /Customer/.test(preview1) && /Order/.test(preview1) && /Client/.test(preview1) && /new/.test(preview1), preview1.slice(0, 200));
     ok('suggestion numbers are labelled as scores, never as percentages', /score \d\.\d\d/.test(preview1) && !/\d%/.test(preview1), preview1.slice(0, 300));
     ok('Preview suggests merging the two customer tables, as advice only', /Suggested merges/.test(preview1) && /crm\.customers/.test(preview1) && /shop\.clients/.test(preview1) && await page.locator('[data-click="applySuggestion"]').count() >= 1, preview1.slice(0, 300));
+    let releaseTypingPreview, typingPreviewStarted;
+    const typingPreviewRequest = new Promise(resolve => { typingPreviewStarted = resolve; });
+    const holdTypingPreview = route => { releaseTypingPreview = () => route.continue(); typingPreviewStarted(); };
+    await page.route('**/api/v1/sources/ontology', holdTypingPreview);
+    await page.click('[data-click="previewSourceOntology"]');
+    await Promise.race([typingPreviewRequest, sleep(5000).then(() => { throw new Error('typing preview did not start'); })]);
+    await page.fill('#as-from', 'crm.customers.id');
+    await releaseTypingPreview(); await page.waitForTimeout(200);
+    ok('typing during a preview is preserved when it redraws', await page.inputValue('#as-from') === 'crm.customers.id');
+    await page.unroute('**/api/v1/sources/ontology', holdTypingPreview);
+    let releaseOlderPreview, olderPreviewStarted, previewCalls = 0;
+    const olderPreviewRequest = new Promise(resolve => { olderPreviewStarted = resolve; });
+    const outOfOrderPreview = route => {
+      if (!route.request().postDataJSON().preview) return route.continue();
+      previewCalls++;
+      if (previewCalls === 1) {
+        releaseOlderPreview = () => route.continue(); olderPreviewStarted(); return;
+      }
+      return route.continue();
+    };
+    await page.locator('.src-pick[data-name="crm"]').uncheck();
+    await page.route('**/api/v1/sources/ontology', outOfOrderPreview);
+    await page.click('[data-click="previewSourceOntology"]');
+    await Promise.race([olderPreviewRequest, sleep(5000).then(() => { throw new Error('older preview did not start'); })]);
+    await page.locator('.src-pick[data-name="shop"]').uncheck();
+    await page.locator('.src-pick[data-name="crm"]').check();
+    await page.click('[data-click="previewSourceOntology"]');
+    await page.waitForFunction(() => /crm\.customers/.test(document.querySelector('#sources-preview')?.innerText || ''), null, {timeout: 5000});
+    await releaseOlderPreview(); await page.waitForTimeout(200);
+    ok('late older preview cannot replace the selected source preview', /crm\.customers/.test(await page.innerText('#sources-preview'))
+      && !/shop\.clients/.test(await page.innerText('#sources-preview')));
+    await page.unroute('**/api/v1/sources/ontology', outOfOrderPreview);
+    await page.locator('.src-pick[data-name="crm"]').uncheck();
+    ok('changing source checks makes the previous preview unpublishable immediately', await page.locator('#sources-preview [data-click="applySourceOntology"]').count() === 0);
+    await page.locator('.src-pick[data-name="crm"]').check();
+    await page.click('[data-click="previewSourceOntology"]');
+    await page.waitForSelector('#sources-preview [data-click="applySourceOntology"]');
+    let publishedPreviewBody = null;
+    const inspectPreviewPublish = route => {
+      const body = route.request().postDataJSON();
+      if (body.preview) return route.continue();
+      publishedPreviewBody = body;
+      return route.fulfill({contentType: 'application/json', body: JSON.stringify({data: {saved: false}})});
+    };
+    await page.route('**/api/v1/sources/ontology', inspectPreviewPublish);
+    await page.click('#sources-preview [data-click="applySourceOntology"]'); await page.waitForTimeout(200);
+    ok('the publish request uses the latest selected preview', JSON.stringify(publishedPreviewBody?.sources) === '["crm"]', JSON.stringify(publishedPreviewBody));
+    await page.unroute('**/api/v1/sources/ontology', inspectPreviewPublish);
+    await page.locator('.src-pick[data-name="shop"]').check();
+    await page.click('[data-click="previewSourceOntology"]');
+    await page.waitForSelector('#sources-preview [data-click="applySourceOntology"]');
     await page.locator('.cls-pick[data-class="Customer"]').check({ timeout: 2000 }).catch(() => {});
     await page.locator('.cls-pick[data-class="Client"]').check({ timeout: 2000 }).catch(() => {});
     await tryClick('[data-click="mergeSelectedClasses"]');
@@ -954,6 +1113,10 @@ async function main() {
         && await page.inputValue('#ontology-edit-class-name') === 'Widget');
       await page.unroute('**/api/v1/ontology/validate', holdValidation);
       await page.fill('#ontology-edit-class-description', 'Unpublished keyboard draft');
+      const structuredNamespace = await page.inputValue('#ontology-edit-namespace');
+      const structuredVersion = await page.inputValue('#ontology-edit-version');
+      await page.fill('#ontology-edit-namespace', 'discarded-namespace');
+      await page.fill('#ontology-edit-version', 'discarded-version');
       await page.selectOption('#ontology-tenant', '');
       ok('declining tenant switch preserves the structured draft and its scope', await page.inputValue('#ontology-tenant') === 'acme'
         && await page.inputValue('#ontology-edit-class-description') === 'Unpublished keyboard draft');
@@ -986,6 +1149,8 @@ async function main() {
       page.removeAllListeners('dialog');
       page.on('dialog', dialog => { dialogs++; dialog.dismiss().catch(() => {}); });
       ok('metric editing exposes a typed expression field', await page.locator('#ontology-edit-metric-expression').count() === 1);
+      ok('discarding a structured edit restores shared namespace and version fields', await page.inputValue('#ontology-edit-namespace') === structuredNamespace
+        && await page.inputValue('#ontology-edit-version') === structuredVersion);
     }
     page.removeAllListeners('dialog'); page.on('dialog', d => { dialogs++; d.accept().catch(() => {}); });
     await page.selectOption('#ontology-tenant', ''); await page.waitForTimeout(700);
