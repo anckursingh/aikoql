@@ -143,19 +143,19 @@ evidence = "t06_idempotent_retry_commits_exactly_once"
 
 [[claim]]
 file = "crates/kernel/tests/conformance.rs"
-line = 1590
+line = 1595
 text = "// regression) and every write must land exactly once."
 evidence = "t25b_concurrent_readers_and_writers_see_only_committed_state"
 
 [[claim]]
 file = "crates/kernel/tests/conformance.rs"
-line = 1646
+line = 1651
 text = "// Every write landed exactly once: 1 seed + WRITERS×UPDATES entries,"
 evidence = "t25b_concurrent_readers_and_writers_see_only_committed_state"
 
 [[claim]]
 file = "crates/kernel/tests/conformance.rs"
-line = 4353
+line = 4358
 text = "// Wait for completion (bounded poll — the wait itself never journals)."
 evidence = "t11_class_b_admission_is_audited_and_out_of_the_class_a_stream"
 
@@ -912,12 +912,12 @@ evidence = "run_warnings_ride_the_record_but_never_its_id"
 
 [[claim]]
 file = "crates/kernel/src/transaction/kernel.rs"
-line = 6403
+line = 6437
 text = "    /// A bounded page of source-table schema revisions. Discovery writes these with one fixed"
 evidence = "source_schema_page_seeks_and_crosses_tombstones"
 
 [[claim]]
 file = "crates/kernel/src/transaction/kernel.rs"
-line = 6899
+line = 6933
 text = "    /// An exact tenant/type page with a KOID cursor, for bounded read-only"
 evidence = "legacy_catalog_pages_past_other_sources_without_cross_tenant_rows"
