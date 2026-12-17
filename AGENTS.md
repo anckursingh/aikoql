@@ -150,7 +150,10 @@ Answer each item for the change, with the test that pins the answer:
 5. **Bounded before budget.** Is any work, allocation or I/O proportional to data the caller does
    not own, or done before a limit is checked?
 6. **Cross-tenant signals.** Can errors, counts, sizes, budgets, ordering or timing reveal another
-   tenant's data or existence? A history cursor must not expose an unreadable revision or its
+   tenant's data or existence, or reveal an unreadable object within the same tenant? Preflight
+   a type-wide Read Deny before walking an index, including for an empty result. Authorize the
+   lookahead before emitting any page cursor; never turn a denied row into a successful empty page.
+   A history cursor must not expose an unreadable revision or its
    timestamp. Test an object with one readable version against one with a hidden older version.
    A UI session change must discard the prior user's DOM results, exports and pending callbacks
    before the next user sees the app; test sign-out and sign-in in the same tab. Consume SSO
@@ -267,8 +270,8 @@ Answer each item for the change, with the test that pins the answer:
     from another panel. When setting a select before its options load, ensure the selected value
     can actually be represented before deriving a request filter from the control. Rebuilding
     tenant selectors after an asynchronous list response must
-    preserve local choices made while that response was pending. Serialize repeat Publish clicks
-    while a write is in flight. Capture
+    preserve local choices made while that response was pending. Serialize repeat Publish and Save
+    clicks while a write is in flight, including while a panel reloads. Capture
     input values just before replacing their controls after an awaited preview. Include the
     selected tenant explicitly in every write or discovery body, including previews.
     Label results with the version in the
