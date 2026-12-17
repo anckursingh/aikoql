@@ -374,6 +374,7 @@ async function main() {
     await page.click('[data-click="rollbackOntology"][data-version="1"]'); await page.waitForTimeout(1500);
     page.removeAllListeners('dialog'); page.on('dialog', d => { dialogs++; d.dismiss().catch(() => {}); });
     ok('rolling back publishes a new revision', /revision 3/.test(await page.innerText('#ontology-status')) && JSON.stringify(await histRows()) === '["3","2","1"]', JSON.stringify(await histRows()));
+    ok('rollback keeps a committed-write acknowledgement after its refresh', /rollback published revision 3/i.test(await page.innerText('#ontology-save-msg')));
     ok('the newest version is the rollback', /rollback/.test(await page.innerText('#ontology-history tr[data-version="3"]')), await page.innerText('#ontology-history'));
     ok('a version cannot be rolled back to itself', (await page.$('[data-click="rollbackOntology"][data-version="3"]')) === null);
     // switching tenant must swap the editor to that tenant's ontology (empty if
@@ -1240,6 +1241,7 @@ async function main() {
       await screenshot('pr16-structured-editor', '#ontology-editor');
       await tryClick('[data-click="publishOntologyDraft"]');
       ok('the class edit saves under the loaded revision', /Edited in the structured workbench/.test(await page.innerText('#ontology-classes')));
+      ok('structured publish keeps a committed-write acknowledgement after its refresh', /structured draft published revision/i.test(await page.innerText('#ontology-save-msg')));
       await page.selectOption('#ontology-edit-item', 'new');
       await page.fill('#ontology-edit-class-name', 'Discarded draft');
       let releaseValidation, validationStarted;
