@@ -3,7 +3,7 @@
  "api_major": 1,
  "minimum_server_version": "0.5.2",
  "server_version": "0.5.2",
- "digest": "sha256:e8b8cbde5e6314cc4e3a78f357391757b6dcb70302e3d0687ea2e72825bd088d",
+ "digest": "sha256:5af6a41bfd2fdda30e31bbd8537f87e3508dd4b26fcf421e9dcda22bb1298651",
  "tools": [
   {
    "name": "abi_version",
@@ -2934,11 +2934,11 @@
   },
   {
    "name": "restore",
-   "description": "Restore the database from a backup directory.",
+   "description": "Restore requires stopping the server and running the offline `aikoql restore` CLI. This tool returns that guidance without changing the database.",
    "inputSchema": {
     "properties": {
      "backup": {
-      "description": "Backup path (as returned by `backup`) or entry name from `list_backups`; over the network it must be next to the database file",
+      "description": "Backup path for the offline restore command",
       "type": "string"
      }
     },

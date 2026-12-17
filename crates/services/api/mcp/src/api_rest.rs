@@ -1466,7 +1466,7 @@ fn openapi_spec() -> Result<J, String> {
             "/infer": {"post": {"summary": "Class B: infer"}},
             "/predict": {"post": {"summary": "Class B: predict"}},
             "/backup": {"post": {"summary": "Create backup"}},
-            "/restore": {"post": {"summary": "PITR restore"}},
+            "/restore": {"post": {"summary": "Live restore is unavailable; stop the server and use the offline CLI"}},
             "/schema": {"get": {"summary": "Schema discovery"}},
             "/tenants": {"get": {"summary": "Tenants the caller may name"}},
             "/graph": {"get": {"summary": "Graph data"}},
@@ -1490,6 +1490,26 @@ fn openapi_spec() -> Result<J, String> {
             "/openapi.json": {"get": {"summary": "This spec"}},
         }
     }))
+}
+
+#[cfg(test)]
+mod restore_contract_tests {
+    #[test]
+    fn public_restore_descriptions_match_the_offline_only_contract() {
+        let openapi = super::openapi_spec().unwrap();
+        let summary = openapi["paths"]["/restore"]["post"]["summary"]
+            .as_str()
+            .unwrap();
+        let tools = crate::tool_registry::tools_list();
+        let restore = tools["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "restore")
+            .unwrap();
+        let description = restore["description"].as_str().unwrap();
+        assert!(summary.contains("offline") && description.contains("offline"));
+    }
 }
 
 #[cfg(test)]
