@@ -307,10 +307,75 @@ async function main() {
     // switching tenant must swap the editor to that tenant's ontology (empty if
     // none), never leave another scope's text to be saved over it
     await page.evaluate(() => { const s = document.getElementById('ontology-tenant'); s.add(new Option('acme', 'acme')); });
+    let releaseGovernanceTenant, governanceTenantStarted;
+    const governanceTenantRequest = new Promise(resolve => { governanceTenantStarted = resolve; });
+    const holdGovernanceTenant = route => { releaseGovernanceTenant = () => route.continue(); governanceTenantStarted(); };
+    await page.route(/\/api\/v1\/ontology\?tenant=acme$/, holdGovernanceTenant);
     await page.selectOption('#ontology-tenant', 'acme'); await page.waitForTimeout(700);
+    await Promise.race([governanceTenantRequest, sleep(5000).then(() => { throw new Error('governance tenant load did not start'); })]);
+    ok('tenant switch immediately removes old history impact and certification actions', await page.locator('#ontology-history [data-click="rollbackOntology"]').count() === 0
+      && !(await page.innerText('#ontology-history-detail')).trim()
+      && await page.locator('#cert-element option').count() === 0
+      && await page.locator('[data-click="certifyElement"]').isDisabled()
+      && !(await page.innerText('#cert-msg')).trim());
+    await releaseGovernanceTenant(); await page.unroute(/\/api\/v1\/ontology\?tenant=acme$/, holdGovernanceTenant);
+    await page.waitForTimeout(300);
     ok('tenant switch empties the editor when that tenant has no ontology', (await page.inputValue('#ontology-yaml-input')) === '', await page.inputValue('#ontology-yaml-input'));
     await page.fill('#ontology-yaml-input', def('t1').replace('e2e-ns', 'acme-ns')); await page.click('[data-click="saveOntology"]'); await page.waitForTimeout(1200);
     ok('tenant save loads its own definition back', /acme-ns/.test(await page.inputValue('#ontology-yaml-input')), await page.inputValue('#ontology-yaml-input'));
+    let releaseOldHistory, oldHistoryStarted;
+    const oldHistoryRequest = new Promise(resolve => { oldHistoryStarted = resolve; });
+    const holdGlobalHistory = route => {
+      if (route.request().postDataJSON().tenant) return route.continue();
+      releaseOldHistory = () => route.fulfill({contentType: 'application/json', body: JSON.stringify({data: {versions: [
+        {version: 987, semantic_version: 'global-only', impact: {level: 'major'}, decision: {kind: 'publish'}},
+      ], more: false}})}); oldHistoryStarted();
+    };
+    await page.route('**/api/v1/ontology/history', holdGlobalHistory);
+    await page.selectOption('#ontology-tenant', '');
+    await Promise.race([oldHistoryRequest, sleep(5000).then(() => { throw new Error('global history request did not start'); })]);
+    const acmeHistoryResponse = page.waitForResponse(r => r.url().endsWith('/api/v1/ontology/history') && r.request().postDataJSON()?.tenant === 'acme');
+    await page.selectOption('#ontology-tenant', 'acme');
+    await acmeHistoryResponse;
+    await page.waitForFunction(() => document.querySelectorAll('#ontology-history tr[data-version]').length === 1, null, {timeout: 5000});
+    await releaseOldHistory(); await page.waitForTimeout(500);
+    ok('delayed global history cannot paint rollback controls under acme', JSON.stringify(await histRows()) === '["1"]'
+      && await page.locator('#ontology-history [data-click="rollbackOntology"]').count() === 0);
+    await page.unroute('**/api/v1/ontology/history', holdGlobalHistory);
+    let releaseOldCerts, oldCertsStarted;
+    const oldCertsRequest = new Promise(resolve => { oldCertsStarted = resolve; });
+    const holdGlobalCerts = route => {
+      if (route.request().postDataJSON().tenant) return route.continue();
+      releaseOldCerts = () => route.fulfill({contentType: 'application/json', body: JSON.stringify({data: {certifications: [
+        {section: 'classes', element: 'GLOBAL_ONLY', state: 'certified', level: 'trusted', ontology_version: 3},
+      ]}})}); oldCertsStarted();
+    };
+    await page.route('**/api/v1/ontology/certification', holdGlobalCerts);
+    await page.selectOption('#ontology-tenant', '');
+    await Promise.race([oldCertsRequest, sleep(5000).then(() => { throw new Error('global certification request did not start'); })]);
+    const acmeCertResponse = page.waitForResponse(r => r.url().endsWith('/api/v1/ontology/certification') && r.request().postDataJSON()?.tenant === 'acme');
+    await page.selectOption('#ontology-tenant', 'acme');
+    await acmeCertResponse;
+    await page.waitForFunction(() => /No element is certified/.test(document.querySelector('#ontology-certifications')?.innerText || ''), null, {timeout: 5000});
+    await releaseOldCerts(); await page.waitForTimeout(500);
+    ok('delayed global certification cannot paint under acme', !/GLOBAL_ONLY/.test(await page.innerText('#ontology-certifications')));
+    await page.unroute('**/api/v1/ontology/certification', holdGlobalCerts);
+    let releaseOldCheck, oldCheckStarted;
+    const oldCheckRequest = new Promise(resolve => { oldCheckStarted = resolve; });
+    const holdGlobalCheck = route => {
+      if (route.request().postDataJSON().tenant) return route.continue();
+      releaseOldCheck = () => route.fulfill({contentType: 'application/json', body: JSON.stringify({data: {active: {}, valid: false,
+        diagnostics: [{code: 'GLOBAL_ONLY', severity: 'error', section: 'classes', item: 0, remediation: 'old scope'}]}})});
+      oldCheckStarted();
+    };
+    await page.route('**/api/v1/ontology/validate', holdGlobalCheck);
+    await page.selectOption('#ontology-tenant', '');
+    await page.click('[data-click="checkOntology"]');
+    await Promise.race([oldCheckRequest, sleep(5000).then(() => { throw new Error('global ontology check did not start'); })]);
+    await page.selectOption('#ontology-tenant', 'acme');
+    await releaseOldCheck(); await page.waitForTimeout(200);
+    ok('late global validation cannot appear under acme', !/GLOBAL_ONLY/.test(await page.innerText('#ontology-check')));
+    await page.unroute('**/api/v1/ontology/validate', holdGlobalCheck);
     // Startup at the ontology URL races the stored tenant list against the
     // initial global ontology read. Both response orders must show the tenant
     // named by the selector, not global content or a permanent loading state.
@@ -510,6 +575,31 @@ async function main() {
     await releaseFirstRevision(); await page.waitForTimeout(200);
     ok('delayed first revision cannot overwrite the selected second revision', /Revision 11/.test(await page.innerText('#sources-schema-version')));
     await page.unroute('**/api/v1/sources/schema-history', schemaRaceRoute);
+    let releaseCrossTenantRecord, crossTenantRecordStarted;
+    const crossTenantRecordRequest = new Promise(resolve => { crossTenantRecordStarted = resolve; });
+    const heldRecordRun = 'e'.repeat(32);
+    const holdCrossTenantRecord = route => {
+      releaseCrossTenantRecord = () => route.fulfill({contentType: 'application/json', body: JSON.stringify({data: {run: heldRecordRun, proposals: 1}})});
+      crossTenantRecordStarted();
+    };
+    await page.locator('.src-pick[data-name="crm"]').check();
+    await page.route('**/api/v1/sources/proposals', holdCrossTenantRecord);
+    await page.click('[data-click="recordSourceProposals"]');
+    await Promise.race([crossTenantRecordRequest, sleep(5000).then(() => { throw new Error('cross-tenant record request did not start'); })]);
+    await page.click('button[data-panel="ontology"]');
+    await page.evaluate(() => {
+      for (const id of ['tenant-context', 'sources-tenant']) {
+        const s = document.getElementById(id);
+        if (![...s.options].some(o => o.value === 'acme')) s.add(new Option('acme', 'acme'));
+      }
+    });
+    await page.selectOption('#tenant-context', 'acme');
+    await releaseCrossTenantRecord(); await page.waitForTimeout(200);
+    ok('recording response cannot attach an old-tenant run after a hidden Sources scope change', await page.inputValue('#ontology-review-run') !== heldRecordRun
+      && await page.locator('#sources-msg [data-click="openRecordedReview"]').count() === 0);
+    await page.unroute('**/api/v1/sources/proposals', holdCrossTenantRecord);
+    await page.selectOption('#tenant-context', '');
+    await page.click('button[data-panel="sources"]'); await page.waitForTimeout(300);
     await page.locator('.src-pick[data-name="crm"]').check();
     await page.locator('.src-pick[data-name="shop"]').check();
     await tryClick('[data-click="recordSourceProposals"]');
