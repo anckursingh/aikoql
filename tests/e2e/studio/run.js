@@ -774,6 +774,9 @@ async function main() {
     ok('legacy history and exact revision stay read-only and carry the unverified flag',
       legacyHistoryRequests.length === 2 && legacyHistoryRequests.every(body => body.legacy === true)
       && /old_customers/.test(await page.innerText('#sources-schema-version')));
+    while (await page.locator('#toasts [data-click="dismissToast"]').count()) {
+      await page.locator('#toasts [data-click="dismissToast"]').first().click();
+    }
     await screenshot('pr16-legacy-unverified', '#sources-schema-history');
     await page.unroute('**/api/v1/sources/schema-tables', legacyCatalogRoute);
     await page.unroute('**/api/v1/sources/schema-history', legacyHistoryRoute);
