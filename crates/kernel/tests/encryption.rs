@@ -531,7 +531,7 @@ fn e09_deks_persist_across_kernel_restart() {
 }
 
 #[test]
-fn encrypted_source_identity_indexes_and_backfills_after_policy_install() {
+fn encrypted_source_identity_requires_rediscovery_after_index_upgrade() {
     let kms = MemKms::new();
     let crypto = Arc::new(Crypto::new(Box::new(Aes256Gcm::new())));
     let store: Arc<dyn StorageEngine> = Arc::new(MemoryEngine::new());
@@ -585,6 +585,8 @@ fn encrypted_source_identity_indexes_and_backfills_after_policy_install() {
         );
         k.remember_source_schema(make(Some(first.koid), 1, "v2"), &grant)
             .unwrap();
+        assert_eq!(k.roll_field_deks().unwrap(), 0);
+        assert_eq!(k.get(&service, &first.koid).unwrap().version, 2);
         for (key, _) in store.scan(b"stable/").unwrap() {
             assert!(
                 !key.windows(3).any(|w| w == b"crm"),
@@ -595,6 +597,8 @@ fn encrypted_source_identity_indexes_and_backfills_after_policy_install() {
     };
     let mut wipe = WriteBatch::new();
     wipe.del(b"meta/source_table_index_secret".to_vec());
+    wipe.del(b"meta/source_table_trusted_index".to_vec());
+    wipe.del([b"ssauth/".as_slice(), id.as_bytes()].concat());
     for (key, _) in store.scan(b"stable/").unwrap() {
         wipe.del(key);
     }
@@ -612,22 +616,67 @@ fn encrypted_source_identity_indexes_and_backfills_after_policy_install() {
         .unwrap()
         .iter()
         .all(|(key, _)| !key.windows(3).any(|w| w == b"crm")));
-    assert!(k.source_table_koids_page(None, "crm", None, 10).is_err());
+    assert!(k
+        .source_table_koids_page(None, "crm", None, 10)
+        .unwrap()
+        .koids
+        .is_empty());
     k.set_encryption_policy("aikoql:source-table", EncryptionPolicy::new(vec!["source"]))
         .unwrap();
+    assert!(k
+        .source_table_koids_page(None, "crm", None, 10)
+        .unwrap()
+        .koids
+        .is_empty());
+    let update = RememberRequest {
+        context: (&service).into(),
+        koid: Some(id),
+        expected_version: Some(2),
+        idempotency_key: None,
+        metadata: Metadata {
+            type_name: "aikoql:source-table".into(),
+            tenant: None,
+            schema_version: 1,
+            tags: vec![],
+        },
+        properties: BTreeMap::from([
+            ("source".into(), Value::Text("crm".into())),
+            ("name".into(), Value::Text("customers".into())),
+            ("hash".into(), Value::Text("v3".into())),
+        ]),
+        semantic: None,
+        relationships: vec![],
+        security: Some(SecurityDescriptor {
+            owner: "system".into(),
+            acl: vec![],
+            classification: None,
+        }),
+        extensions: BTreeMap::new(),
+        origin: Origin::System,
+        note: None,
+        referential_policy: ReferentialPolicy::default(),
+    };
+    k.remember_source_schema(update, &grant).unwrap();
     assert_eq!(
         k.source_table_koids_page(None, "crm", None, 10)
             .unwrap()
             .koids,
         vec![id]
     );
-    assert_eq!(k.get(&service, &id).unwrap().version, 2);
+    assert_eq!(k.get(&service, &id).unwrap().version, 3);
+    assert_eq!(
+        k.source_schema_history_page(&service, &id, None, 10)
+            .unwrap()
+            .0
+            .len(),
+        1
+    );
     assert!(store
         .scan(b"stable/")
         .unwrap()
         .iter()
         .all(|(key, _)| !key.windows(3).any(|w| w == b"crm")));
-    k.forget_source_schema(&service, &id, ForgetMode::Erase, Some(2), None, &grant)
+    k.forget_source_schema(&service, &id, ForgetMode::Erase, Some(3), None, &grant)
         .unwrap();
     assert!(k
         .source_table_koids_page(None, "crm", None, 10)

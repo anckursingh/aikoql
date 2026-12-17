@@ -2804,6 +2804,77 @@ fn restoring_a_local_backup_erases_again_what_the_live_store_had_erased() {
     let _ = std::fs::remove_dir_all(bk["backup"].as_str().unwrap());
 }
 
+#[test]
+fn restoring_another_database_refreshes_the_source_catalog_index() {
+    use aikoql_kernel::{
+        Metadata, Origin, RememberRequest, SecurityDescriptor, SourceSchemaGrant, Subject, Value,
+    };
+    let root = std::env::temp_dir().join(format!(
+        "aikoql-source-restore-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let donor_path = root.join("donor");
+    let live_path = root.join("live");
+    let donor_s = donor_path.to_str().unwrap();
+    let live_s = live_path.to_str().unwrap();
+    let (donor, donor_admin) = crate::engine::open_kernel_auto(donor_s).unwrap();
+    let (live, live_admin) = crate::engine::open_kernel_auto(live_s).unwrap();
+    let subject = Subject::with_roles("source-discovery", &["admin"]).internal();
+    let grant = SourceSchemaGrant::for_connector();
+    let record = |kernel: &crate::Kernel, name: &str| {
+        let mut req = RememberRequest::create(
+            subject.clone(),
+            Metadata {
+                type_name: "aikoql:source-table".into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec![],
+            },
+        );
+        req.properties
+            .insert("source".into(), Value::Text("crm".into()));
+        req.properties
+            .insert("name".into(), Value::Text(name.into()));
+        req.security = Some(SecurityDescriptor {
+            owner: "system".into(),
+            acl: vec![],
+            classification: None,
+        });
+        req.origin = Origin::System;
+        kernel.remember_source_schema(req, &grant).unwrap().koid
+    };
+    let donor_id = record(&donor, "customers");
+    let backup = crate::tools::tool_backup(&donor, donor_s, donor_admin.as_deref()).unwrap();
+    record(&live, "stale");
+    crate::tools::tool_restore(
+        &live,
+        &serde_json::json!({"backup": backup["backup"]}),
+        live_admin.as_deref(),
+        live_s,
+    )
+    .unwrap();
+    let page = live.source_table_koids_page(None, "crm", None, 10).unwrap();
+    assert_eq!(page.koids, vec![donor_id]);
+    let next_id = record(&live, "orders");
+    drop(live);
+    drop(live_admin);
+    let (reopened, _) = crate::engine::open_kernel_auto(live_s).unwrap();
+    let page = reopened
+        .source_table_koids_page(None, "crm", None, 10)
+        .unwrap();
+    assert_eq!(page.koids.len(), 2);
+    assert!(page.koids.contains(&donor_id));
+    assert!(page.koids.contains(&next_id));
+    drop(reopened);
+    drop(donor);
+    drop(donor_admin);
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(backup["backup"].as_str().unwrap());
+}
+
 /// AK-7 step 4: erasing a record erases what was derived from it alone (down the chain), and keeps a record that still
 /// has another premise; the reply lists what was erased with it.
 #[test]

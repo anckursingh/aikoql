@@ -906,6 +906,36 @@ async function main() {
     ok('a decision committed before a run change retains an origin-labelled notice', /Decision.*recorded/.test(await page.innerText('#toasts')));
     await page.unroute('**/api/v1/ontology/review-run', holdDecisionRefresh);
     await page.unroute('**/api/v1/ontology/review', stubDecision);
+    const otherProposal = 'e'.repeat(32);
+    const sameRunRoute = route => {
+      const body = route.request().postDataJSON();
+      if (body.proposal) return route.fulfill({contentType: 'application/json', body: JSON.stringify({data: {
+        run: recordedRun, proposal: {koid: body.proposal, version: 1, properties: {kind: 'Class', candidate_definition: {name: body.proposal === otherProposal ? 'Orders' : 'Customer'}}},
+        state: 'pending', evidence_total: 0, evidence: [], next_offset: null,
+      }})});
+      return route.fulfill({contentType: 'application/json', body: JSON.stringify({data: {total: 2, next_offset: null, proposals: [inspectedKoid, otherProposal].map(koid => ({
+        koid, kind: 'Class', state: 'pending', score: 0.9, evidence_total: 0, current_run: recordedRun,
+      }))}})});
+    };
+    let releaseSameRunPost, sameRunPostStarted;
+    const sameRunPost = new Promise(resolve => { sameRunPostStarted = resolve; });
+    const holdSameRunPost = route => { releaseSameRunPost = () => route.fulfill({contentType: 'application/json', body: JSON.stringify({data: {state: 'approved'}})}); sameRunPostStarted(); };
+    await page.route('**/api/v1/ontology/review-run', sameRunRoute);
+    await page.route('**/api/v1/ontology/review', holdSameRunPost);
+    await page.click('[data-click="loadReviewRun"]');
+    await page.waitForSelector('#ontology-review-list [data-click="viewReviewProposal"]');
+    await page.click('#ontology-review-list [data-koid="'+inspectedKoid+'"]');
+    await page.waitForSelector('#ontology-review-detail [data-kind="approve"]');
+    await page.click('#ontology-review-detail [data-kind="approve"]');
+    await Promise.race([sameRunPost, sleep(5000).then(() => { throw new Error('same-run decision did not start'); })]);
+    await page.click('#ontology-review-list [data-koid="'+otherProposal+'"]');
+    await page.waitForFunction(() => /Orders/.test(document.querySelector('#ontology-review-detail')?.innerText || ''));
+    await releaseSameRunPost(); await page.waitForTimeout(200);
+    ok('late decision cannot report success beside another proposal in the same run', /Orders/.test(await page.innerText('#ontology-review-detail'))
+      && !/Decision recorded/.test(await page.innerText('#ontology-review-status')));
+    ok('same-run decision retains an origin-labelled notice', (await page.innerText('#toasts')).includes(inspectedKoid));
+    await page.unroute('**/api/v1/ontology/review', holdSameRunPost);
+    await page.unroute('**/api/v1/ontology/review-run', sameRunRoute);
     await page.fill('#ontology-review-run', recordedRun);
     await page.click('[data-click="loadReviewRun"]');
     await page.waitForSelector('#ontology-review-list [data-click="viewReviewProposal"]');
