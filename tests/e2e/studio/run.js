@@ -1693,6 +1693,16 @@ async function main() {
     ok('direct Query tenant edit rejects a held reply', await page.evaluate(() =>
       document.getElementById('query-results').textContent === '' && lastResult === null));
     await page.selectOption('#query-tenant', '');
+    await page.evaluate(() => {
+      store.set('saved', [{name:'other query', q:'MATCH Widget RETURN *', at:Date.now()}]);
+      renderLibrary();
+      window.__cmSetValue('MATCH Company RETURN *');
+    });
+    await holdReply(/\/api\/aikoql\?/, { results: [{ koid: 'stale-saved-query', type_name: 'Thing' }] },
+      () => page.click('[data-click="runQuery"]'), () => page.click('#query-saved [data-click="loadQuery"]'));
+    ok('loading a saved query invalidates a held prior query', await page.evaluate(() =>
+      document.getElementById('query-results').textContent === '' && lastResult === null));
+    await page.evaluate(() => { store.set('saved', []); renderLibrary(); });
     await page.click('button[data-panel="ask"]');
     await page.fill('#ask-question', 'What is Acme?');
     await holdReply('**/api/v1/chat', { data: { answer: 'stale direct answer', grounded: true, retrieved: [] } },
