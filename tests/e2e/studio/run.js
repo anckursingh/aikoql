@@ -1305,6 +1305,29 @@ async function main() {
     ok('semantic playground explains the ontology revision and mappings', /Ontology v/.test(await page.innerText('#semantic-playground-result').catch(() => ''))
       && /Customer/.test(await page.innerText('#semantic-playground-result').catch(() => '')));
     await screenshot('pr16-semantic-playground', '#semantic-playground');
+    const playgroundCreate = route => route.fulfill({contentType: 'application/json', body: JSON.stringify({created: 'playground-create', version: 4})});
+    await page.route(/\/api\/aikoql\?/, playgroundCreate);
+    await page.fill('#semantic-playground-query', 'CREATE Thing name == "playground"');
+    await tryClick('[data-click="runSemanticPlayground"]');
+    ok('semantic playground acknowledges a committed write rather than zero rows',
+      /Created.*playground-create.*v4/.test(await page.innerText('#semantic-playground-result'))
+      && !/0 rows/.test(await page.innerText('#semantic-playground-result')));
+    await page.unroute(/\/api\/aikoql\?/, playgroundCreate);
+    let releasePlaygroundCreate, playgroundCreateStarted;
+    const pendingPlaygroundCreate = new Promise(resolve => { playgroundCreateStarted = resolve; });
+    const holdPlaygroundCreate = route => {
+      releasePlaygroundCreate = () => route.fulfill({contentType: 'application/json', body: JSON.stringify({created: 'held-playground-create', version: 5})});
+      playgroundCreateStarted();
+    };
+    await page.route(/\/api\/aikoql\?/, holdPlaygroundCreate);
+    await tryClick('[data-click="runSemanticPlayground"]');
+    await Promise.race([pendingPlaygroundCreate, sleep(5000).then(() => { throw new Error('playground write did not start'); })]);
+    await page.fill('#semantic-playground-query', 'MATCH Widget RETURN *');
+    await releasePlaygroundCreate(); await page.waitForTimeout(150);
+    ok('edited semantic query still acknowledges its earlier committed write',
+      /held-playground-create/.test(await page.innerText('#toasts'))
+      && !/held-playground-create/.test(await page.innerText('#semantic-playground-result')));
+    await page.unroute(/\/api\/aikoql\?/, holdPlaygroundCreate);
     const pendingSemantic = async change => {
       let release, started;
       const request = new Promise(resolve => { started = resolve; });
