@@ -193,7 +193,13 @@ Answer each item for the change, with the test that pins the answer:
     On a scope change, clear every tenant-attributed detail, history, status and action selector,
     then reject late responses from the previous scope. Check pending actions while their panel
     is hidden: a header change can alter that panel's selector without advancing its own request
-    epoch. Bind the response to the scope captured when the request started.
+    epoch. Bind the response to the scope captured when the request started. Give each result
+    surface its own request generation: two requests for the same tenant, run, or source can
+    finish in reverse order. A changed checkbox, declaration, or editor field invalidates a
+    preview and its publish pins immediately; a successful write invalidates the old loaded
+    revision even when the owner declines to discard another form's unsaved draft. Capture
+    input values just before replacing their controls after an awaited preview. Include the
+    selected tenant explicitly in every write or discovery body, including previews.
     Label results with the version in the
     response that produced them, never a cached panel version. Exercise these cases through the
     real browser; the Studio Chrome suite runs in `scripts/prepush.sh` for every feature.
