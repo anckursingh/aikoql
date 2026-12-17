@@ -9,7 +9,11 @@ mod pr16_history_tests {
     use super::{tool_sources_discover, tool_sources_list};
     use crate::sources::testkit::{conn, kernel, make, sqlite_source, tmp_db};
     use crate::sources::with_test_sources;
+    use aikoql_ingestion::{ConnectorMetadata, ContainerInfo};
+    use aikoql_kernel::storage::store::{StorageEngine, WriteBatch};
+    use aikoql_kernel::{ManualClock, MemoryEngine};
     use serde_json::json;
+    use std::sync::Arc;
 
     #[test]
     fn catalog_is_source_scoped_and_refuses_caller_built_table_objects() {
@@ -172,6 +176,56 @@ mod pr16_history_tests {
                 .is_err());
             },
         );
+    }
+
+    #[test]
+    fn legacy_source_history_is_read_only_unverified_and_survives_rediscovery() {
+        let _serial = crate::http::ontology_serial();
+        let source = sqlite_source("crm", None);
+        with_test_sources(vec![source.clone()], vec![], || {
+            let engine = Arc::new(MemoryEngine::new());
+            let clock = Arc::new(ManualClock::new(10_000));
+            let k = crate::Kernel::open(engine.clone(), clock.clone(), 42).unwrap();
+            let metadata = ConnectorMetadata {
+                connector_type: "sqlite".into(),
+                label: "crm".into(),
+                containers: vec![ContainerInfo {
+                    name: "customers".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            super::store::record_snapshot(&k, &source, &metadata).unwrap();
+            let old = k
+                .scan_by_type(
+                    &crate::Subject::with_roles("admin", &["admin"]),
+                    super::store::T_TABLE,
+                )
+                .unwrap()[0]
+                .koid;
+            let mut strip = WriteBatch::new();
+            strip.del([b"ssauth/".as_slice(), old.as_bytes()].concat());
+            strip.del(b"meta/source_table_trusted_index".to_vec());
+            engine.write_batch(&strip).unwrap();
+            drop(k);
+            let k = crate::Kernel::open(engine, clock, 43).unwrap();
+
+            let legacy = json!({"source":"crm", "legacy":true, "subject":"admin", "roles":["admin"]});
+            let page = super::tool_source_schema_tables(&k, &legacy).unwrap();
+            assert_eq!(page["tables"][0]["koid"], old.to_hex());
+            assert_eq!(page["tables"][0]["provenance"], "legacy_unverified");
+            assert!(super::tool_source_schema_tables(&k, &json!({"source":"crm", "subject":"admin", "roles":["admin"]})).unwrap()["tables"].as_array().unwrap().is_empty());
+            let history = super::tool_source_schema_history(&k, &json!({"koid":old.to_hex(), "legacy":true, "subject":"admin", "roles":["admin"]})).unwrap();
+            assert_eq!(history["versions"][0]["version"], 1);
+            assert_eq!(history["provenance"], "legacy_unverified");
+            assert!(super::tool_source_schema_history(&k, &json!({"koid":old.to_hex(), "subject":"admin", "roles":["admin"]})).is_err());
+
+            let changed = super::store::record_snapshot(&k, &source, &metadata).unwrap();
+            assert!(changed.changed);
+            let trusted = super::tool_source_schema_tables(&k, &json!({"source":"crm", "subject":"admin", "roles":["admin"]})).unwrap();
+            assert_ne!(trusted["tables"][0]["koid"], old.to_hex());
+            assert_eq!(super::tool_source_schema_tables(&k, &legacy).unwrap()["tables"][0]["koid"], old.to_hex());
+        });
     }
 }
 
