@@ -2246,6 +2246,12 @@ fn offline_cli_restore_reopens_the_restored_journal_before_replaying_erasures() 
     let mut m = Mcp::start(&db, &[]);
     let keep = m.remember(1);
     let erased = m.remember(2);
+    m.tool(
+        "deploy_policy",
+        json!({"subject": "admin", "name": "erasure-replay-may-delete-without-read",
+            "effect": "Deny", "principal": "aikoql:system", "action": "Read",
+            "resource_type": "note"}),
+    );
     drop(m);
 
     let backup = Command::new(bin())
@@ -2342,6 +2348,54 @@ fn offline_cli_restore_reopens_the_restored_journal_before_replaying_erasures() 
         missing["isError"], true,
         "erasure was not replayed: {missing}"
     );
+}
+
+#[test]
+fn offline_cli_restore_keeps_pending_erasures_when_delete_is_denied() {
+    let db = tmp("cli-restore-delete-denied");
+    let mut m = Mcp::start(&db, &[]);
+    let erased = m.remember(2);
+    m.tool(
+        "deploy_policy",
+        json!({"subject": "admin", "name": "erasure-replay-delete-denied",
+            "effect": "Deny", "principal": "aikoql:system", "action": "Delete",
+            "resource_type": "note"}),
+    );
+    drop(m);
+    let backup = Command::new(bin())
+        .args(["backup", db.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(backup.status.success(), "{backup:?}");
+    let output = String::from_utf8_lossy(&backup.stdout);
+    let backup_dir = output
+        .lines()
+        .find_map(|line| line.strip_prefix("Backup created: "))
+        .expect("backup path");
+    common::register_temp_path(Path::new(backup_dir));
+
+    let mut m = Mcp::start(&db, &[]);
+    let gone = m.tool(
+        "forget",
+        json!({"subject": "admin", "koid": erased, "mode": "erase"}),
+    );
+    assert_eq!(gone["koid"], erased);
+    drop(m);
+
+    let restored = Command::new(bin())
+        .args(["restore", backup_dir, db.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        !restored.status.success()
+            && String::from_utf8_lossy(&restored.stderr).contains("ACCESS_DENIED"),
+        "Delete Deny did not stop replay: {restored:?}"
+    );
+    assert!(
+        db.join("ERASURES.pending").exists(),
+        "replay intent was lost"
+    );
+    refused_restore_start(&db, &[], "erasure ledger cannot be applied");
 }
 
 #[test]
