@@ -516,7 +516,10 @@ event must be an unchanged prefix of the target's journal. A foreign or diverged
 refused before the swap; this also works for backups from before source-index provenance existed.
 `meta.json` is outside snapshot verification and cannot attest lineage. The CLI restores from a
 private copy of the exact verified rows it checked, so a changed backup directory cannot switch
-the image between the check and the swap.
+the image between the check and the swap. Before replacing rows, it syncs an erasure-intent sidecar
+outside the snapshot. If the CLI stops after the swap, the next CLI restore or server startup
+replays that sidecar before serving records, then removes it. A failed replay leaves the sidecar
+for the next attempt.
 
 MCP twins, admin only and in the session's own tenant: `discover_source` (discover) and `source_profiles`
 (profiles), beside `record_discovery_run` (proposals).
