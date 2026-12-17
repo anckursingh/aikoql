@@ -43,7 +43,7 @@ pub(crate) const TOOL_GROUPS: &[(&str, &str, &[&str])] = &[
         "document_ingest", "document_list", "document_status", "document_compile", "document_commit", "document_uncommit", "document_objects", "reconcile", "connector_bridge",
         "filter_secrets", "discover_schema", "discover_ontology", "validate_ontology", "metric_query", "metric_answerable", "record_discovery_run", "discover_source", "source_profiles",
         "ontology_history", "ontology_export", "ontology_import", "ontology_adopt_import_batch", "certification_status", "certify_element", "review_proposal", "review_run", "adopt_term", "rollback_ontology",
-        "source_list", "source_register", "source_update", "source_remove",
+        "source_list", "source_register", "register_source", "source_update", "source_remove",
     ]),
     ("engineering", "the engineering knowledge compiler: components, decisions, requirements, change validation", &[
         "explain_component", "explain_decision", "trace_requirement", "validate_change", "propose_update",
@@ -350,6 +350,18 @@ pub(crate) fn tools_list() -> J {
         {"name": "find_experiences", "description": "Match recorded agent experiences for reuse against a task description — reuse-condition gating, confidence-weighted ranking, expired/invalidated experiences filtered, ACL-scoped to what the caller may read. (v0.3 K5)", "inputSchema": {"type": "object", "properties": {"subject": subj, "task": {"type": "string", "description": "Natural language task description"}, "limit": {"type": "integer", "default": 5}}, "required": ["task"]}}
         ]
     });
+    // The Fabric probe uses register_source; keep source_register for existing SDKs.
+    if let Some(mut alias) = all["tools"]
+        .as_array()
+        .and_then(|tools| tools.iter().find(|t| t["name"] == "source_register"))
+        .cloned()
+    {
+        alias["name"] = json!("register_source");
+        all["tools"]
+            .as_array_mut()
+            .expect("tool definitions array")
+            .push(alias);
+    }
     // AG-04: attach the core tools' outputSchema to their defs.
     for t in all["tools"].as_array_mut().into_iter().flatten() {
         let name = t["name"].as_str().unwrap_or("");
@@ -780,7 +792,9 @@ pub(crate) fn call_tool(
         "discover_source" => crate::sources::service::tool_sources_discover(k, args, db_path),
         "source_profiles" => crate::sources::service::tool_sources_profiles(k, args, db_path),
         "source_list" => crate::sources::service::tool_sources_list(k, args),
-        "source_register" => crate::sources::registry::tool_source_register(k, args, db_path),
+        "source_register" | "register_source" => {
+            crate::sources::registry::tool_source_register(k, args, db_path)
+        }
         "source_update" => crate::sources::registry::tool_source_update(k, args, db_path),
         "source_remove" => crate::sources::registry::tool_source_remove(k, args, db_path),
         "health" => tool_health(k).map(|h| crate::tools::admin::health_for(k, args, h)),

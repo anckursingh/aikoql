@@ -162,6 +162,7 @@ pub(crate) fn check_capability(
         // AIKOQL-001: runtime source registration, and the list it is checked against
         ("source_list", &["admin"]),
         ("source_register", &["admin"]),
+        ("register_source", &["admin"]),
         ("source_update", &["admin"]),
         ("source_remove", &["admin"]),
     ];
