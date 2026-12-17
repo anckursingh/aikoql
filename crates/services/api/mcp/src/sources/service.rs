@@ -330,6 +330,80 @@ mod pr16_history_tests {
             },
         );
     }
+
+    #[test]
+    fn legacy_catalog_skips_a_pre_upgrade_retyped_head_after_restart() {
+        let _serial = crate::http::ontology_serial();
+        let source = sqlite_source("crm", Some("t1"));
+        with_test_sources(vec![source.clone()], vec![], || {
+            let db = tmp_db("pr16-legacy-retype-v2").with_extension("aikoql");
+            let engine = Arc::new(aikoql_storage_v2::AikoqlStorageEngineV2::open(&db).unwrap());
+            let clock = Arc::new(ManualClock::new(10_000));
+            let k = crate::Kernel::open(engine.clone(), clock.clone(), 42).unwrap();
+            let mut reader = crate::Subject::with_roles("admin", &["admin"]);
+            reader.tenant = Some("t1".into());
+            let stale = k
+                .remember(crate::RememberRequest::create(
+                    reader.clone(),
+                    crate::Metadata {
+                        type_name: "note".into(),
+                        tenant: Some("t1".into()),
+                        schema_version: 1,
+                        tags: vec![],
+                    },
+                ))
+                .unwrap()
+                .koid;
+            let metadata = ConnectorMetadata {
+                connector_type: "sqlite".into(),
+                label: "crm".into(),
+                containers: vec![ContainerInfo {
+                    name: "customers".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            super::store::record_snapshot(&k, &source, &metadata).unwrap();
+            let table = k.scan_by_type(&reader, super::store::T_TABLE).unwrap()[0].koid;
+            // A prior release kept this type-index entry when a table head was
+            // retyped. Seed that persisted state, then reopen as an upgrade.
+            let repo = aikoql_kernel::storage::repository::KnowledgeRepository::new(engine.clone());
+            let mut prior = WriteBatch::new();
+            repo.write_type_index(&mut prior, Some("t1"), super::store::T_TABLE, &stale);
+            prior.del([b"ssauth/".as_slice(), table.as_bytes()].concat());
+            prior.del(b"meta/source_table_trusted_index".to_vec());
+            engine.write_batch(&prior).unwrap();
+            drop(k);
+            drop(repo);
+            drop(engine);
+            let reopened = Arc::new(aikoql_storage_v2::AikoqlStorageEngineV2::open(&db).unwrap());
+            let k = crate::Kernel::open(reopened, clock, 43).unwrap();
+            let mut after: Option<String> = None;
+            let mut found = Vec::new();
+            for _ in 0..3 {
+                let mut args = json!({"source":"crm", "tenant":"t1", "legacy":true,
+                    "subject":"admin", "roles":["admin"], "limit":1});
+                if let Some(cursor) = after.as_ref() {
+                    args["after"] = json!(cursor);
+                }
+                let page = super::tool_source_schema_tables(&k, &args).unwrap();
+                found.extend(page["tables"].as_array().unwrap().iter().cloned());
+                after = page["next_after"].as_str().map(str::to_owned);
+                if after.is_none() {
+                    break;
+                }
+            }
+            assert!(
+                after.is_none(),
+                "bounded cursor must finish after stale entry"
+            );
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0]["koid"], table.to_hex());
+            assert_eq!(found[0]["provenance"], "legacy_unverified");
+            drop(k);
+            std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
+        });
+    }
 }
 
 /// `GET /api/v1/sources`: the sources of the request's tenant with their last run.
