@@ -120,7 +120,9 @@ Answer each item for the change, with the test that pins the answer:
    with the supported new configuration, read them through the normal path, then restart and repeat
    any rotation or migration. If a trust migration removes old objects from operational indexes,
    test the historical read path after restart, label unverified data as such, and prove it cannot
-   re-enter trusted operations. When adding a field to an idempotency record, retry an unchanged
+   re-enter trusted operations. A read-only catalog must advance past stale index entries left by
+   pre-upgrade retypes without making its page unavailable. When adding a field to an idempotency
+   record, retry an unchanged
    previous-release record through its normal entry point; missing new fields must not break that
    supported retry. A newly required seal field must have a verified recovery path for an older
    run that is adopted after restart, not only for an unchanged retry. If a test edits a checked-in text fixture, run its mutation against both LF
