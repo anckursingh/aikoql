@@ -1736,17 +1736,32 @@ impl Kernel {
         if let Some(policy) = self.encryption_policies.read().unwrap().get(&ty) {
             // An unscoped admin can read a tenant object. Its field key follows the
             // stored object's tenant, not the reader's (possibly absent) scope.
-            fc.decrypt_fields(
-                ko.metadata
-                    .tenant
-                    .as_deref()
-                    .or(ctx_tenant)
-                    .unwrap_or("default"),
-                &ty,
-                &mut ko.properties,
-                policy,
-            )
-            .map_err(|e| KError::Store(format!("field decrypt: {}", e)))?;
+            let tenant = ko.metadata.tenant.as_deref().unwrap_or("default");
+            if let Err(primary_error) = fc.decrypt_fields(tenant, &ty, &mut ko.properties, policy) {
+                // Earlier releases encrypted under the writer's scope. An
+                // unscoped admin could write tenant metadata with the default
+                // key. Try only keys that authenticated the stored ciphertext;
+                // corruption still fails the read.
+                let prior = ctx_tenant.unwrap_or("default");
+                let candidates = [tenant, prior, "default"];
+                let mut recovered = false;
+                for field in &policy.fields {
+                    let Some(Value::Bytes(bytes)) = ko.properties.get(field) else {
+                        continue;
+                    };
+                    if bytes.first() != Some(&0x01) {
+                        continue;
+                    }
+                    let value = fc
+                        .open_field(&candidates, field, bytes)
+                        .ok_or_else(|| KError::Store(format!("field decrypt: {primary_error}")))?;
+                    ko.properties.insert(field.clone(), value);
+                    recovered = true;
+                }
+                if !recovered {
+                    return Err(KError::Store(format!("field decrypt: {primary_error}")));
+                }
+            }
         }
         if let Some(policy) = self.legacy_decrypt.read().unwrap().get(&ty) {
             let tenants = legacy_tenants(ko);
@@ -3674,7 +3689,10 @@ impl Kernel {
                 .unwrap()
                 .get(&req.metadata.type_name)
             {
-                let tenant = req.context.tenant.as_deref().unwrap_or("default");
+                // The ciphertext travels with the object across callers and restarts.
+                // Its key must follow the stored tenant, including admin writes made
+                // without a tenant-scoped subject.
+                let tenant = req.metadata.tenant.as_deref().unwrap_or("default");
                 let encrypted = fc
                     .encrypt_fields(tenant, &req.metadata.type_name, &mut ko.properties, policy)
                     .map_err(|e| KError::Store(format!("field encrypt: {}", e)))?;

@@ -1193,7 +1193,8 @@ mod tests {
                     tags: vec![],
                 },
             );
-            req.properties.insert("pin".into(), Value::Text("alpha".into()));
+            req.properties
+                .insert("pin".into(), Value::Text("alpha".into()));
             let id = k.remember(req).unwrap().koid;
             assert_eq!(
                 k.get(admin.clone(), &id).unwrap().properties.get("pin"),
@@ -1220,14 +1221,21 @@ mod tests {
         let admin = Subject::with_roles("system", &["admin"]).internal();
         let id = {
             let (k, _) = super::open_kernel(&dir, &enc, false, None).unwrap();
+            // Persist the default DEK as the prior writer did when it encrypted.
+            put_secret(&k, None, "seed");
             let fc = FieldCrypto::new(
                 Arc::new(Crypto::new(Box::new(Aes256Gcm::new()))),
                 k.field_envelope().unwrap(),
             );
             let mut props = aikoql_kernel::PropertyMap::new();
             props.insert("pin".into(), Value::Text("old".into()));
-            fc.encrypt_fields("default", "Secret", &mut props, &EncryptionPolicy::new(["pin"]))
-                .unwrap();
+            fc.encrypt_fields(
+                "default",
+                "Secret",
+                &mut props,
+                &EncryptionPolicy::new(["pin"]),
+            )
+            .unwrap();
             let mut req = RememberRequest::create(
                 admin.clone(),
                 Metadata {
