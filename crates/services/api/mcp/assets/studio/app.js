@@ -3485,7 +3485,7 @@ async function listSourceSchemaTables(el, after) {
     if (after) body.after = after;
     const r = (await apiPost('/api/v1/sources/schema-tables', body)).data;
     if (epoch !== sourcesState.epoch || pageEpoch !== schemaHistoryState.pageEpoch || legacy !== schemaHistoryState.legacy) return;
-    let h = '<h3>'+(legacy ? 'Legacy unverified history' : 'Recorded table history')+': '+esc(source)+'</h3>';
+    let h = '<h3>'+esc(legacy ? 'Legacy unverified history' : 'Recorded table history')+': '+esc(source)+'</h3>';
     if (legacy) h += '<p>Read-only records from before connector provenance was recorded. Their origin is unverified. Discover again to create new trusted records.</p>';
     if (!r.tables.length) h += '<div class="empty-state">No tables for this source on this page.</div>';
     r.tables.forEach(t => {
@@ -3515,7 +3515,7 @@ async function showSourceSchemaHistory(el, before) {
     if (before) body.before = before;
     const r = (await apiPost('/api/v1/sources/schema-history', body)).data;
     if (epoch !== sourcesState.epoch || schemaHistoryState.koid !== koid || pageEpoch !== schemaHistoryState.pageEpoch || legacy !== schemaHistoryState.legacy) return;
-    let h = '<h3>'+(legacy ? 'Legacy unverified schema history' : 'Schema history')+': '+esc(name)+'</h3>';
+    let h = '<h3>'+esc(legacy ? 'Legacy unverified schema history' : 'Schema history')+': '+esc(name)+'</h3>';
     if (legacy) h += '<p>Read-only history; connector provenance has not been verified.</p>';
     if (!r.versions.length) h += '<div class="empty-state">No readable revisions on this page.</div>';
     else {
@@ -3543,7 +3543,7 @@ async function viewSourceSchemaVersion(el) {
     if (legacy) body.legacy = true;
     const r = (await apiPost('/api/v1/sources/schema-history', body)).data;
     if (epoch !== sourcesState.epoch || schemaHistoryState.koid !== koid || pageEpoch !== schemaHistoryState.pageEpoch || revisionEpoch !== schemaHistoryState.revisionEpoch || legacy !== schemaHistoryState.legacy) return;
-    out.innerHTML = '<h4>Revision '+esc(r.object.version)+(legacy ? ' · legacy unverified' : '')+'</h4><pre class="review-json">'+esc(JSON.stringify((r.object.properties || {}).container, null, 2))+'</pre>';
+    out.innerHTML = '<h4>Revision '+esc(r.object.version)+esc(legacy ? ' · legacy unverified' : '')+'</h4><pre class="review-json">'+esc(JSON.stringify((r.object.properties || {}).container, null, 2))+'</pre>';
   } catch (e) { if (epoch === sourcesState.epoch && pageEpoch === schemaHistoryState.pageEpoch && revisionEpoch === schemaHistoryState.revisionEpoch) out.innerHTML = '<div role="alert" class="error-text">'+esc(e.message)+'</div>'; }
 }
 async function recordSourceProposals() {

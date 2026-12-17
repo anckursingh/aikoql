@@ -1436,10 +1436,16 @@ mod tests {
             !page_for_tests().contains("MATCH%20Ontology"),
             "the panel must not pick an arbitrary Ontology row"
         );
-        let a = page_for_tests()
+        let page = page_for_tests();
+        let a = page
             .find("async function saveOntology()")
             .expect("saveOntology");
-        let body: String = page_for_tests()[a..].chars().take(1800).collect();
+        let end = page[a..]
+            .find("\n}\n\n// ═")
+            .expect("saveOntology section end")
+            + a
+            + 2;
+        let body = &page[a..end];
         assert!(body.contains("/api/v1/ontology"), "{body}");
         assert!(body.contains("expected_version"), "{body}");
         assert!(!body.contains("/api/v1/remember"), "{body}");
