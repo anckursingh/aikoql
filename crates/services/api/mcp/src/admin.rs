@@ -3,25 +3,65 @@
 
 use crate::engine;
 
-/// Read the lineage value from a snapshot only after the engine has verified and
-/// materialized it. `meta.json` is outside that integrity boundary.
-fn verified_snapshot_lineage(dir: &std::path::Path) -> Result<Option<Vec<u8>>, String> {
+/// A private snapshot of the exact verified rows whose journal prefix was checked.
+/// `meta.json` is outside the engine's integrity boundary and is never trusted here.
+struct PinnedRestore {
+    dir: std::path::PathBuf,
+}
+
+impl Drop for PinnedRestore {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn pin_ancestor_snapshot(
+    backup: &std::path::Path,
+    target: &std::path::Path,
+) -> Result<PinnedRestore, String> {
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let temp = std::env::temp_dir().join(format!(
-        "aikoql-lineage-check-{}-{nonce}",
+        "aikoql-restore-verify-{}-{nonce}",
         std::process::id()
     ));
-    let result = (|| {
-        let db = aikoql_storage_v2::snapshot::restore_from(dir, temp.clone())
-            .map_err(|e| format!("verify backup lineage: {e}"))?;
-        db.get(aikoql_kernel::storage::repository::K_SOURCE_TABLE_SECRET)
-            .map_err(|e| format!("read backup lineage: {e}"))
+    let pinned = PinnedRestore {
+        dir: std::env::temp_dir().join(format!(
+            "aikoql-restore-pinned-{}-{nonce}",
+            std::process::id()
+        )),
+    };
+    let result: Result<(), String> = (|| {
+        let db = aikoql_storage_v2::snapshot::restore_from(backup, temp.clone())
+            .map_err(|e| format!("verify backup: {e}"))?;
+        let mut last_event_key = b"ke/".to_vec();
+        last_event_key.extend_from_slice(&u64::MAX.to_be_bytes());
+        let (last_key, last_value) = db
+            .predecessor(b"ke/", &last_event_key)
+            .map_err(|e| format!("read backup journal: {e}"))?
+            .ok_or("backup has no journal event to attest its timeline")?;
+        // Take a fresh engine-native snapshot of the verified materialization.
+        // The later swap reads this private copy, never the caller's mutable path.
+        db.snapshot_to(&pinned.dir)
+            .map_err(|e| format!("pin verified backup: {e}"))?;
+        drop(db);
+        let raw = aikoql_storage_v2::engine::AikoqlStorageEngineV2::open(target)
+            .map_err(|e| format!("read target journal: {e}"))?;
+        let target_event = aikoql_kernel::StorageEngine::get(&raw, &last_key)
+            .map_err(|e| format!("read target journal: {e}"))?;
+        if target_event.as_deref() != Some(last_value.as_slice()) {
+            return Err(
+                "different database timeline; target erasures cannot be replayed into this backup"
+                    .into(),
+            );
+        }
+        Ok(())
     })();
     let _ = std::fs::remove_dir_all(&temp);
-    result
+    result?;
+    Ok(pinned)
 }
 pub(crate) fn run_backup(db_path: &str) {
     let ts = std::time::SystemTime::now()
@@ -129,53 +169,46 @@ pub(crate) fn run_restore(backup_dir: &str, target_path: &str) {
         .into_iter()
         .map(|(koid, _)| koid)
         .collect();
+    let mut pinned = None;
     let (kernel, admin) = if erased.is_empty() {
         (kernel, admin)
     } else {
-        // The verified snapshot must carry the same database-local secret as
-        // the target. Paths and meta.json are not lineage: either can be reused
-        // or edited while a KOID names unrelated content in a donor store.
+        // An audit-event prefix proves this backup belongs to the target's
+        // current timeline, including snapshots from before the source-index
+        // marker existed. A copied marker alone cannot distinguish a fork.
         drop(admin);
         drop(kernel);
-        let backup_lineage = verified_snapshot_lineage(std::path::Path::new(backup_dir))
+        pinned = Some(
+            pin_ancestor_snapshot(
+                std::path::Path::new(backup_dir),
+                std::path::Path::new(target_path),
+            )
             .unwrap_or_else(|e| {
                 eprintln!("restore: {e}");
                 std::process::exit(1);
-            });
-        let raw = aikoql_storage_v2::engine::AikoqlStorageEngineV2::open(target_path)
-            .unwrap_or_else(|e| {
-                eprintln!("restore: read target lineage: {e}");
-                std::process::exit(1);
-            });
-        let target_lineage = aikoql_kernel::StorageEngine::get(
-            &raw,
-            aikoql_kernel::storage::repository::K_SOURCE_TABLE_SECRET,
-        )
-        .unwrap_or_else(|e| {
-            eprintln!("restore: read target lineage: {e}");
-            std::process::exit(1);
-        });
-        drop(raw);
-        if backup_lineage.is_none() || backup_lineage != target_lineage {
-            eprintln!("restore: different database lineage; target erasures cannot be replayed into this backup");
-            std::process::exit(1);
-        }
+            }),
+        );
         let (reopened, admin) = engine::open_kernel_auto(target_path).unwrap_or_else(|e| {
+            drop(pinned.take());
             eprintln!("restore: reopen target: {e}");
             std::process::exit(1);
         });
         let admin = admin.unwrap_or_else(|| {
+            drop(pinned.take());
             eprintln!("storage admin unavailable on this backend");
             std::process::exit(1);
         });
         (reopened, admin)
     };
-    let info = admin
-        .restore_from(std::path::Path::new(backup_dir))
-        .unwrap_or_else(|e| {
-            eprintln!("restore: {}", e);
-            std::process::exit(1);
-        });
+    let restore_path = pinned
+        .as_ref()
+        .map_or_else(|| std::path::Path::new(backup_dir), |p| p.dir.as_path());
+    let restored = admin.restore_from(restore_path);
+    drop(pinned);
+    let info = restored.unwrap_or_else(|e| {
+        eprintln!("restore: {}", e);
+        std::process::exit(1);
+    });
     // The old handle still holds the replaced journal head, HLC and auth state.
     // Erasure replay must run through a kernel opened on the restored rows.
     drop(admin);

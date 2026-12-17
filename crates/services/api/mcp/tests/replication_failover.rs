@@ -2271,6 +2271,20 @@ fn offline_cli_restore_reopens_the_restored_journal_before_replaying_erasures() 
         .find_map(|line| line.strip_prefix("Backup created: "))
         .expect("backup path");
     common::register_temp_path(Path::new(backup_dir));
+    // A previous-release backup has the same audit history but predates the
+    // source-index secret. The restore proof must not depend on that marker.
+    let legacy_db = tmp("cli-restore-legacy-image");
+    let legacy_backup = tmp("cli-restore-legacy-snapshot");
+    let image = aikoql_storage_v2::snapshot::restore_from(Path::new(backup_dir), legacy_db.clone())
+        .unwrap();
+    image
+        .write(&[
+            aikoql_storage_v2::wal::Op::Delete(b"meta/source_table_index_secret".to_vec()),
+            aikoql_storage_v2::wal::Op::Delete(b"meta/source_table_trusted_index".to_vec()),
+        ])
+        .unwrap();
+    image.snapshot_to(&legacy_backup).unwrap();
+    drop(image);
 
     let mut m = Mcp::start(&db, &[]);
     let gone = m.tool(
@@ -2282,7 +2296,11 @@ fn offline_cli_restore_reopens_the_restored_journal_before_replaying_erasures() 
     drop(m);
 
     let restored = Command::new(bin())
-        .args(["restore", backup_dir, db.to_str().unwrap()])
+        .args([
+            "restore",
+            legacy_backup.to_str().unwrap(),
+            db.to_str().unwrap(),
+        ])
         .output()
         .unwrap();
     assert!(
