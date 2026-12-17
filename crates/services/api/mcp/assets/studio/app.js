@@ -309,6 +309,7 @@ function loadTenants() {
     // The active panel may already have loaded under its initial selector.
     // Applying a remembered tenant programmatically does not fire change.
     if (activePanel === 'ontology' && ot.value !== cur) ot.dispatchEvent(new Event('change', {bubbles: true}));
+    if (activePanel === 'sources' && st.value !== srcCur) st.dispatchEvent(new Event('change', {bubbles: true}));
   }).catch(() => {});
 }
 
