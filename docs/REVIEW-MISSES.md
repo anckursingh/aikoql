@@ -54,3 +54,4 @@ miss only, not design detail.
 | 2026-12-17 | #90 (second re-review) | Recording a new run changed its input programmatically but left the prior run actionable | Programmatic context invalidation | Item 16 and held-response Studio Chrome recorded-run tests |
 | 2026-12-17 | #90 (second re-review) | Same-table history and revision responses could overwrite a later page or version choice | Same-identity selection race | Item 16 and held-response Studio Chrome history tests |
 | 2026-12-17 | #90 (whole-feature re-review) | A stored startup tenant changed the selector without reloading the ontology | Startup context attribution | Item 16 and both-order Studio Chrome startup tests |
+| 2026-12-17 | #90 (second re-review) | The startup tenant fix covered Ontology but left Global source cards under a tenant selector | Cross-panel startup attribution | Item 16 and both-order Data Sources startup Chrome tests |

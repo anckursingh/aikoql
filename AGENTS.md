@@ -176,7 +176,8 @@ Answer each item for the change, with the test that pins the answer:
     a failed or successful new load? Typing a new run/query or toggling a mode must invalidate
     immediately on input/change, before the next Load/Run click; release a held old response
     after the edit in the browser test. Programmatic selector or run changes need the same
-    invalidation as user events, including during startup. Version each request when a user
+    invalidation as user events, including during startup on every panel with a tenant-attributed
+    read; check both the active panel's loaded content and its selector. Version each request when a user
     selects a different page or revision of the same record; a matching ID alone does not
     identify the current selection. Test both response orders with held browser requests.
     If an action submits a version-pinned set from paged data,
