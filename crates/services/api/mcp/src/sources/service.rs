@@ -384,6 +384,10 @@ pub(crate) fn tool_source_schema_tables(k: &Kernel, args: &J) -> Result<J, Strin
     let mut subject = crate::session::subject_of(args);
     subject.tenant = tenant.clone();
     if legacy {
+        // A deployed Read Deny applies before the first index lookup, even for
+        // an empty source. Admin is a role, not a bypass of a deployed Deny.
+        k.authorize_source_schema_catalog(&subject, tenant.as_deref())
+            .map_err(|_| "legacy schema catalog unavailable".to_string())?;
         // The old tenant/type index contains dropped heads as well as live ones.
         // Each call examines at most limit + 1 entries of this tenant, even when
         // most belong to another source or have connector provenance now.
@@ -395,23 +399,26 @@ pub(crate) fn tool_source_schema_tables(k: &Kernel, args: &J) -> Result<J, Strin
                 limit as usize + 1,
             )
             .map_err(|e| e.to_string())?;
-        let has_more = page.koids.len() > limit as usize;
+        // Check the lookahead too. A denied or missing row must not become a
+        // KOID cursor, a count signal, or a successful empty page.
+        let mut readable = Vec::with_capacity(page.koids.len());
+        for id in page.koids {
+            let ko = k
+                .get(subject.clone(), &id)
+                .map_err(|_| "legacy schema catalog unavailable".to_string())?;
+            if ko.metadata.type_name != store::T_TABLE || ko.metadata.tenant != tenant {
+                return Err("legacy schema catalog unavailable".into());
+            }
+            readable.push((id, ko));
+        }
+        let has_more = readable.len() > limit as usize;
         let mut tables = Vec::new();
         let mut next_after = None;
-        for id in page.koids.into_iter().take(limit as usize) {
+        for (id, ko) in readable.into_iter().take(limit as usize) {
             next_after = Some(id.to_hex());
-            let ko = match k.get(subject.clone(), &id) {
-                Ok(ko) => ko,
-                Err(
-                    aikoql_kernel::KError::AccessDenied { .. } | aikoql_kernel::KError::NotFound(_),
-                ) => continue,
-                Err(e) => return Err(e.to_string()),
-            };
-            if ko.metadata.type_name != store::T_TABLE
-                || ko.metadata.tenant != tenant
-                || k.source_schema_trust_version(&id)
-                    .map_err(|e| e.to_string())?
-                    .is_some()
+            if k.source_schema_trust_version(&id)
+                .map_err(|e| e.to_string())?
+                .is_some()
             {
                 continue;
             }

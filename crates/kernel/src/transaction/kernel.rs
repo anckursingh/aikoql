@@ -6909,6 +6909,28 @@ impl Kernel {
             .scan_tenant_type_page_after_koid(tenant, type_name, after, limit)
     }
 
+    /// Preflight a source-table catalog read before walking any index key. A
+    /// deployed type-wide Read Deny applies even when this source has no rows,
+    /// so the catalog cannot act as an existence oracle under that policy.
+    pub fn authorize_source_schema_catalog(
+        &self,
+        subject: &Subject,
+        tenant: Option<&str>,
+    ) -> KResult<()> {
+        self.auth.read().unwrap().authorize_parts(
+            subject,
+            &tenant.map(str::to_owned),
+            KOID::ZERO,
+            &SecurityDescriptor {
+                owner: "system".into(),
+                acl: vec![],
+                classification: None,
+            },
+            "aikoql:source-table",
+            Action::Read,
+        )
+    }
+
     /// One source's recorded table IDs; the index includes tombstoned heads.
     pub fn source_table_koids_page(
         &self,

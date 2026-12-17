@@ -6523,127 +6523,139 @@ models:
             vec![source.clone(), sqlite_source("empty", Some("t1"))],
             vec![],
             || {
-            let engine =
-                std::sync::Arc::new(aikoql_storage_v2::AikoqlStorageEngineV2::open(&db).unwrap());
-            let k =
-                crate::Kernel::open(engine.clone(), std::sync::Arc::new(crate::SystemClock), 42)
-                    .unwrap();
-            let metadata = ConnectorMetadata {
-                connector_type: "sqlite".into(),
-                label: "crm".into(),
-                containers: vec![
-                    ContainerInfo {
-                        name: "customers".into(),
-                        ..Default::default()
-                    },
-                    ContainerInfo {
-                        name: "orders".into(),
-                        ..Default::default()
-                    },
-                ],
-                ..Default::default()
-            };
-            crate::sources::store::record_snapshot(&k, &source, &metadata).unwrap();
-            let admin = crate::Subject::with_roles("admin", &["admin"]).in_tenant("t1");
-            let mut strip = WriteBatch::new();
-            let mut table_id = None;
-            for ty in [
-                crate::sources::store::T_SOURCE,
-                crate::sources::store::T_TABLE,
-                crate::sources::store::T_RUN,
-            ] {
-                for ko in k.scan_by_type(&admin, ty).unwrap() {
-                    if ty == crate::sources::store::T_TABLE && table_id.is_none() {
-                        table_id = Some(ko.koid);
+                let engine = std::sync::Arc::new(
+                    aikoql_storage_v2::AikoqlStorageEngineV2::open(&db).unwrap(),
+                );
+                let k = crate::Kernel::open(
+                    engine.clone(),
+                    std::sync::Arc::new(crate::SystemClock),
+                    42,
+                )
+                .unwrap();
+                let metadata = ConnectorMetadata {
+                    connector_type: "sqlite".into(),
+                    label: "crm".into(),
+                    containers: vec![
+                        ContainerInfo {
+                            name: "customers".into(),
+                            ..Default::default()
+                        },
+                        ContainerInfo {
+                            name: "orders".into(),
+                            ..Default::default()
+                        },
+                    ],
+                    ..Default::default()
+                };
+                crate::sources::store::record_snapshot(&k, &source, &metadata).unwrap();
+                let admin = crate::Subject::with_roles("admin", &["admin"]).in_tenant("t1");
+                let mut strip = WriteBatch::new();
+                let mut table_id = None;
+                for ty in [
+                    crate::sources::store::T_SOURCE,
+                    crate::sources::store::T_TABLE,
+                    crate::sources::store::T_RUN,
+                ] {
+                    for ko in k.scan_by_type(&admin, ty).unwrap() {
+                        if ty == crate::sources::store::T_TABLE && table_id.is_none() {
+                            table_id = Some(ko.koid);
+                        }
+                        strip.del([b"ssauth/".as_slice(), ko.koid.as_bytes()].concat());
                     }
-                    strip.del([b"ssauth/".as_slice(), ko.koid.as_bytes()].concat());
                 }
-            }
-            strip.del(b"meta/source_table_trusted_index".to_vec());
-            engine.write_batch(&strip).unwrap();
-            drop(k);
-            drop(engine);
+                strip.del(b"meta/source_table_trusted_index".to_vec());
+                engine.write_batch(&strip).unwrap();
+                drop(k);
+                drop(engine);
 
-            let reopened =
-                std::sync::Arc::new(aikoql_storage_v2::AikoqlStorageEngineV2::open(&db).unwrap());
-            let k =
-                crate::Kernel::open(reopened, std::sync::Arc::new(crate::SystemClock), 43).unwrap();
-            let head = k.journal_head().unwrap().0;
-            let id = table_id.unwrap().to_hex();
-            let (status, list) = m3_call(
-                &k,
-                &db,
-                "POST",
-                "/api/v1/sources/schema-tables",
-                serde_json::json!({"source":"crm", "tenant":"t1", "legacy":true}),
-            );
-            assert_eq!(status, "200 OK", "{list}");
-            assert_eq!(list["data"]["tables"][0]["koid"], id);
-            assert_eq!(list["data"]["tables"][0]["provenance"], "legacy_unverified");
-            let (status, trusted) = m3_call(
-                &k,
-                &db,
-                "POST",
-                "/api/v1/sources/schema-tables",
-                serde_json::json!({"source":"crm", "tenant":"t1"}),
-            );
-            assert_eq!(status, "200 OK", "{trusted}");
-            assert!(trusted["data"]["tables"].as_array().unwrap().is_empty());
-            let (status, history) = m3_call(
-                &k,
-                &db,
-                "POST",
-                "/api/v1/sources/schema-history",
-                serde_json::json!({"koid":id, "tenant":"t1", "legacy":true}),
-            );
-            assert_eq!(status, "200 OK", "{history}");
-            assert_eq!(history["data"]["versions"][0]["version"], 1);
-            assert_eq!(history["data"]["provenance"], "legacy_unverified");
-            assert_eq!(
-                k.journal_head().unwrap().0,
-                head,
-                "legacy reads must not write"
-            );
-            let (status, _) = m3_call(
-                &k,
-                &db,
-                "POST",
-                "/api/v1/sources/schema-history",
-                serde_json::json!({"koid":id, "tenant":"t2", "legacy":true}),
-            );
-            assert!(
-                !status.starts_with("200"),
-                "another tenant read old history"
-            );
-            k.deploy_policy(
-                "HideSourceTables",
-                "deny",
-                "admin",
-                "read",
-                crate::sources::store::T_TABLE,
-                None,
-                &crate::Subject::with_roles("operator", &["admin"]),
-            )
-            .unwrap();
-            let (status, denied) = m3_call(
-                &k,
-                &db,
-                "POST",
-                "/api/v1/sources/schema-tables",
-                serde_json::json!({"source":"crm", "tenant":"t1", "legacy":true, "limit":1}),
-            );
-            assert!(!status.starts_with("200"), "a denied table leaked a page: {denied}");
-            assert!(!denied.to_string().contains(&id), "a denied ID leaked: {denied}");
-            let (empty_status, empty_denied) = m3_call(
-                &k,
-                &db,
-                "POST",
-                "/api/v1/sources/schema-tables",
-                serde_json::json!({"source":"empty", "tenant":"t1", "legacy":true, "limit":1}),
-            );
-            assert_eq!(empty_status, status, "a Deny revealed whether tables exist");
-            assert_eq!(empty_denied["error"], denied["error"]);
-        });
+                let reopened = std::sync::Arc::new(
+                    aikoql_storage_v2::AikoqlStorageEngineV2::open(&db).unwrap(),
+                );
+                let k = crate::Kernel::open(reopened, std::sync::Arc::new(crate::SystemClock), 43)
+                    .unwrap();
+                let head = k.journal_head().unwrap().0;
+                let id = table_id.unwrap().to_hex();
+                let (status, list) = m3_call(
+                    &k,
+                    &db,
+                    "POST",
+                    "/api/v1/sources/schema-tables",
+                    serde_json::json!({"source":"crm", "tenant":"t1", "legacy":true}),
+                );
+                assert_eq!(status, "200 OK", "{list}");
+                assert_eq!(list["data"]["tables"][0]["koid"], id);
+                assert_eq!(list["data"]["tables"][0]["provenance"], "legacy_unverified");
+                let (status, trusted) = m3_call(
+                    &k,
+                    &db,
+                    "POST",
+                    "/api/v1/sources/schema-tables",
+                    serde_json::json!({"source":"crm", "tenant":"t1"}),
+                );
+                assert_eq!(status, "200 OK", "{trusted}");
+                assert!(trusted["data"]["tables"].as_array().unwrap().is_empty());
+                let (status, history) = m3_call(
+                    &k,
+                    &db,
+                    "POST",
+                    "/api/v1/sources/schema-history",
+                    serde_json::json!({"koid":id, "tenant":"t1", "legacy":true}),
+                );
+                assert_eq!(status, "200 OK", "{history}");
+                assert_eq!(history["data"]["versions"][0]["version"], 1);
+                assert_eq!(history["data"]["provenance"], "legacy_unverified");
+                assert_eq!(
+                    k.journal_head().unwrap().0,
+                    head,
+                    "legacy reads must not write"
+                );
+                let (status, _) = m3_call(
+                    &k,
+                    &db,
+                    "POST",
+                    "/api/v1/sources/schema-history",
+                    serde_json::json!({"koid":id, "tenant":"t2", "legacy":true}),
+                );
+                assert!(
+                    !status.starts_with("200"),
+                    "another tenant read old history"
+                );
+                k.deploy_policy(
+                    "HideSourceTables",
+                    "deny",
+                    "admin",
+                    "read",
+                    crate::sources::store::T_TABLE,
+                    None,
+                    &crate::Subject::with_roles("operator", &["admin"]),
+                )
+                .unwrap();
+                let (status, denied) = m3_call(
+                    &k,
+                    &db,
+                    "POST",
+                    "/api/v1/sources/schema-tables",
+                    serde_json::json!({"source":"crm", "tenant":"t1", "legacy":true, "limit":1}),
+                );
+                assert!(
+                    !status.starts_with("200"),
+                    "a denied table leaked a page: {denied}"
+                );
+                assert!(
+                    !denied.to_string().contains(&id),
+                    "a denied ID leaked: {denied}"
+                );
+                let (empty_status, empty_denied) = m3_call(
+                    &k,
+                    &db,
+                    "POST",
+                    "/api/v1/sources/schema-tables",
+                    serde_json::json!({"source":"empty", "tenant":"t1", "legacy":true, "limit":1}),
+                );
+                assert_eq!(empty_status, status, "a Deny revealed whether tables exist");
+                assert_eq!(empty_denied["error"], denied["error"]);
+            },
+        );
         let _ = std::fs::remove_dir_all(&db);
     }
 
