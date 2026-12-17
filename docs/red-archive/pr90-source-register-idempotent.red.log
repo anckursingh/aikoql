@@ -1,0 +1,19 @@
+   Compiling aikoql v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/feature+enterprise-tiers/crates/services/api/mcp)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 14.66s
+     Running unittests src/main.rs (target/debug/deps/aikoql-a85d67e7b87cb075)
+
+running 1 test
+
+thread 'sources::registry_tests::duplicate_update_and_remove_follow_the_documented_semantics' (59699826) panicked at crates/services/api/mcp/src/sources/registry_tests.rs:221:76:
+called `Result::unwrap()` on an `Err` value: "{\"ok\":false,\"error\":{\"code\":\"FAILED_PRECONDITION\",\"message\":\"FAILED_PRECONDITION: source crm is already registered in this scope; use source_update\",\"retryable\":false,\"suggestion\":\"Change the state the message names first (remove the mapping, use the update tool), then retry\",\"hint\":\"The current state does not allow this request\",\"next\":\"Change the state the message names first (remove the mapping, use the update tool), then retry\"}}"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test sources::registry_tests::duplicate_update_and_remove_follow_the_documented_semantics ... FAILED
+
+failures:
+
+failures:
+    sources::registry_tests::duplicate_update_and_remove_follow_the_documented_semantics
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1043 filtered out; finished in 0.02s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
