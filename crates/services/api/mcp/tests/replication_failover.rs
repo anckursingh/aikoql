@@ -2534,6 +2534,64 @@ fn standby_refuses_a_restored_store_with_pending_erasures() {
 }
 
 #[test]
+fn backup_cli_refuses_an_incomplete_archive_target() {
+    let db = tmp("archive-restore-backup-bypass");
+    let mut m = Mcp::start(&db, &[]);
+    m.remember(1);
+    drop(m);
+    let lock = PathBuf::from(format!("{}.restore-lock", db.display()));
+    common::register_temp_path(&lock);
+    std::fs::write(&lock, b"").unwrap();
+    let backup = Command::new(bin())
+        .args(["backup", db.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        !backup.status.success()
+            && String::from_utf8_lossy(&backup.stderr).contains("incomplete archive restore"),
+        "backup read a partial restore: {backup:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn server_refuses_an_archive_lock_through_a_symlinked_target() {
+    let root = tmp("archive-restore-real-parent");
+    std::fs::create_dir_all(&root).unwrap();
+    let db = root.join("kb");
+    let mut m = Mcp::start(&db, &[]);
+    m.remember(1);
+    drop(m);
+    let lock = PathBuf::from(format!("{}.restore-lock", db.display()));
+    common::register_temp_path(&lock);
+    std::fs::write(&lock, b"").unwrap();
+    let alias_root = tmp("archive-restore-aliased-target");
+    std::fs::create_dir_all(&alias_root).unwrap();
+    let alias_db = alias_root.join("kb");
+    std::os::unix::fs::symlink(&db, &alias_db).unwrap();
+    refused_restore_start(&alias_db, &[], "incomplete archive restore");
+}
+
+#[test]
+fn offline_cli_restore_refuses_while_the_server_has_the_store_open() {
+    let db = tmp("cli-restore-live-store-lock");
+    let mut m = Mcp::start(&db, &[]);
+    m.remember(1);
+    let backup = m.tool("backup", json!({"subject": "admin"}));
+    let backup_dir = backup["backup"].as_str().expect("backup path");
+    common::register_temp_path(Path::new(backup_dir));
+    let restore = Command::new(bin())
+        .args(["restore", backup_dir, db.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        !restore.status.success()
+            && String::from_utf8_lossy(&restore.stderr).contains("locked: database directory"),
+        "CLI restored a live server's store: {restore:?}"
+    );
+}
+
+#[test]
 fn offline_cli_restore_refuses_foreign_backup_when_target_has_erasures() {
     use aikoql_kernel::{Kernel, Metadata, RememberRequest, Subject, SystemClock, Value, KOID};
     use aikoql_storage_v2::engine::AikoqlStorageEngineV2;
