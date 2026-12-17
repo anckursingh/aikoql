@@ -1379,10 +1379,15 @@ async function main() {
     await page.click('[data-click="loadGraphAll"]'); await page.waitForTimeout(1500);
     ok('the global graph hides saved document objects and says how many', /saved document objects are in the knowledge base/.test(await page.innerText('#graph-banner')), await page.innerText('#graph-banner').catch(() => 'no banner'));
     await page.click('button[data-panel="documents"]'); await page.waitForTimeout(800);
+    await page.selectOption('#graph-tenant', 't1');
     await storyRow().locator('[data-click="viewDocumentGraph"]').click(); await page.waitForTimeout(2000);
+    ok('opening a document from Documents aligns the Graph tenant selector', await page.inputValue('#graph-tenant') === '');
     const banner = await page.innerText('#graph-banner');
     ok('the document graph states completeness and which page it draws', /complete in the knowledge base/.test(banner) && /Drawing 1–\d+ of \d+ entities/.test(banner) && /Browse all as a table/.test(banner), banner);
     ok('the graph offers a picker of saved documents, with this one selected', await page.evaluate(() => { const sel = document.getElementById('graph-document'); return sel.style.display !== 'none' && [...sel.options].some(o => /story[.]txt/.test(o.text) && o.selected); }));
+    const savedDocumentKoid = await page.inputValue('#graph-document');
+    const wrongGraphScope = await fetch(BASE + '/api/graph?detail=1&document=' + encodeURIComponent(savedDocumentKoid) + '&tenant=t1', {headers: H});
+    ok('document graph rejects a mismatched tenant filter at the public API', !wrongGraphScope.ok, wrongGraphScope.status);
     // "Browse all as a table" on the graph must take the user to the table (it lives on the Documents page)
     await page.click('#graph-banner [data-click="browseDocument"]'); await page.waitForTimeout(1500);
     ok('Browse all from the graph opens the Documents page with the table showing', await page.evaluate(() => document.getElementById('panel-documents').classList.contains('active') && /Everything saved for this document/.test(document.getElementById('doc-browse').innerText)), await page.evaluate(() => location.hash));
@@ -1710,6 +1715,11 @@ async function main() {
     ok('direct Ask tenant edit rejects a held reply', await page.evaluate(() =>
       document.getElementById('ask-result').textContent === '' && !document.getElementById('ask-submit').disabled));
     await page.selectOption('#ask-tenant', '');
+    await page.fill('#ask-question', 'old question');
+    await holdReply('**/api/v1/chat', { data: { answer: 'stale answer', grounded: true, retrieved: [] } },
+      () => page.click('#ask-submit'), () => page.fill('#ask-question', 'new question'));
+    ok('editing a pending Ask question rejects its old answer', await page.evaluate(() =>
+      document.getElementById('ask-result').textContent === '' && !document.getElementById('ask-submit').disabled));
     await page.click('button[data-panel="graph"]'); await page.waitForTimeout(250);
     let releaseOldGraph, startedOldGraph;
     const oldGraphPending = new Promise(resolve => { startedOldGraph = resolve; });
@@ -1726,8 +1736,25 @@ async function main() {
     ok('direct Graph tenant edit rejects a held reply', await page.evaluate(() =>
       document.getElementById('graph-tenant').value === 't1' && !graphNodes.get().some(n => n.id === 'stale-direct-graph')));
     await page.unroute(/\/api\/graph\?/, directGraphRoute);
+    const crossTenantDocs = route => route.fulfill({contentType:'application/json', body:JSON.stringify({data:{documents:[
+      {koid:'11111111111111111111111111111111', filename:'one.txt', tenant:'t1', graph:{status:'saved'}},
+      {koid:'22222222222222222222222222222222', filename:'two.txt', tenant:'t2', graph:{status:'saved'}}
+    ]}})});
+    await page.route('**/api/v1/list-documents', crossTenantDocs);
+    await page.click('[data-click="loadGraph"]'); await page.waitForTimeout(300);
+    ok('Graph document picker includes only the selected tenant', await page.evaluate(() =>
+      [...document.getElementById('graph-document').options].filter(o => o.value).map(o => o.value).join(',') === '11111111111111111111111111111111'));
+    await page.unroute('**/api/v1/list-documents', crossTenantDocs);
     await page.selectOption('#graph-tenant', '');
     await page.click('button[data-panel="query"]');
+    await page.evaluate(() => window.__cmSetValue('CREATE Thing { name: "ack-race" }'));
+    await holdReply(/\/api\/aikoql\?/, {created:'000000000000000000000000000000aa', version:1},
+      () => page.click('[data-click="runQuery"]'), () => page.selectOption('#query-tenant', 't1'));
+    ok('a committed CREATE still acknowledges its original tenant after a selector change', await page.evaluate(() =>
+      document.getElementById('query-results').textContent === ''
+      && /000000000000000000000000000000aa/.test(document.getElementById('toasts').textContent)
+      && /default tenant/.test(document.getElementById('toasts').textContent)));
+    await page.selectOption('#query-tenant', '');
     // ---- P1: light and dark, by system preference or by choice ----
     const lum = rgb => { const [r, g, b] = rgb.match(/[\d.]+/g).slice(0, 3).map(Number).map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
     const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
@@ -1811,6 +1838,18 @@ async function main() {
     await page.fill('#login-user', 'admin'); await page.fill('#login-pass', PW);
     await page.click('[data-click="doLogin"]'); await page.waitForSelector('#login-overlay', { state: 'hidden', timeout: 10000 }).catch(() => {});
     ok('sign in again over a stale session cookie', await page.isHidden('#login-overlay'), await page.innerText('#login-error').catch(() => ''));
+    await page.click('button[data-panel="query"]');
+    await page.evaluate(() => window.__cmSetValue('MATCH Company RETURN *'));
+    await page.click('[data-click="runQuery"]'); await page.waitForTimeout(500);
+    ok('a result exists before signing out', (await page.locator('#query-results tbody tr').count()) > 0);
+    await page.click('#user-badge');
+    await page.waitForSelector('#login-overlay', {state:'visible', timeout:10000});
+    ok('signing out clears the password field', await page.inputValue('#login-pass') === '');
+    await page.fill('#login-user', 'admin'); await page.fill('#login-pass', PW);
+    await page.click('[data-click="doLogin"]');
+    await page.waitForSelector('#login-overlay', {state:'hidden', timeout:10000});
+    ok('a new session cannot see or export prior-session query rows', await page.evaluate(() =>
+      document.getElementById('query-results').textContent === '' && lastResult === null));
   } finally {
     await cleanup();
   }
