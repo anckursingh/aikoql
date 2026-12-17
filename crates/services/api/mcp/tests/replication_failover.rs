@@ -2327,6 +2327,92 @@ fn offline_cli_restore_reopens_the_restored_journal_before_replaying_erasures() 
 }
 
 #[test]
+fn offline_cli_restore_refuses_foreign_backup_when_target_has_erasures() {
+    let target = tmp("cli-restore-foreign-target");
+    let donor = tmp("cli-restore-foreign-donor");
+    let mut m = Mcp::start(&target, &[]);
+    let keep = m.remember(1);
+    let erased = m.remember(2);
+    drop(m);
+    let clone_backup = Command::new(bin())
+        .args(["backup", target.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        clone_backup.status.success(),
+        "{}",
+        String::from_utf8_lossy(&clone_backup.stderr)
+    );
+    let clone_output = String::from_utf8_lossy(&clone_backup.stdout);
+    let clone_dir = clone_output
+        .lines()
+        .find_map(|line| line.strip_prefix("Backup created: "))
+        .expect("clone backup path");
+    common::register_temp_path(Path::new(clone_dir));
+    let cloned = Command::new(bin())
+        .args(["restore", clone_dir, donor.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        cloned.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cloned.stderr)
+    );
+
+    let mut donor_server = Mcp::start(&donor, &[]);
+    let foreign = donor_server.tool(
+        "remember",
+        json!({"subject": "admin", "koid": erased, "type_name": "note", "properties": {"n": 99}}),
+    );
+    assert_eq!(foreign["koid"], erased);
+    drop(donor_server);
+    let backup = Command::new(bin())
+        .args(["backup", donor.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        backup.status.success(),
+        "{}",
+        String::from_utf8_lossy(&backup.stderr)
+    );
+    let backup_output = String::from_utf8_lossy(&backup.stdout);
+    let backup_dir = backup_output
+        .lines()
+        .find_map(|line| line.strip_prefix("Backup created: "))
+        .expect("backup path");
+    common::register_temp_path(Path::new(backup_dir));
+
+    let mut m = Mcp::start(&target, &[]);
+    let gone = m.tool(
+        "forget",
+        json!({"subject": "admin", "koid": erased, "mode": "erase"}),
+    );
+    assert_eq!(gone["koid"], erased);
+    drop(m);
+
+    let restore = Command::new(bin())
+        .args(["restore", backup_dir, target.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        !restore.status.success(),
+        "a foreign KOID collision erased the donor object: {}",
+        String::from_utf8_lossy(&restore.stdout)
+    );
+    assert!(
+        String::from_utf8_lossy(&restore.stderr).contains("different database"),
+        "{}",
+        String::from_utf8_lossy(&restore.stderr)
+    );
+    let mut m = Mcp::start(&target, &[]);
+    assert_eq!(
+        m.tool("get", json!({"subject": "admin", "koid": keep}))["properties"]["n"],
+        1,
+        "a refused restore must not replace the target"
+    );
+}
+
+#[test]
 fn a_restore_to_before_an_erase_erases_it_again_and_a_cut_ledger_is_refused() {
     const CANARY: &str = "CANARY-ledger-41c7b2";
     let (ldir, store) = (tmp("ledger-leader"), tmp("ledger-archive"));
