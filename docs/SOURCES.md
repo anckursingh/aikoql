@@ -243,7 +243,9 @@ adds them to the metrics scrape (`aikoql_source_discoveries_total{mode}`, `aikoq
   enrichment version.
 - **Field keys follow stored tenant identity.** An unscoped admin reading an ordinary encrypted
   object's history uses that object's recorded tenant key. A reader's absent tenant scope must not
-  select the default key for a tenant object; the key-roll tests cover current and retired keys.
+  select the default key for a tenant object. New writes also use the recorded tenant, even when
+  an admin writes without a tenant scope. Reads still accept prior-release ciphertext that such an
+  admin wrote under the default key. The key-roll tests cover current and retired keys.
 - **Governed records carry no field encryption.** An `[encryption.policies]` entry naming a governed type is
   refused when the config loads. An ontology saved with such a policy before governed writes holds ciphertext.
   To upgrade such a database:
