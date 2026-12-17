@@ -2408,6 +2408,92 @@ fn offline_cli_restore_refuses_foreign_backup_when_target_has_erasures() {
 }
 
 #[test]
+fn offline_cli_restore_refuses_diverged_fork_with_reused_koid() {
+    use aikoql_kernel::{Kernel, Metadata, RememberRequest, Subject, SystemClock, Value, KOID};
+    use aikoql_storage_v2::engine::AikoqlStorageEngineV2;
+    use std::sync::Arc;
+    let target = tmp("cli-restore-fork-target");
+    let fork = tmp("cli-restore-fork-donor");
+    let mut m = Mcp::start(&target, &[]);
+    let id = m.remember(2);
+    drop(m);
+    let parent_backup = Command::new(bin())
+        .args(["backup", target.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(parent_backup.status.success());
+    let parent_output = String::from_utf8_lossy(&parent_backup.stdout);
+    let parent_dir = parent_output
+        .lines()
+        .find_map(|line| line.strip_prefix("Backup created: "))
+        .unwrap();
+    common::register_temp_path(Path::new(parent_dir));
+    let cloned = Command::new(bin())
+        .args(["restore", parent_dir, fork.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        cloned.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cloned.stderr)
+    );
+    let mut fork_server = Mcp::start(&fork, &[]);
+    fork_server.tool(
+        "forget",
+        json!({"subject": "admin", "koid": id, "mode": "erase"}),
+    );
+    drop(fork_server);
+    let storage = Arc::new(AikoqlStorageEngineV2::open(&fork).unwrap());
+    let kernel = Kernel::open(storage, Arc::new(SystemClock), 7).unwrap();
+    let mut request = RememberRequest::create(
+        Subject::with_roles("admin", &["admin"]),
+        Metadata {
+            type_name: "note".into(),
+            tenant: None,
+            schema_version: 1,
+            tags: vec![],
+        },
+    );
+    request.koid = Some(KOID::from_hex(&id).unwrap());
+    request.expected_version = Some(0);
+    request.properties.insert("n".into(), Value::Int(99));
+    assert_eq!(kernel.remember(request).unwrap().koid.to_hex(), id);
+    drop(kernel);
+    let fork_backup = Command::new(bin())
+        .args(["backup", fork.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(fork_backup.status.success());
+    let fork_output = String::from_utf8_lossy(&fork_backup.stdout);
+    let fork_dir = fork_output
+        .lines()
+        .find_map(|line| line.strip_prefix("Backup created: "))
+        .unwrap();
+    common::register_temp_path(Path::new(fork_dir));
+
+    let mut m = Mcp::start(&target, &[]);
+    m.tool(
+        "forget",
+        json!({"subject": "admin", "koid": id, "mode": "erase"}),
+    );
+    drop(m);
+    let restore = Command::new(bin())
+        .args(["restore", fork_dir, target.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        !restore.status.success(),
+        "diverged fork was accepted: {}",
+        String::from_utf8_lossy(&restore.stdout)
+    );
+    assert!(
+        String::from_utf8_lossy(&restore.stderr).contains("different database timeline"),
+        "{}",
+        String::from_utf8_lossy(&restore.stderr)
+    );
+}
+
+#[test]
 fn a_restore_to_before_an_erase_erases_it_again_and_a_cut_ledger_is_refused() {
     const CANARY: &str = "CANARY-ledger-41c7b2";
     let (ldir, store) = (tmp("ledger-leader"), tmp("ledger-archive"));
