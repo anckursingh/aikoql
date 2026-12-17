@@ -200,7 +200,10 @@ Answer each item for the change, with the test that pins the answer:
     is hidden: a header change can alter that panel's selector without advancing its own request
     epoch. Invalidate every hidden panel when its selector changes programmatically, and bind
     each response to the scope captured when its request started. Give each result
-    surface its own request generation: two requests for the same tenant, run, or source can
+    surface, including Query exports, Graph nodes/tooltips and Ask answers, a clear-on-change
+    path and a post-await generation check. Test direct panel selectors and header propagation
+    with a held response; re-enable controls whose previous request was invalidated. Two requests
+    for the same tenant, run, or source can
     finish in reverse order. A changed checkbox, declaration, or editor field invalidates a
     preview and its publish pins immediately; a successful write invalidates the old loaded
     revision even when the owner declines to discard another form's unsaved draft. Treat a

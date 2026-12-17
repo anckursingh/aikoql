@@ -74,3 +74,4 @@ miss only, not design detail.
 | 2026-12-17 | #90 (strict re-review) | A header tenant change left a hidden Ontology review response able to populate the new tenant's panel | Hidden-panel ontology invalidation | Item 16 and held review-run browser regression |
 | 2026-12-17 | #90 (stage-5 re-review) | A Save continuation could repaint status after a newer same-tenant load completed | Post-refresh result attribution | Item 16 and held-reload browser regression |
 | 2026-12-17 | #90 (stage-5 re-review) | Schema history was tested on a persisted server only before restart | Restart read coverage | Item 4 and public HTTP reopen/page/exact regression |
+| 2026-12-17 | #90 (stage-5 reviews) | Hidden Query, Graph and Ask panels kept results and accepted delayed replies after a tenant change | Cross-panel result attribution | Item 16 and held-response Chrome panel tests |
