@@ -461,7 +461,8 @@ pub(crate) fn tool_source_schema_tables(k: &Kernel, args: &J) -> Result<J, Strin
     let o = args_obj(args)?;
     let tenant = tenant_arg(o)?;
     let source = name_arg(o.get("source"), "source")?;
-    find_source(k, &source, tenant.as_deref()).map_err(|_| "source not found")?;
+    // Recorded history outlives an active registration. The provenance-checked index and
+    // per-row read authorization below determine which tables this caller may inspect.
     let legacy = match o.get("legacy") {
         None | Some(J::Null) => false,
         Some(J::Bool(v)) => *v,
@@ -650,7 +651,8 @@ pub(crate) fn tool_source_schema_history(k: &Kernel, args: &J) -> Result<J, Stri
             _ => None,
         })
         .ok_or("schema history not found")?;
-    find_source(k, source, tenant.as_deref()).map_err(|_| "schema history not found")?;
+    // The head and version-page reads authorize this recorded source. A removed registration
+    // does not erase its schema history or make historical reads depend on registry health.
     if let Some(ts) = at {
         let before = ts.checked_add(1);
         let (mut versions, _) = if legacy {

@@ -109,6 +109,45 @@ fn a_same_tenant_note_at_the_predictable_id_is_preserved_by_source_register() {
     assert_eq!(note.version, 1);
 }
 
+#[test]
+fn removed_source_keeps_its_recorded_schema_catalog_and_history() {
+    let rig = Rig::new("reg-retained-schema");
+    let db = crm_db("reg-retained-schema-db");
+    let file = rig.secret("acme", "crm.url", db.to_str().unwrap());
+    let tenant_dir = format!("{}/{{tenant}}", dir_str(&rig.dir));
+    with_policy(vec![], &[], &[&tenant_dir], || {
+        rig.admin(
+            "source_register",
+            Some("acme"),
+            sqlite("crm", &format!("file:{file}")),
+        )
+        .unwrap();
+        rig.admin("discover_source", Some("acme"), json!({"source":"crm"}))
+            .unwrap();
+        let before = super::service::tool_source_schema_tables(
+            &rig.k,
+            &json!({"source":"crm", "tenant":"acme", "subject":"ops", "roles":["admin"]}),
+        )
+        .unwrap();
+        let table = before["tables"][0]["koid"].as_str().unwrap().to_string();
+        rig.admin("source_remove", Some("acme"), json!({"name":"crm"}))
+            .unwrap();
+        assert!(rig.names(Some("acme")).is_empty());
+        let after = super::service::tool_source_schema_tables(
+            &rig.k,
+            &json!({"source":"crm", "tenant":"acme", "subject":"ops", "roles":["admin"]}),
+        )
+        .unwrap();
+        assert_eq!(after["tables"], before["tables"]);
+        let history = super::service::tool_source_schema_history(
+            &rig.k,
+            &json!({"koid":table, "tenant":"acme", "subject":"ops", "roles":["admin"]}),
+        )
+        .unwrap();
+        assert!(!history["versions"].as_array().unwrap().is_empty());
+    });
+}
+
 impl Rig {
     fn new(tag: &str) -> Rig {
         Rig::on(kernel(), tag)

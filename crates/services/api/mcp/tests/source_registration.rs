@@ -294,9 +294,36 @@ fn runtime_registration_end_to_end_with_restart_tenants_roles_and_no_secret_anyw
     assert_eq!(live.names(Some("acme")), ["crm"]);
     let d = live.admin("POST", "/api/v1/sources/discover", json!({"source": "crm"}));
     assert_eq!(d.status, 200, "after a restart: {}", d.body);
+    let catalog_before = live.admin(
+        "POST",
+        "/api/v1/sources/schema-tables",
+        json!({"source": "crm"}),
+    );
+    assert_eq!(catalog_before.status, 200, "{}", catalog_before.body);
+    let before: J = serde_json::from_str(&catalog_before.body).unwrap();
+    let table = before["data"]["tables"][0]["koid"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let gone = live.admin("POST", "/api/v1/sources/remove", json!({"name": "crm"}));
     assert_eq!(gone.status, 200, "{}", gone.body);
     assert!(live.names(None).is_empty());
+    let catalog_after = live.admin(
+        "POST",
+        "/api/v1/sources/schema-tables",
+        json!({"source": "crm"}),
+    );
+    assert_eq!(catalog_after.status, 200, "{}", catalog_after.body);
+    let after: J = serde_json::from_str(&catalog_after.body).unwrap();
+    assert_eq!(after["data"]["tables"], before["data"]["tables"]);
+    let history = live.admin(
+        "POST",
+        "/api/v1/sources/schema-history",
+        json!({"koid": table}),
+    );
+    assert_eq!(history.status, 200, "{}", history.body);
+    let hist: J = serde_json::from_str(&history.body).unwrap();
+    assert!(!hist["data"]["versions"].as_array().unwrap().is_empty());
     let metrics = http(live.srv.port, "GET", "/metrics", Some(&live.admin), "");
     live.seen.borrow_mut().push(metrics.body);
 

@@ -265,12 +265,15 @@ Answer each item for the change, with the test that pins the answer:
     query writes also need an origin-labelled acknowledgement if their result panel
     was invalidated. Check every action sharing a write-capable route, including alternate
     result views, for both immediate and delayed write acknowledgements. A same-tenant ontology
-    reload invalidates semantic playground answers.
+    reload invalidates semantic playground answers. Refreshing a catalog invalidates every
+    dependent selection, detail, preview and held query before replacing its entries.
     After a confirmed ontology write, clear every display derived from the prior revision even
     when a dirty draft makes the user decline the refresh; preserve the draft text but disable
     its publish action. A history control must enumerate persisted records independently of
     truncated live summaries, including deleted heads, with bounded pages. Index such pages by
     every selection key (tenant and source here), and prove their provenance before indexing:
+    historical reads must remain available after the live registration is removed, with read
+    failures kept distinct from a genuinely absent historical record.
     caller-created records must not hide another source's history. Clean old index keys on upgrade
     in bounded pages and fail closed on a standby until its marker arrives. Background writers
     must skip records whose version is an operator-visible schema revision. A successful decision,

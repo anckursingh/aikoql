@@ -2303,6 +2303,134 @@ async function main() {
     ok('editing a Fabric query invalidates its held response', !(await page.innerText('#fabric-query-msg')).includes('Executed') && !(await page.innerText('#fabric-plan')).includes('stale plan'));
     await page.unroute('**/fabric/v1/query', heldFabricQuery);
     await page.unroute('**/fabric/v1/catalog', catalogRoute);
+    let releaseCatalogQuery, catalogQueryStarted;
+    const catalogQuery = new Promise(resolve => { catalogQueryStarted = resolve; });
+    const heldCatalogQuery = route => {
+      releaseCatalogQuery = () => route.fulfill({contentType:'application/json', body:JSON.stringify({policy:'stale',plan:{text:'old dataset plan'},result:{results:[]}})});
+      catalogQueryStarted();
+    };
+    await page.route('**/fabric/v1/query', heldCatalogQuery);
+    await page.fill('#fabric-entity', 'District');
+    await page.selectOption('#fabric-datasets', 'LGD_DISTRICTS');
+    await page.click('[data-click="fabricRunQuery"]');
+    await Promise.race([catalogQuery, sleep(10000).then(() => { throw new Error('Fabric query before catalog refresh never started'); })]);
+    const changedCatalog = route => route.fulfill({contentType:'application/json', body:JSON.stringify({...fabricCatalog,
+      datasets:[{dataset_id:'NEW_DATASET',manifest_status:'LOADED',usable:true}]})});
+    await page.route('**/fabric/v1/catalog', changedCatalog);
+    await page.evaluate(() => loadFabricCatalog());
+    await page.waitForFunction(() => document.getElementById('fabric-datasets').textContent.includes('NEW_DATASET'));
+    await releaseCatalogQuery();
+    await page.waitForTimeout(100);
+    ok('Fabric catalog refresh clears detail and invalidates a held query for the old dataset',
+      (await page.innerText('#fabric-detail')).trim() === ''
+      && !(await page.innerText('#fabric-query-msg')).includes('Executed')
+      && !(await page.innerText('#fabric-plan')).includes('old dataset plan'));
+    await page.unroute('**/fabric/v1/query', heldCatalogQuery);
+    await page.unroute('**/fabric/v1/catalog', changedCatalog);
+    const malformedCatalog = route => route.fulfill({contentType:'application/json', body:'{"datasets":[null]}'});
+    await page.route('**/fabric/v1/catalog', malformedCatalog);
+    await page.evaluate(() => { loadFabricCatalog(); });
+    await page.waitForFunction(() => document.getElementById('fabric-msg').textContent.includes('Unavailable'));
+    await page.click('[data-click="fabricRunQuery"]');
+    ok('malformed Fabric catalog clears the cache and blocks a query',
+      (await page.locator('#fabric-datasets option').count()) === 0
+      && (await page.innerText('#fabric-query-msg')).includes('Load the Fabric catalog first'));
+    await page.unroute('**/fabric/v1/catalog', malformedCatalog);
+    await page.route('**/fabric/v1/catalog', changedCatalog);
+    await page.evaluate(() => { loadFabricCatalog(); });
+    await page.waitForFunction(() => document.getElementById('fabric-datasets').textContent.includes('NEW_DATASET'));
+    await page.selectOption('#fabric-datasets', 'NEW_DATASET');
+    const manyReasons = route => route.fulfill({status:403, contentType:'application/json',
+      body:JSON.stringify({error:'refused', reasons:Array(5000).fill('one control failed'), unenforced:Array(5000).fill('one control')})});
+    await page.route('**/fabric/v1/query', manyReasons);
+    await page.click('[data-click="fabricRunQuery"]');
+    await page.waitForFunction(() => document.getElementById('fabric-query-msg').textContent.includes('Refused'));
+    ok('Fabric refusal caps repeated reasons and controls before DOM rendering',
+      (await page.locator('#fabric-result .muted').count()) <= 45
+      && (await page.innerText('#fabric-result')).length < 10000);
+    await page.unroute('**/fabric/v1/query', manyReasons);
+    await page.unroute('**/fabric/v1/catalog', changedCatalog);
+    let releaseFirstRefresh, releaseSecondRefresh, firstRefreshStarted, secondRefreshStarted;
+    const firstRefresh = new Promise(resolve => { firstRefreshStarted = resolve; });
+    const secondRefresh = new Promise(resolve => { secondRefreshStarted = resolve; });
+    let refreshCalls = 0;
+    const heldRefresh = route => {
+      refreshCalls++;
+      const release = () => route.fulfill({contentType:'application/json', body:JSON.stringify({...fabricCatalog,
+        datasets:[{dataset_id:'NEW_DATASET',manifest_status:'LOADED',usable:true}]})});
+      if (refreshCalls === 1) { releaseFirstRefresh = release; firstRefreshStarted(); }
+      else { releaseSecondRefresh = release; secondRefreshStarted(); }
+    };
+    await page.route('**/fabric/v1/catalog', heldRefresh);
+    await page.selectOption('#fabric-datasets', 'NEW_DATASET');
+    await page.evaluate(() => { loadFabricCatalog(); });
+    await Promise.race([firstRefresh, sleep(10000).then(() => { throw new Error('first Fabric refresh never started'); })]);
+    await page.evaluate(() => { loadFabricCatalog(); });
+    await Promise.race([secondRefresh, sleep(10000).then(() => { throw new Error('second Fabric refresh never started'); })]);
+    await page.click('[data-click="fabricRunQuery"]');
+    ok('Fabric query is unavailable while a catalog refresh is held',
+      (await page.innerText('#fabric-query-msg')).includes('Load the Fabric catalog first'));
+    await releaseSecondRefresh();
+    await page.waitForFunction(() => document.getElementById('fabric-datasets').options.length === 1);
+    await releaseFirstRefresh();
+    ok('overlapping Fabric refreshes retain a selected dataset',
+      await page.locator('#fabric-datasets option:checked').count() === 1);
+    await page.unroute('**/fabric/v1/catalog', heldRefresh);
+    const malformedRows = route => route.fulfill({contentType:'application/json', body:JSON.stringify({plan:'bad',result:{results:[null]},unenforced:[]})});
+    await page.route('**/fabric/v1/query', malformedRows);
+    await page.click('[data-click="fabricRunQuery"]');
+    await page.waitForFunction(() => document.getElementById('fabric-query-msg').textContent.includes('Refused'));
+    ok('Fabric malformed plan and row are refused before Executed',
+      !(await page.innerText('#fabric-query-msg')).includes('Executed'));
+    await page.unroute('**/fabric/v1/query', malformedRows);
+    const wideRows = Array.from({length:201}, (_, i) => {
+      const row = {row_id:i};
+      for (let c = 0; c < 101; c++) row['column_' + c] = c;
+      return row;
+    });
+    const wideQuery = route => route.fulfill({contentType:'application/json',
+      body:JSON.stringify({policy:'allowed',plan:{text:'bounded display'},result:{results:wideRows},unenforced:[]})});
+    await page.route('**/fabric/v1/query', wideQuery);
+    await page.click('[data-click="fabricRunQuery"]');
+    await page.waitForFunction(() => document.getElementById('fabric-query-msg').textContent.includes('Executed'));
+    ok('Fabric accepts a valid large answer while capping displayed rows and columns',
+      (await page.innerText('#fabric-result')).includes('201 row(s)')
+      && (await page.locator('#fabric-result table thead th').count()) <= 100
+      && (await page.locator('#fabric-result table tbody tr').count()) === 200);
+    await page.unroute('**/fabric/v1/query', wideQuery);
+    await page.route('**/fabric/v1/catalog', changedCatalog);
+    await page.click('button[data-panel="fabric"]');
+    await page.click('#fabric-catalog [data-click="fabricOpen"]');
+    const newlinePreview = route => route.fulfill({contentType:'text/plain',
+      body:JSON.stringify({event:'source', snapshot_id:'bounded'}) + '\n' + '\n'.repeat(1000000)});
+    await page.route('**/fabric/v1/sources/NEW_DATASET/rows/stream*', newlinePreview);
+    await page.click('[data-click="fabricPreview"]');
+    await page.waitForFunction(() => document.getElementById('fabric-preview').textContent.includes('Preview failed'));
+    ok('Fabric preview refuses a stream beyond its bounded parser budget',
+      (await page.innerText('#fabric-preview')).includes('display budget'));
+    await page.unroute('**/fabric/v1/sources/NEW_DATASET/rows/stream*', newlinePreview);
+    const malformedPreview = route => route.fulfill({contentType:'text/plain', body:'garbage\n'});
+    await page.route('**/fabric/v1/sources/NEW_DATASET/rows/stream*', malformedPreview);
+    await page.click('[data-click="fabricPreview"]');
+    await page.waitForFunction(() => document.getElementById('fabric-preview').textContent.includes('Preview failed'));
+    ok('Fabric malformed preview is an error rather than an empty result',
+      !(await page.innerText('#fabric-preview')).includes('0 row(s)'));
+    await page.unroute('**/fabric/v1/sources/NEW_DATASET/rows/stream*', malformedPreview);
+    const emptySourcePreview = route => route.fulfill({contentType:'text/plain', body:'{"event":"source"}\n'});
+    await page.route('**/fabric/v1/sources/NEW_DATASET/rows/stream*', emptySourcePreview);
+    await page.click('[data-click="fabricPreview"]');
+    await page.waitForFunction(() => document.getElementById('fabric-preview').textContent.includes('Preview failed'));
+    ok('Fabric source envelope without a snapshot is refused',
+      !(await page.innerText('#fabric-preview')).includes('0 row(s)'));
+    await page.unroute('**/fabric/v1/sources/NEW_DATASET/rows/stream*', emptySourcePreview);
+    const emptyErrorPreview = route => route.fulfill({contentType:'text/plain', body:'{"event":"error"}\n'});
+    await page.route('**/fabric/v1/sources/NEW_DATASET/rows/stream*', emptyErrorPreview);
+    await page.click('[data-click="fabricPreview"]');
+    await page.waitForFunction(() => document.getElementById('fabric-preview').textContent.includes('Source preview refused'));
+    ok('Fabric error event without a message is still a refusal',
+      !(await page.innerText('#fabric-preview')).includes('0 row(s)'));
+    await page.unroute('**/fabric/v1/sources/NEW_DATASET/rows/stream*', emptyErrorPreview);
+    await page.unroute('**/fabric/v1/catalog', changedCatalog);
     const ssoPage = await page.context().newPage();
     await ssoPage.goto(BASE + '/studio');
     const handoff = await ssoPage.evaluate(() => {
