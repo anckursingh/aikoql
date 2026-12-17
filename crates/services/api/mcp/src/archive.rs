@@ -359,19 +359,12 @@ pub(crate) fn erase_again(
     ));
     let mut erased = 0;
     for koid in koids {
-        let head = match kernel.get(ctx.clone(), koid) {
-            Ok(head) => head,
+        let recorded_source = match kernel.is_recorded_source_for_delete(ctx.clone(), koid) {
+            Ok(recorded_source) => recorded_source,
             Err(aikoql_kernel::KError::NotFound(_)) => continue,
-            Err(e) => return Err(format!("read {} before erase: {e}", koid.to_hex())),
+            Err(e) => return Err(format!("classify {} before erase: {e}", koid.to_hex())),
         };
-        let result = if matches!(
-            head.metadata.type_name.as_str(),
-            "aikoql:source"
-                | "aikoql:source-table"
-                | "aikoql:schema-run"
-                | "aikoql:source-profile"
-                | "aikoql:source-links"
-        ) {
+        let result = if recorded_source {
             kernel.forget_source_schema(
                 ctx.clone(),
                 koid,

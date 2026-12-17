@@ -6292,6 +6292,23 @@ impl Kernel {
         Ok(ko.metadata.type_name)
     }
 
+    /// Classify a current head for legal-erasure replay after Delete authorization. Replay
+    /// must choose the connector erase path for recorded sources, even when Read is denied.
+    /// Returning only this bit avoids opening properties or exposing the type name.
+    pub fn is_recorded_source_for_delete(
+        &self,
+        ctx: impl Into<KnowledgeContext>,
+        koid: &KOID,
+    ) -> KResult<bool> {
+        let ctx = ctx.into();
+        let ko = self.head_object(koid)?.ok_or(KError::NotFound(*koid))?;
+        self.auth
+            .read()
+            .unwrap()
+            .authorize(&ctx.subject, &ko, Action::Delete)?;
+        Ok(is_recorded_source_type(&ko.metadata.type_name))
+    }
+
     // ---- v0.3 K2: temporal reads -------------------------------------------
 
     /// Current wall-clock millis from the kernel clock — "now" for valid-time
@@ -8883,6 +8900,12 @@ mod tests {
             .insert("name".into(), Value::Text("customers".into()));
         let grant = SourceSchemaGrant::for_connector();
         let created = k.remember_source_schema(create, &grant).unwrap();
+        let operator = Subject::with_roles("operator", &["admin"]);
+        assert!(
+            k.is_recorded_source_for_delete(&operator, &created.koid)
+                .unwrap(),
+            "recorded source replay must take the connector erase path"
+        );
         for i in 2..=1001 {
             let mut req =
                 RememberRequest::update(admin.clone(), created.koid, meta("aikoql:source-table"));
