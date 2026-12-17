@@ -573,6 +573,27 @@ async function main() {
     await page.waitForSelector('#ontology-review-list [data-click="viewReviewProposal"]');
     await page.click('#ontology-review-list [data-click="viewReviewProposal"]');
     await page.waitForSelector('#ontology-review-detail [data-click="decideReviewProposal"]');
+    let releaseDecisionRefresh, decisionRefreshStarted;
+    const decisionRefreshRequest = new Promise(resolve => { decisionRefreshStarted = resolve; });
+    const stubDecision = route => route.fulfill({contentType: 'application/json', body: JSON.stringify({data: {state: 'approved'}})});
+    const holdDecisionRefresh = route => {
+      if (!route.request().postDataJSON().proposal) return route.continue();
+      releaseDecisionRefresh = () => route.continue(); decisionRefreshStarted();
+    };
+    await page.route('**/api/v1/ontology/review', stubDecision);
+    await page.route('**/api/v1/ontology/review-run', holdDecisionRefresh);
+    await page.click('#ontology-review-detail [data-kind="approve"]');
+    await Promise.race([decisionRefreshRequest, sleep(5000).then(() => { throw new Error('decision refresh did not start'); })]);
+    await page.fill('#ontology-review-run', 'd'.repeat(32));
+    await releaseDecisionRefresh(); await page.waitForTimeout(200);
+    ok('late decision refresh cannot report success under another run', !/Decision recorded/.test(await page.innerText('#ontology-review-status')));
+    await page.unroute('**/api/v1/ontology/review-run', holdDecisionRefresh);
+    await page.unroute('**/api/v1/ontology/review', stubDecision);
+    await page.fill('#ontology-review-run', recordedRun);
+    await page.click('[data-click="loadReviewRun"]');
+    await page.waitForSelector('#ontology-review-list [data-click="viewReviewProposal"]');
+    await page.click('#ontology-review-list [data-click="viewReviewProposal"]');
+    await page.waitForSelector('#ontology-review-detail [data-click="decideReviewProposal"]');
     // Recording a new run updates the run input programmatically. The old
     // proposal must disappear before the new run is opened or loaded.
     await tryClick('button[data-panel="sources"]');

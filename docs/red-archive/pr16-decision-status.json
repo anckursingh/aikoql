@@ -1,0 +1,10 @@
+{
+  "id": "pr16-decision-status",
+  "pre_fix_commit": "cd34d214",
+  "command": "E2E_TRACE=1 RUST_LOG=info node tests/e2e/studio/run.js",
+  "captured_at": "2026-12-17T00:27:28Z",
+  "captured_head": "cd34d214",
+  "exit_code": 1,
+  "passed": 272,
+  "total": 273
+}
