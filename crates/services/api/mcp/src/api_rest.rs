@@ -6519,8 +6519,13 @@ models:
         let db = std::env::temp_dir().join(format!("pr16-legacy-rest-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&db);
         let source = sqlite_source("crm", Some("t1"));
+        let trusted_source = sqlite_source("trusted", Some("t1"));
         crate::sources::with_test_sources(
-            vec![source.clone(), sqlite_source("empty", Some("t1"))],
+            vec![
+                source.clone(),
+                trusted_source.clone(),
+                sqlite_source("empty", Some("t1")),
+            ],
             vec![],
             || {
                 let engine = std::sync::Arc::new(
@@ -6573,6 +6578,7 @@ models:
                 );
                 let k = crate::Kernel::open(reopened, std::sync::Arc::new(crate::SystemClock), 43)
                     .unwrap();
+                crate::sources::store::record_snapshot(&k, &trusted_source, &metadata).unwrap();
                 let head = k.journal_head().unwrap().0;
                 let id = table_id.unwrap().to_hex();
                 let (status, list) = m3_call(
@@ -6654,6 +6660,29 @@ models:
                 );
                 assert_eq!(empty_status, status, "a Deny revealed whether tables exist");
                 assert_eq!(empty_denied["error"], denied["error"]);
+                let (trusted_status, trusted_denied) = m3_call(
+                    &k,
+                    &db,
+                    "POST",
+                    "/api/v1/sources/schema-tables",
+                    serde_json::json!({"source":"trusted", "tenant":"t1", "limit":1}),
+                );
+                let (empty_trusted_status, empty_trusted_denied) = m3_call(
+                    &k,
+                    &db,
+                    "POST",
+                    "/api/v1/sources/schema-tables",
+                    serde_json::json!({"source":"empty", "tenant":"t1", "limit":1}),
+                );
+                assert!(
+                    !trusted_status.starts_with("200"),
+                    "a trusted table leaked under Deny: {trusted_denied}"
+                );
+                assert_eq!(
+                    empty_trusted_status, trusted_status,
+                    "a trusted empty source revealed existence"
+                );
+                assert_eq!(empty_trusted_denied["error"], trusted_denied["error"]);
             },
         );
         let _ = std::fs::remove_dir_all(&db);
