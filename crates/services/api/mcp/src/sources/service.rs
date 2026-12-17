@@ -12,7 +12,7 @@ mod pr16_history_tests {
     use serde_json::json;
 
     #[test]
-    fn catalog_is_source_scoped_and_ignores_caller_built_table_objects() {
+    fn catalog_is_source_scoped_and_refuses_caller_built_table_objects() {
         let db_a = tmp_db("pr16-catalog-a");
         let db_b = tmp_db("pr16-catalog-b");
         for i in 0..105 {
@@ -43,7 +43,10 @@ mod pr16_history_tests {
                 fake_request
                     .properties
                     .insert("name".into(), crate::Value::Text("rogue".into()));
-                let forged = k.remember(fake_request).unwrap();
+                assert!(matches!(
+                    k.remember(fake_request),
+                    Err(aikoql_kernel::KError::InvalidObject(_))
+                ));
                 tool_sources_discover(&k, &json!({"source":"many"}), "x").unwrap();
                 tool_sources_discover(&k, &json!({"source":"few"}), "x").unwrap();
                 let page = super::tool_source_schema_tables(
@@ -56,7 +59,6 @@ mod pr16_history_tests {
                     page["next_after"].is_null(),
                     "unrelated tables must not consume this page: {page}"
                 );
-                assert_ne!(page["tables"][0]["koid"], forged.koid.to_hex());
             },
         );
     }
