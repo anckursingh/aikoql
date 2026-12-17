@@ -6519,7 +6519,10 @@ models:
         let db = std::env::temp_dir().join(format!("pr16-legacy-rest-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&db);
         let source = sqlite_source("crm", Some("t1"));
-        crate::sources::with_test_sources(vec![source.clone()], vec![], || {
+        crate::sources::with_test_sources(
+            vec![source.clone(), sqlite_source("empty", Some("t1"))],
+            vec![],
+            || {
             let engine =
                 std::sync::Arc::new(aikoql_storage_v2::AikoqlStorageEngineV2::open(&db).unwrap());
             let k =
@@ -6528,10 +6531,16 @@ models:
             let metadata = ConnectorMetadata {
                 connector_type: "sqlite".into(),
                 label: "crm".into(),
-                containers: vec![ContainerInfo {
-                    name: "customers".into(),
-                    ..Default::default()
-                }],
+                containers: vec![
+                    ContainerInfo {
+                        name: "customers".into(),
+                        ..Default::default()
+                    },
+                    ContainerInfo {
+                        name: "orders".into(),
+                        ..Default::default()
+                    },
+                ],
                 ..Default::default()
             };
             crate::sources::store::record_snapshot(&k, &source, &metadata).unwrap();
@@ -6544,7 +6553,7 @@ models:
                 crate::sources::store::T_RUN,
             ] {
                 for ko in k.scan_by_type(&admin, ty).unwrap() {
-                    if ty == crate::sources::store::T_TABLE {
+                    if ty == crate::sources::store::T_TABLE && table_id.is_none() {
                         table_id = Some(ko.koid);
                     }
                     strip.del([b"ssauth/".as_slice(), ko.koid.as_bytes()].concat());
@@ -6606,6 +6615,34 @@ models:
                 !status.starts_with("200"),
                 "another tenant read old history"
             );
+            k.deploy_policy(
+                "HideSourceTables",
+                "deny",
+                "admin",
+                "read",
+                crate::sources::store::T_TABLE,
+                None,
+                &crate::Subject::with_roles("operator", &["admin"]),
+            )
+            .unwrap();
+            let (status, denied) = m3_call(
+                &k,
+                &db,
+                "POST",
+                "/api/v1/sources/schema-tables",
+                serde_json::json!({"source":"crm", "tenant":"t1", "legacy":true, "limit":1}),
+            );
+            assert!(!status.starts_with("200"), "a denied table leaked a page: {denied}");
+            assert!(!denied.to_string().contains(&id), "a denied ID leaked: {denied}");
+            let (empty_status, empty_denied) = m3_call(
+                &k,
+                &db,
+                "POST",
+                "/api/v1/sources/schema-tables",
+                serde_json::json!({"source":"empty", "tenant":"t1", "legacy":true, "limit":1}),
+            );
+            assert_eq!(empty_status, status, "a Deny revealed whether tables exist");
+            assert_eq!(empty_denied["error"], denied["error"]);
         });
         let _ = std::fs::remove_dir_all(&db);
     }
