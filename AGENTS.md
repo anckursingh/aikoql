@@ -190,6 +190,10 @@ Answer each item for the change, with the test that pins the answer:
     Programmatically opening another scope must clear that scope's ontology display before
     a failed or delayed load. After an awaited follow-up read, recheck context again before
     reporting success; the read may have discarded its stale response while the caller continues.
+    On a scope change, clear every tenant-attributed detail, history, status and action selector,
+    then reject late responses from the previous scope. Check pending actions while their panel
+    is hidden: a header change can alter that panel's selector without advancing its own request
+    epoch. Bind the response to the scope captured when the request started.
     Label results with the version in the
     response that produced them, never a cached panel version. Exercise these cases through the
     real browser; the Studio Chrome suite runs in `scripts/prepush.sh` for every feature.
