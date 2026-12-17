@@ -744,6 +744,14 @@ td a:hover { text-decoration: underline; }
         </div>
         <div id="sources-list"><div class="loading">Loading sources...</div></div>
         <div class="card" style="margin:12px 0;">
+          <h4>Recorded schema history</h4>
+          <p style="font-size:11px;color:var(--muted);">Look up history by source name, including a source that is no longer configured.</p>
+          <label for="sources-history-source">Source name</label>
+          <input id="sources-history-source" maxlength="128" data-input="sourceHistoryInputChanged" autocomplete="off" placeholder="Source name">
+          <button class="btn btn-sec btn-sm" data-click="lookupSourceSchemaTables">Recorded tables</button>
+          <button class="btn btn-sec btn-sm" data-click="lookupSourceSchemaTables" data-legacy="true">Legacy unverified</button>
+        </div>
+        <div class="card" style="margin:12px 0;">
           <button class="btn btn-sec btn-sm" data-click="previewSourceOntology">Preview ontology for the checked sources</button>
           <button class="btn btn-sec btn-sm" data-click="recordSourceProposals">Record proposals for review</button>
           <div id="sources-msg" style="margin-top:8px;font-size:12px;" role="status"></div>

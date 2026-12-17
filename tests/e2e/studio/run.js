@@ -727,6 +727,24 @@ async function main() {
       await releaseOldDiscovery(); await page.waitForTimeout(200);
       ok('late schema action cannot overwrite the newer source result', /shop:/.test(await page.innerText('#sources-result')));
       await page.unroute('**/api/v1/sources/discover', outOfOrderDiscovery);
+      let releaseHeldDiscover, heldDiscoverStarted, sourceListRefreshes = 0, secondSourceList;
+      const heldDiscoverRequest = new Promise(resolve => { heldDiscoverStarted = resolve; });
+      const secondSourceListRequest = new Promise(resolve => { secondSourceList = resolve; });
+      const holdDiscoverForReload = route => { releaseHeldDiscover = () => route.continue(); heldDiscoverStarted(); };
+      const countSourceListRefresh = route => { sourceListRefreshes++; if (sourceListRefreshes === 2) secondSourceList(); return route.continue(); };
+      await page.route('**/api/v1/sources/discover', holdDiscoverForReload);
+      await page.route(/\/api\/v1\/sources$/, countSourceListRefresh);
+      await runMode('crm', 'schema');
+      await Promise.race([heldDiscoverRequest, sleep(5000).then(() => { throw new Error('held discovery did not start'); })]);
+      await page.dispatchEvent('#sources-tenant', 'change');
+      await page.waitForSelector('.src-pick[data-name="crm"]');
+      await releaseHeldDiscover();
+      await Promise.race([secondSourceListRequest, sleep(5000).then(() => { throw new Error('committed discovery did not refresh sources'); })]);
+      await page.waitForFunction(() => /Schema discovery finished for crm/.test(document.querySelector('#toasts')?.innerText || ''));
+      ok('held discovery acknowledges its origin and refreshes the list after reload', sourceListRefreshes >= 2
+        && (await page.innerText('#sources-result')).trim() === '');
+      await page.unroute(/\/api\/v1\/sources$/, countSourceListRefresh);
+      await page.unroute('**/api/v1/sources/discover', holdDiscoverForReload);
       await runMode('crm', 'schema');
       ok('schema choice reads only the schema', /2 containers/.test(await page.innerText('#sources-result')) && !/rows read/.test(await page.innerText('#sources-result')));
       await screenshot('pr16-source-discovery', '#panel-sources');
@@ -762,6 +780,22 @@ async function main() {
     await page.waitForFunction(() => /table_104/.test(document.querySelector('#sources-schema-history')?.innerText || ''));
     ok('recorded table catalog pages beyond the live import choices', /table_104/.test(await page.innerText('#sources-schema-history')));
     await page.unroute('**/api/v1/sources/schema-tables', schemaCatalogRoute);
+    let releaseHeldImport, heldImportStarted;
+    const heldImportRequest = new Promise(resolve => { heldImportStarted = resolve; });
+    const holdImportForReload = route => { releaseHeldImport = () => route.continue(); heldImportStarted(); };
+    await page.route('**/api/v1/sources/import', holdImportForReload);
+    await page.check('.imp-pick[data-source="crm"][data-name="customers"]');
+    await runMode('crm', 'ingest');
+    await Promise.race([heldImportRequest, sleep(5000).then(() => { throw new Error('held import did not start'); })]);
+    await page.dispatchEvent('#sources-tenant', 'change');
+    await page.waitForSelector('.src-pick[data-name="crm"]');
+    await releaseHeldImport();
+    await page.waitForFunction(() => /Import finished for crm/.test(document.querySelector('#toasts')?.innerText || ''));
+    ok('held import acknowledges its original source after a list reload', (await page.innerText('#sources-result')).trim() === '');
+    await page.unroute('**/api/v1/sources/import', holdImportForReload);
+    await page.check('.src-pick[data-name="crm"]');
+    await page.click('[data-click="previewSourceOntology"]');
+    await page.waitForSelector('#sources-preview [data-click="applySourceOntology"]', {timeout: 20000});
     const emptySourceList = route => route.fulfill({contentType: 'application/json', body: JSON.stringify({data: []})});
     const retainedCatalog = route => route.fulfill({contentType: 'application/json', body: JSON.stringify({data: {
       tables: [{name: 'removed_customers', koid: 'a'.repeat(32), deleted: true}], next_after: null
@@ -771,12 +805,37 @@ async function main() {
     await page.dispatchEvent('#sources-tenant', 'change');
     await page.waitForFunction(() => /No sources configured/.test(document.querySelector('#sources-list')?.innerText || ''));
     ok('removed source has no active card', await page.locator('.source-card').count() === 0);
+    ok('source list reload clears the prior action result', (await page.innerText('#sources-result')).trim() === '');
+    ok('removed source reload clears the prior preview and Publish action',
+      (await page.innerText('#sources-preview')).trim() === ''
+      && await page.locator('#sources-preview [data-click="applySourceOntology"]').count() === 0);
     ok('recorded history has an independent source lookup', await page.locator('#sources-history-source').count() === 1);
     if (await page.locator('#sources-history-source').count()) {
       await page.fill('#sources-history-source', 'crm');
       await page.click('[data-click="lookupSourceSchemaTables"]');
       await page.waitForFunction(() => /removed_customers/.test(document.querySelector('#sources-schema-history')?.innerText || ''));
       ok('recorded schema history remains reachable after source removal', /Dropped/.test(await page.innerText('#sources-schema-history')));
+      await screenshot('pr16-retained-source-history', '#panel-sources');
+      await page.click('[data-click="lookupSourceSchemaTables"][data-legacy="true"]');
+      await page.waitForFunction(() => /Legacy unverified history/.test(document.querySelector('#sources-schema-history')?.innerText || ''));
+      ok('legacy history remains reachable after source removal', /removed_customers/.test(await page.innerText('#sources-schema-history')));
+      await page.unroute('**/api/v1/sources/schema-tables', retainedCatalog);
+      let releaseHeldCatalog, heldCatalogStarted;
+      const heldCatalog = new Promise(resolve => { heldCatalogStarted = resolve; });
+      const heldCatalogRoute = route => {
+        heldCatalogStarted();
+        releaseHeldCatalog = () => route.fulfill({contentType: 'application/json', body: JSON.stringify({data: {
+          tables: [{name: 'removed_customers', koid: 'a'.repeat(32), deleted: true}], next_after: null
+        }})});
+      };
+      await page.route('**/api/v1/sources/schema-tables', heldCatalogRoute);
+      await page.click('[data-click="lookupSourceSchemaTables"]');
+      await Promise.race([heldCatalog, sleep(5000).then(() => { throw new Error('history lookup did not start'); })]);
+      await page.fill('#sources-history-source', 'another_source');
+      await releaseHeldCatalog();
+      await page.waitForTimeout(100);
+      ok('editing the source name clears and invalidates held history', await page.locator('#sources-schema-history:visible').count() === 0);
+      await page.unroute('**/api/v1/sources/schema-tables', heldCatalogRoute);
     }
     await page.unroute('**/api/v1/sources/schema-tables', retainedCatalog);
     await page.unroute('**/api/v1/sources', emptySourceList);

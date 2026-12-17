@@ -3389,6 +3389,7 @@ function resetSourceScope(scope) {
   document.getElementById('sources-result').textContent = '';
   document.getElementById('sources-schema-history').style.display = 'none';
   document.getElementById('sources-schema-history').textContent = '';
+  document.getElementById('sources-history-source').value = '';
   sourcesMsg('');
 }
 // What the owner has accepted in the preview: keys, links and assertions ride along with
@@ -3466,13 +3467,24 @@ function renderSourceCard(s) {
     + '</div>'
     + '</div>';
 }
-async function loadSourcesPanel() {
+async function loadSourcesPanel({preserveResult = false} = {}) {
   const list = document.getElementById('sources-list');
   const t = document.getElementById('sources-tenant').value;
   if (sourcesState.scope !== t) {
     resetSourceScope(t);
     list.innerHTML = '<div class="loading">Loading this tenant’s sources…</div>';
+  } else if (!preserveResult) {
+    ++sourcesState.resultEpoch;
+    document.getElementById('sources-result').textContent = '';
   }
+  ++sourcesState.previewEpoch;
+  sourcesState.fingerprints = null;
+  sourcesState.lastPreview = null;
+  sourcesState.suggestions = [];
+  sourcesState.names = [];
+  sourcesState.merges = [];
+  sourcesState.activeVersion = null;
+  document.getElementById('sources-preview').textContent = '';
   const epoch = sourcesState.epoch;
   const serial = ++sourcesState.listEpoch;
   try {
@@ -3492,6 +3504,24 @@ function runSourceMode(el) {
   sourcesMsg('Choose a source action first.');
 }
 const schemaHistoryState = {koid: null, name: null, legacy: false, pageEpoch: 0, revisionEpoch: 0};
+function sourceHistoryInputChanged() {
+  schemaHistoryState.koid = null;
+  schemaHistoryState.name = null;
+  ++schemaHistoryState.pageEpoch;
+  ++schemaHistoryState.revisionEpoch;
+  const out = document.getElementById('sources-schema-history');
+  out.style.display = 'none';
+  out.textContent = '';
+}
+function lookupSourceSchemaTables(el) {
+  const source = document.getElementById('sources-history-source').value.trim();
+  if (!source) {
+    sourcesMsg('Enter a source name to look up its recorded history.');
+    return;
+  }
+  sourcesMsg('');
+  return listSourceSchemaTables({dataset: {source, legacy: el.dataset.legacy || 'false'}});
+}
 async function listSourceSchemaTables(el, after) {
   const source = el.dataset.source;
   const legacy = el.dataset.legacy === 'true';
@@ -3666,11 +3696,21 @@ function renderProfiles(profiles) {
 async function discoverSource(name, mode) {
   const out = document.getElementById('sources-result');
   const epoch = sourcesState.epoch;
+  const session = authEpoch;
+  const scope = document.getElementById('sources-tenant').value;
   const serial = ++sourcesState.resultEpoch;
   const busy = mode === 'profile' ? 'Reading the schema and profiling the values...' : 'Reading the schema...';
   out.innerHTML = '<div class="loading">' + esc(busy) + '</div>';
   try {
     const d = (await apiPost('/api/v1/sources/discover', sourcesBody(mode ? {source: name, mode: mode} : {source: name}))).data;
+    if (session !== authEpoch) return;
+    if (!d || typeof d.source !== 'string' || !Number.isSafeInteger(d.containers)
+      || !Number.isSafeInteger(d.references) || !Array.isArray(d.warnings)) throw new Error('Malformed discovery response.');
+    toast('success', (mode === 'profile' ? 'Schema and profile discovery finished' : 'Schema discovery finished')
+      + ' for '+name+' in '+(scope || 'default')+' tenant.', 15000);
+    if (scope === document.getElementById('sources-tenant').value && sourcesState.scope === scope) {
+      loadSourcesPanel({preserveResult: true});
+    }
     if (sourcesState.epoch !== epoch || serial !== sourcesState.resultEpoch) return;
     let h = '<div class="card">'+esc(d.source + ': ' + d.containers + (d.containers === 1 ? ' container, ' : ' containers, ') + d.references + (d.references === 1 ? ' reference' : ' references') + (d.truncated ? ' (truncated)' : '') + (d.changed ? ' — schema changed since the last run' : ' — unchanged'))+'<div style="font-size:11px;color:var(--muted);">'+esc(describeDiff(d.diff))+'</div>'
       + sourceWarnings(d.warnings);
@@ -3681,7 +3721,6 @@ async function discoverSource(name, mode) {
       h += renderProfiles(p.profiles);
     }
     out.innerHTML = h + '</div>';
-    loadSourcesPanel();
   } catch (e) {
     if (sourcesState.epoch !== epoch || serial !== sourcesState.resultEpoch) return;
     out.innerHTML = '<div class="card" style="border-color:var(--red);">'+esc(e.message)+'</div>';
@@ -3904,6 +3943,8 @@ async function applySourceOntology() {
 }
 async function importSource(name) {
   const epoch = sourcesState.epoch;
+  const session = authEpoch;
+  const scope = document.getElementById('sources-tenant').value;
   const serial = ++sourcesState.resultEpoch;
   const picked = [...document.querySelectorAll('.imp-pick:checked')].filter(e => e.dataset.source === name).map(e => e.dataset.name);
   if (!picked.length) { sourcesMsg('Check at least one table to import.'); return; }
@@ -3911,6 +3952,11 @@ async function importSource(name) {
   out.innerHTML = '<div class="loading">Importing...</div>';
   try {
     const r = (await apiPost('/api/v1/sources/import', sourcesBody({source: name, containers: picked}))).data;
+    if (session !== authEpoch) return;
+    if (!r || !r.imported || typeof r.imported !== 'object' || Array.isArray(r.imported)
+      || !r.unchanged || typeof r.unchanged !== 'object' || Array.isArray(r.unchanged)
+      || !Array.isArray(r.truncated) || !Array.isArray(r.skipped)) throw new Error('Malformed import response.');
+    toast('success', 'Import finished for '+name+' in '+(scope || 'default')+' tenant.', 15000);
     if (sourcesState.epoch !== epoch || serial !== sourcesState.resultEpoch) return;
     const lines = Object.keys(r.imported).map(c => c + ': ' + r.imported[c] + ' written, ' + r.unchanged[c] + ' unchanged' + (r.truncated.indexOf(c) >= 0 ? ' (row cap reached)' : ''));
     r.skipped.forEach(s => lines.push(s.container + ': skipped — ' + s.reason));
@@ -4179,6 +4225,8 @@ const ACTIONS = Object.assign(Object.create(null), {
   runSourceMode: el => runSourceMode(el),
   showSourceSchemaHistory: el => showSourceSchemaHistory(el),
   listSourceSchemaTables: el => listSourceSchemaTables(el),
+  lookupSourceSchemaTables: el => lookupSourceSchemaTables(el),
+  sourceHistoryInputChanged: el => sourceHistoryInputChanged(),
   sourceSchemaTablesPage: el => listSourceSchemaTables(el, el.dataset.after),
   sourceSchemaHistoryPage: el => showSourceSchemaHistory(el, el.dataset.before),
   viewSourceSchemaVersion: el => viewSourceSchemaVersion(el),

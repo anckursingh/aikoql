@@ -135,10 +135,6 @@ fn pr16_public_review_and_schema_history_boundaries() {
         ),
         (
             "/api/v1/remember",
-            json!({"type_name":"aikoql:discovery_run","properties":{"proposal_ids":[id],"proposal_count":1},"owner":"system"}),
-        ),
-        (
-            "/api/v1/remember",
             json!({"koid":id,"type_name":"aikoql:source-table","properties":{"source":"crm","name":"fake"}}),
         ),
         (
@@ -154,6 +150,17 @@ fn pr16_public_review_and_schema_history_boundaries() {
             "generic writer changed connector schema via {path}: {body} => {result}"
         );
     }
+    let (status, forged_run) = post(
+        srv.port,
+        "/api/v1/remember",
+        token,
+        json!({"type_name":"aikoql:discovery_run","properties":{"proposal_ids":[id],"proposal_count":1}}),
+    );
+    assert_ne!(status, 200, "{forged_run}");
+    assert!(
+        forged_run.to_string().contains("ONT-SEC-001"),
+        "public remember must reach the shared discovery writer guard: {forged_run}"
+    );
     let (status, still_recorded) = post(
         srv.port,
         "/api/v1/sources/schema-tables",

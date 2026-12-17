@@ -281,9 +281,15 @@ Answer each item for the change, with the test that pins the answer:
     truncated live summaries, including deleted heads, with bounded pages. Index such pages by
     every selection key (tenant and source here), and prove their provenance before indexing:
     historical reads must remain available after the live registration is removed, with read
-    failures kept distinct from a genuinely absent historical record.
-    caller-created records must not hide another source's history. Clean old index keys on upgrade
-    in bounded pages and fail closed on a standby until its marker arrives. Background writers
+    failures kept distinct from a genuinely absent historical record. Keep a direct UI history
+    lookup reachable after the source leaves the active list. Caller-created records must not hide
+    another source's history. Clear preview and Publish pins when a source list reload removes
+    their source. A refresh
+    triggered by a successful Discover/Profile action must preserve that action's result while
+    still invalidating an older preview. A held Discover or Import that commits after a list reload
+    must acknowledge its original source and tenant; Discover must refresh the list again after
+    the commit, even if a later profile read fails. Clean old index keys on upgrade in bounded pages and
+    fail closed on a standby until its marker arrives. Background writers
     must skip records whose version is an operator-visible schema revision. A successful decision,
     proposal recording or publication remains acknowledged with its original scope and ID when
     the selected item changes, and any old summary row is refreshed or cleared. After a decision

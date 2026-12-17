@@ -142,3 +142,7 @@ miss only, not design detail.
 | 2026-12-17 | #90 (strict reviewer rerun) | A valid prewrite snapshot was rejected during offline restore after an erasure | Empty journal prefix in restore ancestry | Item 4 and prewrite snapshot CLI restore/restart regression |
 | 2026-12-17 | #90 (whole-feature re-review) | Offline restore released the target writer lock after reading erasures and before staging replay intent | Continuous restore admission | Item 4 and held restore/competing CLI regression |
 | 2026-12-17 | #90 (second re-review) | Restore ancestry compared an audit hash that omitted event fields | Exact stored event ancestry | Item 4 and same-hash changed-event CLI regression |
+| 2026-12-17 | #90 (strict reviewer) | Studio hid retained source history when the source left the active list | Direct historical entry point | Item 16 and removed-source Chrome lookup regression |
+| 2026-12-17 | #90 (second re-review) | A source-list refresh cleared the successful Discover result | Internal refresh result attribution | Item 16 and real Chrome discovery-result regression |
+| 2026-12-17 | #90 (whole-feature re-review) | Source removal left an older ontology preview and Publish control visible | Dependent preview invalidation | Item 16 and removed-source Chrome publish-pin regression |
+| 2026-12-17 | #90 (stage-5 reviews) | A source-list reload suppressed the acknowledgement and refresh after a held Discover or Import completed | Confirmed source-write attribution | Item 16 and held Discover/Import Chrome regressions |
