@@ -234,6 +234,22 @@ fn e05_field_level_encrypt_remember_decrypt_get() {
         Some(&Value::Text("123-45-6789".into()))
     );
 
+    // Historical public reads and schema history use the same readable-field
+    // contract as get(); raw_object_at below remains ciphertext on purpose.
+    for historical in [
+        k.get_at(&alice, &remembered.koid, remembered.commit_ts).unwrap(),
+        k.get_as_of(&alice, &remembered.koid, remembered.commit_ts >> 16)
+            .unwrap().unwrap(),
+        k.get_as_of_journal(&alice, &remembered.koid, remembered.journal_seq)
+            .unwrap().unwrap(),
+        k.history_page(&alice, &remembered.koid, None, 1)
+            .unwrap().0.remove(0).1,
+        k.history(&alice, &remembered.koid).unwrap().remove(0).1,
+    ] {
+        assert_eq!(historical.properties.get("salary"), Some(&Value::Int(150000)));
+        assert_eq!(historical.properties.get("ssn"), Some(&Value::Text("123-45-6789".into())));
+    }
+
     // Read via raw_object_at — storage still has encrypted ciphertext.
     let raw = k
         .raw_object_at(&remembered.koid, remembered.commit_ts)
