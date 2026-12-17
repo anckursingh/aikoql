@@ -1422,6 +1422,77 @@ async function main() {
       await tryClick('[data-click="publishOntologyDraft"]');
       ok('the class edit saves under the loaded revision', /Edited in the structured workbench/.test(await page.innerText('#ontology-classes')));
       ok('structured publish keeps a committed-write acknowledgement after its refresh', /structured draft published revision/i.test(await page.innerText('#ontology-write-status')));
+      await page.fill('#ontology-edit-class-description', 'Single flight structured publish');
+      await tryClick('[data-click="validateOntologyDraft"]');
+      let structuredPosts = 0, releaseStructuredPublish, structuredPublishStarted;
+      let otherTenantPosts = 0, releaseOtherTenantPublish, otherTenantPublishStarted;
+      const structuredPublishRequest = new Promise(resolve => { structuredPublishStarted = resolve; });
+      const otherTenantPublishRequest = new Promise(resolve => { otherTenantPublishStarted = resolve; });
+      const holdStructuredPublish = route => {
+        if (route.request().method() !== 'POST') return route.continue();
+        if (route.request().postDataJSON().tenant === 'acme') {
+          structuredPosts++;
+          if (structuredPosts === 1) {
+            releaseStructuredPublish = () => route.continue();
+            structuredPublishStarted();
+          } else {
+            route.fulfill({status: 409, contentType: 'application/json', body: JSON.stringify({error: 'duplicate publish'})});
+          }
+        } else {
+          otherTenantPosts++;
+          if (otherTenantPosts === 1) {
+            releaseOtherTenantPublish = () => route.fulfill({status: 503, contentType: 'application/json', body: JSON.stringify({error: 'scripted failure'})});
+            otherTenantPublishStarted();
+          } else {
+            route.fulfill({status: 409, contentType: 'application/json', body: JSON.stringify({error: 'duplicate publish'})});
+          }
+        }
+      };
+      await page.route('**/api/v1/ontology', holdStructuredPublish);
+      const previousWriteStatus = await page.innerText('#ontology-write-status');
+      await tryClick('[data-click="publishOntologyDraft"]');
+      await Promise.race([structuredPublishRequest, sleep(5000).then(() => { throw new Error('structured publish request did not start'); })]);
+      ok('Check draft stays disabled during a structured publish', await page.locator('[data-click="validateOntologyDraft"]').isDisabled());
+      await page.evaluate(() => validateOntologyDraft());
+      await page.evaluate(() => { publishOntologyDraft(); });
+      await page.waitForTimeout(200);
+      ok('a pending structured publish cannot be resubmitted after validation', structuredPosts === 1
+        && await page.locator('#ontology-edit-publish').isDisabled());
+      page.removeAllListeners('dialog'); page.on('dialog', d => { dialogs++; d.accept().catch(() => {}); });
+      await page.selectOption('#ontology-tenant', '');
+      await page.waitForFunction(() => editorState.scope === '' && !!editorState.base, null, {timeout: 10000});
+      await page.selectOption('#ontology-edit-section', 'classes');
+      await page.selectOption('#ontology-edit-item', '0');
+      await page.fill('#ontology-edit-class-description', 'Another tenant can keep working');
+      const otherTenantCanCheck = !(await page.locator('[data-click="validateOntologyDraft"]').isDisabled());
+      await page.evaluate(() => validateOntologyDraft());
+      ok('another tenant can validate while the first tenant publishes', otherTenantCanCheck
+        && /Valid draft/.test(await page.innerText('#ontology-edit-result')));
+      await tryClick('[data-click="publishOntologyDraft"]');
+      await Promise.race([otherTenantPublishRequest, sleep(5000).then(() => { throw new Error('other tenant publish request did not start'); })]);
+      ok('another tenant can start its own held publish', otherTenantPosts === 1
+        && await page.locator('[data-click="validateOntologyDraft"]').isDisabled());
+      await page.selectOption('#ontology-tenant', 'acme');
+      await page.waitForFunction(() => editorState.scope === 'acme' && !!editorState.base, null, {timeout: 10000});
+      page.removeAllListeners('dialog'); page.on('dialog', d => { dialogs++; d.dismiss().catch(() => {}); });
+      ok('returning to the publishing tenant keeps Check draft disabled', await page.locator('[data-click="validateOntologyDraft"]').isDisabled());
+      await releaseStructuredPublish();
+      await page.waitForFunction(previous => {
+        const status = document.querySelector('#ontology-write-status')?.textContent || '';
+        return status !== previous && /structured draft published revision/i.test(status);
+      }, previousWriteStatus, {timeout: 10000});
+      page.removeAllListeners('dialog'); page.on('dialog', d => { dialogs++; d.accept().catch(() => {}); });
+      await page.selectOption('#ontology-tenant', '');
+      await page.waitForFunction(() => editorState.scope === '' && !!editorState.base, null, {timeout: 10000});
+      ok('first tenant completion does not unlock another pending publish', await page.locator('[data-click="validateOntologyDraft"]').isDisabled());
+      await releaseOtherTenantPublish();
+      await page.waitForFunction(() => !document.querySelector('[data-click="validateOntologyDraft"]').disabled, null, {timeout: 10000});
+      await page.selectOption('#ontology-tenant', 'acme');
+      await page.waitForFunction(() => editorState.scope === 'acme' && !!editorState.base, null, {timeout: 10000});
+      page.removeAllListeners('dialog'); page.on('dialog', d => { dialogs++; d.dismiss().catch(() => {}); });
+      await page.unroute('**/api/v1/ontology', holdStructuredPublish);
+      await page.evaluate(() => loadOntologyPanel(true, true));
+      ok('held structured publish leaves one saved class edit', /Single flight structured publish/.test(await page.innerText('#ontology-classes')));
       await page.selectOption('#ontology-edit-item', 'new');
       await page.fill('#ontology-edit-class-name', 'Discarded draft');
       let releaseValidation, validationStarted;

@@ -1,0 +1,347 @@
+PASS - Ask panel shows the not-configured notice when chat is disabled 
+PASS - CSP: scripts only from self, no unsafe-inline for scripts 
+PASS - login button works (delegated click) 
+PASS - session is an HttpOnly SameSite=Strict cookie 
+PASS - script cannot read the session 
+PASS - vendored scripts loaded 
+PASS - Run: results table rendered 
+PASS - Explain reacts 
+PASS - Chunked view renders chunks 
+PASS - Run: an unknown type points at Auto-Discover 
+PASS - editor completes keywords 
+PASS - explorer filter (data-input) re-renders the tree 
+PASS - tree item click loads the type 
+PASS - KOID link opens the Inspector with that KOID (at the panel address, no page navigation) 
+PASS - inspector suggestion click loads the KO 
+PASS - graph tenant select (data-change) reloads the graph 
+PASS - graph tooltip is text with a bold type 
+PASS - node-detail close button removes the detail 
+PASS - interchange preview shows an explicit loss with no publication 
+PASS - interchange loss explanation opens by click 
+PASS - interchange preview keeps the 1001st loss and its explanation reachable 
+PASS - editing a declaration invalidates its pending loss report 
+PASS - late interchange preview cannot replace newer losses 
+PASS - the raw definition editor is an advanced, collapsed section 
+PASS - Auto-Discover shows a proposal, nothing saved 
+PASS - Save discovered ontology persists it 
+PASS - Auto-Discover Save reports its completed write 
+PASS - a committed Save reloads its ontology even after a newer Preview begins 
+PASS - an older Save reload cannot repaint status after a newer ontology load 
+PASS - the panel shows a discovered origin 
+PASS - first manual save 
+PASS - a save edited from a discovered ontology is hybrid, still reported as manual 
+PASS - second save updates in place (CAS) 
+PASS - stale expected_version -> 409 
+PASS - history lists the versions newest first 
+PASS - each version names its decision and who made it 
+PASS - a version opens its impact report 
+PASS - the element picker offers the section's elements 
+PASS - certifying shows the new state 
+PASS - the certification list names the element and its state 
+PASS - a hostile certification level renders as text 
+PASS - certifying twice is refused with what to do 
+PASS - rolling back publishes a new revision 
+PASS - rollback keeps a committed-write acknowledgement after its refresh 
+PASS - the newest version is the rollback 
+PASS - a version cannot be rolled back to itself 
+PASS - tenant switch immediately removes old history impact and certification actions 
+PASS - tenant switch empties the editor when that tenant has no ontology 
+PASS - tenant save loads its own definition back 
+PASS - tenant Auto-Discover preview and save both request that tenant 
+PASS - late pre-certification list cannot replace the newer certification result 
+PASS - late same-tenant check cannot replace the newer result 
+PASS - delayed global history cannot paint rollback controls under acme 
+PASS - delayed global certification cannot paint under acme 
+PASS - late global validation cannot appear under acme 
+PASS - stored tenant loads its ontology after global startup response 
+PASS - late global startup response cannot leave stored tenant loading 
+PASS - stored tenant replaces global source cards after startup 
+PASS - late global source response cannot repaint stored tenant cards 
+PASS - switching back to Global shows the global ontology 
+PASS - Advanced Save admits one request while its revision-pinned write is pending 
+PASS - recorded-run tenant switch clears previous ontology classes before the new load 
+PASS - recorded-run tenant switch disables Advanced save while the load is pending 
+PASS - recorded-run tenant switch cannot save another tenant’s Advanced JSON 
+PASS - same-tenant refresh disables Advanced save while a newer head loads 
+PASS - same-tenant newer revision leaves an unsaved draft visible but unsaveable 
+PASS - failed same-tenant reload clears old ontology details and actions 
+PASS - an ontology written directly is refused 
+PASS - a hostile description saves 
+PASS - a hostile stored description renders as text 
+PASS - Data Sources lists the configured sources 
+PASS - late same-tenant source list cannot overwrite newer cards 
+PASS - Discovery Center names schema, bounded sample and import as distinct choices 
+PASS - header tenant change invalidates a hidden Sources request 
+PASS - late schema action cannot overwrite the newer source result 
+PASS - schema choice reads only the schema 
+PASS - sample choice reports the rows read 
+PASS - ingest choice requires checked tables 
+PASS - an empty configured source explains that nothing can be imported yet 
+PASS - Discover reports the container count 
+PASS - schema history lists the recorded table revision 
+PASS - schema history reads one exact revision with its fields 
+PASS - recorded table catalog exposes a dropped table independently of import choices 
+PASS - recorded table catalog pages beyond the live import choices 
+PASS - legacy archive pages past unrelated entries and labels unverified records 
+PASS - legacy history and exact revision stay read-only and carry the unverified flag 
+PASS - delayed older history cannot overwrite the selected latest page 
+PASS - delayed first revision cannot overwrite the selected second revision 
+PASS - recording response cannot attach an old-tenant run after a hidden Sources scope change 
+PASS - late same-tenant recording cannot replace the newer run 
+PASS - late recorded run remains acknowledged with its origin 
+PASS - Discovery Center records proposals and opens a reviewable run 
+PASS - recording proposals opens their review with keyboard focus 
+PASS - review workbench pages the run instead of loading every proposal 
+PASS - review workbench shows the candidate and evidence with versions 
+PASS - a version-pinned review decision reports the approved state 
+PASS - a committed decision refreshes its run row 
+PASS - all decisions require every evidence page 
+PASS - loading the last evidence page keeps the typed review reason 
+PASS - changing pages in one run clears the old proposal decisions immediately 
+PASS - late decision refresh cannot report success under another run 
+PASS - a decision committed before a run change retains an origin-labelled notice 
+PASS - late decision cannot report success beside another proposal in the same run 
+PASS - switching proposals after a committed decision clears the old run row 
+PASS - same-run decision retains an origin-labelled notice 
+PASS - a list requested before the committed decision cannot restore a pending row 
+PASS - late decision detail refresh cannot replace a newly selected run page 
+PASS - recording another run clears prior actionable proposal immediately 
+PASS - new run load has no old decision controls while pending 
+PASS - editing a run ID immediately clears prior decision controls 
+PASS - a delayed old-run page cannot appear under a newly typed run ID 
+PASS - loading another run clears the prior proposal even if loading fails 
+PASS - header tenant change invalidates a hidden review request 
+PASS - failed same-tenant reload removes prior proposal decision controls 
+PASS - the Data Sources intro explains Profile 
+PASS - a one-table discovery says "1 container" 
+PASS - a profile shows the method and the rows it read 
+PASS - a statistic that was not measured reads unknown, with its reason 
+PASS - a profile shows each column's type and personal-data candidates 
+PASS - hostile type and personal-data names render as text 
+PASS - a profile of hostile names and values renders as text 
+PASS - a discovery warning is shown, as text 
+PASS - Preview proposes one class per table, as new 
+PASS - suggestion numbers are labelled as scores, never as percentages 
+PASS - Preview suggests merging the two customer tables, as advice only 
+PASS - typing during a preview is preserved when it redraws 
+PASS - late older preview cannot replace the selected source preview 
+PASS - changing source checks makes the previous preview unpublishable immediately 
+PASS - the publish request uses the latest selected preview 
+PASS - Merging two classes leaves one class with both tables 
+PASS - Preview offers keys, links and authority 
+PASS - a proposed key explains itself and can be accepted 
+PASS - an accepted key turns into a Remove button and survives the re-preview 
+PASS - declared authority is listed with its rank 
+PASS - an assertion naming a missing column is refused with the reason, not published 
+PASS - a refused assertion is not left listed as declared 
+PASS - a third assertion is listed 
+PASS - a pending assertion can be removed 
+PASS - a blank rank is refused, not read as the highest authority (0) 
+PASS - Publish saves the ontology 
+PASS - the published ontology has Customer (not Client) mapped to both tables 
+PASS - the published mapping carries the key and the authority 
+PASS - MATCH Customer returns the rows of both sources 
+PASS - a class query shows the class and source of each row 
+PASS - a raw-names toggle is offered 
+PASS - raw names show each source's own columns, with no class column 
+PASS - explain names the ontology version, the class and each mapping it reads 
+PASS - explain shows the operators each source runs, and labels the plan as written 
+PASS - ontology scope is visible before review and edit actions 
+PASS - semantic playground runs a class query in the selected ontology tenant 
+PASS - semantic playground labels the executed ontology revision 
+PASS - semantic playground explains the ontology revision and mappings 
+PASS - semantic playground acknowledges a committed write rather than zero rows 
+PASS - edited semantic query still acknowledges its earlier committed write 
+PASS - editing a pending semantic query invalidates its old result 
+PASS - changing semantic mode invalidates its old result 
+PASS - same-tenant ontology reload invalidates a held playground result 
+PASS - the mapping table shows key, links and authority 
+PASS - a class card shows its source key 
+PASS - Resolve is offered for the class that has authority 
+PASS - Resolve reports entities and claims 
+PASS - the disagreement is a row naming both values, the winner and the rule 
+PASS - Inspect opens the contradiction in the Inspector 
+PASS - a reload of the preview reports published keys and authority as published, with no Remove 
+PASS - a preview over hostile names shows them as text 
+PASS - hostile table and column names are rendered inertly 
+PASS - no CSP violation and no console error on the Data Sources panel 
+PASS - changing source tenant clears the pending preview and its Publish action 
+PASS - the discovered, reviewed and published Customer class can be certified 
+PASS - the full lifecycle ends in a new rollback revision 
+PASS - Resolve is hidden when the rolled-back ontology declares no authority 
+PASS - Ontology offers structured class, relationship, mapping and metric editors 
+PASS - the editor covers all four semantic sections 
+PASS - an existing class keeps its permanent name 
+PASS - a structured class edit receives server validation before saving 
+PASS - the class edit saves under the loaded revision 
+PASS - structured publish keeps a committed-write acknowledgement after its refresh 
+PASS - Check draft stays disabled during a structured publish 
+PASS - a pending structured publish cannot be resubmitted after validation 
+FAIL - another tenant can validate while the first tenant publishes 
+PASS - returning to the publishing tenant keeps Check draft disabled 
+PASS - held structured publish leaves one saved class edit 
+PASS - late validation cannot publish a discarded item 
+PASS - declining tenant switch preserves the structured draft and its scope 
+PASS - declining a newer revision preserves the structured text but blocks publication 
+PASS - switching editor sections cannot silently discard typed changes 
+PASS - metric editing exposes a typed expression field 
+PASS - discarding a structured edit restores shared namespace and version fields 
+PASS - a grounded answer shows the green badge and its facts 
+PASS - claim evidence is the real koid the server matched, not the model's id 
+PASS - a koid link opens the Inspector 
+PASS - a refused answer shows the amber badge 
+PASS - a hostile answer string is rendered inertly 
+PASS - the Ask button is disabled while a request is in flight and enabled after 
+PASS - no CSP violation and no console error on the Ask panel 
+PASS - every visible delegated control reacts (42 clicked) 
+PASS - no control was visible but unclickable 
+PASS - ingested document is listed with a rendered status badge 
+PASS - image ingest reports the text OCR read 
+PASS - an uploaded image compiles 
+PASS - the OCR text reaches the compiled result 
+PASS - an ingested document says it is not saved and offers Save 
+PASS - Compile says it is a preview and that nothing is stored 
+PASS - the ontology a document compiles to is labelled experimental, with its code 
+PASS - Save stores the document and shows a verified, complete n-of-n for every kind 
+PASS - the global graph hides saved document objects and says how many 
+PASS - opening a document from Documents aligns the Graph tenant selector 
+PASS - the document graph states completeness and which page it draws 
+PASS - the graph offers a picker of saved documents, with this one selected 
+PASS - document graph rejects a mismatched tenant filter at the public API 
+PASS - Browse all from the graph opens the Documents page with the table showing 
+PASS - Browse all pages through every saved chunk exactly once 
+PASS - Browse search finds the last chapter of the document 
+PASS - Remove takes the knowledge out and the row says not saved again 
+PASS - an unsupported image type is refused at upload with a way forward 
+PASS - an over-limit upload shows the batch notice with a progress bar 
+PASS - the batch notice ends with a clear success message and every batch result 
+PASS - Compile is enabled once every batch has finished 
+PASS - status polling stops when the document is done 
+PASS - Explorer lists the objects of a namespaced type (aikoql:document) 
+PASS - Compile is disabled with an explanation while a document is processing 
+PASS - a processing document shows "keep this page open" and its progress 
+PASS - status polling continues every ~2s and stops when the user leaves the panel 
+PASS - Create Backup shows a result 
+PASS - Create Backup message survives the panel reload 
+PASS - Verify backup (data-name) reacts 
+PASS - hostile record rendered inertly everywhere 
+PASS - no request carried ?token= 
+PASS - no third-party request 
+PASS - no CSP violations (a violation = a handler/script CSP blocked) 
+PASS - no page/console errors 
+PASS - reload resumes the signed-in session 
+PASS - navigating writes the address (#/ontology) 
+PASS - the current destination is announced (aria-current, exactly one) 
+PASS - the page title names the panel 
+PASS - reload lands on the same panel 
+PASS - Back returns to the previous panel 
+PASS - Forward returns to the next panel 
+PASS - a pasted #/panel link opens that panel 
+PASS - an unknown address is ignored, not an error 
+PASS - every nav entry has a text label and is a focusable button 
+PASS - nav entries are grouped under headings 
+PASS - labels are visible without hovering on a wide screen 
+PASS - on a narrow screen the rail is icons at rest 
+PASS - ...and its labels appear on keyboard focus, not only on hover 
+PASS - the skip link moves focus to the content 
+PASS - keyboard focus is visible on a nav entry 
+PASS - a success toast is a polite status 
+PASS - an error toast is an assertive alert 
+PASS - a toast can be dismissed with its named control 
+PASS - a POST after the session died reports session expiry 
+PASS - ...and returns to the sign-in form with the reason 
+PASS - signing in again resumes the same panel 
+PASS - the query draft survives a reload 
+PASS - Save puts the query in the Saved list 
+PASS - saving is announced 
+PASS - Recent lists what ran, newest first 
+PASS - clicking a saved query loads it into the editor 
+PASS - saved queries and history survive a reload 
+PASS - Ctrl+S with no name asks for one instead of pretending to save 
+PASS - a saved query can be deleted 
+PASS - when the browser refuses storage the person is told, not lied to 
+PASS - the footer states the row count and the elapsed time 
+PASS - clicking a header sorts ascending and announces it 
+PASS - clicking again sorts descending 
+PASS - Copy JSON puts every row on the clipboard, in the current order 
+PASS - copying is announced 
+PASS - Copy CSV has a header and one line per row 
+PASS - Download CSV saves a file with the same rows 
+PASS - CSV quoting is exact and a spreadsheet formula is defused 
+PASS - a nested value shows as JSON, not [object Object] 
+PASS - a row links to its object in the Inspector 
+PASS - Ctrl+K opens the palette with focus in its input 
+PASS - the palette is an announced modal combobox 
+PASS - an empty palette lists every panel and the actions 
+PASS - typing ranks the best match first 
+PASS - the first match is the active descendant 
+PASS - Enter goes there and closes the palette 
+PASS - Escape closes it and returns focus to where it was 
+PASS - saved queries are in the palette 
+PASS - choosing one loads it into the editor 
+PASS - "Run query" runs the query from anywhere 
+PASS - no match says so, politely 
+PASS - arrow keys move the selection 
+PASS - clicking outside closes it 
+PASS - fuzzy ranking: a prefix beats a scattered match, a miss is rejected 
+PASS - choosing a tenant in the header applies it to every panel 
+PASS - queries run in the working tenant 
+PASS - the working tenant survives a reload 
+PASS - a panel override stays local: the header and the other panels do not move 
+PASS - the palette can switch tenant 
+PASS - ...and does 
+PASS - hidden Query rejects an old-tenant reply and export state 
+PASS - hidden Graph rejects an old-tenant reply and clears node data 
+PASS - hidden Ask rejects an old-tenant reply and remains usable 
+PASS - hidden Ontology rejects an old-tenant playground reply and clears results 
+PASS - hidden Ontology rejects an old interchange preview 
+PASS - direct Query tenant edit rejects a held reply 
+PASS - loading a saved query invalidates a held prior query 
+PASS - direct Ask tenant edit rejects a held reply 
+PASS - editing a pending Ask question rejects its old answer 
+PASS - direct Graph tenant edit rejects a held reply 
+PASS - Graph document picker includes only the selected tenant 
+PASS - an in-flight Copy survives result invalidation without a stale success 
+PASS - Chunked acknowledges a committed CREATE instead of reporting zero rows 
+PASS - a held Chunked CREATE acknowledges its original tenant after selection changes 
+PASS - a committed CREATE still acknowledges its original tenant after a selector change 
+PASS - late tenant-list refresh preserves a local Ontology review scope and run 
+PASS - with no choice a light system gets the light theme 
+PASS - ...and a dark system gets the dark theme 
+PASS - the toggle makes light explicit, beating a dark system 
+PASS - the control announces its state 
+PASS - the choice survives a reload (applied before first paint) 
+PASS - light: secondary text is readable on the page and on cards (WCAG AA) 
+PASS - light: the editor follows the theme (light surface, readable text) 
+PASS - the graph draws in the light theme without errors 
+PASS - the next press makes dark explicit, beating a light system 
+PASS - dark stays dark when the system is light 
+PASS - dark: the editor is dark again 
+PASS - dark: secondary text meets WCAG AA 
+PASS - the palette can set the theme, and auto follows the system again 
+PASS - auto tracks a system change live 
+PASS - on a phone the navigation toggle is shown and the drawer is closed 
+PASS - the toggle opens the drawer, labelled, with a backdrop 
+PASS - choosing a panel closes the drawer and goes there 
+PASS - Escape closes it and returns focus to the toggle 
+PASS - tapping outside closes it 
+PASS - no panel makes the page scroll sideways on a phone 
+PASS - buttons are touch-sized on a phone (>= 40px tall) 
+PASS - form inputs are 16px so the phone does not zoom on focus 
+PASS - a tablet keeps the compact rail and no toggle 
+PASS - on a desktop there is no toggle and the sidebar is open 
+PASS - on a short window the navigation scrolls and its last entry is reachable 
+PASS - one letter in the palette never offers Sign out first 
+PASS - ...but typing "sign" finds it 
+PASS - bare selects follow the theme (a bordered, themed control) 
+PASS - on a phone the editor label and its hint never overlap 
+PASS - a one-table source says "1 container", not "1 containers" 
+PASS - sign in again over a stale session cookie 
+PASS - a result exists before signing out 
+PASS - signing out clears the login credentials 
+PASS - a new session cannot see or export prior-session query rows 
+PASS - document Graph keeps its tenant before tenant-list bootstrap completes 
+PASS - declining post-write refresh clears stale ontology details while retaining the typed draft 
+PASS - SSO hand-off removes replayable URL credentials before opening Studio 
+
+344/345 passed
