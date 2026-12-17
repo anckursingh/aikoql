@@ -911,6 +911,36 @@ async function main() {
     await page.waitForSelector('#ontology-review-list [data-click="viewReviewProposal"]');
     await page.click('#ontology-review-list [data-click="viewReviewProposal"]');
     await page.waitForSelector('#ontology-review-detail [data-click="decideReviewProposal"]');
+    let releaseDetailOnPageChange, detailOnPageChangeStarted;
+    const detailOnPageChange = new Promise(resolve => { detailOnPageChangeStarted = resolve; });
+    const pageChangeReviewRoute = route => {
+      const body = route.request().postDataJSON();
+      if (body.proposal) {
+        releaseDetailOnPageChange = () => route.continue();
+        detailOnPageChangeStarted(); return;
+      }
+      const last = body.offset === 20;
+      return route.fulfill({contentType: 'application/json', body: JSON.stringify({data: {
+        total: 21, proposals: [{koid: inspectedKoid, kind: last ? 'PAGE_TWENTY' : 'PAGE_ZERO', state: 'approved', score: 0.9, evidence_total: 1, current_run: recordedRun}],
+        next_offset: last ? null : 20,
+      }})});
+    };
+    await page.route('**/api/v1/ontology/review', stubDecision);
+    await page.route('**/api/v1/ontology/review-run', pageChangeReviewRoute);
+    await page.click('#ontology-review-detail [data-kind="approve"]');
+    await Promise.race([detailOnPageChange, sleep(5000).then(() => { throw new Error('decision detail refresh did not start'); })]);
+    await page.click('[data-click="loadReviewRun"]');
+    await page.waitForSelector('#ontology-review-list [data-click="reviewRunPage"]');
+    await page.click('#ontology-review-list [data-click="reviewRunPage"]');
+    await page.waitForFunction(() => /PAGE_TWENTY/.test(document.querySelector('#ontology-review-list')?.innerText || ''));
+    await releaseDetailOnPageChange(); await page.waitForTimeout(200);
+    ok('late decision detail refresh cannot replace a newly selected run page', /PAGE_TWENTY/.test(await page.innerText('#ontology-review-list')));
+    await page.unroute('**/api/v1/ontology/review-run', pageChangeReviewRoute);
+    await page.unroute('**/api/v1/ontology/review', stubDecision);
+    await page.click('[data-click="loadReviewRun"]');
+    await page.waitForSelector('#ontology-review-list [data-click="viewReviewProposal"]');
+    await page.click('#ontology-review-list [data-click="viewReviewProposal"]');
+    await page.waitForSelector('#ontology-review-detail [data-click="decideReviewProposal"]');
     // Recording a new run updates the run input programmatically. The old
     // proposal must disappear before the new run is opened or loaded.
     await tryClick('button[data-panel="sources"]');
@@ -1976,11 +2006,16 @@ async function main() {
     await staleOntologyPage.selectOption('#ontology-edit-item', '0');
     await staleOntologyPage.fill('#ontology-edit-class-description', 'Preserved draft after another write');
     const advancedForWrite = JSON.parse(await staleOntologyPage.inputValue('#ontology-yaml-input'));
-    advancedForWrite.namespace += '-new-head';
+    advancedForWrite.version += '-new-head';
     await staleOntologyPage.click('details:has(#ontology-yaml-input) summary');
     await staleOntologyPage.fill('#ontology-yaml-input', JSON.stringify(advancedForWrite));
     await staleOntologyPage.click('[data-click="saveOntology"]');
-    await staleOntologyPage.waitForFunction(() => /Ontology changed/.test(document.querySelector('#ontology-status')?.innerText || ''));
+    await staleOntologyPage.waitForFunction(() => /Ontology changed/.test(document.querySelector('#ontology-status')?.innerText || ''), null, {timeout: 8000})
+      .catch(async () => { throw new Error('post-write state: '+JSON.stringify({
+        status: await staleOntologyPage.innerText('#ontology-status'),
+        save: await staleOntologyPage.innerText('#ontology-save-msg'),
+        write: await staleOntologyPage.innerText('#ontology-write-status'),
+      })); });
     ok('declining post-write refresh clears stale ontology details while retaining the typed draft',
       await staleOntologyPage.inputValue('#ontology-edit-class-description') === 'Preserved draft after another write'
       && await staleOntologyPage.locator('#ontology-edit-publish').isDisabled()

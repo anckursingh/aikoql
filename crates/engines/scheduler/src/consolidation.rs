@@ -36,7 +36,7 @@ pub const SESSION_TTL_MS: u64 = 86_400_000; // 24 h
 pub const DEMOTE_BELOW: f64 = 0.5;
 
 fn is_source_schema_type(ty: &str) -> bool {
-    ty.starts_with("aikoql:source-") || ty == "aikoql:schema-run"
+    ty == "aikoql:source" || ty.starts_with("aikoql:source-") || ty == "aikoql:schema-run"
 }
 
 /// AG-13: merge near-duplicate KOs type by type. Returns the KOIDs of the

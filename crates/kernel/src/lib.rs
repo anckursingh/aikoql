@@ -185,7 +185,8 @@ pub use transaction::kernel::{
     IngestRequest, InvalidationRequest, InvalidationResult, Kernel, KnowledgeContext, Lineage,
     ManualClock, MergeRequest, MergeStrategy, ObservationRequest, OfflineProof, Proof,
     PropertyFilter, ReleaseRequest, RememberRequest, Remembered, ScoredKO, SimilarityQuery,
-    SplitRequest, SplitResult, Subject, SubscriptionRecord, SummarizeConversationRequest,
-    SupersedeRequest, SupersedeResult, SystemClock, Transaction, TransactionOp, TxnMetrics,
-    TxnMetricsSnapshot, VerificationRequest, VerificationResult, VersionRecord, MASKED_SCAN_CAP,
+    SourceSchemaGrant, SplitRequest, SplitResult, Subject, SubscriptionRecord,
+    SummarizeConversationRequest, SupersedeRequest, SupersedeResult, SystemClock, Transaction,
+    TransactionOp, TxnMetrics, TxnMetricsSnapshot, VerificationRequest, VerificationResult,
+    VersionRecord, MASKED_SCAN_CAP,
 };

@@ -33,8 +33,9 @@ use crate::knowledge::kom::*;
 use crate::knowledge::notify::{EventFilter, SubscriptionRecord};
 use crate::storage::cache::KnowledgeCache;
 use crate::storage::store::{StorageEngine, WriteBatch};
+use rand::RngCore;
 use std::collections::HashSet;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 const P_OBJ: &[u8] = b"ko/";
 const P_HEAD: &[u8] = b"head/";
@@ -60,6 +61,7 @@ const P_TTYPE: &[u8] = b"ttype/";
 /// Recorded source-table heads, keyed by tenant and source before the KOID.
 const P_SOURCE_TABLE: &[u8] = b"stable/";
 const K_SOURCE_TABLE_INDEX: &[u8] = b"meta/source_table_index";
+const K_SOURCE_TABLE_SECRET: &[u8] = b"meta/source_table_index_secret";
 /// Written last by the tenant-index backfill; a read without it refuses (never answers empty).
 const K_TENANT_TYPE_INDEX: &[u8] = b"meta/tenant_type_index";
 /// Heads read and written per backfill batch: one page at a time, never the whole store.
@@ -236,16 +238,20 @@ fn ttype_key(tenant: Option<&str>, type_name: &str, koid: &KOID) -> Vec<u8> {
     v.extend_from_slice(koid.as_bytes());
     v
 }
-fn source_table_prefix(tenant: Option<&str>, source: &str) -> Vec<u8> {
-    let mut v = Vec::with_capacity(P_SOURCE_TABLE.len() + 17 + 4 + source.len() + KOID_LEN);
+fn source_table_prefix(secret: &[u8; 32], tenant: Option<&str>, source: &str) -> Vec<u8> {
+    let tag = tenant_tag(tenant);
+    let mut message = Vec::with_capacity(tag.len() + 4 + source.len());
+    message.extend_from_slice(&tag);
+    message.extend_from_slice(&(source.len() as u32).to_be_bytes());
+    message.extend_from_slice(source.as_bytes());
+    let digest = hmac_sha256(secret, &message);
+    let mut v = Vec::with_capacity(P_SOURCE_TABLE.len() + digest.len() + KOID_LEN);
     v.extend_from_slice(P_SOURCE_TABLE);
-    v.extend_from_slice(&tenant_tag(tenant));
-    v.extend_from_slice(&(source.len() as u32).to_be_bytes());
-    v.extend_from_slice(source.as_bytes());
+    v.extend_from_slice(&digest);
     v
 }
-fn source_table_key(tenant: Option<&str>, source: &str, koid: &KOID) -> Vec<u8> {
-    let mut v = source_table_prefix(tenant, source);
+fn source_table_key(secret: &[u8; 32], tenant: Option<&str>, source: &str, koid: &KOID) -> Vec<u8> {
+    let mut v = source_table_prefix(secret, tenant, source);
     v.extend_from_slice(koid.as_bytes());
     v
 }
@@ -480,6 +486,7 @@ pub struct DerivedIndexRebuild {
 pub struct KnowledgeRepository {
     engine: Arc<dyn StorageEngine>,
     cache: Option<KnowledgeCache>,
+    source_table_secret: OnceLock<[u8; 32]>,
 }
 
 impl KnowledgeRepository {
@@ -487,6 +494,7 @@ impl KnowledgeRepository {
         Self {
             engine,
             cache: None,
+            source_table_secret: OnceLock::new(),
         }
     }
 
@@ -505,6 +513,50 @@ impl KnowledgeRepository {
 
     pub fn write_batch(&self, batch: &WriteBatch) -> KResult<()> {
         self.engine().write_batch(batch)
+    }
+
+    /// Mint the database-local key for opaque source index prefixes. A primary upgrading from
+    /// the first index layout removes its readable keys in bounded pages before rebuilding.
+    pub fn ensure_source_table_secret(&self, standby: bool) -> KResult<()> {
+        if self.engine().get(K_SOURCE_TABLE_SECRET)?.is_some() || standby {
+            return Ok(());
+        }
+        let mut cursor: Option<Vec<u8>> = None;
+        loop {
+            let rows = self
+                .engine()
+                .scan_page(P_SOURCE_TABLE, cursor.as_deref(), BACKFILL_PAGE)?;
+            let Some((last, _)) = rows.last() else {
+                break;
+            };
+            cursor = Some(last.clone());
+            let mut batch = WriteBatch::new();
+            for (key, _) in rows {
+                batch.del(key);
+            }
+            self.write_batch(&batch)?;
+        }
+        let mut secret = [0u8; 32];
+        rand::thread_rng().fill_bytes(&mut secret);
+        let mut batch = WriteBatch::new();
+        batch.del(K_SOURCE_TABLE_INDEX.to_vec());
+        batch.put(K_SOURCE_TABLE_SECRET.to_vec(), secret.to_vec());
+        self.write_batch(&batch)
+    }
+
+    fn source_table_secret(&self) -> KResult<[u8; 32]> {
+        if let Some(secret) = self.source_table_secret.get() {
+            return Ok(*secret);
+        }
+        let bytes = self
+            .engine()
+            .get(K_SOURCE_TABLE_SECRET)?
+            .ok_or_else(|| KError::Store("source-table index secret is unavailable".into()))?;
+        let secret = bytes
+            .try_into()
+            .map_err(|_| KError::Codec("invalid source-table index secret".into()))?;
+        let _ = self.source_table_secret.set(secret);
+        Ok(secret)
     }
 
     // -----------------------------------------------------------------------
@@ -705,8 +757,10 @@ impl KnowledgeRepository {
         tenant: Option<&str>,
         source: &str,
         id: &KOID,
-    ) {
-        batch.put(source_table_key(tenant, source, id), vec![]);
+    ) -> KResult<()> {
+        let secret = self.source_table_secret()?;
+        batch.put(source_table_key(&secret, tenant, source, id), vec![]);
+        Ok(())
     }
 
     pub fn delete_source_table_index(
@@ -715,11 +769,17 @@ impl KnowledgeRepository {
         tenant: Option<&str>,
         source: &str,
         id: &KOID,
-    ) {
-        batch.del(source_table_key(tenant, source, id));
+    ) -> KResult<()> {
+        let secret = self.source_table_secret()?;
+        batch.del(source_table_key(&secret, tenant, source, id));
+        Ok(())
     }
 
     /// Reads only one configured source's entries and refuses an unbuilt index on a standby.
+    pub fn source_table_index_built(&self) -> KResult<bool> {
+        Ok(self.engine().get(K_SOURCE_TABLE_INDEX)?.is_some())
+    }
+
     pub fn scan_source_table_page(
         &self,
         tenant: Option<&str>,
@@ -727,13 +787,14 @@ impl KnowledgeRepository {
         after: Option<&KOID>,
         limit: usize,
     ) -> KResult<TypePage> {
-        if self.engine().get(K_SOURCE_TABLE_INDEX)?.is_none() {
+        if !self.source_table_index_built()? {
             return Err(KError::Store(
                 "the source-table index is not built yet; reopen the store on a primary".into(),
             ));
         }
-        let prefix = source_table_prefix(tenant, source);
-        let cursor = after.map(|id| source_table_key(tenant, source, id));
+        let secret = self.source_table_secret()?;
+        let prefix = source_table_prefix(&secret, tenant, source);
+        let cursor = after.map(|id| source_table_key(&secret, tenant, source, id));
         let rows = self.engine().scan_page(&prefix, cursor.as_deref(), limit)?;
         let page = page_koids(&prefix, rows);
         if page.koids.len() != page.examined {
@@ -745,10 +806,20 @@ impl KnowledgeRepository {
     /// One-time paged backfill. Historical caller-built KOs are excluded by their first event
     /// actor, even if an admin gave them the same owner and source properties as discovery KOs.
     pub fn backfill_source_table_index(&self) -> KResult<usize> {
+        self.backfill_source_table_index_with(|_| Ok(()))
+    }
+
+    /// Retry after field policies are installed when an old source identity is encrypted.
+    /// The marker is written only if every candidate identity was resolved.
+    pub fn backfill_source_table_index_with(
+        &self,
+        mut decrypt: impl FnMut(&mut KnowledgeObject) -> KResult<()>,
+    ) -> KResult<usize> {
         if self.engine().get(K_SOURCE_TABLE_INDEX)?.is_some() {
             return Ok(0);
         }
         let mut indexed = 0;
+        let mut pending_ciphertext = false;
         let mut cursor: Option<Vec<u8>> = None;
         loop {
             let heads = self
@@ -769,7 +840,7 @@ impl KnowledgeRepository {
                 let Some((_, ts, _)) = self.get_head(&id)? else {
                     continue;
                 };
-                let Some(ko) = self.get_object_version(&id, ts)? else {
+                let Some(mut ko) = self.get_object_version(&id, ts)? else {
                     continue;
                 };
                 if ko.metadata.type_name != "aikoql:source-table"
@@ -788,6 +859,12 @@ impl KnowledgeRepository {
                 {
                     continue;
                 }
+                if matches!(
+                    ko.properties.get("source"),
+                    Some(crate::knowledge::kom::Value::Bytes(_))
+                ) {
+                    decrypt(&mut ko)?;
+                }
                 if let Some(crate::knowledge::kom::Value::Text(source)) =
                     ko.properties.get("source")
                 {
@@ -796,15 +873,22 @@ impl KnowledgeRepository {
                         ko.metadata.tenant.as_deref(),
                         source,
                         &id,
-                    );
+                    )?;
                     indexed += 1;
+                } else if matches!(
+                    ko.properties.get("source"),
+                    Some(crate::knowledge::kom::Value::Bytes(_))
+                ) {
+                    pending_ciphertext = true;
                 }
             }
             self.write_batch(&batch)?;
         }
-        let mut batch = WriteBatch::new();
-        batch.put(K_SOURCE_TABLE_INDEX.to_vec(), vec![]);
-        self.write_batch(&batch)?;
+        if !pending_ciphertext {
+            let mut batch = WriteBatch::new();
+            batch.put(K_SOURCE_TABLE_INDEX.to_vec(), vec![]);
+            self.write_batch(&batch)?;
+        }
         Ok(indexed)
     }
 

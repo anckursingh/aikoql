@@ -1714,11 +1714,15 @@ async function decideReviewProposal(kind) {
       expected_target_version: r.proposal.version, evidence, expected_evidence_versions}))).data;
     if (session !== authEpoch) return;
     toast('success', 'Decision '+decision.state+' recorded for proposal '+r.proposal.koid+' in '+(scope || 'default')+' tenant.', 15000);
-    if (reviewState.scope !== scope || reviewState.run !== run) return;
+    if (reviewState.scope !== scope || reviewState.run !== run || reviewState.offset !== page) return;
     document.getElementById('ontology-review-list').textContent = '';
-    if (reviewState.proposal === r.proposal.koid)
-      await viewReviewProposal(r.proposal.koid);
-    if (session !== authEpoch || reviewState.scope !== scope || reviewState.run !== run) return;
+    if (reviewState.proposal === r.proposal.koid) {
+      const refresh = viewReviewProposal(r.proposal.koid);
+      const refreshEpoch = reviewState.epoch;
+      await refresh;
+      if (reviewState.epoch !== refreshEpoch) return;
+    }
+    if (session !== authEpoch || reviewState.scope !== scope || reviewState.run !== run || reviewState.offset !== page) return;
     const listEpoch = reviewState.epoch;
     try {
       const body = Object.assign(scope ? {tenant: scope} : {}, {run, offset: page, limit: 20});

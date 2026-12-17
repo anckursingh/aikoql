@@ -111,6 +111,7 @@ impl SemanticEngine {
         // and the kernel refuses to version it outside publication: an enrichment write would
         // move the version its editors' compare-and-swap names.
         if is_governed_type(&ko.metadata.type_name)
+            || ko.metadata.type_name == "aikoql:source"
             || ko.metadata.type_name.starts_with("aikoql:source-")
             || ko.metadata.type_name == "aikoql:schema-run"
         {
@@ -317,7 +318,9 @@ impl SchedulerJob for SemanticEngine {
 mod tests {
     use super::*;
     use aikoql_kernel::transaction::kernel::RememberRequest;
-    use aikoql_kernel::{ManualClock, MemoryEngine, Metadata};
+    use aikoql_kernel::{
+        ManualClock, MemoryEngine, Metadata, SecurityDescriptor, SourceSchemaGrant,
+    };
     use aikoql_scheduler::Scheduler;
     use std::sync::Arc;
 
@@ -659,7 +662,31 @@ mod tests {
     fn background_enrichment_skips_source_schema_records() {
         let k = mk();
         let admin = Subject::with_roles("admin", &["admin"]);
-        let table = remember_body(&k, &admin, "aikoql:source-table", "schema fields");
+        let service = Subject::with_roles("source-discovery", &["admin"]).internal();
+        let mut req = RememberRequest::create(
+            service,
+            Metadata {
+                type_name: "aikoql:source-table".into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec![],
+            },
+        );
+        req.properties
+            .insert("source".into(), Value::Text("crm".into()));
+        req.properties
+            .insert("name".into(), Value::Text("customers".into()));
+        req.properties
+            .insert("body".into(), Value::Text("schema fields".into()));
+        req.security = Some(SecurityDescriptor {
+            owner: "system".into(),
+            acl: vec![],
+            classification: None,
+        });
+        let table = k
+            .remember_source_schema(req, &SourceSchemaGrant::for_connector())
+            .unwrap()
+            .koid;
         let provider = Arc::new(RecordingProvider::new());
         let engine = Arc::new(SemanticEngine::new(provider.clone()));
         let sched = Scheduler::new();

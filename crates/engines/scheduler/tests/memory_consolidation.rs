@@ -431,10 +431,12 @@ fn decay_leaves_governed_records_alone() {
 fn background_memory_jobs_leave_source_schema_versions_alone() {
     let k = open("source-schema-jobs");
     let admin = subject();
+    let service = Subject::with_roles("source-discovery", &["admin"]).internal();
+    let grant = SourceSchemaGrant::for_connector();
     let mut ids = Vec::new();
     for name in ["one", "two"] {
         let mut req = RememberRequest::create(
-            admin.clone(),
+            service.clone(),
             Metadata {
                 type_name: "aikoql:source-table".into(),
                 tenant: None,
@@ -448,7 +450,12 @@ fn background_memory_jobs_leave_source_schema_versions_alone() {
             .insert("name".into(), Value::Text(name.into()));
         req.properties
             .insert("body".into(), Value::Text("same schema".into()));
-        ids.push(k.remember(req).unwrap().koid);
+        req.security = Some(SecurityDescriptor {
+            owner: "system".into(),
+            acl: vec![],
+            classification: None,
+        });
+        ids.push(k.remember_source_schema(req, &grant).unwrap().koid);
     }
     let ordinary = memory(&k, "shared", Origin::Agent("ag13".into()));
     k.record_access(&ids);

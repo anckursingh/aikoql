@@ -124,6 +124,40 @@ fn pr16_public_review_and_schema_history_boundaries() {
     );
     assert_eq!(status, 200, "{catalog}");
     assert_eq!(catalog["data"]["tables"][0]["koid"], id);
+    for (path, body) in [
+        (
+            "/api/v1/remember",
+            json!({"type_name":"aikoql:source-table","properties":{"source":"crm","name":"fake"},"owner":"system"}),
+        ),
+        (
+            "/api/v1/remember",
+            json!({"type_name":"aikoql:source-profile","properties":{"source":"crm","name":"fake"},"owner":"system"}),
+        ),
+        (
+            "/api/v1/remember",
+            json!({"koid":id,"type_name":"aikoql:source-table","properties":{"source":"crm","name":"fake"}}),
+        ),
+        (
+            "/api/v1/remember",
+            json!({"koid":id,"type_name":"fact","properties":{"name":"fake"}}),
+        ),
+        ("/api/v1/evolve", json!({"koid":id,"to":"active"})),
+        ("/api/v1/forget", json!({"koid":id,"mode":"tombstone"})),
+    ] {
+        let (status, result) = post(srv.port, path, token, body.clone());
+        assert_ne!(
+            status, 200,
+            "generic writer changed connector schema via {path}: {body} => {result}"
+        );
+    }
+    let (status, still_recorded) = post(
+        srv.port,
+        "/api/v1/sources/schema-tables",
+        token,
+        json!({"source":"crm","limit":1}),
+    );
+    assert_eq!(status, 200, "{still_recorded}");
+    assert_eq!(still_recorded["data"]["tables"][0]["koid"], id);
     let (status, bad_catalog) = post(
         srv.port,
         "/api/v1/sources/schema-tables",

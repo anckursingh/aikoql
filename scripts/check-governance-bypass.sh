@@ -35,6 +35,16 @@ allowed() { # $1 = pattern name, $2 = file (repo-relative); prints any|test or n
     include:*/src/* | path:*/src/* | transmute:*/src/*) ;;
     include:crates/*/tests/* | path:crates/*/tests/* | transmute:crates/*/tests/*) echo any ;;
     mint:crates/services/api/mcp/src/imports.rs) echo any ;;
+    source_mint:crates/services/api/mcp/src/sources/store.rs) echo any ;;
+    source_mint:crates/kernel/tests/*) echo any ;;
+    source_mint:crates/kernel/src/*) echo test ;;
+    source_mint:crates/engines/scheduler/tests/*) echo any ;;
+    source_mint:crates/engines/semantic/src/lib.rs) echo test ;;
+    source_sink:crates/services/api/mcp/src/sources/store.rs) echo any ;;
+    source_sink:crates/kernel/tests/*) echo any ;;
+    source_sink:crates/engines/scheduler/tests/*) echo any ;;
+    source_sink:crates/engines/semantic/src/lib.rs) echo test ;;
+    source_sink:crates/kernel/src/*) echo test ;;
     mint:crates/kernel/tests/*) echo any ;;
     mint:crates/kernel/src/*) echo test ;;
     mint:crates/services/api/mcp/src/sources/checks.rs) echo test ;;
@@ -76,6 +86,10 @@ check_calls() { # $1 = pattern name, $2 = regex for a mention, $3 = regex for th
 # (the one exempt line: the method's own definition, exactly as written, in its own file)
 check_calls mint 'for_importer([^A-Za-z0-9_]|$)' \
   '^crates/kernel/src/transaction/kernel\.rs:[0-9]+:    pub fn for_importer\(\) -> Self \{[[:space:]]*$'
+check_calls source_mint 'for_connector([^A-Za-z0-9_]|$)' \
+  '^crates/kernel/src/transaction/kernel\.rs:[0-9]+:    pub fn for_connector\(\) -> Self \{[[:space:]]*$'
+check_calls source_sink '(remember_source_schema|forget_source_schema)([^A-Za-z0-9_]|$)' \
+  '^crates/kernel/src/transaction/kernel\.rs:[0-9]+:    pub fn (remember_source_schema|forget_source_schema)\([[:space:]]*$'
 check_calls sink '::importer([^A-Za-z0-9_]|$)' '^$'
 check_calls include '(^|[^A-Za-z0-9_])include[[:space:]]*!' '^$'
 check_calls path '#[[:space:]]*\[[[:space:]]*path[[:space:]]*=' '^$'

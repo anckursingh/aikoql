@@ -16,7 +16,7 @@ use crate::{
 use aikoql_ingestion::{
     diff_metadata, ConnectorMetadata, ContainerInfo, ReferenceInfo, SchemaDiff,
 };
-use aikoql_kernel::{ForgetMode, KnowledgeObject, PropertyMap};
+use aikoql_kernel::{ForgetMode, KnowledgeObject, PropertyMap, SourceSchemaGrant};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -88,31 +88,32 @@ fn write(
     props: PropertyMap,
     note: &str,
 ) -> Result<String, String> {
+    let request = RememberRequest {
+        context: subject(src).into(),
+        koid: existing.map(|e| e.koid),
+        expected_version: Some(existing.map_or(0, |e| e.version)),
+        idempotency_key: None,
+        metadata: Metadata {
+            type_name: ty.into(),
+            tenant: src.tenant.clone(),
+            schema_version: 1,
+            tags: vec![],
+        },
+        properties: props,
+        semantic: None,
+        relationships: vec![],
+        security: Some(SecurityDescriptor {
+            owner: "system".into(),
+            acl: vec![],
+            classification: None,
+        }),
+        extensions: ExtensionMap::new(),
+        origin: Origin::System,
+        note: Some(note.into()),
+        referential_policy: ReferentialPolicy::default(),
+    };
     let r = k
-        .remember(RememberRequest {
-            context: subject(src).into(),
-            koid: existing.map(|e| e.koid),
-            expected_version: Some(existing.map_or(0, |e| e.version)),
-            idempotency_key: None,
-            metadata: Metadata {
-                type_name: ty.into(),
-                tenant: src.tenant.clone(),
-                schema_version: 1,
-                tags: vec![],
-            },
-            properties: props,
-            semantic: None,
-            relationships: vec![],
-            security: Some(SecurityDescriptor {
-                owner: "system".into(),
-                acl: vec![],
-                classification: None,
-            }),
-            extensions: ExtensionMap::new(),
-            origin: Origin::System,
-            note: Some(note.into()),
-            referential_policy: ReferentialPolicy::default(),
-        })
+        .remember_source_schema(request, &SourceSchemaGrant::for_connector())
         .map_err(|e| e.to_string())?;
     Ok(r.koid.to_hex())
 }
@@ -137,15 +138,17 @@ fn tombstone(
     ko: &KnowledgeObject,
     why: &str,
 ) -> Result<(), String> {
-    k.forget(
-        subject(src),
+    let subject = subject(src);
+    let note = Some(why.into());
+    let result = k.forget_source_schema(
+        subject,
         &ko.koid,
         ForgetMode::Tombstone,
         Some(ko.version),
-        Some(why.into()),
-    )
-    .map(|_| ())
-    .map_err(|e| e.to_string())
+        note,
+        &SourceSchemaGrant::for_connector(),
+    );
+    result.map(|_| ()).map_err(|e| e.to_string())
 }
 
 fn by_name(kos: Vec<KnowledgeObject>) -> BTreeMap<String, KnowledgeObject> {
