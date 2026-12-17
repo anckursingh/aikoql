@@ -2260,7 +2260,11 @@ fn offline_cli_restore_accepts_prewrite_backup_and_replays_erasures() {
     drop(m);
 
     let restored = Command::new(bin())
-        .args(["restore", backup_dir.to_str().unwrap(), db.to_str().unwrap()])
+        .args([
+            "restore",
+            backup_dir.to_str().unwrap(),
+            db.to_str().unwrap(),
+        ])
         .output()
         .unwrap();
     assert!(restored.status.success(), "{restored:?}");

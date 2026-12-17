@@ -38,24 +38,29 @@ fn pin_ancestor_snapshot(
             .map_err(|e| format!("verify backup: {e}"))?;
         let mut last_event_key = b"ke/".to_vec();
         last_event_key.extend_from_slice(&u64::MAX.to_be_bytes());
-        let (last_key, last_value) = db
+        let last_event = db
             .predecessor(b"ke/", &last_event_key)
-            .map_err(|e| format!("read backup journal: {e}"))?
-            .ok_or("backup has no journal event to attest its timeline")?;
+            .map_err(|e| format!("read backup journal: {e}"))?;
         // Take a fresh engine-native snapshot of the verified materialization.
         // The later swap reads this private copy, never the caller's mutable path.
         db.snapshot_to(&pinned.dir)
             .map_err(|e| format!("pin verified backup: {e}"))?;
         drop(db);
-        let raw = aikoql_storage_v2::engine::AikoqlStorageEngineV2::open(target)
-            .map_err(|e| format!("read target journal: {e}"))?;
-        let target_event = aikoql_kernel::StorageEngine::get(&raw, &last_key)
-            .map_err(|e| format!("read target journal: {e}"))?;
-        if target_event.as_deref() != Some(last_value.as_slice()) {
-            return Err(
-                "different database timeline; target erasures cannot be replayed into this backup"
-                    .into(),
-            );
+        // A prewrite snapshot is the empty prefix of any later journal. It
+        // contains no domain records, so the target's erasures cannot delete
+        // an unrelated backup record. Every nonempty prefix still needs an
+        // exact event match to prevent cross-timeline erasure replay.
+        if let Some((last_key, last_value)) = last_event {
+            let raw = aikoql_storage_v2::engine::AikoqlStorageEngineV2::open(target)
+                .map_err(|e| format!("read target journal: {e}"))?;
+            let target_event = aikoql_kernel::StorageEngine::get(&raw, &last_key)
+                .map_err(|e| format!("read target journal: {e}"))?;
+            if target_event.as_deref() != Some(last_value.as_slice()) {
+                return Err(
+                    "different database timeline; target erasures cannot be replayed into this backup"
+                        .into(),
+                );
+            }
         }
         Ok(())
     })();

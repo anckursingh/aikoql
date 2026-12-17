@@ -140,6 +140,8 @@ Answer each item for the change, with the test that pins the answer:
    the real server entry point, and prove no erased record is served. If a separate marker says
    bytes were already purged, invalidate and sync that marker before consuming replay intent;
    interrupt after replay too and prove restored bytes are physically purged on restart.
+   Test a valid snapshot from before the first journal event as the empty timeline prefix,
+   then restore it after an erasure and verify the restarted server still excludes that record.
    An archive restore that crashes before writing replay intent must leave a durable external
    lock that server startup checks before opening the target. A fenced standby with pending
    erasures must refuse service until a writable recovery path has consumed them. Sync the lock
