@@ -383,11 +383,11 @@ pub(crate) fn tool_source_schema_tables(k: &Kernel, args: &J) -> Result<J, Strin
     };
     let mut subject = crate::session::subject_of(args);
     subject.tenant = tenant.clone();
+    // Both catalogs must refuse a deployed type-wide Read Deny before probing
+    // even an empty index; otherwise error vs empty is an existence signal.
+    k.authorize_source_schema_catalog(&subject, tenant.as_deref())
+        .map_err(|_| "schema table catalog unavailable".to_string())?;
     if legacy {
-        // A deployed Read Deny applies before the first index lookup, even for
-        // an empty source. Admin is a role, not a bypass of a deployed Deny.
-        k.authorize_source_schema_catalog(&subject, tenant.as_deref())
-            .map_err(|_| "legacy schema catalog unavailable".to_string())?;
         // The old tenant/type index contains dropped heads as well as live ones.
         // Each call examines at most limit + 1 entries of this tenant, even when
         // most belong to another source or have connector provenance now.
@@ -409,30 +409,33 @@ pub(crate) fn tool_source_schema_tables(k: &Kernel, args: &J) -> Result<J, Strin
             if ko.metadata.type_name != store::T_TABLE || ko.metadata.tenant != tenant {
                 return Err("legacy schema catalog unavailable".into());
             }
-            readable.push((id, ko));
+            let trusted = k
+                .source_schema_trust_version(&id)
+                .map_err(|e| e.to_string())?
+                .is_some();
+            let entry = match (ko.properties.get("source"), ko.properties.get("name")) {
+                (Some(crate::Value::Text(recorded_source)), Some(crate::Value::Text(name)))
+                    if !trusted && recorded_source == &source =>
+                {
+                    Some((
+                        name.clone(),
+                        ko.lifecycle.state == crate::LifecycleState::Deleted,
+                    ))
+                }
+                _ => None,
+            };
+            readable.push((id, entry));
         }
         let has_more = readable.len() > limit as usize;
         let mut tables = Vec::new();
         let mut next_after = None;
-        for (id, ko) in readable.into_iter().take(limit as usize) {
+        for (id, entry) in readable.into_iter().take(limit as usize) {
             next_after = Some(id.to_hex());
-            if k.source_schema_trust_version(&id)
-                .map_err(|e| e.to_string())?
-                .is_some()
-            {
-                continue;
+            if let Some((name, deleted)) = entry {
+                tables.push(json!({"koid": id.to_hex(), "name": name,
+                    "deleted": deleted,
+                    "provenance": "legacy_unverified"}));
             }
-            let (Some(crate::Value::Text(recorded_source)), Some(crate::Value::Text(name))) =
-                (ko.properties.get("source"), ko.properties.get("name"))
-            else {
-                continue;
-            };
-            if recorded_source != &source {
-                continue;
-            }
-            tables.push(json!({"koid": id.to_hex(), "name": name,
-                "deleted": ko.lifecycle.state == crate::LifecycleState::Deleted,
-                "provenance": "legacy_unverified"}));
         }
         return Ok(json!({"tables": tables,
             "next_after": if has_more { next_after } else { None },
@@ -446,32 +449,42 @@ pub(crate) fn tool_source_schema_tables(k: &Kernel, args: &J) -> Result<J, Strin
             limit as usize + 1,
         )
         .map_err(|e| e.to_string())?;
-    let has_more = page.koids.len() > limit as usize;
-    let mut tables = Vec::new();
-    let mut next_after = None;
-    for id in page.koids.into_iter().take(limit as usize) {
-        next_after = Some(id.to_hex());
+    // Validate the lookahead before it influences next_after. All entries in
+    // this source-specific index must still have connector provenance and the
+    // fixed discovery security descriptor.
+    let mut readable = Vec::with_capacity(page.koids.len());
+    for id in page.koids {
         let ko = k
             .get(subject.clone(), &id)
-            .map_err(|_| "schema table not found")?;
+            .map_err(|_| "schema table catalog unavailable".to_string())?;
+        let trusted_from = k
+            .source_schema_trust_version(&id)
+            .map_err(|_| "schema table catalog unavailable".to_string())?;
+        let Some(crate::Value::Text(name)) = ko.properties.get("name") else {
+            return Err("schema table catalog unavailable".into());
+        };
         if ko.metadata.type_name != store::T_TABLE
             || ko.metadata.tenant != tenant
             || ko.security.owner != "system"
             || !ko.security.acl.is_empty()
             || ko.security.classification.is_some()
+            || !trusted_from.is_some_and(|version| ko.version >= version)
+            || !matches!(ko.properties.get("source"), Some(crate::Value::Text(s)) if s == &source)
         {
-            return Err("schema table not found".into());
+            return Err("schema table catalog unavailable".into());
         }
-        let Some(crate::Value::Text(recorded_source)) = ko.properties.get("source") else {
-            return Err("schema table not found".into());
-        };
-        if recorded_source != &source {
-            continue;
-        }
-        let Some(crate::Value::Text(name)) = ko.properties.get("name") else {
-            return Err("schema table not found".into());
-        };
-        tables.push(json!({"koid": id.to_hex(), "name": name, "deleted": ko.lifecycle.state == crate::LifecycleState::Deleted}));
+        readable.push((
+            id,
+            name.clone(),
+            ko.lifecycle.state == crate::LifecycleState::Deleted,
+        ));
+    }
+    let has_more = readable.len() > limit as usize;
+    let mut tables = Vec::new();
+    let mut next_after = None;
+    for (id, name, deleted) in readable.into_iter().take(limit as usize) {
+        next_after = Some(id.to_hex());
+        tables.push(json!({"koid": id.to_hex(), "name": name, "deleted": deleted}));
     }
     Ok(json!({"tables": tables, "next_after": if has_more { next_after } else { None }}))
 }
