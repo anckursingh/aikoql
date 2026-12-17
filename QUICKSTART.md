@@ -295,7 +295,7 @@ SE2-M41: WAL + tiered compacted segments. Legacy `.redb` files and v1 WALs
 are no longer readable — opening one fails closed with an explicit error.
 Embedded ACID storage — no external database server required.
 
-- Backups: `backup` tool creates verified snapshots. `restore` recovers with PITR metadata.
+- Backups: `backup` creates verified snapshots. Stop the server and run `aikoql restore <backup-dir> <db-path>` to recover them.
 - Encryption: All data encrypted at rest when enabled (AES-256-GCM, ChaCha20-Poly1305 available).
 - Audit: Immutable SHA-256 hash chain. Every mutation is journaled.
 
