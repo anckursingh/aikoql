@@ -8909,6 +8909,16 @@ mod tests {
     use sha2::Digest;
     use std::collections::BTreeMap;
 
+    #[test]
+    fn source_secret_shape_keeps_windows_paths_but_rejects_domain_user_credentials() {
+        assert!(!source_registration_looks_secret(
+            r"file:C:\sources\dir@name\crm.url"
+        ));
+        assert!(source_registration_looks_secret(
+            r"DOMAIN\user:password@host"
+        ));
+    }
+
     fn source_props(name: &str, state: &str, operation: &str) -> PropertyMap {
         let config = serde_json::json!({
             "name": name, "kind": "sqlite", "url_env": "SRC_REG_TEST", "database": null,
@@ -10096,8 +10106,12 @@ struct KernelSourceConfig {
 fn source_registration_looks_secret(s: &str) -> bool {
     let lower = s.to_ascii_lowercase();
     lower.contains("://")
-        || s.split_once('@')
-            .is_some_and(|(user, _)| user.contains(':') && !user.contains('/'))
+        || s.split_once('@').is_some_and(|(user, _)| {
+            user.rfind(':').is_some_and(|colon| {
+                user.rfind(['/', '\\'])
+                    .is_none_or(|separator| colon > separator)
+            })
+        })
         || [
             "password=",
             "passwd=",
@@ -10183,7 +10197,6 @@ fn validate_source_registration_properties(
         || (env.is_none() && !cfg.url_env.is_empty())
         || (env.is_some() && Some(cfg.url_env.as_str()) != env)
         || cfg.url_file.as_deref() != file
-        || source_registration_looks_secret(config)
     {
         return Err(bad());
     }

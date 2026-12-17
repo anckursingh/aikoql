@@ -112,8 +112,8 @@ fn world(tag: &str) -> World {
         &cfg,
         format!(
             "[auth]\nusers = [{{ username = \"vera\", hash = \"{hash}\", roles = [\"viewer\"] }}]\n\n\
-             [source_registration]\nenv_prefixes = [\"SRCREG_\"]\nfile_dirs = [\"{}/{{tenant}}\"]\n",
-            secrets.display()
+             [source_registration]\nenv_prefixes = [\"SRCREG_\"]\nfile_dirs = [{}]\n",
+            toml::Value::String(format!("{}/{{tenant}}", secrets.display()))
         ),
     )
     .unwrap();

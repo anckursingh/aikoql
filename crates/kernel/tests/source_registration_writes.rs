@@ -37,11 +37,26 @@ fn meta(ty: &str, tenant: Option<&str>) -> Metadata {
 }
 
 fn forged() -> PropertyMap {
+    use sha2::{Digest, Sha256};
+    let config = serde_json::json!({
+        "name": "crm", "kind": "sqlite", "url_env": "SRC_REG_TEST", "database": null,
+        "tenant": null, "sample_limit": 100, "max_containers": 500,
+        "timeout_secs": 15, "import_max_rows": 10000, "profile_max_bytes": 1048576,
+        "exclude": {}, "reveal": {}, "admit_reserved": {},
+    })
+    .to_string();
+    let digest = Sha256::digest(config.as_bytes());
+    let fingerprint: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
     let mut p = PropertyMap::new();
     p.insert("name".into(), Value::Text("crm".into()));
     p.insert("kind".into(), Value::Text("sqlite".into()));
-    p.insert("connection".into(), Value::Text("env:PATH".into()));
+    p.insert("connection".into(), Value::Text("env:SRC_REG_TEST".into()));
+    p.insert("config".into(), Value::Text(config));
     p.insert("state".into(), Value::Text("active".into()));
+    p.insert("operation".into(), Value::Text("register".into()));
+    p.insert("actor".into(), Value::Text("alice".into()));
+    p.insert("fingerprint".into(), Value::Text(fingerprint));
+    p.insert("schema_version".into(), Value::Int(1));
     p
 }
 
@@ -132,10 +147,10 @@ fn the_source_registry_writes_one_registration_per_name_and_tenant() {
         .write_source_registration(&admin, "crm", 0, forged())
         .unwrap();
     assert_eq!(first.koid, source_registration_koid(Some("acme"), "crm"));
-    // a second registration of the name meets the first at the version check
+    // a second registration of the name is refused at the name reservation.
     let again = k.write_source_registration(&admin, "crm", 0, forged());
     assert!(
-        matches!(again, Err(KError::VersionConflict { .. })),
+        matches!(again, Err(KError::InvalidObject(ref message)) if message == "source name was registered concurrently"),
         "{again:?}"
     );
     // the same name in another tenant is another registration

@@ -146,3 +146,5 @@ miss only, not design detail.
 | 2026-12-17 | #90 (second re-review) | A source-list refresh cleared the successful Discover result | Internal refresh result attribution | Item 16 and real Chrome discovery-result regression |
 | 2026-12-17 | #90 (whole-feature re-review) | Source removal left an older ontology preview and Publish control visible | Dependent preview invalidation | Item 16 and removed-source Chrome publish-pin regression |
 | 2026-12-17 | #90 (stage-5 reviews) | A source-list reload suppressed the acknowledgement and refresh after a held Discover or Import completed | Confirmed source-write attribution | Item 16 and held Discover/Import Chrome regressions |
+| 2026-12-17 | #90 (CI) | A source-registration test record no longer matched the accepted writer format | Stale test fixture | Item 3 and kernel writer acceptance test |
+| 2026-12-17 | #90 (CI and red team) | Native file paths were interpolated into TOML and a Windows path with `@` matched a credential shape | Cross-platform path handling | Item 4 and public registration plus path-shape tests |

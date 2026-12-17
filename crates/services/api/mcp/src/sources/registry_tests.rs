@@ -307,7 +307,9 @@ fn with_policy<R>(
 }
 
 fn sqlite(name: &str, connection: &str) -> J {
-    json!({"name": name, "kind": "sqlite", "connection": connection})
+    // A shared Windows runner can be profiling the 10k-metric ontology in another test
+    // thread. Keep this fixture's health check generous; deadline behaviour has its own tests.
+    json!({"name": name, "kind": "sqlite", "connection": connection, "timeout_secs": 60})
 }
 
 fn code(err: &str) -> String {

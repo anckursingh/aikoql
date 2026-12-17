@@ -1776,15 +1776,15 @@ employee = ["salary", "ssn"]
             Default::default(),
             "absent: every runtime registration is refused"
         );
-        let ok = tmp_toml(
-            "[source_registration]\nenv_prefixes = [\"SRC_{tenant}_\", \"OPS_SRC_\"]\nfile_dirs = [\"/etc/aikoql/sources/{tenant}\"]\n",
-        );
+        let directory = std::env::temp_dir().join("aikoql-sources").join("{tenant}");
+        let directory = directory.to_str().unwrap();
+        let ok = tmp_toml(&format!(
+            "[source_registration]\nenv_prefixes = [\"SRC_{{tenant}}_\", \"OPS_SRC_\"]\nfile_dirs = [{}]\n",
+            toml::Value::String(directory.to_owned())
+        ));
         let cfg = load_bare(&argv(&["aikoql", "--config", &ok])).unwrap();
         assert_eq!(cfg.source_registration.env_prefixes.len(), 2);
-        assert_eq!(
-            cfg.source_registration.file_dirs,
-            ["/etc/aikoql/sources/{tenant}"]
-        );
+        assert_eq!(cfg.source_registration.file_dirs, [directory]);
         for bad in [
             "[source_registration]\nenv_prefixes = [\"\"]\n",
             "[source_registration]\nenv_prefixes = [\"A\"]\n",

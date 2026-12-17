@@ -213,8 +213,13 @@ fn looks_secret(s: &str) -> bool {
     let l = s.to_ascii_lowercase();
     l.contains("://")
         || !secrets_in(s).is_empty()
-        // `user:password@host` without a scheme (a path before the `@`, as in `file:/a/b@c`, is not)
-        || s.split_once('@').is_some_and(|(user, _)| user.contains(':') && !user.contains('/'))
+        // A colon after the last path separator is userinfo (`DOMAIN\user:pass@host`);
+        // a colon before it is a scheme or Windows drive (`file:C:\dir@name`).
+        || s.split_once('@').is_some_and(|(user, _)| {
+            user.rfind(':').is_some_and(|colon| {
+                user.rfind(['/', '\\']).is_none_or(|separator| colon > separator)
+            })
+        })
         || [
             "password=",
             "passwd=",
@@ -226,6 +231,13 @@ fn looks_secret(s: &str) -> bool {
         ]
         .iter()
         .any(|k| l.contains(k))
+}
+
+#[cfg(test)]
+#[test]
+fn windows_file_reference_is_not_a_credential_but_domain_userinfo_is() {
+    assert!(!looks_secret(r"file:C:\sources\dir@name\crm.url"));
+    assert!(looks_secret(r"DOMAIN\user:password@host"));
 }
 
 /// Refuses a literal secret anywhere in the arguments, naming the field, never the value. Over
