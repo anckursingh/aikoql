@@ -102,3 +102,5 @@ miss only, not design detail.
 | 2026-12-17 | #90 (stage-5 review) | A semantic composite wrote a successor before rejecting a protected source row | Composite preflight before write | Item 2 and semantic composite no-write test |
 | 2026-12-17 | #90 (stage-5 review) | Field-key rotation created a source schema version outside discovery | Maintenance cannot change domain revision | Item 4 and encrypted rotation/restart test |
 | 2026-12-17 | #90 (second review) | A completed decision reported success beside another proposal in the same run | Async selection attribution | Item 16 and held POST browser test |
+| 2026-12-17 | #90 (stage-5 reviews) | A restored source record bypassed legal-erasure replay, and a different backup retained the live journal head | Restore state and protected erasure | Item 4 and divergent-head/erasure restore tests |
+| 2026-12-17 | #90 (stage-5 review) | A committed decision could leave or restore an older pending run row | Async list generation | Item 16 and held POST/list browser tests |

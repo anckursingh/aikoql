@@ -497,10 +497,12 @@ heads in the source catalog. Discovery metadata is
 excluded from background embedding so a schema revision changes only when discovery records it.
 Its source prefix is an HMAC under a database-local key, so an encrypted source name is not
 written into an index key. The key is persisted with the store and travels with replication.
-The generic remember, transaction, lifecycle and delete paths reject recorded source-schema writes;
+The generic remember, transaction and lifecycle paths reject recorded source-schema writes;
+generic deletion rejects trusted source rows but permits admin hard erasure of legacy unverified rows.
 the in-process connector writer carries the source grant. As with the importer grant, an
 embedder that opens the kernel and owns its storage is trusted, while REST and MCP callers
-cannot obtain the grant. A restored store uses its own persisted index key; field-key rotation
+cannot obtain the grant. Legal-erasure replay after a restore uses the grant to remove source
+records before serving the restored store. A restored store uses its own persisted index key; field-key rotation
 keeps prior keys for recorded source metadata and does not add schema revisions.
 
 MCP twins, admin only and in the session's own tenant: `discover_source` (discover) and `source_profiles`

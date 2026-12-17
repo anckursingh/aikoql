@@ -124,6 +124,9 @@ Answer each item for the change, with the test that pins the answer:
    If a new index uses a field that a previous release could encrypt, ensure migration never
    exposes its plaintext and fail closed for unverified legacy rows. An in-place restore must
    refresh any store-derived cached secret or index state before serving reads or writes.
+   Re-seed the live journal sequence, audit hash, authorization and derived counters from the
+   restored store before replaying legal erasures; replay must use the authorized writer for
+   protected records. Test a backup with a different journal head, then write and restart.
    An index key must not expose the plaintext of a field whose encryption policy permits it.
    Exercise insertion, update, and hard erasure with that encrypted identity.
    Maintenance rotations must not create operator-visible domain revisions when the domain
@@ -241,6 +244,8 @@ Answer each item for the change, with the test that pins the answer:
     refresh awaits a detail read, recheck the selected page before replacing its rows.
     A write completion shown inside a selected detail must also match that exact item; preserve
     an origin-labelled notice elsewhere if the selection changed while the write was pending.
+    After a committed decision, invalidate any in-flight list read started before that commit;
+    otherwise an older pending row can return after the list was cleared.
     Graph document pickers and document views must honor the selected tenant, including entry
     from another panel. When setting a select before its options load, ensure the selected value
     can actually be represented before deriving a request filter from the control. Rebuilding
