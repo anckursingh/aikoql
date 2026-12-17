@@ -558,6 +558,29 @@ async function main() {
     await page.evaluate(() => localStorage.removeItem('aikoql.studio.admin.tenant'));
     await page.selectOption('#ontology-tenant', ''); await page.waitForTimeout(700);
     ok('switching back to Global shows the global ontology', /e2e-ns/.test(await page.inputValue('#ontology-yaml-input')), await page.inputValue('#ontology-yaml-input'));
+    // Two rapid clicks must create one conditional write. A second request with
+    // the same revision pin can report VERSION_CONFLICT after the first succeeds.
+    await page.fill('#ontology-yaml-input', def('advanced-double-submit'));
+    let advancedSavePosts = 0, releaseAdvancedSave, advancedSaveStarted;
+    const advancedSaveRequest = new Promise(resolve => { advancedSaveStarted = resolve; });
+    const holdAdvancedSave = route => {
+      if (route.request().method() !== 'POST') return route.continue();
+      advancedSavePosts++;
+      if (advancedSavePosts === 1) {
+        releaseAdvancedSave = () => route.fulfill({status: 503, contentType: 'application/json', body: JSON.stringify({error: 'scripted retry'})});
+        advancedSaveStarted(); return;
+      }
+      return route.fulfill({status: 409, contentType: 'application/json', body: JSON.stringify({error: 'VERSION_CONFLICT'})});
+    };
+    await page.route('**/api/v1/ontology', holdAdvancedSave);
+    await page.evaluate(() => { const save = document.getElementById('ontology-advanced-save'); save.click(); save.click(); });
+    await Promise.race([advancedSaveRequest, sleep(5000).then(() => { throw new Error('Advanced Save request did not start'); })]);
+    await page.waitForTimeout(100);
+    ok('Advanced Save admits one request while its revision-pinned write is pending',
+      advancedSavePosts === 1 && await page.locator('#ontology-advanced-save').isDisabled(), String(advancedSavePosts));
+    await releaseAdvancedSave();
+    await page.waitForFunction(() => !document.getElementById('ontology-advanced-save').disabled, null, {timeout: 5000});
+    await page.unroute('**/api/v1/ontology', holdAdvancedSave);
     const tryClick = async sel => { await page.locator(sel).first().click({ timeout: 2000 }).catch(() => {}); await page.waitForTimeout(500); };
     // Recording for another tenant changes the ontology selector without a change event.
     // Hold that tenant's load so stale Advanced JSON cannot be saved while it is in flight.
