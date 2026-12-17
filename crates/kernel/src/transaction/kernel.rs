@@ -6494,6 +6494,85 @@ impl Kernel {
         Ok((out, last_scanned))
     }
 
+    /// Read old source-table revisions that predate connector provenance. This is a
+    /// separate, read-only path: no old row is admitted into discovery or trusted
+    /// indexes. Every examined revision must belong to the same tenant and source
+    /// and pass its own read check. A mismatched lineage is refused in full.
+    pub fn legacy_source_schema_history_page(
+        &self,
+        ctx: impl Into<KnowledgeContext>,
+        koid: &KOID,
+        source: &str,
+        before: Option<u64>,
+        limit: usize,
+    ) -> KResult<(Vec<(u64, KnowledgeObject)>, Option<u64>)> {
+        if !(1..=100).contains(&limit) {
+            return Err(KError::InvalidObject(
+                "history page limit must be 1–100".into(),
+            ));
+        }
+        let ctx = ctx.into();
+        let snap = self.snapshot_now();
+        let head = self.object_at(koid, snap)?.ok_or(KError::NotFound(*koid))?;
+        self.auth
+            .read()
+            .unwrap()
+            .authorize(&ctx.subject, &head, Action::Read)?;
+        if self.repo.source_schema_trust_version(koid)?.is_some() {
+            return Err(KError::InvalidObject(
+                "legacy schema history unavailable".into(),
+            ));
+        }
+        let valid = |ko: &KnowledgeObject| {
+            ko.metadata.type_name == "aikoql:source-table"
+                && ko.metadata.tenant == ctx.tenant
+                && matches!(ko.properties.get("source"), Some(Value::Text(s)) if s == source)
+        };
+        let readable = |mut ko: KnowledgeObject| -> KResult<KnowledgeObject> {
+            self.auth
+                .read()
+                .unwrap()
+                .authorize(&ctx.subject, &ko, Action::Read)?;
+            if let Some(ref fc) = self.field_crypto {
+                self.decrypt_read(fc, ctx.tenant.as_deref(), &mut ko)?;
+            }
+            if !valid(&ko) {
+                return Err(KError::InvalidObject(
+                    "legacy schema history unavailable".into(),
+                ));
+            }
+            Ok(ko)
+        };
+        readable(head)?;
+        let mut at = match before {
+            Some(0) => return Ok((vec![], None)),
+            Some(ts) => ts - 1,
+            None => u64::MAX,
+        }
+        .min(snap);
+        let mut out = Vec::new();
+        let mut last_scanned = None;
+        for index in 0..=limit {
+            let Some((ts, ko)) = self.repo.get_version_at(koid, at)? else {
+                return Ok((out, None));
+            };
+            let mut ko = readable(ko)?;
+            if index == limit {
+                return Ok((out, last_scanned));
+            }
+            last_scanned = Some(ts);
+            if ko.lifecycle.state != LifecycleState::Deleted {
+                self.masker(&ctx.subject).apply(&mut ko);
+                out.push((ts, ko));
+            }
+            at = match ts.checked_sub(1) {
+                Some(earlier) => earlier,
+                None => return Ok((out, None)),
+            };
+        }
+        Ok((out, last_scanned))
+    }
+
     // ---- v0.3 K3: derivation (anti-CRUD-cosplay, review H4/H6) ---------------
 
     /// Derive a new KO from premise KOs. This is a real operation, not a
@@ -6815,6 +6894,19 @@ impl Kernel {
     ) -> KResult<crate::storage::repository::TypePage> {
         self.repo
             .scan_tenant_type_page(tenant, type_name, after, limit)
+    }
+
+    /// An exact tenant/type page with a KOID cursor, for bounded read-only
+    /// catalogs of records that predate a source-specific index.
+    pub fn tenant_type_koids_after_page(
+        &self,
+        tenant: Option<&str>,
+        type_name: &str,
+        after: Option<&KOID>,
+        limit: usize,
+    ) -> KResult<crate::storage::repository::TypePage> {
+        self.repo
+            .scan_tenant_type_page_after_koid(tenant, type_name, after, limit)
     }
 
     /// One source's recorded table IDs; the index includes tombstoned heads.

@@ -3408,6 +3408,7 @@ function renderSourceCard(s) {
     + '<option value="schema">Schema only (no rows)</option><option value="sample">Bounded sample and profile</option><option value="ingest">Import checked tables</option></select></label> '
     + '<button class="btn btn-pri btn-sm" data-click="runSourceMode" data-name="'+esc(s.name)+'">Run selected action</button>'
     + ' <button class="btn btn-sec btn-sm" data-click="listSourceSchemaTables" data-source="'+esc(s.name)+'">Recorded table history</button>'
+    + ' <button class="btn btn-sec btn-sm" data-click="listSourceSchemaTables" data-source="'+esc(s.name)+'" data-legacy="true">Legacy unverified history</button>'
     + '<div style="font-size:11px;color:var(--muted);">Schema and sample use this source. Table checks below apply only to Import.</div>'
     + (last && last.containers === 0 ? '<div class="empty-state">No tables to import yet. Add a table to this source, then discover again.</div>' : '')
     + '<div style="margin:8px 0;font-size:11px;">'
@@ -3445,11 +3446,13 @@ function runSourceMode(el) {
   if (mode === 'ingest') return importSource(el.dataset.name);
   sourcesMsg('Choose a source action first.');
 }
-const schemaHistoryState = {koid: null, name: null, pageEpoch: 0, revisionEpoch: 0};
+const schemaHistoryState = {koid: null, name: null, legacy: false, pageEpoch: 0, revisionEpoch: 0};
 async function listSourceSchemaTables(el, after) {
   const source = el.dataset.source;
+  const legacy = el.dataset.legacy === 'true';
   schemaHistoryState.koid = null;
   schemaHistoryState.name = null;
+  schemaHistoryState.legacy = legacy;
   const pageEpoch = ++schemaHistoryState.pageEpoch;
   ++schemaHistoryState.revisionEpoch;
   const epoch = sourcesState.epoch;
@@ -3458,24 +3461,28 @@ async function listSourceSchemaTables(el, after) {
   out.innerHTML = '<div class="loading">Loading recorded tables…</div>';
   try {
     const body = sourcesBody({source, limit: 20});
+    if (legacy) body.legacy = true;
     if (after) body.after = after;
     const r = (await apiPost('/api/v1/sources/schema-tables', body)).data;
-    if (epoch !== sourcesState.epoch || pageEpoch !== schemaHistoryState.pageEpoch) return;
-    let h = '<h3>Recorded table history: '+esc(source)+'</h3>';
+    if (epoch !== sourcesState.epoch || pageEpoch !== schemaHistoryState.pageEpoch || legacy !== schemaHistoryState.legacy) return;
+    let h = '<h3>'+(legacy ? 'Legacy unverified history' : 'Recorded table history')+': '+esc(source)+'</h3>';
+    if (legacy) h += '<p>Read-only records from before connector provenance was recorded. Their origin is unverified. Discover again to create new trusted records.</p>';
     if (!r.tables.length) h += '<div class="empty-state">No tables for this source on this page.</div>';
     r.tables.forEach(t => {
       h += '<div>'+esc(t.name);
       if (t.deleted) h += ' <span class="badge">Dropped</span>';
-      h += ' <button class="btn btn-sec btn-sm" data-click="showSourceSchemaHistory" data-koid="'+esc(t.koid)+'" data-name="'+esc(t.name)+'">History</button></div>';
+      h += ' <button class="btn btn-sec btn-sm" data-click="showSourceSchemaHistory" data-koid="'+esc(t.koid)+'" data-name="'+esc(t.name)+'" data-legacy="'+esc(legacy)+'">History</button></div>';
     });
-    if (r.next_after) h += '<button class="btn btn-sec btn-sm" data-click="sourceSchemaTablesPage" data-source="'+esc(source)+'" data-after="'+esc(r.next_after)+'">Next tables</button>';
+    if (r.next_after) h += '<button class="btn btn-sec btn-sm" data-click="sourceSchemaTablesPage" data-source="'+esc(source)+'" data-after="'+esc(r.next_after)+'" data-legacy="'+esc(legacy)+'">Next tables</button>';
     out.innerHTML = h;
   } catch (e) { if (epoch === sourcesState.epoch && pageEpoch === schemaHistoryState.pageEpoch) out.innerHTML = '<div role="alert" class="error-text">'+esc(e.message)+'</div>'; }
 }
 async function showSourceSchemaHistory(el, before) {
   const koid = el.dataset.koid, name = el.dataset.name;
+  const legacy = el.dataset.legacy === 'true';
   schemaHistoryState.koid = koid;
   schemaHistoryState.name = name;
+  schemaHistoryState.legacy = legacy;
   const pageEpoch = ++schemaHistoryState.pageEpoch;
   ++schemaHistoryState.revisionEpoch;
   const epoch = sourcesState.epoch;
@@ -3484,34 +3491,39 @@ async function showSourceSchemaHistory(el, before) {
   out.innerHTML = '<div class="loading">Loading schema history…</div>';
   try {
     const body = sourcesBody({koid, limit: 20});
+    if (legacy) body.legacy = true;
     if (before) body.before = before;
     const r = (await apiPost('/api/v1/sources/schema-history', body)).data;
-    if (epoch !== sourcesState.epoch || schemaHistoryState.koid !== koid || pageEpoch !== schemaHistoryState.pageEpoch) return;
-    let h = '<h3>Schema history: '+esc(name)+'</h3>';
+    if (epoch !== sourcesState.epoch || schemaHistoryState.koid !== koid || pageEpoch !== schemaHistoryState.pageEpoch || legacy !== schemaHistoryState.legacy) return;
+    let h = '<h3>'+(legacy ? 'Legacy unverified schema history' : 'Schema history')+': '+esc(name)+'</h3>';
+    if (legacy) h += '<p>Read-only history; connector provenance has not been verified.</p>';
     if (!r.versions.length) h += '<div class="empty-state">No readable revisions on this page.</div>';
     else {
       h += '<table><thead><tr><th>Revision</th><th>Recorded</th><th>Fingerprint</th><th></th></tr></thead><tbody>';
       r.versions.forEach(v => {
         const when = new Date(Number(BigInt(v.commit_ts) >> 16n)).toLocaleString();
         h += '<tr><td>'+esc(v.version)+'</td><td>'+esc(when)+'</td><td class="mono">'+esc(String(v.hash || '').slice(0, 12))+'</td>'
-          + '<td><button class="btn btn-sec btn-sm" data-click="viewSourceSchemaVersion" data-koid="'+esc(koid)+'" data-at="'+esc(v.commit_ts)+'">View</button></td></tr>';
+          + '<td><button class="btn btn-sec btn-sm" data-click="viewSourceSchemaVersion" data-koid="'+esc(koid)+'" data-at="'+esc(v.commit_ts)+'" data-legacy="'+esc(legacy)+'">View</button></td></tr>';
       });
       h += '</tbody></table>';
     }
-    if (r.next_before) h += '<button class="btn btn-sec btn-sm" data-click="sourceSchemaHistoryPage" data-koid="'+esc(koid)+'" data-name="'+esc(name)+'" data-before="'+esc(r.next_before)+'">Older revisions</button>';
+    if (r.next_before) h += '<button class="btn btn-sec btn-sm" data-click="sourceSchemaHistoryPage" data-koid="'+esc(koid)+'" data-name="'+esc(name)+'" data-before="'+esc(r.next_before)+'" data-legacy="'+esc(legacy)+'">Older revisions</button>';
     h += '<div id="sources-schema-version" role="status" aria-live="polite"></div>';
     out.innerHTML = h;
   } catch (e) { if (epoch === sourcesState.epoch && pageEpoch === schemaHistoryState.pageEpoch) out.innerHTML = '<div role="alert" class="error-text">'+esc(e.message)+'</div>'; }
 }
 async function viewSourceSchemaVersion(el) {
   const epoch = sourcesState.epoch, koid = el.dataset.koid;
+  const legacy = el.dataset.legacy === 'true';
   const pageEpoch = schemaHistoryState.pageEpoch, revisionEpoch = ++schemaHistoryState.revisionEpoch;
   const out = document.getElementById('sources-schema-version');
   out.innerHTML = '<div class="loading">Loading revision…</div>';
   try {
-    const r = (await apiPost('/api/v1/sources/schema-history', sourcesBody({koid, at: el.dataset.at}))).data;
-    if (epoch !== sourcesState.epoch || schemaHistoryState.koid !== koid || pageEpoch !== schemaHistoryState.pageEpoch || revisionEpoch !== schemaHistoryState.revisionEpoch) return;
-    out.innerHTML = '<h4>Revision '+esc(r.object.version)+'</h4><pre class="review-json">'+esc(JSON.stringify((r.object.properties || {}).container, null, 2))+'</pre>';
+    const body = sourcesBody({koid, at: el.dataset.at});
+    if (legacy) body.legacy = true;
+    const r = (await apiPost('/api/v1/sources/schema-history', body)).data;
+    if (epoch !== sourcesState.epoch || schemaHistoryState.koid !== koid || pageEpoch !== schemaHistoryState.pageEpoch || revisionEpoch !== schemaHistoryState.revisionEpoch || legacy !== schemaHistoryState.legacy) return;
+    out.innerHTML = '<h4>Revision '+esc(r.object.version)+(legacy ? ' · legacy unverified' : '')+'</h4><pre class="review-json">'+esc(JSON.stringify((r.object.properties || {}).container, null, 2))+'</pre>';
   } catch (e) { if (epoch === sourcesState.epoch && pageEpoch === schemaHistoryState.pageEpoch && revisionEpoch === schemaHistoryState.revisionEpoch) out.innerHTML = '<div role="alert" class="error-text">'+esc(e.message)+'</div>'; }
 }
 async function recordSourceProposals() {

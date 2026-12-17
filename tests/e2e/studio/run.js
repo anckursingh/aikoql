@@ -739,6 +739,44 @@ async function main() {
     await page.waitForFunction(() => /table_104/.test(document.querySelector('#sources-schema-history')?.innerText || ''));
     ok('recorded table catalog pages beyond the live import choices', /table_104/.test(await page.innerText('#sources-schema-history')));
     await page.unroute('**/api/v1/sources/schema-tables', schemaCatalogRoute);
+    const legacyCatalogRequests = [];
+    const legacyCatalogRoute = route => {
+      const body = route.request().postDataJSON();
+      legacyCatalogRequests.push(body);
+      const data = body.after
+        ? {tables: [{name: 'old_customers', koid: 'c'.repeat(32), deleted: true, provenance: 'legacy_unverified'}], next_after: null, provenance: 'legacy_unverified'}
+        : {tables: [], next_after: 'a'.repeat(32), provenance: 'legacy_unverified'};
+      return route.fulfill({contentType: 'application/json', body: JSON.stringify({data})});
+    };
+    const legacyHistoryRequests = [];
+    const legacyHistoryRoute = route => {
+      const body = route.request().postDataJSON();
+      legacyHistoryRequests.push(body);
+      const data = body.at
+        ? {object: {version: 1, properties: {container: {name: 'old_customers'}}}, provenance: 'legacy_unverified'}
+        : {versions: [{version: 1, commit_ts: '655360000', hash: 'unverified'}], next_before: null, provenance: 'legacy_unverified'};
+      return route.fulfill({contentType: 'application/json', body: JSON.stringify({data})});
+    };
+    await page.route('**/api/v1/sources/schema-tables', legacyCatalogRoute);
+    await page.route('**/api/v1/sources/schema-history', legacyHistoryRoute);
+    await page.click('.source-card [data-click="listSourceSchemaTables"][data-source="crm"][data-legacy="true"]');
+    await page.waitForSelector('#sources-schema-history [data-click="sourceSchemaTablesPage"]');
+    await page.click('#sources-schema-history [data-click="sourceSchemaTablesPage"]');
+    await page.waitForFunction(() => /old_customers/.test(document.querySelector('#sources-schema-history')?.innerText || ''));
+    ok('legacy archive pages past unrelated entries and labels unverified records',
+      legacyCatalogRequests.length === 2 && legacyCatalogRequests.every(body => body.legacy === true)
+      && /Read-only records/.test(await page.innerText('#sources-schema-history'))
+      && /Dropped/.test(await page.innerText('#sources-schema-history')));
+    await page.click('#sources-schema-history [data-click="showSourceSchemaHistory"]');
+    await page.waitForSelector('#sources-schema-history [data-click="viewSourceSchemaVersion"]');
+    await page.click('#sources-schema-history [data-click="viewSourceSchemaVersion"]');
+    await page.waitForFunction(() => /legacy unverified/.test(document.querySelector('#sources-schema-version')?.innerText || ''));
+    ok('legacy history and exact revision stay read-only and carry the unverified flag',
+      legacyHistoryRequests.length === 2 && legacyHistoryRequests.every(body => body.legacy === true)
+      && /old_customers/.test(await page.innerText('#sources-schema-version')));
+    await screenshot('pr16-legacy-unverified', '#sources-schema-history');
+    await page.unroute('**/api/v1/sources/schema-tables', legacyCatalogRoute);
+    await page.unroute('**/api/v1/sources/schema-history', legacyHistoryRoute);
     // Same table, different selections: slow responses must not replace the
     // page or exact revision the reviewer chose most recently.
     let releaseOlderHistory, olderHistoryStarted;

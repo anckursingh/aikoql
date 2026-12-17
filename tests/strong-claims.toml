@@ -101,13 +101,13 @@ evidence = "encrypted_source_identity_requires_rediscovery_after_index_upgrade"
 
 [[claim]]
 file = "crates/kernel/src/storage/repository.rs"
-line = 1222
+line = 1239
 text = "/// P4-M4 — bounded predecessor lookup (TDD-KERNEL-002): the newest"
 evidence = "ker002_version_count_sweep_latency_cell"
 
 [[claim]]
 file = "crates/kernel/src/storage/repository.rs"
-line = 1402
+line = 1419
 text = "/// the first seq past `after_seq` — no whole-journal scan, bounded by"
 evidence = "ker003_event_replay_cell"
 
@@ -915,3 +915,9 @@ file = "crates/kernel/src/transaction/kernel.rs"
 line = 6403
 text = "    /// A bounded page of source-table schema revisions. Discovery writes these with one fixed"
 evidence = "source_schema_page_seeks_and_crosses_tombstones"
+
+[[claim]]
+file = "crates/kernel/src/transaction/kernel.rs"
+line = 6899
+text = "    /// An exact tenant/type page with a KOID cursor, for bounded read-only"
+evidence = "legacy_catalog_pages_past_other_sources_without_cross_tenant_rows"

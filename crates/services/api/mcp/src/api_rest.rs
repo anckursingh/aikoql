@@ -1483,8 +1483,8 @@ fn openapi_spec() -> Result<J, String> {
             "/ontology/certify": {"post": {"summary": "Certify, renew or revoke an element (reviewer)"}},
             "/ontology/review": {"post": {"summary": "Request review of, approve or reject a proposal"}},
             "/ontology/review-run": {"post": {"summary": "Page through an authorized run's proposals or one proposal's evidence"}},
-            "/sources/schema-history": {"post": {"summary": "Page through one source table's schema revisions or read an exact revision"}},
-            "/sources/schema-tables": {"post": {"summary": "Page through recorded source tables, including dropped tables"}},
+            "/sources/schema-history": {"post": {"summary": "Page through one source table's schema revisions or read an exact revision; legacy: true reads unverified pre-provenance history"}},
+            "/sources/schema-tables": {"post": {"summary": "Page through recorded source tables, including dropped tables; legacy: true lists unverified pre-provenance records"}},
             "/ontology/adopt": {"post": {"summary": "Adopt an approved term proposal"}},
             "/ontology/rollback": {"post": {"summary": "Reinstate an earlier version as the next one"}},
             "/openapi.json": {"get": {"summary": "This spec"}},
@@ -6497,6 +6497,8 @@ models:
         for p in [
             "/api/v1/sources",
             "/api/v1/sources/discover",
+            "/api/v1/sources/schema-history",
+            "/api/v1/sources/schema-tables",
             "/api/v1/sources/profiles",
             "/api/v1/sources/ontology",
             "/api/v1/sources/resolve",
@@ -6524,6 +6526,16 @@ models:
                         "POST",
                         "/api/v1/sources/discover",
                         serde_json::json!({"source": "crm"}),
+                    ),
+                    (
+                        "POST",
+                        "/api/v1/sources/schema-history",
+                        serde_json::json!({"koid": "00000000000000000000000000000000", "legacy": true}),
+                    ),
+                    (
+                        "POST",
+                        "/api/v1/sources/schema-tables",
+                        serde_json::json!({"source": "crm", "legacy": true}),
                     ),
                     (
                         "POST",

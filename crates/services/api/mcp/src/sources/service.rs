@@ -9,7 +9,7 @@ mod pr16_history_tests {
     use super::{tool_sources_discover, tool_sources_list};
     use crate::sources::testkit::{conn, kernel, make, sqlite_source, tmp_db};
     use crate::sources::with_test_sources;
-    use aikoql_ingestion::{ConnectorMetadata, ContainerInfo};
+    use aikoql_ingestion::{ConnectorMetadata, ContainerInfo, FieldInfo};
     use aikoql_kernel::storage::store::{StorageEngine, WriteBatch};
     use aikoql_kernel::{ManualClock, MemoryEngine};
     use serde_json::json;
@@ -181,7 +181,7 @@ mod pr16_history_tests {
     #[test]
     fn legacy_source_history_is_read_only_unverified_and_survives_rediscovery() {
         let _serial = crate::http::ontology_serial();
-        let source = sqlite_source("crm", None);
+        let source = sqlite_source("crm", Some("t1"));
         with_test_sources(vec![source.clone()], vec![], || {
             let engine = Arc::new(MemoryEngine::new());
             let clock = Arc::new(ManualClock::new(10_000));
@@ -203,29 +203,132 @@ mod pr16_history_tests {
                 )
                 .unwrap()[0]
                 .koid;
+            let mut changed_metadata = metadata.clone();
+            changed_metadata.containers[0].fields.push(FieldInfo {
+                name: "email".into(),
+                data_type: "text".into(),
+                ..Default::default()
+            });
+            super::store::record_snapshot(&k, &source, &changed_metadata).unwrap();
+            let mut dropped_metadata = changed_metadata.clone();
+            dropped_metadata.containers.clear();
+            super::store::record_snapshot(&k, &source, &dropped_metadata).unwrap();
             let mut strip = WriteBatch::new();
             strip.del([b"ssauth/".as_slice(), old.as_bytes()].concat());
+            for ty in [
+                super::store::T_SOURCE,
+                super::store::T_TABLE,
+                super::store::T_RUN,
+            ] {
+                for ko in k
+                    .scan_by_type(&crate::Subject::with_roles("admin", &["admin"]), ty)
+                    .unwrap()
+                {
+                    strip.del([b"ssauth/".as_slice(), ko.koid.as_bytes()].concat());
+                }
+            }
             strip.del(b"meta/source_table_trusted_index".to_vec());
             engine.write_batch(&strip).unwrap();
             drop(k);
             let k = crate::Kernel::open(engine, clock, 43).unwrap();
 
-            let legacy = json!({"source":"crm", "legacy":true, "subject":"admin", "roles":["admin"]});
+            let legacy = json!({"source":"crm", "tenant":"t1", "legacy":true, "subject":"admin", "roles":["admin"]});
             let page = super::tool_source_schema_tables(&k, &legacy).unwrap();
             assert_eq!(page["tables"][0]["koid"], old.to_hex());
             assert_eq!(page["tables"][0]["provenance"], "legacy_unverified");
-            assert!(super::tool_source_schema_tables(&k, &json!({"source":"crm", "subject":"admin", "roles":["admin"]})).unwrap()["tables"].as_array().unwrap().is_empty());
-            let history = super::tool_source_schema_history(&k, &json!({"koid":old.to_hex(), "legacy":true, "subject":"admin", "roles":["admin"]})).unwrap();
-            assert_eq!(history["versions"][0]["version"], 1);
+            assert_eq!(page["tables"][0]["deleted"], true);
+            assert!(super::tool_source_schema_tables(
+                &k,
+                &json!({"source":"crm", "tenant":"t1", "subject":"admin", "roles":["admin"]})
+            )
+            .unwrap()["tables"]
+                .as_array()
+                .unwrap()
+                .is_empty());
+            let history = super::tool_source_schema_history(
+                &k,
+                &json!({"koid":old.to_hex(), "tenant":"t1", "legacy":true, "subject":"admin", "roles":["admin"]}),
+            )
+            .unwrap();
+            assert_eq!(history["versions"][0]["version"], 2);
+            assert_eq!(history["versions"][1]["version"], 1);
             assert_eq!(history["provenance"], "legacy_unverified");
-            assert!(super::tool_source_schema_history(&k, &json!({"koid":old.to_hex(), "subject":"admin", "roles":["admin"]})).is_err());
+            let exact = super::tool_source_schema_history(&k, &json!({"koid":old.to_hex(), "tenant":"t1", "legacy":true, "subject":"admin", "roles":["admin"], "at":history["versions"][1]["commit_ts"]})).unwrap();
+            assert_eq!(exact["object"]["version"], 1);
+            assert!(super::tool_source_schema_history(
+                &k,
+                &json!({"koid":old.to_hex(), "tenant":"t1", "subject":"admin", "roles":["admin"]})
+            )
+            .is_err());
+            assert!(super::tool_source_schema_history(&k, &json!({"koid":old.to_hex(), "tenant":"other", "legacy":true, "subject":"admin", "roles":["admin"]})).is_err());
 
             let changed = super::store::record_snapshot(&k, &source, &metadata).unwrap();
             assert!(changed.changed);
-            let trusted = super::tool_source_schema_tables(&k, &json!({"source":"crm", "subject":"admin", "roles":["admin"]})).unwrap();
+            let trusted = super::tool_source_schema_tables(
+                &k,
+                &json!({"source":"crm", "tenant":"t1", "subject":"admin", "roles":["admin"]}),
+            )
+            .unwrap();
             assert_ne!(trusted["tables"][0]["koid"], old.to_hex());
-            assert_eq!(super::tool_source_schema_tables(&k, &legacy).unwrap()["tables"][0]["koid"], old.to_hex());
+            assert_eq!(
+                super::tool_source_schema_tables(&k, &legacy).unwrap()["tables"][0]["koid"],
+                old.to_hex()
+            );
         });
+    }
+
+    #[test]
+    fn legacy_catalog_pages_past_other_sources_without_cross_tenant_rows() {
+        let _serial = crate::http::ontology_serial();
+        let source = sqlite_source("crm", Some("t1"));
+        let other = sqlite_source("other", Some("t1"));
+        let foreign = sqlite_source("foreign", Some("t2"));
+        with_test_sources(
+            vec![source.clone(), other.clone(), foreign.clone()],
+            vec![],
+            || {
+                let engine = Arc::new(MemoryEngine::new());
+                let clock = Arc::new(ManualClock::new(10_000));
+                let k = crate::Kernel::open(engine.clone(), clock.clone(), 42).unwrap();
+                let metadata = |name: &str, count: usize| ConnectorMetadata {
+                    connector_type: "sqlite".into(),
+                    label: name.into(),
+                    containers: (0..count)
+                        .map(|n| ContainerInfo {
+                            name: format!("table_{n:03}"),
+                            ..Default::default()
+                        })
+                        .collect(),
+                    ..Default::default()
+                };
+                super::store::record_snapshot(&k, &other, &metadata("other", 21)).unwrap();
+                super::store::record_snapshot(&k, &source, &metadata("crm", 1)).unwrap();
+                super::store::record_snapshot(&k, &foreign, &metadata("foreign", 1)).unwrap();
+                let mut strip = WriteBatch::new();
+                for ko in k
+                    .scan_by_type(
+                        &crate::Subject::with_roles("admin", &["admin"]),
+                        super::store::T_TABLE,
+                    )
+                    .unwrap()
+                {
+                    strip.del([b"ssauth/".as_slice(), ko.koid.as_bytes()].concat());
+                }
+                strip.del(b"meta/source_table_trusted_index".to_vec());
+                engine.write_batch(&strip).unwrap();
+                drop(k);
+                let k = crate::Kernel::open(engine, clock, 43).unwrap();
+                let first = super::tool_source_schema_tables(&k, &json!({"source":"crm", "tenant":"t1", "legacy":true, "subject":"admin", "roles":["admin"], "limit":20})).unwrap();
+                assert!(first["tables"].as_array().unwrap().is_empty());
+                let cursor = first["next_after"]
+                    .as_str()
+                    .expect("another tenant-local page");
+                let second = super::tool_source_schema_tables(&k, &json!({"source":"crm", "tenant":"t1", "legacy":true, "subject":"admin", "roles":["admin"], "limit":20, "after":cursor})).unwrap();
+                assert_eq!(second["tables"].as_array().unwrap().len(), 1);
+                assert_eq!(second["tables"][0]["name"], "table_000");
+                assert!(second["next_after"].is_null());
+            },
+        );
     }
 }
 
@@ -261,6 +364,11 @@ pub(crate) fn tool_source_schema_tables(k: &Kernel, args: &J) -> Result<J, Strin
     let tenant = tenant_arg(o)?;
     let source = name_arg(o.get("source"), "source")?;
     find_source(&source, tenant.as_deref()).map_err(|_| "source not found")?;
+    let legacy = match o.get("legacy") {
+        None | Some(J::Null) => false,
+        Some(J::Bool(v)) => *v,
+        _ => return Err("bad legacy: use a boolean".into()),
+    };
     let limit = match o.get("limit") {
         None | Some(J::Null) => 20,
         Some(v) => v.as_u64().ok_or("bad limit: use 1–100")?,
@@ -275,6 +383,54 @@ pub(crate) fn tool_source_schema_tables(k: &Kernel, args: &J) -> Result<J, Strin
     };
     let mut subject = crate::session::subject_of(args);
     subject.tenant = tenant.clone();
+    if legacy {
+        // The old tenant/type index contains dropped heads as well as live ones.
+        // Each call examines at most limit + 1 entries of this tenant, even when
+        // most belong to another source or have connector provenance now.
+        let page = k
+            .tenant_type_koids_after_page(
+                tenant.as_deref(),
+                store::T_TABLE,
+                after.as_ref(),
+                limit as usize + 1,
+            )
+            .map_err(|e| e.to_string())?;
+        let has_more = page.koids.len() > limit as usize;
+        let mut tables = Vec::new();
+        let mut next_after = None;
+        for id in page.koids.into_iter().take(limit as usize) {
+            next_after = Some(id.to_hex());
+            let ko = match k.get(subject.clone(), &id) {
+                Ok(ko) => ko,
+                Err(
+                    aikoql_kernel::KError::AccessDenied { .. } | aikoql_kernel::KError::NotFound(_),
+                ) => continue,
+                Err(e) => return Err(e.to_string()),
+            };
+            if ko.metadata.type_name != store::T_TABLE
+                || ko.metadata.tenant != tenant
+                || k.source_schema_trust_version(&id)
+                    .map_err(|e| e.to_string())?
+                    .is_some()
+            {
+                continue;
+            }
+            let (Some(crate::Value::Text(recorded_source)), Some(crate::Value::Text(name))) =
+                (ko.properties.get("source"), ko.properties.get("name"))
+            else {
+                continue;
+            };
+            if recorded_source != &source {
+                continue;
+            }
+            tables.push(json!({"koid": id.to_hex(), "name": name,
+                "deleted": ko.lifecycle.state == crate::LifecycleState::Deleted,
+                "provenance": "legacy_unverified"}));
+        }
+        return Ok(json!({"tables": tables,
+            "next_after": if has_more { next_after } else { None },
+            "provenance": "legacy_unverified"}));
+    }
     let page = k
         .source_table_koids_page(
             tenant.as_deref(),
@@ -319,6 +475,11 @@ pub(crate) fn tool_source_schema_tables(k: &Kernel, args: &J) -> Result<J, Strin
 pub(crate) fn tool_source_schema_history(k: &Kernel, args: &J) -> Result<J, String> {
     let o = args_obj(args)?;
     let tenant = tenant_arg(o)?;
+    let legacy = match o.get("legacy") {
+        None | Some(J::Null) => false,
+        Some(J::Bool(v)) => *v,
+        _ => return Err("bad legacy: use a boolean".into()),
+    };
     let hex = o.get("koid").and_then(J::as_str).ok_or("missing koid")?;
     let id = KOID::from_hex(hex).map_err(|_| "bad koid")?;
     let opt_number = |key| -> Result<Option<u64>, String> {
@@ -368,9 +529,12 @@ pub(crate) fn tool_source_schema_history(k: &Kernel, args: &J) -> Result<J, Stri
     find_source(source, tenant.as_deref()).map_err(|_| "schema history not found")?;
     if let Some(ts) = at {
         let before = ts.checked_add(1);
-        let (mut versions, _) = k
-            .source_schema_history_page(subject, &id, before, 1)
-            .map_err(|_| "schema history not found")?;
+        let (mut versions, _) = if legacy {
+            k.legacy_source_schema_history_page(subject, &id, source, before, 1)
+        } else {
+            k.source_schema_history_page(subject, &id, before, 1)
+        }
+        .map_err(|_| "schema history not found")?;
         let Some((found, version)) = versions.pop() else {
             return Err("schema history not found".into());
         };
@@ -380,11 +544,18 @@ pub(crate) fn tool_source_schema_history(k: &Kernel, args: &J) -> Result<J, Stri
         {
             return Err("schema history not found".into());
         }
-        return Ok(json!({"koid": id.to_hex(), "object": crate::helpers::ko_json(&version)}));
+        let mut answer = json!({"koid": id.to_hex(), "object": crate::helpers::ko_json(&version)});
+        if legacy {
+            answer["provenance"] = json!("legacy_unverified");
+        }
+        return Ok(answer);
     }
-    let (page, next) = k
-        .source_schema_history_page(subject, &id, before, limit as usize)
-        .map_err(|e| e.to_string())?;
+    let (page, next) = if legacy {
+        k.legacy_source_schema_history_page(subject, &id, source, before, limit as usize)
+    } else {
+        k.source_schema_history_page(subject, &id, before, limit as usize)
+    }
+    .map_err(|e| e.to_string())?;
     let versions: Vec<J> = page
         .into_iter()
         .map(|(ts, ko)| {
@@ -395,9 +566,11 @@ pub(crate) fn tool_source_schema_history(k: &Kernel, args: &J) -> Result<J, Stri
             })
         })
         .collect();
-    Ok(
-        json!({"koid": id.to_hex(), "versions": versions, "next_before": next.map(|ts| ts.to_string())}),
-    )
+    let mut answer = json!({"koid": id.to_hex(), "versions": versions, "next_before": next.map(|ts| ts.to_string())});
+    if legacy {
+        answer["provenance"] = json!("legacy_unverified");
+    }
+    Ok(answer)
 }
 
 /// `POST /api/v1/sources/discover {source, mode?, tenant?}`.

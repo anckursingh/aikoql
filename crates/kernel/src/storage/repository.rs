@@ -791,6 +791,23 @@ impl KnowledgeRepository {
         Ok(page_koids(&prefix, rows))
     }
 
+    /// One exact tenant/type page with a KOID cursor. The caller cannot supply a raw
+    /// index key from another tenant or type as the continuation point.
+    pub fn scan_tenant_type_page_after_koid(
+        &self,
+        tenant: Option<&str>,
+        type_name: &str,
+        after: Option<&KOID>,
+        limit: usize,
+    ) -> KResult<TypePage> {
+        let cursor = after.map(|id| ttype_key(tenant, type_name, id));
+        let page = self.scan_tenant_type_page(tenant, type_name, cursor.as_deref(), limit)?;
+        if page.koids.len() != page.examined {
+            return Err(KError::Codec("invalid tenant type index entry".into()));
+        }
+        Ok(page)
+    }
+
     pub fn write_source_table_index(
         &self,
         batch: &mut WriteBatch,
