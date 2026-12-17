@@ -901,6 +901,16 @@ async function main() {
     ok('loading another run clears the prior proposal even if loading fails', !(await page.innerText('#ontology-review-detail').catch(() => '')).trim());
     await page.fill('#ontology-review-run', recordedRun);
     await tryClick('[data-click="loadReviewRun"]');
+    await page.waitForSelector('#ontology-review-list [data-click="viewReviewProposal"]');
+    await page.click('#ontology-review-list [data-click="viewReviewProposal"]');
+    await page.waitForSelector('#ontology-review-detail [data-click="decideReviewProposal"]');
+    const failReviewContextReload = route => route.fulfill({status: 503, contentType: 'application/json', body: JSON.stringify({error: 'review context unavailable'})});
+    await page.route('**/api/v1/ontology', failReviewContextReload);
+    await page.click('button[data-panel="ontology"]');
+    await page.waitForFunction(() => /review context unavailable/.test(document.querySelector('#ontology-status')?.innerText || ''), null, {timeout: 5000});
+    ok('failed same-tenant reload removes prior proposal decision controls', await page.locator('#ontology-review-detail [data-click="decideReviewProposal"]').count() === 0
+      && (await page.innerText('#ontology-review-list')).trim() === '');
+    await page.unroute('**/api/v1/ontology', failReviewContextReload);
     await tryClick('button[data-panel="sources"]');
     ok('the Data Sources intro explains Profile', /Profile<\/b> also reads a bounded sample/.test(await page.innerHTML('#panel-sources').catch(() => '')), 'intro');
     await runMode('weird', 'schema');
