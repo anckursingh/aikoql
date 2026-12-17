@@ -504,11 +504,16 @@ Its source prefix is an HMAC under a database-local key, so an encrypted source 
 written into an index key. The key is persisted with the store and travels with replication.
 The generic remember, transaction and lifecycle paths reject recorded source-schema writes;
 generic deletion rejects trusted source rows but permits admin hard erasure of legacy unverified rows.
-the in-process connector writer carries the source grant. As with the importer grant, an
+The in-process connector writer carries the source grant. As with the importer grant, an
 embedder that opens the kernel and owns its storage is trusted, while REST and MCP callers
 cannot obtain the grant. Legal-erasure replay after a restore uses the grant to remove source
 records before serving the restored store. A restored store uses its own persisted index key; field-key rotation
 keeps prior keys for recorded source metadata and does not add schema revisions.
+
+The offline `aikoql restore` CLI reopens the restored store before replaying local legal erasures,
+so replay continues its journal. If the target has erasures, the backup must record a source path
+that resolves to the same database; a missing, unreachable or different source is refused before
+the swap. This prevents target KOIDs from erasing unrelated content in a donor backup.
 
 MCP twins, admin only and in the session's own tenant: `discover_source` (discover) and `source_profiles`
 (profiles), beside `record_discovery_run` (proposals).
