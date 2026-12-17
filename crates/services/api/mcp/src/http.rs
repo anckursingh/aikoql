@@ -560,19 +560,24 @@ pub(crate) fn graph_api(k: &Kernel, path: &str, subject: &Subject) -> Result<Str
     // P3-M1 (auth006): the caller's session subject — never a hardcoded
     // admin. The tenant claim confines every kernel read/write.
     let browser_ctx = KnowledgeContext::from(subject.clone());
-    if let Some(doc) = &document {
-        return crate::tools::doc_graph::document_graph(
-            k, subject, doc, &doc_kind, doc_offset, doc_limit,
-        );
-    }
-
-    // Parse tenant filter from query string.
+    // The filter applies to document views as well as ordinary graph walks.
     let tenant_filter: Option<String> = path.split_once('?').and_then(|(_, qs)| {
         qs.split('&')
             .filter_map(|p| p.split_once('='))
             .find(|(k, _)| *k == "tenant")
             .map(|(_, v)| url_decode(v))
     });
+    if let Some(doc) = &document {
+        return crate::tools::doc_graph::document_graph(
+            k,
+            subject,
+            doc,
+            tenant_filter.as_deref(),
+            &doc_kind,
+            doc_offset,
+            doc_limit,
+        );
+    }
 
     let heads = k.scan_heads().map_err(|e| format!("scan: {}", e))?;
     let mut nodes: Vec<J> = Vec::new();
@@ -2071,6 +2076,11 @@ pub(crate) fn handle_http(
             match scoped(validate_token(token.as_deref(), sessions)) {
                 Some(s) => match graph_api(k, path, &s) {
                     Ok(b) => ("200 OK", "application/json", b),
+                    Err(e) if e == "document not found in selected tenant" => (
+                        "404 Not Found",
+                        "application/json",
+                        json!({"error": "document not found in selected tenant"}).to_string(),
+                    ),
                     Err(e) => ("500 Internal Server Error", "text/plain", e),
                 },
                 None => (

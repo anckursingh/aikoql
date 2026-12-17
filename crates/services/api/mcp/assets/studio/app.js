@@ -4,6 +4,7 @@
 // State
 // ═══════════════════════════════════════════
 let authToken = null, currentUser = null;
+let authEpoch = 0;
 let activePanel = 'query';
 let explorerData = null;       // cached schema for explorer tree
 let graphNetwork = null;
@@ -51,38 +52,46 @@ window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', ()
 // Auth
 // ═══════════════════════════════════════════
 function showLogin() {
+  authEpoch++;
   document.getElementById('login-overlay').style.display = 'flex';
   document.getElementById('app').style.display = 'none';
+  document.getElementById('login-user').value = '';
+  document.getElementById('login-pass').value = '';
   authToken = null; currentUser = null;
 }
 async function doLogin() {
+  const epoch = ++authEpoch;
   const u = document.getElementById('login-user').value.trim();
   const p = document.getElementById('login-pass').value.trim();
   try {
     const res = await fetch('/api/login', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({username:u, password:p}) });
     const data = await res.json();
+    if (epoch !== authEpoch) return;
     if (data.token) {
-      currentUser = u; // the session itself is the HttpOnly cookie the login set
-      document.getElementById('login-overlay').style.display = 'none';
-      document.getElementById('app').style.display = 'flex';
-      document.getElementById('user-badge').textContent = u + (u==='admin'?' (admin)':'');
-      initApp();
+      // The HttpOnly cookie is set. Bootstrap a fresh page from /api/session so
+      // no prior user's DOM, exports or pending callbacks survive this login.
+      document.getElementById('login-pass').value = '';
+      location.reload();
     } else { document.getElementById('login-error').textContent = data.error || 'Login failed'; }
-  } catch(e) { document.getElementById('login-error').textContent = 'Connection error: ' + e.message; }
+  } catch(e) { if (epoch === authEpoch) document.getElementById('login-error').textContent = 'Connection error: ' + e.message; }
 }
 function logout() {
+  const headers = authHeaders();
+  showLogin();
   if (graphNetwork) { graphNetwork.destroy(); graphNetwork = null; }
-  fetch('/api/logout', {method: 'POST', headers: authHeaders()}).catch(() => {}).finally(showLogin);
+  fetch('/api/logout', {method: 'POST', headers}).catch(() => {}).finally(() => location.reload());
 }
 document.getElementById('login-pass').addEventListener('keydown', e => { if(e.key==='Enter') doLogin(); });
 // Resume after a reload: the HttpOnly cookie is still valid, so ask the server
 // who it is instead of showing the sign-in form again.
 window.addEventListener('load', async () => {
+  const epoch = authEpoch;
   if (new URLSearchParams(location.hash ? location.hash.slice(1) : location.search).has('token')) return; // SSO hand-off owns this
   try {
     const res = await fetch('/api/session', {headers: authHeaders()});
     if (!res.ok) return;
     const me = await res.json();
+    if (epoch !== authEpoch) return;
     currentUser = me.username;
     document.getElementById('login-overlay').style.display = 'none';
     document.getElementById('app').style.display = 'flex';
@@ -263,15 +272,16 @@ function initApp() {
 // (the graph's tenant) must never silently change where another panel's writes land.
 const TENANT_SELECTS = ['query-tenant', 'ontology-tenant', 'sources-tenant', 'ask-tenant', 'graph-tenant'];
 let tenantContext = '';
-function applyTenantContext() {
-  const sourceBefore = document.getElementById('sources-tenant')?.value;
-  const ontologyBefore = document.getElementById('ontology-tenant')?.value;
-  const queryBefore = document.getElementById('query-tenant')?.value;
-  const graphBefore = document.getElementById('graph-tenant')?.value;
-  const askBefore = document.getElementById('ask-tenant')?.value;
+function applyTenantContext(preserve = null, previous = null) {
+  const before = id => previous?.get(id) ?? document.getElementById(id)?.value;
+  const sourceBefore = before('sources-tenant');
+  const ontologyBefore = before('ontology-tenant');
+  const queryBefore = before('query-tenant');
+  const graphBefore = before('graph-tenant');
+  const askBefore = before('ask-tenant');
   TENANT_SELECTS.forEach(id => {
     const sel = document.getElementById(id);
-    if (sel && sel.value !== tenantContext) sel.value = tenantContext;
+    if (sel && sel.value !== tenantContext && !preserve?.has(id)) sel.value = tenantContext;
   });
   const sourceAfter = document.getElementById('sources-tenant')?.value;
   if (sourceBefore !== sourceAfter) resetSourceScope(sourceAfter);
@@ -326,6 +336,7 @@ function setTenantContext(el) {
   if (sel) sel.dispatchEvent(new Event('change', {bubbles: true}));
 }
 function loadTenants() {
+  const startedSelections = new Map(TENANT_SELECTS.map(id => [id, document.getElementById(id)?.value]));
   api('/api/schema').then(async d => {
     if (!d.schema) return;
     // Populate dynamic type names for CodeMirror autocomplete.
@@ -334,10 +345,14 @@ function loadTenants() {
     Object.values(d.schema).forEach(i => (i.properties||[]).forEach(p => propNames.add(p)));
     window.__schemaProps = [...propNames];
     // the tenants the server lets this user name: an admin every tenant, anyone else their own
-    const tl = await api('/api/v1/tenants').catch(() => null);
+    const tl = await api('/api/v1/tenants');
+    const changedDuringLoad = new Set(TENANT_SELECTS.filter(id => document.getElementById(id)?.value !== startedSelections.get(id)));
+    const beforeRebuild = new Map(TENANT_SELECTS.map(id => [id, document.getElementById(id)?.value]));
     const tenants = new Set((tl && tl.data && tl.data.tenants) || []);
     const opts = '<option value="">Default tenant</option>' + [...tenants].map(t => '<option value="'+esc(t)+'">'+esc(t)+'</option>').join('');
+    const qt = document.getElementById('query-tenant'), queryCur = qt.value;
     document.getElementById('query-tenant').innerHTML = opts;
+    qt.value = queryCur;
     const ot = document.getElementById('ontology-tenant'), cur = ot.value;
     ot.innerHTML = '<option value="">Global</option>' + [...tenants].map(t => '<option value="'+esc(t)+'">'+esc(t)+'</option>').join('');
     ot.value = cur;
@@ -350,8 +365,10 @@ function loadTenants() {
     const gctx = document.getElementById('tenant-context');
     gctx.innerHTML = '<option value="">Each panel’s default</option>' + [...tenants].map(t => '<option value="'+esc(t)+'">'+esc(t)+'</option>').join('');
     tenantContext = store.get('tenant', '');
-    document.getElementById('graph-tenant').innerHTML = '<option value="">All tenants</option>' + [...tenants].map(t => '<option>'+esc(t)+'</option>').join('');
-    applyTenantContext();
+    const gt = document.getElementById('graph-tenant'), graphCur = gt.value;
+    gt.innerHTML = '<option value="">All tenants</option>' + [...tenants].map(t => '<option>'+esc(t)+'</option>').join('');
+    gt.value = graphCur;
+    applyTenantContext(changedDuringLoad, beforeRebuild);
     // The active panel may already have loaded under its initial selector.
     // Applying a remembered tenant programmatically does not fire change.
     if (activePanel === 'ontology' && ot.value !== cur) ot.dispatchEvent(new Event('change', {bubbles: true}));
@@ -392,13 +409,22 @@ async function runQuery() {
   if (!query) return;
   invalidateQueryContext();
   const epoch = queryEpoch;
+  const session = authEpoch;
+  const requestTenant = document.getElementById('query-tenant').value;
   const resDiv = document.getElementById('query-results');
   resDiv.innerHTML = '<div class="loading">Running...</div>';
   const url = queryUrl('/api/aikoql', query);
   const started = performance.now();
   try {
     const data = await api(url);
-    if (epoch !== queryEpoch) return;
+    if (session !== authEpoch) return;
+    if (epoch !== queryEpoch) {
+      if (data.created) {
+        pushHistory(query, true);
+        toast('success', 'Created ' + data.created + ' v' + data.version + ' in ' + (requestTenant || 'default') + ' tenant from the earlier query.');
+      }
+      return;
+    }
     pushHistory(query, !data.error);
     if (data.error) {
       resDiv.innerHTML = queryErrorHtml(data.error);
@@ -564,6 +590,7 @@ function exportPayload(kind) {
 async function copyResults(el) {
   if (!lastResult) return;
   const p = exportPayload(el.dataset.kind);
+  const count = lastResult.rows.length, epoch = queryEpoch;
   try {
     await navigator.clipboard.writeText(p.text);
   } catch (_) {
@@ -573,9 +600,9 @@ async function copyResults(el) {
     let ok = false;
     try { ok = document.execCommand('copy'); } catch (__) { ok = false; }
     ta.remove();
-    if (!ok) { toast('error', 'Could not copy — use Download instead.'); return; }
+    if (!ok) { if (epoch === queryEpoch) toast('error', 'Could not copy — use Download instead.'); return; }
   }
-  toast('success', 'Copied ' + lastResult.rows.length + ' row' + (lastResult.rows.length !== 1 ? 's' : '') + ' as ' + p.what + '.');
+  if (epoch === queryEpoch) toast('success', 'Copied ' + count + ' row' + (count !== 1 ? 's' : '') + ' as ' + p.what + '.');
 }
 function downloadResults(el) {
   if (!lastResult) return;
@@ -835,14 +862,19 @@ function graphTenantChanged() { graphDocView = null; return loadGraph(); }
 function loadGraphAll() { graphDocView = null; document.getElementById('graph-search').value=''; document.getElementById('graph-tenant').value=''; loadGraph(); }
 // One saved document drawn a page at a time (the knowledge base holds all of it; a browser draws a page).
 let graphDocView = null;
-function viewDocumentGraph(koid) {
+function viewDocumentGraph(koid, tenant) {
+  if (tenant !== undefined) document.getElementById('graph-tenant').value = tenant;
   graphDocView = {koid: koid, kind: 'entity', offset: 0, size: 200};
   switchPanel('graph');
   return loadGraph();
 }
 function graphKind(kind) { if (graphDocView) { graphDocView.kind = kind; graphDocView.offset = 0; return loadGraph(); } }
 function graphPage(dir) { if (graphDocView) { graphDocView.offset = Math.max(0, graphDocView.offset + dir * graphDocView.size); return loadGraph(); } }
-async function graphPickDocument(koid) { if (!koid) { graphDocView = null; return loadGraph(); } return viewDocumentGraph(koid); }
+async function graphPickDocument(koid) {
+  if (!koid) { graphDocView = null; return loadGraph(); }
+  const tenant = document.getElementById('graph-document').selectedOptions[0]?.dataset.tenant;
+  return viewDocumentGraph(koid, tenant);
+}
 async function renderGraphBanner(data, epoch) {
   const el = document.getElementById('graph-banner');
   let h = '';
@@ -862,9 +894,11 @@ async function renderGraphBanner(data, epoch) {
   try {
     const listed = await api('/api/v1/list-documents');
     if (epoch !== graphEpoch) return;
-    const docs = (listed.documents || (listed.data || {}).documents || []).filter(d => d.graph && d.graph.status === 'saved');
+    const tenant = document.getElementById('graph-tenant').value;
+    const docs = (listed.documents || (listed.data || {}).documents || []).filter(d =>
+      d.graph && d.graph.status === 'saved' && (!tenant || d.tenant === tenant));
     let o = '<option value="">All objects (documents hidden)</option>';
-    docs.forEach(d => { o += '<option value="'+esc(d.koid)+'"'+esc(graphDocView && graphDocView.koid === d.koid ? ' selected' : '')+'>'+esc(d.filename)+'</option>'; });
+    docs.forEach(d => { o += '<option value="'+esc(d.koid)+'" data-tenant="'+esc(d.tenant || '')+'"'+esc(graphDocView && graphDocView.koid === d.koid ? ' selected' : '')+'>'+esc(d.filename)+esc(d.tenant ? ' @'+d.tenant : '')+'</option>'; });
     sel.innerHTML = o;
     sel.style.display = docs.length ? '' : 'none';
   } catch(_) { if (epoch !== graphEpoch) return; }
@@ -883,6 +917,7 @@ async function loadGraph() {
   params.push('detail=1'); // S-1/S-2 (POC-4): extensions drive epistemic styling + virtual retraction edges
   if (graphDocView) {
     params.push('document='+encodeURIComponent(graphDocView.koid), 'kind='+encodeURIComponent(graphDocView.kind), 'offset='+graphDocView.offset, 'limit='+graphDocView.size);
+    if (tenant) params.push('tenant='+encodeURIComponent(tenant));
   } else {
     if (koid) params.push('koid='+encodeURIComponent(koid));
     if (tenant) params.push('tenant='+encodeURIComponent(tenant));
@@ -1337,11 +1372,9 @@ async function loadOntologyPanel(fill) {
     advancedState.stale = true;
     advancedState.epoch++;
     document.getElementById('ontology-advanced-save').disabled = true;
-    if (playgroundScope !== tenant) {
-      playgroundScope = tenant;
-      playgroundEpoch++;
-      document.getElementById('semantic-playground-result').textContent = '';
-    }
+    playgroundScope = tenant;
+    playgroundEpoch++;
+    document.getElementById('semantic-playground-result').textContent = '';
     ontologyVersion = null; ontologySource = null; ontologyKoid = null; ontologyProps = {};
     document.getElementById('ontology-status').innerHTML = '<div class="loading">Loading this tenant’s ontology…</div>';
     for (const id of ['ontology-classes', 'ontology-relationships', 'ontology-mappings', 'ontology-definitions'])
@@ -2848,7 +2881,7 @@ function kbCell(doc) {
     (m.gaps || []).forEach(gap => { h += '<div style="font-size:10px;color:var(--orange);">'+esc(gap)+'</div>'; });
     if ((m.supplemented_pages || []).length) h += '<div style="font-size:10px;color:var(--muted);">The compiler made no chunk for page '+esc(m.supplemented_pages.join(', '))+' (image text); one was added so its text is searchable.</div>';
     h += '<div style="margin-top:4px;">'
-      + '<button class="btn btn-sec btn-sm" data-click="viewDocumentGraph" data-koid="'+esc(doc.koid)+'">View graph</button> '
+      + '<button class="btn btn-sec btn-sm" data-click="viewDocumentGraph" data-koid="'+esc(doc.koid)+'" data-tenant="'+esc(doc.tenant || '')+'">View graph</button> '
       + '<button class="btn btn-sec btn-sm" data-click="browseDocument" data-koid="'+esc(doc.koid)+'">Browse all</button> '
       + '<button class="btn btn-sec btn-sm" data-click="removeDocumentKnowledge" data-koid="'+esc(doc.koid)+'" title="Remove its knowledge from the knowledge base (the document stays ingested)">Remove</button></div>';
   } else if (g.status === 'failed' || g.status === 'interrupted') {
@@ -3974,7 +4007,7 @@ const ACTIONS = Object.assign(Object.create(null), {
   compileDocument: el => compileDocument(el.dataset.koid),
   saveDocument: el => saveDocument(el.dataset.koid),
   removeDocumentKnowledge: el => removeDocumentKnowledge(el.dataset.koid),
-  viewDocumentGraph: el => viewDocumentGraph(el.dataset.koid),
+  viewDocumentGraph: el => viewDocumentGraph(el.dataset.koid, el.dataset.tenant),
   graphKind: el => graphKind(el.dataset.kind),
   graphPage: el => graphPage(Number(el.dataset.dir)),
   graphPickDocument: el => graphPickDocument(el.value),
@@ -4025,6 +4058,12 @@ window.addEventListener('load', () => {
   const q = new URLSearchParams(location.hash ? location.hash.slice(1) : location.search);
   const t = q.get('token');
   if (!t) return;
+  // Keep the hand-off credential only in memory. A later sign-out reload must
+  // never replay the fragment and silently restore the old SSO session.
+  const clean = new URL(location.href);
+  clean.searchParams.delete('token');
+  clean.searchParams.delete('user');
+  history.replaceState(null, '', clean.pathname + clean.search + '#/query');
   authToken = t;
   currentUser = q.get('user') || 'sso';
   document.getElementById('user-badge').textContent = currentUser + (currentUser === 'admin' ? ' (admin)' : '');

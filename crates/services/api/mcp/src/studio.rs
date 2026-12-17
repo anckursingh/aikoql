@@ -749,7 +749,7 @@ td a:hover { text-decoration: underline; }
         </div>
         <div class="card" id="ask-form" style="margin-bottom:12px;">
           <label style="font-size:11px;color:var(--muted);">Tenant <select id="ask-tenant" data-change="invalidateAskContext"><option value="">All tenants</option></select></label>
-          <textarea id="ask-question" rows="3" maxlength="2000" placeholder="Ask a question… (Ctrl/Cmd+Enter to send)" style="width:100%;margin-top:8px;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:12px;box-sizing:border-box;"></textarea>
+          <textarea id="ask-question" data-input="invalidateAskContext" rows="3" maxlength="2000" placeholder="Ask a question… (Ctrl/Cmd+Enter to send)" style="width:100%;margin-top:8px;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:12px;box-sizing:border-box;"></textarea>
           <div style="margin-top:8px;"><button class="btn btn-pri btn-sm" id="ask-submit" data-click="askQuestion">Ask</button></div>
         </div>
         <div id="ask-result"></div>
