@@ -1963,7 +1963,7 @@ async function main() {
     const staleOntologyPage = await page.context().newPage();
     staleOntologyPage.on('dialog', dialog => dialog.dismiss().catch(() => {}));
     await staleOntologyPage.goto(BASE + '/studio#/ontology');
-    await staleOntologyPage.waitForSelector('#ontology-tenant option[value="acme"]', {timeout: 10000});
+    await staleOntologyPage.waitForSelector('#ontology-tenant option[value="acme"]', {state:'attached', timeout: 10000});
     await staleOntologyPage.selectOption('#ontology-tenant', 'acme');
     await staleOntologyPage.waitForFunction(() => /Ontology loaded/.test(document.querySelector('#ontology-status')?.innerText || ''));
     await staleOntologyPage.selectOption('#ontology-edit-item', '0');
