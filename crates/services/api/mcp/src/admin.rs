@@ -114,12 +114,21 @@ pub(crate) fn run_restore(backup_dir: &str, target_path: &str) {
             eprintln!("restore: {}", e);
             std::process::exit(1);
         });
-    // the purge marker described the files just replaced (snapshots never carry it, a restore in place keeps it)
-    let _ = std::fs::remove_file(std::path::Path::new(target_path).join(crate::purge::MARKER));
-    if let Err(e) = crate::archive::erase_again(&kernel, &erased) {
+    // The old handle still holds the replaced journal head, HLC and auth state.
+    // Erasure replay must run through a kernel opened on the restored rows.
+    drop(admin);
+    drop(kernel);
+    let (restored, _) = engine::open_kernel_auto(target_path).unwrap_or_else(|e| {
+        eprintln!("restore: reopen restored store: {e}");
+        std::process::exit(1);
+    });
+    if let Err(e) = crate::archive::erase_again(&restored, &erased) {
         eprintln!("restore: restored, but the store's erasures could not be applied again: {e}");
         std::process::exit(1);
     }
+    drop(restored);
+    // The purge marker described the files just replaced; snapshots never carry it.
+    let _ = std::fs::remove_file(std::path::Path::new(target_path).join(crate::purge::MARKER));
     println!(
         "Restored to: {} ({} rows, generation {})",
         target_path, info.rows_restored, info.generation
