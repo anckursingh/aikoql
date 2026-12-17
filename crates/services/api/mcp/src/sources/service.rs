@@ -47,6 +47,24 @@ mod pr16_history_tests {
                 assert!(older["next_before"].is_null());
                 let exact = super::tool_source_schema_history(&k, &json!({"koid": table, "subject": "admin", "roles": ["admin"], "at": older["versions"][0]["commit_ts"]})).unwrap();
                 assert_eq!(exact["object"]["version"], 1);
+                make(&db, "DROP TABLE customers;");
+                tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+                let removed = super::tool_source_schema_history(
+                    &k,
+                    &json!({"koid": table, "subject": "admin", "roles": ["admin"], "limit": 2}),
+                )
+                .unwrap();
+                assert_eq!(removed["versions"][0]["version"], 2);
+                assert_eq!(removed["versions"].as_array().unwrap().len(), 1);
+                let removed_cursor = removed["next_before"]
+                    .as_str()
+                    .expect("tombstone page continues");
+                let before_delete = super::tool_source_schema_history(
+                    &k,
+                    &json!({"koid": table, "subject": "admin", "roles": ["admin"], "limit": 2, "before": removed_cursor}),
+                )
+                .unwrap();
+                assert_eq!(before_delete["versions"][0]["version"], 1);
                 assert!(super::tool_source_schema_history(&k, &json!({"koid": table, "tenant": "other", "subject": "admin", "roles": ["admin"]})).is_err());
                 assert!(super::tool_source_schema_history(
                     &k,
@@ -139,7 +157,7 @@ pub(crate) fn tool_source_schema_history(k: &Kernel, args: &J) -> Result<J, Stri
     if let Some(ts) = at {
         let before = ts.checked_add(1);
         let (mut versions, _) = k
-            .history_page(subject, &id, before, 1)
+            .source_schema_history_page(subject, &id, before, 1)
             .map_err(|_| "schema history not found")?;
         let Some((found, version)) = versions.pop() else {
             return Err("schema history not found".into());
@@ -153,7 +171,7 @@ pub(crate) fn tool_source_schema_history(k: &Kernel, args: &J) -> Result<J, Stri
         return Ok(json!({"koid": id.to_hex(), "object": crate::helpers::ko_json(&version)}));
     }
     let (page, next) = k
-        .history_page(subject, &id, before, limit as usize)
+        .source_schema_history_page(subject, &id, before, limit as usize)
         .map_err(|e| e.to_string())?;
     let versions: Vec<J> = page
         .into_iter()

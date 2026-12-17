@@ -1263,16 +1263,18 @@ async function loadOntologyPanel(fill) {
       playgroundEpoch++;
       document.getElementById('semantic-playground-result').textContent = '';
     }
-    if (reviewState.scope !== tenant) {
-      resetReviewScope(tenant);
-      ontologyVersion = null; ontologySource = null; ontologyKoid = null; ontologyProps = {};
-      document.getElementById('ontology-status').innerHTML = '<div class="loading">Loading this tenant’s ontology…</div>';
-      for (const id of ['ontology-classes', 'ontology-relationships', 'ontology-mappings', 'ontology-definitions'])
-        document.getElementById(id).textContent = '';
-      fillReconcileClasses([]);
-      fillAskMetrics({});
+    ontologyVersion = null; ontologySource = null; ontologyKoid = null; ontologyProps = {};
+    document.getElementById('ontology-status').innerHTML = '<div class="loading">Loading this tenant’s ontology…</div>';
+    for (const id of ['ontology-classes', 'ontology-relationships', 'ontology-mappings', 'ontology-definitions'])
+      document.getElementById(id).textContent = '';
+    fillReconcileClasses([]);
+    fillAskMetrics({});
+    if (!editorState.dirty) {
       document.getElementById('ontology-edit-fields').innerHTML = '<div class="loading">Loading this tenant’s ontology…</div>';
       editorState.base = null;
+    }
+    if (reviewState.scope !== tenant) {
+      resetReviewScope(tenant);
       editorState.epoch++;
       document.getElementById('ontology-edit-publish').disabled = true;
     }
@@ -2139,13 +2141,13 @@ async function discoverOntology(save) {
   msg.innerHTML = '<span style="color:var(--muted);">Discovering from stored KOs...</span>';
   try {
     const data = await apiPost('/api/v1/discover-ontology', tenant ? {preview: !save, tenant} : {preview: !save});
-    if (save) ontologyWriteCommitted(tenant);
-    if (!ontologyReadStillCurrent(epoch, tenant) || serial !== discoverEpoch) return;
     const d = data.data || data;
     const html = esc(d.classes)+' classes, '+esc(d.relationships)+' relationships, '+esc(d.mappings)+' mappings from '+esc((d.types_discovered||[]).length)+' types';
+    const current = ontologyReadStillCurrent(epoch, tenant) && serial === discoverEpoch;
     if (save) {
-      msg.innerHTML = '<span style="color:var(--green);">✓ Saved: '+html+esc(d.changed===false?' (unchanged)':'')+'.</span>';
-    } else {
+      if (current) msg.innerHTML = '<span style="color:var(--green);">✓ Saved: '+html+esc(d.changed===false?' (unchanged)':'')+'.</span>';
+      ontologyWriteCommitted(tenant);
+    } else if (current) {
       msg.innerHTML = '<span style="color:var(--accent);">Proposal: '+html+' — not saved yet.</span> <button class="btn btn-pri btn-sm" data-click="discoverOntologySave">Save discovered ontology</button>';
     }
   } catch(e) { if (ontologyReadStillCurrent(epoch, tenant) && serial === discoverEpoch) msg.innerHTML = '<span style="color:var(--red);">'+esc(e.message)+'</span>'; }
