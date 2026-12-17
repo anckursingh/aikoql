@@ -1208,6 +1208,50 @@ mod tests {
         );
     }
 
+    #[test]
+    fn kr025_reads_prior_admin_tenant_record_encrypted_under_default_key() {
+        use aikoql_kernel::security::crypto::{Aes256Gcm, Crypto};
+        use aikoql_kernel::security::{EncryptionPolicy, FieldCrypto};
+        use aikoql_kernel::{Metadata, RememberRequest, Subject, Value};
+        use std::sync::Arc;
+        let dir = scratch("kr025");
+        let enc = secret_enc(&dir);
+        TEMP_PATHS.with(|t| t.borrow_mut().paths.push(enc.key_path.clone().into()));
+        let admin = Subject::with_roles("system", &["admin"]).internal();
+        let id = {
+            let (k, _) = super::open_kernel(&dir, &enc, false, None).unwrap();
+            let fc = FieldCrypto::new(
+                Arc::new(Crypto::new(Box::new(Aes256Gcm::new()))),
+                k.field_envelope().unwrap(),
+            );
+            let mut props = aikoql_kernel::PropertyMap::new();
+            props.insert("pin".into(), Value::Text("old".into()));
+            fc.encrypt_fields("default", "Secret", &mut props, &EncryptionPolicy::new(["pin"]))
+                .unwrap();
+            let mut req = RememberRequest::create(
+                admin.clone(),
+                Metadata {
+                    type_name: "Secret".into(),
+                    tenant: Some("t1".into()),
+                    schema_version: 1,
+                    tags: vec![],
+                },
+            );
+            req.properties = props;
+            let id = k.remember(req).unwrap().koid;
+            assert_eq!(
+                k.get(admin.clone(), &id).unwrap().properties.get("pin"),
+                Some(&Value::Text("old".into()))
+            );
+            id
+        };
+        let (reopened, _) = super::open_kernel(&dir, &enc, false, None).unwrap();
+        assert_eq!(
+            reopened.get(admin, &id).unwrap().properties.get("pin"),
+            Some(&Value::Text("old".into()))
+        );
+    }
+
     /// A roll stopped part-way (a crash) is resumed by the next run under the same generation,
     /// migrating only what is left; the run after a completed roll is a new rotation.
     /// No roll loses data: a legacy ontology forgotten before the upgrade, then the migration,
