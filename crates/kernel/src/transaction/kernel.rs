@@ -1734,8 +1734,14 @@ impl Kernel {
     ) -> KResult<()> {
         let ty = ko.metadata.type_name.clone();
         if let Some(policy) = self.encryption_policies.read().unwrap().get(&ty) {
+            // An unscoped admin can read a tenant object. Its field key follows the
+            // stored object's tenant, not the reader's (possibly absent) scope.
             fc.decrypt_fields(
-                ctx_tenant.unwrap_or("default"),
+                ko.metadata
+                    .tenant
+                    .as_deref()
+                    .or(ctx_tenant)
+                    .unwrap_or("default"),
                 &ty,
                 &mut ko.properties,
                 policy,

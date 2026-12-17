@@ -1223,9 +1223,10 @@ mod tests {
                 .history(admin.clone(), koid)
                 .unwrap()
                 .into_iter()
-                .map(|(_, ko)| ko)
+                .map(|(ts, _)| k.raw_object_at(koid, ts).unwrap().unwrap())
                 .collect();
-            // the tombstone is the head: history does not list it
+            // Inspect stored ciphertext, not the decrypted public history.
+            // The tombstone is the head: history does not list it.
             let (_, _, ts, _) = k
                 .scan_heads()
                 .unwrap()
