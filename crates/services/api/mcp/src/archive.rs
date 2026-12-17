@@ -239,15 +239,33 @@ const LEDGER: &str = "erasures/";
 /// The file a restore leaves in the restored store: koids the next start erases before it serves.
 pub(crate) const PENDING_ERASURES: &str = "ERASURES.pending";
 
-fn restore_lock_path(target: &Path) -> PathBuf {
-    PathBuf::from(format!("{}.restore-lock", target.display()))
+fn restore_lock_path(target: &Path) -> Result<PathBuf, String> {
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    // Resolve a symlinked final component as well as symlinked parents. The
+    // server and the restore must name the same lock for one physical store.
+    let canonical = if target.exists() {
+        target.canonicalize()
+    } else {
+        let name = target
+            .file_name()
+            .ok_or_else(|| format!("restore target {} has no basename", target.display()))?;
+        parent.canonicalize().map(|p| p.join(name))
+    }
+    .map_err(|e| format!("resolve restore target {}: {e}", target.display()))?;
+    let mut lock = canonical.into_os_string();
+    lock.push(".restore-lock");
+    Ok(PathBuf::from(lock))
 }
 
 /// A crashed archive restore may leave usable-looking rows before its erasure
 /// sidecar is written. Its external lock remains until the restore completes;
 /// neither a server nor another restore may open those rows for service.
 pub(crate) fn ensure_no_incomplete_restore(target: &Path) -> Result<(), String> {
-    let lock = restore_lock_path(target);
+    let lock = restore_lock_path(target)?;
     match std::fs::symlink_metadata(&lock) {
         Ok(_) => Err(format!(
             "incomplete archive restore: {} exists; inspect the target before clearing it",
@@ -855,16 +873,22 @@ pub(crate) fn restore(
 ) -> Result<(u64, u64), String> {
     // one restore per target: a lock beside it (inside, it would make the target non-empty), so a second restore cannot
     // start into the same directory and its cleanup can never remove the first's files
-    let lock = restore_lock_path(target);
+    if std::fs::read_dir(target).is_ok_and(|mut d| d.next().is_some()) {
+        return Err(format!(
+            "{} is not empty: a restore goes into a new or empty directory",
+            target.display()
+        ));
+    }
+    let lock = restore_lock_path(target)?;
     if let Some(parent) = lock.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
-    match std::fs::OpenOptions::new()
+    let lock_file = match std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&lock)
     {
-        Ok(_) => {}
+        Ok(file) => file,
         Err(e) if e.kind() == ErrorKind::AlreadyExists => {
             return Err(format!(
                 "another restore holds {} ({} exists; if no restore is running, it was left by one that stopped: delete it)",
@@ -873,14 +897,25 @@ pub(crate) fn restore(
             ))
         }
         Err(e) => return Err(format!("{}: {e}", lock.display())),
-    }
+    };
+    lock_file
+        .sync_all()
+        .map_err(|e| format!("sync archive restore lock {}: {e}", lock.display()))?;
+    #[cfg(unix)]
+    std::fs::File::open(lock.parent().expect("lock has a parent"))
+        .and_then(|d| d.sync_all())
+        .map_err(|e| format!("sync archive restore lock directory: {e}"))?;
     let r = restore_locked(store, target, until, scratch);
     // Keep the lock if error cleanup left any rows behind. A later server
     // must not serve a partial image after this process exits.
     let target_clean = !target.exists()
         || std::fs::read_dir(target).is_ok_and(|mut entries| entries.next().is_none());
     if r.is_ok() || target_clean {
-        let _ = std::fs::remove_file(&lock);
+        std::fs::remove_file(&lock).map_err(|e| format!("remove restore lock: {e}"))?;
+        #[cfg(unix)]
+        std::fs::File::open(lock.parent().expect("lock has a parent"))
+            .and_then(|d| d.sync_all())
+            .map_err(|e| format!("sync restore lock removal: {e}"))?;
     }
     r
 }
@@ -897,20 +932,10 @@ fn restore_locked(
             target.display()
         ));
     }
-    let created = !target.exists();
-    let r = restore_inner(store, target, until, scratch);
-    if r.is_err() {
-        // a refused or failed restore leaves no directory that looks usable; one the operator made stays, emptied
-        if created {
-            let _ = std::fs::remove_dir_all(target);
-        } else if let Ok(entries) = std::fs::read_dir(target) {
-            for e in entries.flatten() {
-                let _ =
-                    std::fs::remove_dir_all(e.path()).or_else(|_| std::fs::remove_file(e.path()));
-            }
-        }
-    }
-    r
+    // A concurrent server may have claimed this directory after the first
+    // emptiness check. Never clean up files we cannot prove this restore owns.
+    // An error with nonempty target retains the external lock and fails closed.
+    restore_inner(store, target, until, scratch)
 }
 
 /// AK-7: the ledger must be readable and at least what the newest snapshot recorded (a deleted or cut ledger must not
@@ -1572,6 +1597,41 @@ mod tests {
         let r = restore(&store, &target, Until::Latest, &tmp("race-scratch2"));
         assert!(r.is_err(), "an empty archive restores nothing");
         assert!(!lock.exists(), "a failed restore left its lock behind");
+    }
+
+    #[test]
+    fn a_failed_restore_does_not_delete_a_directory_claimed_during_the_attempt() {
+        struct ClaimedDuringList(PathBuf);
+        impl ObjectStore for ClaimedDuringList {
+            fn put(&self, _: &str, _: &[u8]) -> Result<(), String> {
+                unreachable!()
+            }
+            fn get(&self, _: &str) -> Result<Vec<u8>, String> {
+                unreachable!()
+            }
+            fn list(&self, _: &str) -> Result<Vec<String>, String> {
+                std::fs::create_dir_all(&self.0).unwrap();
+                std::fs::write(self.0.join("concurrent-owner"), b"keep me").unwrap();
+                Ok(vec![])
+            }
+            fn delete(&self, _: &str) -> Result<(), String> {
+                unreachable!()
+            }
+        }
+        let target = tmp("restore-concurrent-owner");
+        let store = ClaimedDuringList(target.clone());
+        let result = restore(
+            &store,
+            &target,
+            Until::Latest,
+            &tmp("restore-concurrent-scratch"),
+        );
+        assert!(result.is_err());
+        assert_eq!(
+            std::fs::read(target.join("concurrent-owner")).unwrap(),
+            b"keep me"
+        );
+        assert!(restore_lock_path(&target).unwrap().exists());
     }
 
     /// Time-based retention (`--archive-retention-days`): snapshots older than N days go, the newest always stays.

@@ -39,6 +39,8 @@ pub(crate) fn open_kernel_with_ring(
     Option<Arc<KeyRing>>,
 )> {
     // The runtime's ONE opener; every subcommand funnels through here.
+    crate::archive::ensure_no_incomplete_restore(std::path::Path::new(db_path))
+        .map_err(KError::Store)?;
     let (engine, admin) =
         aikoql_runtime::backend::open_engine_with(std::path::Path::new(db_path), retain_log)?;
     // MRFC-0080 standby reads: a read replica's store is fenced before the
@@ -68,6 +70,8 @@ pub(crate) fn open_kernel_with_ring(
     }
     if !enc.enabled {
         let k = open(engine)?;
+        crate::archive::ensure_no_incomplete_restore(std::path::Path::new(db_path))
+            .map_err(KError::Store)?;
         return Ok((k, admin, None));
     }
     // AG-31: a KMS pointer key file opens through AWS KMS — AWS IAM gates
@@ -118,6 +122,8 @@ pub(crate) fn open_kernel_with_ring(
     for (type_name, fields) in &enc.legacy_decrypt {
         kernel.set_legacy_decrypt_policy(type_name, EncryptionPolicy::new(fields.clone()))?;
     }
+    crate::archive::ensure_no_incomplete_restore(std::path::Path::new(db_path))
+        .map_err(KError::Store)?;
     Ok((kernel, admin, Some(ring)))
 }
 
