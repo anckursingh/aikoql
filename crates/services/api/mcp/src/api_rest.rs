@@ -128,6 +128,7 @@ pub fn route_v1(
                 503
             } else if msg.starts_with("question must be")
                 || msg.starts_with(crate::tool_registry::INVALID_ARGUMENT)
+                || (clean_path == "/api/v1/aikoql" && msg.starts_with("AIKOQL1"))
             {
                 400
             } else if msg.starts_with(crate::error_codes::UNKNOWN_CONCEPT) {
