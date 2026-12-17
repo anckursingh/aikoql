@@ -1388,8 +1388,9 @@ async function main() {
     ok('the document graph states completeness and which page it draws', /complete in the knowledge base/.test(banner) && /Drawing 1–\d+ of \d+ entities/.test(banner) && /Browse all as a table/.test(banner), banner);
     ok('the graph offers a picker of saved documents, with this one selected', await page.evaluate(() => { const sel = document.getElementById('graph-document'); return sel.style.display !== 'none' && [...sel.options].some(o => /story[.]txt/.test(o.text) && o.selected); }));
     const savedDocumentKoid = await page.inputValue('#graph-document');
-    const wrongGraphScope = await fetch(BASE + '/api/graph?detail=1&document=' + encodeURIComponent(savedDocumentKoid) + '&tenant=t1', {headers: H});
-    ok('document graph rejects a mismatched tenant filter at the public API', !wrongGraphScope.ok, wrongGraphScope.status);
+    const wrongGraphScope = await page.evaluate(async koid => (await fetch('/api/graph?detail=1&document='
+      + encodeURIComponent(koid) + '&tenant=t1')).status, savedDocumentKoid);
+    ok('document graph rejects a mismatched tenant filter at the public API', wrongGraphScope === 404, wrongGraphScope);
     // "Browse all as a table" on the graph must take the user to the table (it lives on the Documents page)
     await page.click('#graph-banner [data-click="browseDocument"]'); await page.waitForTimeout(1500);
     ok('Browse all from the graph opens the Documents page with the table showing', await page.evaluate(() => document.getElementById('panel-documents').classList.contains('active') && /Everything saved for this document/.test(document.getElementById('doc-browse').innerText)), await page.evaluate(() => location.hash));
