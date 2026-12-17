@@ -132,6 +132,9 @@ Answer each item for the change, with the test that pins the answer:
    the real server entry point, and prove no erased record is served. If a separate marker says
    bytes were already purged, invalidate and sync that marker before consuming replay intent;
    interrupt after replay too and prove restored bytes are physically purged on restart.
+   An archive restore that crashes before writing replay intent must leave a durable external
+   lock that server startup checks before opening the target. A fenced standby with pending
+   erasures must refuse service until a writable recovery path has consumed them.
    An index key must not expose the plaintext of a field whose encryption policy permits it.
    Exercise insertion, update, and hard erasure with that encrypted identity.
    Maintenance rotations must not create operator-visible domain revisions when the domain
