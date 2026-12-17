@@ -2407,6 +2407,66 @@ fn offline_cli_restore_recovers_erasures_after_interruption_between_swap_and_rep
 }
 
 #[test]
+fn offline_cli_restore_invalidates_old_purge_marker_before_completing_replay() {
+    const CANARY: &str = "restore-purge-marker-secret-521cc7";
+    let db = tmp("cli-restore-stale-purge-marker");
+    let env = [("AIKOQL_PURGE_MS".to_string(), "100".to_string())];
+    let mut m = Mcp::start_env(&db, &[], false, &env);
+    let erased = m.tool(
+        "remember",
+        json!({"subject": "admin", "type_name": "note", "properties": {"secret": CANARY}}),
+    )["koid"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    drop(m);
+    let backup = Command::new(bin())
+        .args(["backup", db.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(backup.status.success(), "{}", String::from_utf8_lossy(&backup.stderr));
+    let output = String::from_utf8_lossy(&backup.stdout);
+    let backup_dir = output
+        .lines()
+        .find_map(|line| line.strip_prefix("Backup created: "))
+        .expect("backup path");
+    common::register_temp_path(Path::new(backup_dir));
+
+    let mut m = Mcp::start_env(&db, &[], false, &env);
+    let gone = m.tool(
+        "forget",
+        json!({"subject": "admin", "koid": erased, "mode": "erase"}),
+    );
+    assert_eq!(gone["koid"], erased);
+    wait_purged(&mut m);
+    assert!(db.join("PURGED").exists(), "test needs a persisted old purge marker");
+    drop(m);
+
+    let interrupted = Command::new(bin())
+        .args(["restore", backup_dir, db.to_str().unwrap()])
+        .env("AIKOQL_TEST_RESTORE_EXIT_AFTER_REPLAY", "1")
+        .output()
+        .unwrap();
+    assert_eq!(
+        interrupted.status.code(),
+        Some(87),
+        "restore did not reach the post-replay crash window: {}",
+        String::from_utf8_lossy(&interrupted.stderr)
+    );
+    let mut resumed = Mcp::start_env(&db, &[], false, &env);
+    let missing = resumed.request(
+        "tools/call",
+        json!({"name": "get", "arguments": {"subject": "admin", "koid": erased}}),
+    );
+    assert_eq!(missing["isError"], true, "erased record was served: {missing}");
+    wait_purged(&mut resumed);
+    assert!(
+        files_containing(&db, CANARY.as_bytes()).is_empty(),
+        "the stale purge marker skipped physical removal"
+    );
+}
+
+#[test]
 fn offline_cli_restore_refuses_foreign_backup_when_target_has_erasures() {
     use aikoql_kernel::{Kernel, Metadata, RememberRequest, Subject, SystemClock, Value, KOID};
     use aikoql_storage_v2::engine::AikoqlStorageEngineV2;
