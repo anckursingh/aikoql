@@ -1750,6 +1750,9 @@ async function decideReviewProposal(kind) {
 // ---- history, impact, certification, rollback ----
 let ontologyProps = {}, ontologyHistory = [];
 const editorState = {scope: null, version: null, koid: null, source: null, base: null, section: 'classes', item: 'new', draft: null, dirty: false, epoch: 0};
+// One pending write per ontology tenant. A held write in one tenant must not
+// block a different tenant's editor, and an old completion must not unlock it.
+const editorPublishFlights = new Set();
 const EDIT_LABELS = {classes: 'Class', relationships: 'Relationship', mappings: 'Mapping', metrics: 'Metric'};
 function editorItems() {
   return Array.isArray(editorState.base && editorState.base[editorState.section]) ? editorState.base[editorState.section] : [];
@@ -1759,7 +1762,10 @@ function editorItemLabel(item) {
   return item.name || item.id || '(unnamed)';
 }
 function startOntologyEditor(props, scope, force) {
-  if (!force && editorState.base && editorState.scope === scope && editorState.version === ontologyVersion && editorState.koid === ontologyKoid) return;
+  if (!force && editorState.base && editorState.scope === scope && editorState.version === ontologyVersion && editorState.koid === ontologyKoid) {
+    document.getElementById('ontology-edit-validate').disabled = editorPublishFlights.has(scope);
+    return;
+  }
   if (editorState.dirty && !window.confirm('Discard unpublished ontology edits?')) {
     editorState.epoch++;
     editorState.draft = null;
@@ -1769,6 +1775,7 @@ function startOntologyEditor(props, scope, force) {
   }
   Object.assign(editorState, {scope, version: ontologyVersion, koid: ontologyKoid, source: ontologySource,
     base: JSON.parse(JSON.stringify(props || {})), section: 'classes', item: 'new', draft: null, dirty: false, epoch: editorState.epoch + 1});
+  document.getElementById('ontology-edit-validate').disabled = editorPublishFlights.has(scope);
   document.getElementById('ontology-edit-section').value = 'classes';
   document.getElementById('ontology-edit-namespace').value = props.namespace || '';
   document.getElementById('ontology-edit-version').value = props.version || '1';
@@ -1927,6 +1934,7 @@ function ontologyEditorDraft() {
   return draft;
 }
 async function validateOntologyDraft() {
+  if (editorPublishFlights.has(editorState.scope)) return;
   const out = document.getElementById('ontology-edit-result');
   editorState.epoch++;
   editorState.draft = null;
@@ -1947,7 +1955,7 @@ async function validateOntologyDraft() {
   } catch (e) { if (epoch === editorState.epoch) out.innerHTML = '<div role="alert" class="error-text">'+esc(e.message)+'</div>'; }
 }
 async function publishOntologyDraft() {
-  if (!editorState.draft) return;
+  if (editorPublishFlights.has(editorState.scope) || !editorState.draft) return;
   const out = document.getElementById('ontology-edit-result');
   if (!editorState.base || editorState.scope !== document.getElementById('ontology-tenant').value
       || editorState.version !== ontologyVersion || editorState.koid !== ontologyKoid || editorState.source !== ontologySource) {
@@ -1963,7 +1971,9 @@ async function publishOntologyDraft() {
   body.expected_active_version = editorState.version || 0;
   body.expected_active_koid = editorState.koid;
   if (editorState.source === 'manual') body.expected_version = editorState.version;
+  editorPublishFlights.add(scope);
   document.getElementById('ontology-edit-publish').disabled = true;
+  document.getElementById('ontology-edit-validate').disabled = true;
   out.textContent = 'Publishing checked draft…';
   try {
     const r = (await apiPost('/api/v1/ontology', body)).data;
@@ -1974,6 +1984,9 @@ async function publishOntologyDraft() {
     ontologyWriteCommitted(scope, 'Structured draft published revision '+r.version, session);
   } catch (e) {
     if (epoch === editorState.epoch) out.innerHTML = '<div role="alert" class="error-text">'+esc(e.message)+' — reload this panel if the ontology changed.</div>';
+  } finally {
+    editorPublishFlights.delete(scope);
+    document.getElementById('ontology-edit-validate').disabled = editorPublishFlights.has(editorState.scope);
   }
 }
 // an element's identity, as the server's impact reports and certifications name it

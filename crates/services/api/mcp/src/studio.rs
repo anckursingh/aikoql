@@ -557,7 +557,7 @@ td a:hover { text-decoration: underline; }
             <label>Semantic version <input id="ontology-edit-version" data-input="ontologyEditorChanged" autocomplete="off"></label>
           </div>
           <div id="ontology-edit-fields" class="ontology-edit-grid"></div>
-          <button class="btn btn-sec btn-sm" data-click="validateOntologyDraft">Check draft</button>
+          <button class="btn btn-sec btn-sm" id="ontology-edit-validate" data-click="validateOntologyDraft">Check draft</button>
           <button class="btn btn-pri btn-sm" id="ontology-edit-publish" data-click="publishOntologyDraft" disabled>Publish checked draft</button>
           <div id="ontology-edit-result" role="status" aria-live="polite"></div>
         </div>
