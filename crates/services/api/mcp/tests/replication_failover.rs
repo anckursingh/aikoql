@@ -2241,6 +2241,38 @@ fn an_erased_record_is_not_found_by_search_nor_kept_in_the_index_checkpoint() {
 /// re-applies it (the record is erased again before the restored store serves, and purged), and a restore refuses when
 /// the ledger is shorter than the newest snapshot recorded or gone, leaving no directory that looks usable.
 #[test]
+fn offline_cli_restore_accepts_prewrite_backup_and_replays_erasures() {
+    let db = tmp("cli-restore-prewrite");
+    let backup_dir = tmp("cli-restore-prewrite-snapshot");
+    let raw = aikoql_storage_v2::engine::AikoqlStorageEngineV2::open(&db).unwrap();
+    raw.db().snapshot_to(&backup_dir).unwrap();
+    drop(raw);
+
+    let mut m = Mcp::start(&db, &[]);
+    let erased = m.remember(1);
+    assert_eq!(
+        m.tool(
+            "forget",
+            json!({"subject": "admin", "koid": erased, "mode": "erase"}),
+        )["koid"],
+        erased
+    );
+    drop(m);
+
+    let restored = Command::new(bin())
+        .args(["restore", backup_dir.to_str().unwrap(), db.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(restored.status.success(), "{restored:?}");
+    let mut m = Mcp::start(&db, &[]);
+    let missing = m.request(
+        "tools/call",
+        json!({"name": "get", "arguments": {"subject": "admin", "koid": erased}}),
+    );
+    assert_eq!(missing["isError"], true, "{missing}");
+}
+
+#[test]
 fn offline_cli_restore_reopens_the_restored_journal_before_replaying_erasures() {
     let db = tmp("cli-restore-erasure");
     let mut m = Mcp::start(&db, &[]);
