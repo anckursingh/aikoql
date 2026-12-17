@@ -1153,6 +1153,8 @@ async function main() {
     ok('editing a pending semantic query invalidates its old result', !/stale semantic result/.test(afterQueryEdit), afterQueryEdit);
     const afterRawToggle = await pendingSemantic(() => page.check('#semantic-playground-raw'));
     ok('changing semantic mode invalidates its old result', !/stale semantic result/.test(afterRawToggle), afterRawToggle);
+    const afterOntologyReload = await pendingSemantic(() => page.click('button[data-panel="ontology"]'));
+    ok('same-tenant ontology reload invalidates a held playground result', !/stale semantic result/.test(afterOntologyReload), afterOntologyReload);
     await page.uncheck('#semantic-playground-raw');
     await page.fill('#semantic-playground-query', 'MATCH Customer RETURN *');
     const ontoText = await page.innerText('#ontology-mappings').catch(() => '');
@@ -1755,6 +1757,22 @@ async function main() {
       && /000000000000000000000000000000aa/.test(document.getElementById('toasts').textContent)
       && /default tenant/.test(document.getElementById('toasts').textContent)));
     await page.selectOption('#query-tenant', '');
+    await page.click('button[data-panel="ontology"]');
+    let releaseTenants, tenantsStarted;
+    const pendingTenants = new Promise(resolve => { tenantsStarted = resolve; });
+    const holdTenants = route => { releaseTenants = () => route.continue(); tenantsStarted(); };
+    await page.route('**/api/v1/tenants', holdTenants);
+    await page.evaluate(() => { loadTenants(); });
+    await Promise.race([pendingTenants, sleep(5000).then(() => { throw new Error('tenant refresh did not start'); })]);
+    await page.selectOption('#ontology-tenant', 't1');
+    await page.fill('#ontology-review-run', 'a'.repeat(32));
+    await releaseTenants(); await page.waitForTimeout(300);
+    ok('late tenant-list refresh preserves a local Ontology review scope and run', await page.evaluate(() =>
+      document.getElementById('ontology-tenant').value === 't1'
+      && document.getElementById('ontology-review-run').value === 'a'.repeat(32)));
+    await page.unroute('**/api/v1/tenants', holdTenants);
+    await page.selectOption('#ontology-tenant', '');
+    await page.click('button[data-panel="query"]');
     // ---- P1: light and dark, by system preference or by choice ----
     const lum = rgb => { const [r, g, b] = rgb.match(/[\d.]+/g).slice(0, 3).map(Number).map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
     const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
