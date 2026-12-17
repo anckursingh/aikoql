@@ -1536,14 +1536,21 @@ async function semanticPlayground(explain) {
   const tenant = document.getElementById('ontology-tenant').value;
   const raw = document.getElementById('semantic-playground-raw').checked;
   const epoch = ++playgroundEpoch;
+  const session = authEpoch;
   out.textContent = explain ? 'Explaining mappings…' : 'Running query…';
   let url = (explain ? '/api/explain' : '/api/aikoql') + '?query=' + encodeURIComponent(query);
   if (tenant) url += '&tenant=' + encodeURIComponent(tenant);
   if (raw) url += '&mode=raw';
   try {
     const data = await api(url);
-    if (epoch !== playgroundEpoch) return;
+    if (session !== authEpoch) return;
+    if (epoch !== playgroundEpoch) {
+      if (!explain && data.created) toast('success', 'Created ' + data.created + ' v' + data.version
+        + ' from Semantic Playground in ' + (tenant || 'default') + ' tenant.');
+      return;
+    }
     if (data.error) { out.innerHTML = queryErrorHtml(data.error); return; }
+    if (!explain && data.created) { out.innerHTML = createdQueryHtml(data); return; }
     const executedOntology = explain ? data.semantic?.ontology : data.provenance?.ontology;
     let h = '<div class="mono">'+esc(raw ? 'Raw physical names' : 'Semantic names')+' · '+esc(tenant || 'Global')
       +' · ontology revision '+esc(executedOntology?.version ?? 'none')+'</div>';

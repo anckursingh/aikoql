@@ -1326,6 +1326,7 @@ async function main() {
     await releasePlaygroundCreate(); await page.waitForTimeout(150);
     ok('edited semantic query still acknowledges its earlier committed write',
       /held-playground-create/.test(await page.innerText('#toasts'))
+      && /Semantic Playground in default tenant/.test(await page.innerText('#toasts'))
       && !/held-playground-create/.test(await page.innerText('#semantic-playground-result')));
     await page.unroute(/\/api\/aikoql\?/, holdPlaygroundCreate);
     const pendingSemantic = async change => {
