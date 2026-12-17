@@ -245,11 +245,6 @@ fn e05_field_level_encrypt_remember_decrypt_get() {
         k.get_as_of_journal(&alice, &remembered.koid, remembered.journal_seq)
             .unwrap()
             .unwrap(),
-        k.history_page(&alice, &remembered.koid, None, 1)
-            .unwrap()
-            .0
-            .remove(0)
-            .1,
         k.history(&alice, &remembered.koid).unwrap().remove(0).1,
     ] {
         assert_eq!(

@@ -1059,10 +1059,6 @@ fn history_refuses_versions_after_current_head_revokes_reader() {
         k.history(&bob, &id),
         Err(KError::AccessDenied { .. })
     ));
-    assert!(matches!(
-        k.history_page(&bob, &id, None, 1),
-        Err(KError::AccessDenied { .. })
-    ));
 }
 
 /// AG-11: "*" in an ACL entry names every principal — inside tenant

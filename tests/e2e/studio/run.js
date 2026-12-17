@@ -293,6 +293,7 @@ async function main() {
     ok('Auto-Discover shows a proposal, nothing saved', /Proposal/.test(await page.innerText('#ontology-save-msg')) && !((await (await fetch(BASE + '/api/v1/ontology', { headers: H })).json()).data || {}).properties);
     await page.click('[data-click="discoverOntologySave"]'); await page.waitForTimeout(1500);
     ok('Save discovered ontology persists it', !!((await (await fetch(BASE + '/api/v1/ontology', { headers: H })).json()).data || {}).properties);
+    ok('Auto-Discover Save reports its completed write', /Saved:/.test(await page.innerText('#ontology-save-msg')));
     await page.click('[data-click="discoverOntology"]');
     await page.waitForSelector('[data-click="discoverOntologySave"]');
     let releaseHeldSave, heldSaveStarted, refreshAfterSaveStarted;
@@ -585,6 +586,15 @@ async function main() {
     ok('same-tenant newer revision leaves an unsaved draft visible but unsaveable', /stale-on-refresh/.test(await page.inputValue('#ontology-yaml-input'))
       && await page.locator('[data-click="saveOntology"]').isDisabled());
     await page.unroute('**/api/v1/ontology', holdFreshLoad);
+    const failSameTenantReload = route => route.fulfill({status: 503, contentType: 'application/json', body: JSON.stringify({error: 'reload unavailable'})});
+    await page.route('**/api/v1/ontology', failSameTenantReload);
+    await tryClick('button[data-panel="ontology"]');
+    await page.waitForFunction(() => /reload unavailable/.test(document.querySelector('#ontology-status')?.innerText || ''), null, {timeout: 5000});
+    ok('failed same-tenant reload clears old ontology details and actions', (await page.innerText('#ontology-classes')).trim() === ''
+      && (await page.innerText('#ontology-mappings')).trim() === ''
+      && await page.locator('[data-click="saveOntology"]').isDisabled()
+      && await page.locator('#ontology-edit-publish').isDisabled());
+    await page.unroute('**/api/v1/ontology', failSameTenantReload);
     page.removeAllListeners('dialog'); page.on('dialog', d => { dialogs++; d.accept().catch(() => {}); });
     await page.selectOption('#ontology-tenant', 'acme'); await page.waitForTimeout(400);
     await page.selectOption('#ontology-tenant', ''); await page.waitForTimeout(400);
