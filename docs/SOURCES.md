@@ -82,10 +82,14 @@ import and every other sources call see it at once.
 
 | MCP tool | REST | |
 |---|---|---|
-| `source_register` | `POST /api/v1/sources/register` `{name, kind, connection, database?, sample_limit?, …, exclude?, reveal?, tenant?}` | add a source |
+| `register_source` (`source_register` alias for existing SDKs) | `POST /api/v1/sources/register` `{name, kind, connection, database?, sample_limit?, …, exclude?, reveal?, admit_reserved?, tenant?}` | add a source; an exact retry returns the existing version |
 | `source_update` | `POST /api/v1/sources/update` `{name, …fields to change, expected_version?, tenant?}` | change one |
 | `source_remove` | `POST /api/v1/sources/remove` `{name, tenant?}` | remove one |
 | `source_list` | `GET /api/v1/sources[?tenant=]` | list the scope's sources |
+
+An exact `register_source` retry returns the existing version and fingerprint without testing the
+connection again or writing another registry version. A different descriptor with the same name
+is refused; use `source_update` with `expected_version` to change it.
 
 **Secrets by reference only.** `connection` says where the connection string is, never what it is:
 
@@ -634,7 +638,7 @@ REST and MCP restore refuse before changing rows; stop the server and run the of
 Studio displays that operator step beside the backup list.
 
 MCP twins, admin only and in the session's own tenant: `discover_source` (discover), `source_profiles`
-(profiles), `source_list` (the listing), `source_register` / `source_update` / `source_remove`
+(profiles), `source_list` (the listing), `register_source` (`source_register` alias) / `source_update` / `source_remove`
 (registration), beside `record_discovery_run` (proposals).
 
 Metrics: `aikoql_source_links_total{status}` counts the links each check found verified, unverified and
