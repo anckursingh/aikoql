@@ -563,9 +563,9 @@ td a:hover { text-decoration: underline; }
         <div class="card" id="ontology-interchange">
           <h3>Import preview</h3>
           <p style="font-size:11px;color:var(--muted);">Inspect an Ossie or dbt declaration and its conversion losses. Preview does not publish an ontology.</p>
-          <label>Format <select id="interchange-format"><option value="ossie_0_3">Ossie 0.3.0.dev0</option><option value="dbt_1_12">dbt Core 1.12</option></select></label>
-          <label>Source bindings (JSON object) <textarea id="interchange-bindings" rows="2" aria-label="Source bindings">{}</textarea></label>
-          <label>Declaration <textarea id="interchange-document" rows="8" aria-label="Interchange declaration"></textarea></label>
+          <label>Format <select id="interchange-format" data-change="invalidateInterchangePreview"><option value="ossie_0_3">Ossie 0.3.0.dev0</option><option value="dbt_1_12">dbt Core 1.12</option></select></label>
+          <label>Source bindings (JSON object) <textarea id="interchange-bindings" data-input="invalidateInterchangePreview" rows="2" aria-label="Source bindings">{}</textarea></label>
+          <label>Declaration <textarea id="interchange-document" data-input="invalidateInterchangePreview" rows="8" aria-label="Interchange declaration"></textarea></label>
           <button class="btn btn-pri btn-sm" data-click="interchangePreview">Preview</button>
           <div id="interchange-report" role="status" aria-live="polite"></div>
           <div id="interchange-loss-detail" role="status" aria-live="polite"></div>
@@ -594,10 +594,10 @@ td a:hover { text-decoration: underline; }
           <h3>Ask a metric</h3>
           <p style="font-size:11px;color:var(--muted);margin-bottom:8px;">Answers one question over the published ontology, reading rows as you. A question it cannot answer says why, with every reason that applies; <b>Answerable?</b> decides that without reading a row.</p>
           <label style="font-size:11px;color:var(--muted);">Metric <select id="metric-ask-metric" data-change="askMetricChanged" aria-label="Metric to ask"></select></label>
-          <label style="font-size:11px;color:var(--muted);">Group by <select id="metric-ask-group" multiple size="3" aria-label="Dimensions to group by"></select></label>
-          <label style="font-size:11px;color:var(--muted);">From <input id="metric-ask-from" type="date" aria-label="From date (inclusive)"></label>
-          <label style="font-size:11px;color:var(--muted);">To <input id="metric-ask-to" type="date" aria-label="To date (exclusive)"></label>
-          <label style="font-size:11px;color:var(--muted);">Grain <select id="metric-ask-grain" aria-label="Time grain"><option value="">none</option><option>day</option><option>week</option><option>month</option><option>quarter</option><option>year</option><option>hour</option></select></label>
+          <label style="font-size:11px;color:var(--muted);">Group by <select id="metric-ask-group" data-change="invalidateMetricResult" multiple size="3" aria-label="Dimensions to group by"></select></label>
+          <label style="font-size:11px;color:var(--muted);">From <input id="metric-ask-from" data-input="invalidateMetricResult" type="date" aria-label="From date (inclusive)"></label>
+          <label style="font-size:11px;color:var(--muted);">To <input id="metric-ask-to" data-input="invalidateMetricResult" type="date" aria-label="To date (exclusive)"></label>
+          <label style="font-size:11px;color:var(--muted);">Grain <select id="metric-ask-grain" data-change="invalidateMetricResult" aria-label="Time grain"><option value="">none</option><option>day</option><option>week</option><option>month</option><option>quarter</option><option>year</option><option>hour</option></select></label>
           <button class="btn btn-pri btn-sm" data-click="askMetric">Ask</button>
           <button class="btn btn-sm" data-click="askAnswerable">Answerable?</button>
           <div id="metric-ask-result" role="status" aria-live="polite"></div>
@@ -621,7 +621,7 @@ td a:hover { text-decoration: underline; }
         <div class="card" id="ontology-reconcile">
           <h3>Reconcile sources</h3>
           <p style="font-size:11px;color:var(--muted);margin-bottom:8px;">When several sources describe the same thing, <b>Resolve</b> merges rows with an exactly equal key into one entity, records where the sources disagree, and settles each disagreement by the authority you declared (Data Sources → Preview → Authority). Nothing is merged on a near match.</p>
-          <label style="font-size:11px;color:var(--muted);">Class <select id="reconcile-class" aria-label="Class to reconcile"></select></label>
+          <label style="font-size:11px;color:var(--muted);">Class <select id="reconcile-class" data-change="invalidateReconcileResult" aria-label="Class to reconcile"></select></label>
           <button class="btn btn-pri btn-sm" id="reconcile-run" data-click="resolveClass">Resolve</button>
           <div id="reconcile-result" role="status" aria-live="polite"></div>
         </div>

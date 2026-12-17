@@ -265,6 +265,28 @@ async function main() {
     ok('interchange preview keeps the 1001st loss and its explanation reachable',
       lateLossVisible && /late description cannot be represented/.test((await page.innerText('#interchange-loss-detail')).toLowerCase()));
     await page.unroute('**/api/v1/ontology/interchange/import');
+    let releaseOldInterchange, oldInterchangeStarted, interchangeCalls = 0;
+    const oldInterchangeRequest = new Promise(resolve => { oldInterchangeStarted = resolve; });
+    const outOfOrderInterchange = route => {
+      interchangeCalls++;
+      const code = interchangeCalls === 1 ? 'OLD_LOSS' : 'NEW_LOSS';
+      const reply = () => route.fulfill({contentType: 'application/json', body: JSON.stringify({report: {losses: [
+        {path: '/description', reason_code: code, disposition: 'dropped', explanation: code},
+      ]}})});
+      if (interchangeCalls === 1) { releaseOldInterchange = reply; oldInterchangeStarted(); return; }
+      return reply();
+    };
+    await page.route('**/api/v1/ontology/interchange/import', outOfOrderInterchange);
+    await page.click('[data-click="interchangePreview"]');
+    await Promise.race([oldInterchangeRequest, sleep(5000).then(() => { throw new Error('old interchange preview did not start'); })]);
+    await page.fill('#interchange-document', 'changed declaration');
+    ok('editing a declaration invalidates its pending loss report', (await page.innerText('#interchange-report')).trim() === '');
+    await page.click('[data-click="interchangePreview"]');
+    await page.waitForFunction(() => /NEW_LOSS/.test(document.querySelector('#interchange-report')?.innerText || ''), null, {timeout: 5000});
+    await releaseOldInterchange(); await page.waitForTimeout(200);
+    ok('late interchange preview cannot replace newer losses', /NEW_LOSS/.test(await page.innerText('#interchange-report'))
+      && !/OLD_LOSS/.test(await page.innerText('#interchange-report')));
+    await page.unroute('**/api/v1/ontology/interchange/import', outOfOrderInterchange);
     ok('the raw definition editor is an advanced, collapsed section', await page.evaluate(() => { const d = document.querySelector('#panel-ontology details'); return !!d && !d.open && d.contains(document.getElementById('ontology-yaml-input')); }));
     await page.evaluate(() => { document.querySelector('#panel-ontology details').open = true; });
     await page.click('[data-click="discoverOntology"]'); await page.waitForTimeout(1200);
