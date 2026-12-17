@@ -2424,7 +2424,11 @@ fn offline_cli_restore_invalidates_old_purge_marker_before_completing_replay() {
         .args(["backup", db.to_str().unwrap()])
         .output()
         .unwrap();
-    assert!(backup.status.success(), "{}", String::from_utf8_lossy(&backup.stderr));
+    assert!(
+        backup.status.success(),
+        "{}",
+        String::from_utf8_lossy(&backup.stderr)
+    );
     let output = String::from_utf8_lossy(&backup.stdout);
     let backup_dir = output
         .lines()
@@ -2439,7 +2443,10 @@ fn offline_cli_restore_invalidates_old_purge_marker_before_completing_replay() {
     );
     assert_eq!(gone["koid"], erased);
     wait_purged(&mut m);
-    assert!(db.join("PURGED").exists(), "test needs a persisted old purge marker");
+    assert!(
+        db.join("PURGED").exists(),
+        "test needs a persisted old purge marker"
+    );
     drop(m);
 
     let interrupted = Command::new(bin())
@@ -2458,7 +2465,10 @@ fn offline_cli_restore_invalidates_old_purge_marker_before_completing_replay() {
         "tools/call",
         json!({"name": "get", "arguments": {"subject": "admin", "koid": erased}}),
     );
-    assert_eq!(missing["isError"], true, "erased record was served: {missing}");
+    assert_eq!(
+        missing["isError"], true,
+        "erased record was served: {missing}"
+    );
     wait_purged(&mut resumed);
     assert!(
         files_containing(&db, CANARY.as_bytes()).is_empty(),

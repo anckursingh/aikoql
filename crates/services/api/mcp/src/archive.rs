@@ -288,6 +288,7 @@ pub(crate) fn apply_pending_erasures(
         .filter(|l| !l.is_empty())
         .map(|hex| aikoql_kernel::KOID::from_hex(hex).map_err(|e| format!("{hex}: {e}")))
         .collect::<Result<Vec<_>, _>>()?;
+    crate::purge::invalidate_marker_at(dir)?;
     let erased = erase_again(kernel, &koids)?;
     std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(erased)

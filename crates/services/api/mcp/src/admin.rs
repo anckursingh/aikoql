@@ -244,9 +244,13 @@ pub(crate) fn run_restore(backup_dir: &str, target_path: &str) {
         eprintln!("restore: restored, but the store's erasures could not be applied again: {e}");
         std::process::exit(1);
     }
+    #[cfg(debug_assertions)]
+    if std::env::var_os("AIKOQL_TEST_RESTORE_EXIT_AFTER_REPLAY").as_deref()
+        == Some(std::ffi::OsStr::new("1"))
+    {
+        std::process::exit(87);
+    }
     drop(restored);
-    // The purge marker described the files just replaced; snapshots never carry it.
-    let _ = std::fs::remove_file(std::path::Path::new(target_path).join(crate::purge::MARKER));
     println!(
         "Restored to: {} ({} rows, generation {})",
         target_path, info.rows_restored, info.generation
