@@ -8718,6 +8718,41 @@ mod tests {
     }
 
     #[test]
+    fn public_writer_cannot_spoof_source_table_actor_or_retype_recorded_table() {
+        let (k, _clock) = kernel();
+        let caller = Subject::with_roles("source-discovery", &["admin"]);
+        let mut forged = RememberRequest::create(caller.clone(), meta("aikoql:source-table"));
+        forged
+            .properties
+            .insert("source".into(), Value::Text("crm".into()));
+        forged.security = Some(SecurityDescriptor {
+            owner: "system".into(),
+            acl: vec![],
+            classification: None,
+        });
+        assert!(matches!(k.remember(forged), Err(KError::InvalidObject(_))));
+
+        let service = caller.internal();
+        let mut recorded = RememberRequest::create(service, meta("aikoql:source-table"));
+        recorded
+            .properties
+            .insert("source".into(), Value::Text("crm".into()));
+        recorded.security = Some(SecurityDescriptor {
+            owner: "system".into(),
+            acl: vec![],
+            classification: None,
+        });
+        let id = k.remember(recorded).unwrap().koid;
+        let mut retype = RememberRequest::create(
+            Subject::with_roles("caller", &["admin"]),
+            meta("fact"),
+        );
+        retype.koid = Some(id);
+        retype.expected_version = Some(1);
+        assert!(matches!(k.remember(retype), Err(KError::InvalidObject(_))));
+    }
+
+    #[test]
     fn durable_subscription_replay_and_ack() {
         let (k, _clock) = kernel();
         let alice = Subject::new("alice");
