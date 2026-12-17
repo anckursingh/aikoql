@@ -119,10 +119,13 @@ Answer each item for the change, with the test that pins the answer:
 5. **Bounded before budget.** Is any work, allocation or I/O proportional to data the caller does
    not own, or done before a limit is checked?
 6. **Cross-tenant signals.** Can errors, counts, sizes, budgets, ordering or timing reveal another
-   tenant's data or existence?
+   tenant's data or existence? A history cursor must not expose an unreadable revision or its
+   timestamp. Test an object with one readable version against one with a hidden older version.
 7. **Consistency.** Is every read in one answer taken at the snapshot or version the docs promise,
    including index walks and metadata reads? If a historical/activated version is selected,
    re-read that exact version for the caller while applying current-head access revocations.
+   Apply authorization, decryption, then masking on every scan and history path, including
+   streaming scans and the public unpaged history method.
 8. **Error classification.** Can a failed lookup or a permission error silently become a different
    action (skip, fallback, retry, default)? When a new guard also matches an older invalid record,
    keep the documented error precedence; run the previous-release record tests.
@@ -193,11 +196,15 @@ Answer each item for the change, with the test that pins the answer:
     On a scope change, clear every tenant-attributed detail, history, status and action selector,
     then reject late responses from the previous scope. Check pending actions while their panel
     is hidden: a header change can alter that panel's selector without advancing its own request
-    epoch. Bind the response to the scope captured when the request started. Give each result
+    epoch. Invalidate every hidden panel when its selector changes programmatically, and bind
+    each response to the scope captured when its request started. Give each result
     surface its own request generation: two requests for the same tenant, run, or source can
     finish in reverse order. A changed checkbox, declaration, or editor field invalidates a
     preview and its publish pins immediately; a successful write invalidates the old loaded
-    revision even when the owner declines to discard another form's unsaved draft. Capture
+    revision even when the owner declines to discard another form's unsaved draft. Treat a
+    confirmed server write separately from stale UI rendering: a newer input or request may
+    suppress an old success message, but must never suppress revision invalidation. Serialize
+    repeat Publish clicks while a write is in flight. Capture
     input values just before replacing their controls after an awaited preview. Include the
     selected tenant explicitly in every write or discovery body, including previews.
     Label results with the version in the

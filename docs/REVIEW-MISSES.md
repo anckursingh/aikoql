@@ -65,3 +65,7 @@ miss only, not design detail.
 | 2026-12-17 | #90 (whole-feature re-review) | An ontology discovery body omitted its selected tenant | Request scope omission | Item 16 and browser request-body test |
 | 2026-12-17 | #90 (whole-feature re-review) | A successful ontology write could leave controls bound to the old revision when a draft reload was declined | Post-write context invalidation | Item 16 and declined-reload browser test |
 | 2026-12-17 | #90 (strict re-review) | Historical encrypted kernel reads returned ciphertext through the normal authorized path | Historical read parity | Item 7 and public encrypted history test |
+| 2026-12-17 | #90 (second stage-5 review) | A header tenant change could leave hidden Sources requests painting the new tenant's panel | Hidden-panel scope invalidation | Item 16 and held discovery browser test |
+| 2026-12-17 | #90 (stage-5 reviews) | A successful write response could be dropped with a stale UI epoch, leaving the old ontology revision actionable | Committed-write acknowledgement | Item 16 and held save browser test |
+| 2026-12-17 | #90 (stage-5 review) | Public history bypassed current-head ACL revocation and its cursor signalled an unreadable older revision | Historical access and cursor signal | Items 6–7 and kernel revocation/cursor tests |
+| 2026-12-17 | #90 (stage-5 review) | Streaming scan reads returned encrypted fields as ciphertext | Scan decryption parity | Item 7 and encrypted public scan test |
