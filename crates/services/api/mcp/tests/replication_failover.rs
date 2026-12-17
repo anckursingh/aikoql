@@ -2381,6 +2381,12 @@ fn offline_cli_restore_refuses_foreign_backup_when_target_has_erasures() {
         .find_map(|line| line.strip_prefix("Backup created: "))
         .expect("backup path");
     common::register_temp_path(Path::new(backup_dir));
+    // The metadata file is outside the verified snapshot. Editing its source
+    // must not make a foreign store eligible for target erasure replay.
+    let meta_path = Path::new(backup_dir).join("meta.json");
+    let mut meta: J = serde_json::from_slice(&std::fs::read(&meta_path).unwrap()).unwrap();
+    meta["source"] = json!(target.to_str().unwrap());
+    std::fs::write(&meta_path, serde_json::to_vec(&meta).unwrap()).unwrap();
 
     let mut m = Mcp::start(&target, &[]);
     let gone = m.tool(
