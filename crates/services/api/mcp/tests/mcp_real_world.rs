@@ -1713,10 +1713,10 @@ fn live_mcp_restore_requires_offline_cli_before_it_changes_rows() {
     assert_eq!(kept["properties"]["body"], "must survive refused restore");
 }
 
-// P3-M3 bkp005 — MCP backup/restore take the engine-native snapshot
+// P3-M3 bkp005 — MCP backup and offline CLI restore use the engine-native snapshot
 // (§58–60): the backup dir holds the manifest + segments + logs +
 // torn-safe WAL and exactly one SNAPSHOT-{gen} marker (the commit point),
-// and restore verifies then swaps rows through the live kernel.
+// and the offline command verifies and installs it before a fresh server opens.
 #[test]
 fn p3m3_bkp005_backup_restore_route_by_backend() {
     // ── v2 leg (the production default): engine-native snapshot ──────────
