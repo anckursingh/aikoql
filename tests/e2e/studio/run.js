@@ -392,6 +392,7 @@ async function main() {
     await page.waitForSelector('#sources-msg [data-click="openRecordedReview"]', {timeout: 5000});
     await page.click('#sources-msg [data-click="openRecordedReview"]');
     await Promise.race([tenantLoadRequest, sleep(5000).then(() => { throw new Error('recorded-run tenant ontology load did not start'); })]);
+    ok('recorded-run tenant switch clears previous ontology classes before the new load', !(await page.innerText('#ontology-classes').catch(() => '')).trim());
     ok('recorded-run tenant switch disables Advanced save while the load is pending', await page.locator('[data-click="saveOntology"]').isDisabled());
     await releaseTenantLoad(); await page.waitForTimeout(300);
     if (await page.locator('[data-click="saveOntology"]').isEnabled()) await tryClick('[data-click="saveOntology"]');
@@ -550,6 +551,28 @@ async function main() {
     ok('loading the last evidence page keeps the typed review reason', await page.inputValue('#review-rationale') === 'Reviewed against the full evidence set'
       && await page.locator('#ontology-review-detail [data-kind="approve"]').isEnabled());
     await page.unroute('**/api/v1/ontology/review-run', partialReviewRoute);
+    let releaseRunPage, runPageStarted;
+    const runPageRequest = new Promise(resolve => { runPageStarted = resolve; });
+    const pagedRunRoute = route => {
+      const body = route.request().postDataJSON();
+      if (body.proposal) return route.continue();
+      if (body.offset === 20) {
+        releaseRunPage = () => route.fulfill({contentType: 'application/json', body: JSON.stringify({data: {total: 21, proposals: [], next_offset: null}})});
+        runPageStarted(); return;
+      }
+      return route.fulfill({contentType: 'application/json', body: JSON.stringify({data: {total: 21, proposals: [{koid: inspectedKoid, kind: 'Class', state: 'pending', score: 0.9, evidence_total: 1, current_run: recordedRun}], next_offset: 20}})});
+    };
+    await page.route('**/api/v1/ontology/review-run', pagedRunRoute);
+    await page.click('[data-click="loadReviewRun"]');
+    await page.waitForSelector('#ontology-review-list [data-click="reviewRunPage"]');
+    await page.click('#ontology-review-list [data-click="reviewRunPage"]');
+    await Promise.race([runPageRequest, sleep(5000).then(() => { throw new Error('next run page did not start'); })]);
+    ok('changing pages in one run clears the old proposal decisions immediately', await page.locator('#ontology-review-detail [data-click="decideReviewProposal"]').count() === 0);
+    await releaseRunPage(); await page.unroute('**/api/v1/ontology/review-run', pagedRunRoute);
+    await page.click('[data-click="loadReviewRun"]');
+    await page.waitForSelector('#ontology-review-list [data-click="viewReviewProposal"]');
+    await page.click('#ontology-review-list [data-click="viewReviewProposal"]');
+    await page.waitForSelector('#ontology-review-detail [data-click="decideReviewProposal"]');
     // Recording a new run updates the run input programmatically. The old
     // proposal must disappear before the new run is opened or loaded.
     await tryClick('button[data-panel="sources"]');
@@ -820,6 +843,28 @@ async function main() {
         && await page.inputValue('#ontology-edit-class-name') === 'Widget');
       await page.unroute('**/api/v1/ontology/validate', holdValidation);
       await page.fill('#ontology-edit-class-description', 'Unpublished keyboard draft');
+      await page.selectOption('#ontology-tenant', '');
+      ok('declining tenant switch preserves the structured draft and its scope', await page.inputValue('#ontology-tenant') === 'acme'
+        && await page.inputValue('#ontology-edit-class-description') === 'Unpublished keyboard draft');
+      if (await page.inputValue('#ontology-tenant') !== 'acme') {
+        await page.selectOption('#ontology-tenant', 'acme'); await page.waitForTimeout(300);
+        await page.selectOption('#ontology-edit-item', '0');
+        await page.fill('#ontology-edit-class-description', 'Unpublished keyboard draft');
+      }
+      const currentAcmeOntology = (await (await fetch(BASE + '/api/v1/ontology?tenant=acme', {headers: H})).json()).data;
+      let releaseStructuredRefresh, structuredRefreshStarted;
+      const structuredRefreshRequest = new Promise(resolve => { structuredRefreshStarted = resolve; });
+      const holdStructuredRefresh = route => {
+        releaseStructuredRefresh = () => route.fulfill({contentType: 'application/json', body: JSON.stringify({data: {...currentAcmeOntology, version: currentAcmeOntology.version + 1}})});
+        structuredRefreshStarted();
+      };
+      await page.route(/\/api\/v1\/ontology\?tenant=acme$/, holdStructuredRefresh);
+      await page.click('button[data-panel="ontology"]');
+      await Promise.race([structuredRefreshRequest, sleep(5000).then(() => { throw new Error('structured draft refresh did not start'); })]);
+      await releaseStructuredRefresh(); await page.waitForTimeout(300);
+      ok('declining a newer revision preserves the structured text but blocks publication', await page.inputValue('#ontology-edit-class-description') === 'Unpublished keyboard draft'
+        && await page.locator('#ontology-edit-publish').isDisabled());
+      await page.unroute(/\/api\/v1\/ontology\?tenant=acme$/, holdStructuredRefresh);
       // The suite's normal dialog handler dismisses this discard request.
       await page.selectOption('#ontology-edit-section', 'metrics');
       ok('switching editor sections cannot silently discard typed changes', await page.inputValue('#ontology-edit-section') === 'classes'
@@ -831,7 +876,9 @@ async function main() {
       page.on('dialog', dialog => { dialogs++; dialog.dismiss().catch(() => {}); });
       ok('metric editing exposes a typed expression field', await page.locator('#ontology-edit-metric-expression').count() === 1);
     }
+    page.removeAllListeners('dialog'); page.on('dialog', d => { dialogs++; d.accept().catch(() => {}); });
     await page.selectOption('#ontology-tenant', ''); await page.waitForTimeout(700);
+    page.removeAllListeners('dialog'); page.on('dialog', d => { dialogs++; d.dismiss().catch(() => {}); });
     // ---- Ask: a grounded answer, a refusal, a koid link, a hostile answer ---
     const askSubmit = async q => {
       await page.fill('#ask-question', q, { timeout: 1500 }).catch(() => {});

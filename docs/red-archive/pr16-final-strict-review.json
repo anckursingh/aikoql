@@ -1,0 +1,10 @@
+{
+  "id": "pr16-final-strict-review",
+  "pre_fix_commit": "9e66328c",
+  "command": "E2E_TRACE=1 RUST_LOG=info node tests/e2e/studio/run.js",
+  "captured_at": "2026-12-17T00:12:32Z",
+  "captured_head": "9e66328c",
+  "exit_code": 1,
+  "passed": 267,
+  "total": 272
+}
