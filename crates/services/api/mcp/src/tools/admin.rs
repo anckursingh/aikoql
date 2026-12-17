@@ -367,6 +367,8 @@ pub(crate) fn tool_restore(
         .map(|(koid, _)| koid)
         .collect();
     let info = admin.restore_from(&backup).map_err(|e| e.to_string())?;
+    k.refresh_source_index_after_restore()
+        .map_err(|e| format!("restored, but source catalog initialization failed: {e}"))?;
     let reapplied = crate::archive::erase_again(k, &erased).map_err(|e| {
         format!("restored, but the store's erasures could not be applied again: {e}")
     })?;

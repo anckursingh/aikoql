@@ -492,6 +492,7 @@ enum Writer {
 enum SourceCommit<'a> {
     None,
     Record(&'a str),
+    Other,
     NoIndex,
 }
 
@@ -794,7 +795,6 @@ pub(crate) struct Pipeline {
 
 pub struct Kernel {
     repo: Arc<KnowledgeRepository>,
-    standby: bool,
     /// Raw store handle for keys outside the repository (encryption DEKs).
     store: Arc<dyn StorageEngine>,
     clock: Arc<dyn Clock>,
@@ -981,10 +981,6 @@ impl Kernel {
             if indexed > 0 {
                 eprintln!("tenant type index: backfilled {indexed} objects");
             }
-            let source_tables = repo.backfill_source_table_index()?;
-            if source_tables > 0 {
-                eprintln!("source table index: backfilled {source_tables} records");
-            }
         }
         // Prior releases found review state by scanning every DECIDES edge.
         // Backfill the ordered decision index once, in fixed pages, before any
@@ -1100,7 +1096,6 @@ impl Kernel {
         )?);
         let kernel = Kernel {
             repo,
-            standby,
             store,
             clock,
             hlc: Arc::new(Hlc::starting_at(last_ts)),
@@ -1513,8 +1508,11 @@ impl Kernel {
             let Some(mut ko) = self.repo.get_object_version(&koid, ts)? else {
                 continue;
             };
-            // only publication versions a governed record, whatever policy a caller installed
-            if crate::knowledge::governance::is_governed_type(&ko.metadata.type_name) {
+            // Only connector discovery versions recorded source schemas. Retired DEKs remain
+            // readable, so their ciphertext does not need a semantic revision for rotation.
+            if crate::knowledge::governance::is_governed_type(&ko.metadata.type_name)
+                || is_recorded_source_type(&ko.metadata.type_name)
+            {
                 continue;
             }
             let Some(policy) = policies.get(&ko.metadata.type_name) else {
@@ -1535,11 +1533,6 @@ impl Kernel {
             let mut pipe = self.pipe.lock().unwrap();
             ko.version += 1;
             let rels = ko.relationships.clone(); // untouched by the walk
-            let source_commit = if is_recorded_source_type(&ko.metadata.type_name) {
-                SourceCommit::NoIndex
-            } else {
-                SourceCommit::None
-            };
             self.commit_version(
                 &mut pipe,
                 ko,
@@ -1550,7 +1543,7 @@ impl Kernel {
                 None,
                 Some(&rels),
                 None,
-                source_commit,
+                SourceCommit::None,
             )?;
             drop(pipe);
             migrated += 1;
@@ -1579,19 +1572,6 @@ impl Kernel {
             .write()
             .unwrap()
             .insert(type_name.to_string(), policy);
-        if type_name == "aikoql:source-table"
-            && !self.standby
-            && !self.repo.source_table_index_built()?
-        {
-            let _pipe = self.pipe.lock().unwrap();
-            let fc = self.field_crypto.as_ref().ok_or_else(|| {
-                KError::Store("source-table encryption policy requires field encryption".into())
-            })?;
-            self.repo.backfill_source_table_index_with(|ko| {
-                let tenant = ko.metadata.tenant.clone();
-                self.decrypt_read(fc, tenant.as_deref(), ko)
-            })?;
-        }
         Ok(())
     }
 
@@ -1850,7 +1830,6 @@ impl Kernel {
     pub fn clone_handle(&self) -> Kernel {
         Kernel {
             repo: self.repo.clone(),
-            standby: self.standby,
             store: self.store.clone(),
             clock: self.clock.clone(),
             hlc: self.hlc.clone(),
@@ -2609,13 +2588,22 @@ impl Kernel {
             &ko.metadata.type_name,
             &ko.koid,
         );
-        if let SourceCommit::Record(source) = source_commit {
-            self.repo.write_source_table_index(
-                &mut batch,
-                ko.metadata.tenant.as_deref(),
-                source,
-                &ko.koid,
-            )?;
+        match source_commit {
+            SourceCommit::Record(source) => {
+                self.repo
+                    .record_source_schema_trust(&mut batch, &ko.koid, ko.version)?;
+                self.repo.write_source_table_index(
+                    &mut batch,
+                    ko.metadata.tenant.as_deref(),
+                    source,
+                    &ko.koid,
+                )?;
+            }
+            SourceCommit::Other => {
+                self.repo
+                    .record_source_schema_trust(&mut batch, &ko.koid, ko.version)?;
+            }
+            SourceCommit::None | SourceCommit::NoIndex => {}
         }
         self.repo.put_event(&mut batch, seq, &ke);
         self.repo.put_journal(&mut batch, seq, audit, commit_ts);
@@ -3741,7 +3729,7 @@ impl Kernel {
                     _ => unreachable!("validated source"),
                 }
             } else if source_grant {
-                SourceCommit::NoIndex
+                SourceCommit::Other
             } else {
                 SourceCommit::None
             },
@@ -6114,6 +6102,9 @@ impl Kernel {
                     self.repo
                         .delete_type_index(&mut batch, tenant.as_deref(), ty, koid);
                 }
+                if is_recorded_source_type(&head.metadata.type_name) {
+                    self.repo.delete_source_schema_trust(&mut batch, koid);
+                }
                 if head.metadata.type_name == "aikoql:source-table" {
                     let mut identity = head.clone();
                     if let Some(fc) = &self.field_crypto {
@@ -6417,6 +6408,10 @@ impl Kernel {
                 "source schema history unavailable".into(),
             ));
         }
+        let trusted_from = self
+            .repo
+            .source_schema_trust_version(koid)?
+            .ok_or_else(|| KError::InvalidObject("source schema history unavailable".into()))?;
         let mut at = match before {
             Some(0) => return Ok((vec![], None)),
             Some(ts) => ts - 1,
@@ -6429,6 +6424,9 @@ impl Kernel {
             let Some((ts, mut ko)) = self.repo.get_version_at(koid, at)? else {
                 return Ok((out, None));
             };
+            if ko.version < trusted_from {
+                return Ok((out, None));
+            }
             if !valid_schema(&ko)
                 || self
                     .auth
@@ -6800,6 +6798,17 @@ impl Kernel {
     ) -> KResult<crate::storage::repository::TypePage> {
         self.repo
             .scan_source_table_page(tenant, source, after, limit)
+    }
+
+    /// First revision written through the connector capability, if any.
+    pub fn source_schema_trust_version(&self, koid: &KOID) -> KResult<Option<u64>> {
+        self.repo.source_schema_trust_version(koid)
+    }
+
+    /// Re-establish the trusted source index after an in-place restore from an older store.
+    pub fn refresh_source_index_after_restore(&self) -> KResult<()> {
+        let _pipe = self.pipe.lock().unwrap();
+        self.repo.ensure_source_table_secret(false)
     }
 
     /// Whether `tenant`'s type index holds `koid` under `type_name`: one point read, the same for
@@ -8865,7 +8874,7 @@ mod tests {
     }
 
     #[test]
-    fn source_table_index_backfill_keeps_tombstones_and_excludes_forged_owner() {
+    fn legacy_source_table_rows_require_connector_rediscovery() {
         let store = Arc::new(MemoryEngine::new());
         let clock = Arc::new(ManualClock::new(1_000));
         let k = Kernel::open(store.clone(), clock.clone(), 42).unwrap();
@@ -8898,7 +8907,8 @@ mod tests {
         });
         assert!(matches!(k.remember(forged), Err(KError::InvalidObject(_))));
         let mut legacy = WriteBatch::new();
-        legacy.del(b"meta/source_table_index".to_vec());
+        legacy.del(b"meta/source_table_trusted_index".to_vec());
+        legacy.del([b"ssauth/".as_slice(), id.as_bytes()].concat());
         for (key, _) in store.scan(b"stable/").unwrap() {
             legacy.del(key);
         }
@@ -8908,7 +8918,11 @@ mod tests {
         let page = reopened
             .source_table_koids_page(None, "crm", None, 10)
             .unwrap();
-        assert_eq!(page.koids, vec![id]);
+        assert!(page.koids.is_empty());
+        assert!(matches!(
+            reopened.source_schema_history_page(&service, &id, None, 10),
+            Err(KError::InvalidObject(_))
+        ));
         assert_eq!(
             reopened.get(&service, &id).unwrap().lifecycle.state,
             LifecycleState::Deleted

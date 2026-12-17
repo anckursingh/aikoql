@@ -1714,24 +1714,22 @@ async function decideReviewProposal(kind) {
       expected_target_version: r.proposal.version, evidence, expected_evidence_versions}))).data;
     if (session !== authEpoch) return;
     toast('success', 'Decision '+decision.state+' recorded for proposal '+r.proposal.koid+' in '+(scope || 'default')+' tenant.', 15000);
-    if (reviewState.scope !== scope || reviewState.run !== run || reviewState.offset !== page) return;
+    if (reviewState.scope !== scope || reviewState.run !== run || reviewState.offset !== page || reviewState.proposal !== r.proposal.koid) return;
     document.getElementById('ontology-review-list').textContent = '';
-    if (reviewState.proposal === r.proposal.koid) {
-      const refresh = viewReviewProposal(r.proposal.koid);
-      const refreshEpoch = reviewState.epoch;
-      await refresh;
-      if (reviewState.epoch !== refreshEpoch) return;
-    }
-    if (session !== authEpoch || reviewState.scope !== scope || reviewState.run !== run || reviewState.offset !== page) return;
+    const refresh = viewReviewProposal(r.proposal.koid);
+    const refreshEpoch = reviewState.epoch;
+    await refresh;
+    if (reviewState.epoch !== refreshEpoch) return;
+    if (session !== authEpoch || reviewState.scope !== scope || reviewState.run !== run || reviewState.offset !== page || reviewState.proposal !== r.proposal.koid) return;
     const listEpoch = reviewState.epoch;
     try {
       const body = Object.assign(scope ? {tenant: scope} : {}, {run, offset: page, limit: 20});
       const updated = (await apiPost('/api/v1/ontology/review-run', body)).data;
-      if (session !== authEpoch || reviewState.scope !== scope || reviewState.run !== run || listEpoch !== reviewState.epoch) return;
+      if (session !== authEpoch || reviewState.scope !== scope || reviewState.run !== run || reviewState.proposal !== r.proposal.koid || listEpoch !== reviewState.epoch) return;
       renderReviewRunPage(updated, run, page);
       reviewStatus('Decision recorded: '+decision.state+'.');
     } catch (e) {
-      if (session === authEpoch && reviewState.scope === scope && reviewState.run === run && listEpoch === reviewState.epoch)
+      if (session === authEpoch && reviewState.scope === scope && reviewState.run === run && reviewState.proposal === r.proposal.koid && listEpoch === reviewState.epoch)
         reviewStatus('Decision recorded. Reload this run to see its current rows.', true);
     }
   } catch (e) { if (epoch === reviewState.epoch) reviewStatus(e.message, true); }

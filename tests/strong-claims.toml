@@ -95,19 +95,19 @@ evidence = "comp001_physical_type_index_answers_in_one_probe"
 
 [[claim]]
 file = "crates/kernel/src/storage/repository.rs"
-line = 519
-text = "    /// the first index layout removes its readable keys in bounded pages before rebuilding."
-evidence = "encrypted_source_identity_indexes_and_backfills_after_policy_install"
+line = 518
+text = "    /// the first index layout removes its keys in bounded pages. Historical actor names are"
+evidence = "encrypted_source_identity_requires_rediscovery_after_index_upgrade"
 
 [[claim]]
 file = "crates/kernel/src/storage/repository.rs"
-line = 1271
+line = 1222
 text = "/// P4-M4 — bounded predecessor lookup (TDD-KERNEL-002): the newest"
 evidence = "ker002_version_count_sweep_latency_cell"
 
 [[claim]]
 file = "crates/kernel/src/storage/repository.rs"
-line = 1451
+line = 1402
 text = "/// the first seq past `after_seq` — no whole-journal scan, bounded by"
 evidence = "ker003_event_replay_cell"
 
@@ -191,7 +191,7 @@ evidence = "w2_conc_005_concurrent_overlapping_temporal_updates_keep_one_head"
 
 [[claim]]
 file = "crates/kernel/tests/transactions.rs"
-line = 893
+line = 948
 text = "// B appears exactly once and is stamped exactly once (one version bump)."
 evidence = "sweep_collapses_duplicate_edges_to_one_stamp"
 
@@ -912,6 +912,6 @@ evidence = "run_warnings_ride_the_record_but_never_its_id"
 
 [[claim]]
 file = "crates/kernel/src/transaction/kernel.rs"
-line = 6383
+line = 6374
 text = "    /// A bounded page of source-table schema revisions. Discovery writes these with one fixed"
 evidence = "source_schema_page_seeks_and_crosses_tombstones"

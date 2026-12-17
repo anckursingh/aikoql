@@ -36,11 +36,13 @@ allowed() { # $1 = pattern name, $2 = file (repo-relative); prints any|test or n
     include:crates/*/tests/* | path:crates/*/tests/* | transmute:crates/*/tests/*) echo any ;;
     mint:crates/services/api/mcp/src/imports.rs) echo any ;;
     source_mint:crates/services/api/mcp/src/sources/store.rs) echo any ;;
+    source_mint:crates/services/api/mcp/src/tests.rs) echo any ;;
     source_mint:crates/kernel/tests/*) echo any ;;
     source_mint:crates/kernel/src/*) echo test ;;
     source_mint:crates/engines/scheduler/tests/*) echo any ;;
     source_mint:crates/engines/semantic/src/lib.rs) echo test ;;
     source_sink:crates/services/api/mcp/src/sources/store.rs) echo any ;;
+    source_sink:crates/services/api/mcp/src/tests.rs) echo any ;;
     source_sink:crates/kernel/tests/*) echo any ;;
     source_sink:crates/engines/scheduler/tests/*) echo any ;;
     source_sink:crates/engines/semantic/src/lib.rs) echo test ;;
