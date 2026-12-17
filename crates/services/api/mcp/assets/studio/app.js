@@ -1200,7 +1200,7 @@ function ontologyWriteCommitted(scope) {
   const selected = document.getElementById('ontology-tenant').value;
   if (ontologyLoadedScope !== scope && selected !== scope) return;
   invalidateLoadedOntologyAfterWrite();
-  if (selected === scope) loadOntologyPanel(true);
+  if (selected === scope) return loadOntologyPanel(true);
 }
 function currentOntologyContext() {
   const tenant = document.getElementById('ontology-tenant').value;
@@ -1273,11 +1273,7 @@ async function loadOntologyPanel(fill) {
       document.getElementById('ontology-edit-fields').innerHTML = '<div class="loading">Loading this tenant’s ontology…</div>';
       editorState.base = null;
     }
-    if (reviewState.scope !== tenant) {
-      resetReviewScope(tenant);
-      editorState.epoch++;
-      document.getElementById('ontology-edit-publish').disabled = true;
-    }
+    resetReviewScope(tenant);
     const epoch = ++ontologyEpoch;
     requestEpoch = epoch;
     const raw = await api('/api/v1/ontology' + (tenant ? '?tenant=' + encodeURIComponent(tenant) : ''));
@@ -2145,8 +2141,10 @@ async function discoverOntology(save) {
     const html = esc(d.classes)+' classes, '+esc(d.relationships)+' relationships, '+esc(d.mappings)+' mappings from '+esc((d.types_discovered||[]).length)+' types';
     const current = ontologyReadStillCurrent(epoch, tenant) && serial === discoverEpoch;
     if (save) {
-      if (current) msg.innerHTML = '<span style="color:var(--green);">✓ Saved: '+html+esc(d.changed===false?' (unchanged)':'')+'.</span>';
-      ontologyWriteCommitted(tenant);
+      const saved = '<span style="color:var(--green);">✓ Saved: '+html+esc(d.changed===false?' (unchanged)':'')+'.</span>';
+      if (current) msg.innerHTML = saved;
+      await ontologyWriteCommitted(tenant);
+      if (current && serial === discoverEpoch && document.getElementById('ontology-tenant').value === tenant) msg.innerHTML = saved;
     } else if (current) {
       msg.innerHTML = '<span style="color:var(--accent);">Proposal: '+html+' — not saved yet.</span> <button class="btn btn-pri btn-sm" data-click="discoverOntologySave">Save discovered ontology</button>';
     }
