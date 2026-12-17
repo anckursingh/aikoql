@@ -128,7 +128,10 @@ impl ErrorCode {
             ErrorCode::NotFound
         } else if lower.contains("missing") || lower.contains("invalid") || lower.contains("bad") {
             ErrorCode::ValidationError
-        } else if lower.contains("rate") || lower.contains("too many") {
+        } else if lower.starts_with("rate limit")
+            || lower.contains("rate limit exceeded")
+            || lower.contains("too many requests")
+        {
             ErrorCode::RateLimited
         } else if lower.contains("timeout") || lower.contains("timed out") {
             ErrorCode::Timeout
@@ -196,7 +199,13 @@ mod tests {
         let txns: crate::tools::txn::TxnRegistry = Default::default();
         let db = crate::sources::testkit::tmp_db("fabric-errors");
         let out = crate::tool_registry::call_tool(
-            k, name, &args, &db.to_string_lossy(), &mut session, None, &txns,
+            k,
+            name,
+            &args,
+            &db.to_string_lossy(),
+            &mut session,
+            None,
+            &txns,
         )
         .unwrap();
         serde_json::from_str(out["content"][0]["text"].as_str().unwrap()).unwrap()
@@ -235,6 +244,16 @@ mod tests {
         );
         assert_eq!(out["error"]["code"], "VALIDATION_ERROR", "{out}");
         assert_eq!(out["error"]["retryable"], false);
+    }
+
+    #[test]
+    fn genuine_rate_limits_remain_retryable_and_unknown_faults_remain_internal() {
+        let limited = wrap_result(Err("rate limit exceeded (max 30 calls/min)".into()));
+        assert_eq!(limited["error"]["code"], "RATE_LIMITED");
+        assert_eq!(limited["error"]["retryable"], true);
+        let fault = wrap_result(Err("store checksum mismatch".into()));
+        assert_eq!(fault["error"]["code"], "INTERNAL");
+        assert_eq!(fault["error"]["retryable"], false);
     }
 
     /// A stale version from a caller who may not read the object carries no version, and is still

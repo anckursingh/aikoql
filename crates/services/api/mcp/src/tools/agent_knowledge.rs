@@ -536,7 +536,7 @@ pub(crate) fn get_ir_for_koid(
         return serde_json::from_str(ir_json).map_err(|e| format!("deserialize ir_json: {}", e));
     }
 
-    Err("KO has neither sha256 (document) nor ir_json (direct knowledge) — use document_ingest or ingest-dir first".into())
+    Err("INVALID_ARGUMENT: KO is not an ingested document or direct knowledge object — use document_ingest or ingest-dir first".into())
 }
 
 pub(crate) fn tool_explain_component(k: &Kernel, args: &J, db_path: &str) -> Result<J, String> {
