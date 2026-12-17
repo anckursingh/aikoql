@@ -1687,6 +1687,32 @@ fn mvp_rec_002_backup_destroy_restore_round_trip() {
     let _ = std::fs::remove_dir_all(&db);
 }
 
+#[test]
+fn live_mcp_restore_requires_offline_cli_before_it_changes_rows() {
+    let db = tmp_db("restore-live-refused");
+    let mut c = McpClient::start(&db);
+    let note = c.call(
+        "remember",
+        &json!({"subject": "admin", "roles": ["admin"], "type_name": "note",
+            "properties": {"body": "must survive refused restore"}}),
+    );
+    let id = note["koid"].as_str().unwrap();
+    let backup = c.call("backup", &json!({"subject": "admin", "roles": ["admin"]}));
+    let out = c.call_raw(
+        "restore",
+        &json!({"subject": "admin", "roles": ["admin"], "backup": backup["backup"]}),
+    );
+    assert!(
+        out.to_string().contains("stop the server and use `aikoql restore`"),
+        "live restore was not refused: {out}"
+    );
+    let kept = c.call(
+        "get",
+        &json!({"subject": "admin", "roles": ["admin"], "koid": id}),
+    );
+    assert_eq!(kept["properties"]["body"], "must survive refused restore");
+}
+
 // P3-M3 bkp005 — MCP backup/restore take the engine-native snapshot
 // (§58–60): the backup dir holds the manifest + segments + logs +
 // torn-safe WAL and exactly one SNAPSHOT-{gen} marker (the commit point),
