@@ -172,6 +172,9 @@ Answer each item for the change, with the test that pins the answer:
    keep the documented error precedence; run the previous-release record tests. If an operation
    classifies an object before acting, authorize that classification for the action it will take:
    a Read Deny must not block a permitted Delete, and a Delete Deny must not be bypassed.
+   For text-based error classification, match explicit codes or phrases, not fragments that can
+   occur in another message or its hint. Pin both the intended error and a nearby false match
+   through the public tool and REST entry points, including retryability.
 9. **Feature interaction.** When branches merge, do the claims each branch makes still hold in the
    merged code? When one mode of a shared endpoint gains an access guard, test the other mode and
    an empty result under the same policy. When a public tool changes, regenerate its committed
@@ -291,7 +294,13 @@ Answer each item for the change, with the test that pins the answer:
     plugins while reading its project model? Keep packaging and signing tools in an explicit
     release profile, and pin both the ordinary build and release activation in a local gate.
 
-Items 11–17 are required review gates for every feature, including adapters, migrations and
+18. **Public names and retries.** Does every externally promised tool name appear in `tools/list`
+    and reach the same authorized dispatcher path? For register or create calls that clients may
+    retry, send the exact request twice through that path and assert stable identity and version;
+    change one field and require an explicit update or conflict. Check audit and external effects
+    as well as the response, and repeat after restart when the registration is durable.
+
+Items 11–18 are required review gates for every feature, including adapters, migrations and
 governed writes. The reviewer records the public test or concrete counterexample for each item.
 
 Docs, config and release changes use the same list. For example: does the doc claim more than the
