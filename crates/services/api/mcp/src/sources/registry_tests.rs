@@ -217,13 +217,14 @@ fn duplicate_update_and_remove_follow_the_documented_semantics() {
     let global = dir_str(&rig.dir.join("global"));
     let conn = format!("file:{file}");
     with_policy(vec![sqlite_source("cfg", None)], &[], &[&global], || {
-        rig.admin("source_register", None, sqlite("crm", &conn))
-            .unwrap();
-        let dup = rig
-            .admin("source_register", None, sqlite("crm", &conn))
-            .unwrap_err();
-        assert_eq!(code(&dup), "FAILED_PRECONDITION", "{dup}");
-        assert!(dup.contains("already registered"), "{dup}");
+        let first = rig.admin("register_source", None, sqlite("crm", &conn)).unwrap();
+        let dup = rig.admin("source_register", None, sqlite("crm", &conn)).unwrap();
+        assert_eq!(dup["version"], first["version"], "exact retry must not write: {dup}");
+        assert_eq!(dup["fingerprint"], first["fingerprint"]);
+        let changed = rig.admin("register_source", None, json!({
+            "name": "crm", "kind": "sqlite", "connection": conn, "sample_limit": 7
+        })).unwrap_err();
+        assert_eq!(code(&changed), "FAILED_PRECONDITION", "{changed}");
         let u = rig
             .admin(
                 "source_update",
