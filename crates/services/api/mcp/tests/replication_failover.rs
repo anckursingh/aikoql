@@ -2241,6 +2241,92 @@ fn an_erased_record_is_not_found_by_search_nor_kept_in_the_index_checkpoint() {
 /// re-applies it (the record is erased again before the restored store serves, and purged), and a restore refuses when
 /// the ledger is shorter than the newest snapshot recorded or gone, leaving no directory that looks usable.
 #[test]
+fn offline_cli_restore_reopens_the_restored_journal_before_replaying_erasures() {
+    let db = tmp("cli-restore-erasure");
+    let mut m = Mcp::start(&db, &[]);
+    let keep = m.remember(1);
+    let erased = m.remember(2);
+    drop(m);
+
+    let backup = Command::new(bin())
+        .args(["backup", db.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        backup.status.success(),
+        "{}",
+        String::from_utf8_lossy(&backup.stderr)
+    );
+    let output = String::from_utf8_lossy(&backup.stdout);
+    let journal_seq = |out: &str| -> u64 {
+        out.lines()
+            .find_map(|line| line.trim().strip_prefix("Journal seq: "))
+            .expect("journal sequence")
+            .parse()
+            .expect("numeric journal sequence")
+    };
+    let backup_seq = journal_seq(&output);
+    let backup_dir = output
+        .lines()
+        .find_map(|line| line.strip_prefix("Backup created: "))
+        .expect("backup path");
+    common::register_temp_path(Path::new(backup_dir));
+
+    let mut m = Mcp::start(&db, &[]);
+    let gone = m.tool(
+        "forget",
+        json!({"subject": "admin", "koid": erased, "mode": "erase"}),
+    );
+    assert_eq!(gone["koid"], erased);
+    m.remember(3); // the replaced journal is ahead of the backup
+    drop(m);
+
+    let restored = Command::new(bin())
+        .args(["restore", backup_dir, db.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        restored.status.success(),
+        "{}",
+        String::from_utf8_lossy(&restored.stderr)
+    );
+    let check = Command::new(bin())
+        .args(["backup", db.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    let check_output = String::from_utf8_lossy(&check.stdout);
+    if let Some(path) = check_output
+        .lines()
+        .find_map(|line| line.strip_prefix("Backup created: "))
+    {
+        common::register_temp_path(Path::new(path));
+    }
+    assert_eq!(
+        journal_seq(&check_output),
+        backup_seq + 1,
+        "erasure replay must continue the restored journal"
+    );
+    let mut m = Mcp::start(&db, &[]);
+    assert_eq!(
+        m.tool("get", json!({"subject": "admin", "koid": keep}))["properties"]["n"],
+        json!(1)
+    );
+    let missing = m.request(
+        "tools/call",
+        json!({"name": "get", "arguments": {"subject": "admin", "koid": erased}}),
+    );
+    assert_eq!(
+        missing["isError"], true,
+        "erasure was not replayed: {missing}"
+    );
+}
+
+#[test]
 fn a_restore_to_before_an_erase_erases_it_again_and_a_cut_ledger_is_refused() {
     const CANARY: &str = "CANARY-ledger-41c7b2";
     let (ldir, store) = (tmp("ledger-leader"), tmp("ledger-archive"));
