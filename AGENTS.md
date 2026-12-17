@@ -279,7 +279,9 @@ Answer each item for the change, with the test that pins the answer:
     can actually be represented before deriving a request filter from the control. Rebuilding
     tenant selectors after an asynchronous list response must
     preserve local choices made while that response was pending. Serialize repeat Publish and Save
-    clicks while a write is in flight, including while a panel reloads. Capture
+    clicks while a write is in flight, including after validation and while a panel reloads.
+    Scope the flight guard to the write's tenant: a held write must not block another tenant's
+    editor, and an old completion must not unlock that tenant's pending write. Capture
     input values just before replacing their controls after an awaited preview. Include the
     selected tenant explicitly in every write or discovery body, including previews.
     Label results with the version in the
