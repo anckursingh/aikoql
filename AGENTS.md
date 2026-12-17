@@ -165,7 +165,9 @@ Answer each item for the change, with the test that pins the answer:
    streaming scans and the public unpaged history method.
 8. **Error classification.** Can a failed lookup or a permission error silently become a different
    action (skip, fallback, retry, default)? When a new guard also matches an older invalid record,
-   keep the documented error precedence; run the previous-release record tests.
+   keep the documented error precedence; run the previous-release record tests. If an operation
+   classifies an object before acting, authorize that classification for the action it will take:
+   a Read Deny must not block a permitted Delete, and a Delete Deny must not be bypassed.
 9. **Feature interaction.** When branches merge, do the claims each branch makes still hold in the
    merged code? When one mode of a shared endpoint gains an access guard, test the other mode and
    an empty result under the same policy. When a public tool changes, regenerate its committed
