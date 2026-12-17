@@ -1180,7 +1180,21 @@ function adoptAdvancedSnapshot(scope, ko, fill) {
   save.disabled = false;
 }
 const reviewState = {scope: null, epoch: 0, run: null, offset: 0, proposal: null, detail: null, evidence: []};
-let ontologyEpoch = 0;
+let ontologyEpoch = 0, ontologyLoadedScope = null, governanceEpoch = -1;
+function currentOntologyContext() {
+  const tenant = document.getElementById('ontology-tenant').value;
+  if (ontologyLoadedScope !== tenant || ontologyVersion === null) return null;
+  return {epoch: ontologyEpoch, tenant, version: ontologyVersion, koid: ontologyKoid};
+}
+function ontologyContextStillCurrent(c) {
+  return !!c && c.epoch === ontologyEpoch && c.tenant === ontologyLoadedScope
+    && c.tenant === document.getElementById('ontology-tenant').value
+    && c.version === ontologyVersion && c.koid === ontologyKoid;
+}
+function ontologyReadStillCurrent(epoch, tenant) {
+  return epoch === ontologyEpoch && tenant === ontologyLoadedScope
+    && tenant === document.getElementById('ontology-tenant').value;
+}
 function resetReviewScope(scope) {
   reviewState.scope = scope;
   reviewState.epoch++;
@@ -1212,6 +1226,13 @@ async function loadOntologyPanel(fill) {
     editorState.epoch++;
     editorState.draft = null;
     document.getElementById('ontology-edit-publish').disabled = true;
+    ontologyLoadedScope = null;
+    governanceEpoch = -1;
+    ontologyHistory = [];
+    for (const id of ['ontology-history', 'ontology-history-detail', 'ontology-certifications', 'cert-msg',
+      'ontology-check', 'reconcile-result', 'metric-ask-result']) document.getElementById(id).textContent = '';
+    document.getElementById('cert-element').replaceChildren();
+    document.querySelector('[data-click="certifyElement"]').disabled = true;
     if (advancedState.scope !== tenant) document.getElementById('ontology-save-msg').textContent = '';
     advancedState.stale = true;
     advancedState.epoch++;
@@ -1246,6 +1267,7 @@ async function loadOntologyPanel(fill) {
 
     if (!data.results || data.results.length === 0) {
       ontologyVersion = null; ontologySource = null; ontologyKoid = null;
+      ontologyLoadedScope = tenant;
       adoptAdvancedSnapshot(tenant, null, fill);
       statusDiv.innerHTML = '<div class="empty-state">No ontology defined yet. Use the form below to create one.</div>';
       classesDiv.innerHTML = ''; relsDiv.innerHTML = ''; mapsDiv.innerHTML = ''; document.getElementById('ontology-definitions').innerHTML = '';
@@ -1258,6 +1280,7 @@ async function loadOntologyPanel(fill) {
     }
     const ko = data.results[0];
     ontologyVersion = ko.version; ontologySource = ko.source; ontologyKoid = ko.koid;
+    ontologyLoadedScope = tenant;
     adoptAdvancedSnapshot(tenant, ko, fill);
     window.__ontologyClasses = ((ko.properties||{}).classes||[]).map(c => c && c.name).filter(Boolean);
     fillReconcileClasses((ko.properties || {}).mappings || []);
@@ -1749,6 +1772,7 @@ function elementIds(props, section) {
 function certSectionChanged() {
   const ids = elementIds(ontologyProps, document.getElementById('cert-section').value);
   document.getElementById('cert-element').innerHTML = ids.map(i => '<option value="'+esc(i)+'">'+esc(i)+'</option>').join('');
+  document.querySelector('[data-click="certifyElement"]').disabled = !currentOntologyContext() || !ids.length;
 }
 // the request body for the scope the panel shows
 function ontologyScope(extra) {
@@ -1759,8 +1783,9 @@ function ontologyScope(extra) {
 }
 async function loadGovernance() {
   const hist = document.getElementById('ontology-history');
+  const context = currentOntologyContext();
   certSectionChanged();
-  if (ontologyVersion === null) {
+  if (!context) {
     ontologyHistory = [];
     hist.innerHTML = '<div class="empty-state">No revisions yet.</div>';
     document.getElementById('ontology-certifications').innerHTML = '';
@@ -1768,7 +1793,9 @@ async function loadGovernance() {
   }
   try {
     const h = (await apiPost('/api/v1/ontology/history', ontologyScope({limit: 50}))).data;
+    if (!ontologyContextStillCurrent(context)) return;
     ontologyHistory = h.versions || [];
+    governanceEpoch = context.epoch;
     let t = '<table><thead><tr><th>Revision</th><th>Version</th><th>Change</th><th>Decision</th><th>By</th><th>When</th><th>Breaks</th><th></th></tr></thead><tbody>';
     ontologyHistory.forEach(v => {
       const im = v.impact || {}, d = v.decision || {};
@@ -1784,13 +1811,16 @@ async function loadGovernance() {
     t += '</tbody></table>';
     if (h.more) t += '<div style="font-size:10px;color:var(--muted);">Showing the newest 50 revisions.</div>';
     hist.innerHTML = t;
-  } catch (e) { hist.innerHTML = '<div class="error-text">'+esc(e.message)+'</div>'; }
-  loadCertifications();
+  } catch (e) { if (ontologyContextStillCurrent(context)) hist.innerHTML = '<div class="error-text">'+esc(e.message)+'</div>'; }
+  if (ontologyContextStillCurrent(context)) loadCertifications();
 }
 async function loadCertifications() {
   const out = document.getElementById('ontology-certifications');
+  const context = currentOntologyContext();
+  if (!context) return;
   try {
     const list = ((await apiPost('/api/v1/ontology/certification', ontologyScope({}))).data || {}).certifications || [];
+    if (!ontologyContextStillCurrent(context)) return;
     if (!list.length) { out.innerHTML = '<div class="empty-state">No element is certified yet.</div>'; return; }
     let t = '<table><thead><tr><th>Section</th><th>Element</th><th>State</th><th>Level</th><th>Certified at revision</th><th>Expires</th></tr></thead><tbody>';
     list.forEach(c => {
@@ -1801,11 +1831,12 @@ async function loadCertifications() {
     });
     t += '</tbody></table>';
     out.innerHTML = t;
-  } catch (e) { out.innerHTML = '<div class="error-text">'+esc(e.message)+'</div>'; }
+  } catch (e) { if (ontologyContextStillCurrent(context)) out.innerHTML = '<div class="error-text">'+esc(e.message)+'</div>'; }
 }
 // one revision's impact report: what changed, at what level, and what it breaks
 function ontologyHistoryDetail(el) {
   const out = document.getElementById('ontology-history-detail');
+  if (!currentOntologyContext() || governanceEpoch !== ontologyEpoch) return;
   const v = ontologyHistory.find(x => String(x.version) === el.dataset.version);
   if (!v) return;
   const im = v.impact || {}, d = v.decision || {};
@@ -1838,16 +1869,25 @@ function ontologyHistoryDetail(el) {
 }
 async function rollbackOntology(el) {
   const to = Number(el.dataset.version);
+  const context = currentOntologyContext();
+  if (!context || governanceEpoch !== context.epoch || !ontologyHistory.some(v => v.version === to)) return;
   if (!window.confirm('Publish the content of revision '+to+' as the next revision?\n\nEvery earlier revision stays as it is.')) return;
   const out = document.getElementById('ontology-history-detail');
   try {
     const r = (await apiPost('/api/v1/ontology/rollback', ontologyScope({to_version: to, expected_version: ontologyVersion}))).data;
+    if (!ontologyContextStillCurrent(context)) return;
     out.innerHTML = '<span style="color:var(--green);">Revision '+esc(r.version)+' published ('+esc(r.semantic_version)+').</span>';
     await loadOntologyPanel(true);
-  } catch (e) { out.innerHTML = '<span class="error-text">'+esc(e.message)+'</span>'; }
+  } catch (e) { if (ontologyContextStillCurrent(context)) out.innerHTML = '<span class="error-text">'+esc(e.message)+'</span>'; }
 }
 async function certifyElement() {
   const msg = document.getElementById('cert-msg');
+  const context = currentOntologyContext();
+  const selected = document.getElementById('cert-element').value;
+  if (!context || !elementIds(ontologyProps, document.getElementById('cert-section').value).includes(selected)) {
+    msg.textContent = 'Load this tenant’s ontology before certifying an element.';
+    return;
+  }
   const kind = document.getElementById('cert-kind').value;
   const body = ontologyScope({section: document.getElementById('cert-section').value, element: document.getElementById('cert-element').value, kind});
   if (kind !== 'revoke') {
@@ -1857,9 +1897,10 @@ async function certifyElement() {
   msg.innerHTML = '<span style="color:var(--muted);">Recording...</span>';
   try {
     const r = (await apiPost('/api/v1/ontology/certify', body)).data;
+    if (!ontologyContextStillCurrent(context)) return;
     msg.innerHTML = '<span style="color:var(--green);">'+esc(r.status.element)+': '+esc(r.status.state)+'</span>';
-  } catch (e) { msg.innerHTML = '<span class="error-text">'+esc(e.message)+'</span>'; }
-  loadCertifications();
+  } catch (e) { if (ontologyContextStillCurrent(context)) msg.innerHTML = '<span class="error-text">'+esc(e.message)+'</span>'; }
+  if (ontologyContextStillCurrent(context)) loadCertifications();
 }
 
 // Terms, metrics, dimensions, rules and constraints, read only: they are edited in the raw
@@ -1915,12 +1956,14 @@ async function askMetric(answerableOnly) {
     if (grain) body.time.grain = grain;
   }
   const tenant = document.getElementById('ontology-tenant').value;
+  const epoch = ontologyEpoch;
   if (tenant) body.tenant = tenant;
   out.innerHTML = '<div class="loading">'+esc(answerableOnly ? 'Checking...' : 'Asking...')+'</div>';
   try {
     const r = (await apiPost(answerableOnly ? '/api/v1/metrics/answerable' : '/api/v1/metrics/query', body)).data;
+    if (!ontologyReadStillCurrent(epoch, tenant)) return;
     out.innerHTML = renderAnswer(r);
-  } catch (e) { out.innerHTML = '<span class="error-text">'+esc(e.message)+'</span>'; }
+  } catch (e) { if (ontologyReadStillCurrent(epoch, tenant)) out.innerHTML = '<span class="error-text">'+esc(e.message)+'</span>'; }
 }
 function renderAnswer(r) {
   let h;
@@ -1968,9 +2011,11 @@ function renderAnswer(r) {
 async function checkOntology() {
   const out = document.getElementById('ontology-check');
   const tenant = document.getElementById('ontology-tenant').value;
+  const epoch = ontologyEpoch;
   out.innerHTML = '<span style="color:var(--muted);">Checking...</span>';
   try {
     const data = await apiPost('/api/v1/ontology/validate', tenant ? {tenant} : {});
+    if (!ontologyReadStillCurrent(epoch, tenant)) return;
     const r = data.data || data;
     if (r.active === null) { out.innerHTML = '<span style="color:var(--muted);">No ontology to check.</span>'; return; }
     const ds = r.diagnostics || [];
@@ -1988,7 +2033,7 @@ async function checkOntology() {
     }
     out.innerHTML = h;
   } catch(e) {
-    out.innerHTML = '<span class="error-text">'+esc(e.message)+'</span>';
+    if (ontologyReadStillCurrent(epoch, tenant)) out.innerHTML = '<span class="error-text">'+esc(e.message)+'</span>';
   }
 }
 // The classes some mapping asserts properties of: the ones that can be reconciled.
@@ -2005,14 +2050,17 @@ async function resolveClass() {
   const out = document.getElementById('reconcile-result');
   if (!cls) { out.innerHTML = '<div class="empty-state">Declare authority first: Data Sources → Preview → Authority.</div>'; return; }
   const tenant = document.getElementById('ontology-tenant').value;
+  const epoch = ontologyEpoch;
   if (/["\\]/.test(cls)) { out.innerHTML = '<div class="error-text">Class names with quotes or backslashes cannot be reconciled from Studio.</div>'; return; }
   out.innerHTML = '<div class="loading">Resolving...</div>';
   try {
     const body = tenant ? {class: cls, tenant: tenant} : {class: cls};
     const r = (await apiPost('/api/v1/sources/resolve', body)).data;
+    if (!ontologyReadStillCurrent(epoch, tenant)) return;
     let url = '/api/aikoql?query=' + encodeURIComponent('MATCH aikoql:contradiction WHERE class == "' + cls + '" RETURN *');
     if (tenant) url += '&tenant=' + encodeURIComponent(tenant);
     const found = await api(url);
+    if (!ontologyReadStillCurrent(epoch, tenant)) return;
     const list = found.results || [];
     let h = '<div style="font-size:12px;margin:8px 0;"><b>'+esc(r.entities)+'</b> entities from <b>'+esc(r.claims)+'</b> claims · '
       + '<b>'+esc(r.contradictions.resolved)+'</b> disagreements settled by authority, <b>'+esc(r.contradictions.open)+'</b> open';
@@ -2037,7 +2085,7 @@ async function resolveClass() {
     }
     out.innerHTML = h;
   } catch (e) {
-    out.innerHTML = '<div class="error-text">'+esc(e.message)+'</div>';
+    if (ontologyReadStillCurrent(epoch, tenant)) out.innerHTML = '<div class="error-text">'+esc(e.message)+'</div>';
   }
 }
 
@@ -2045,9 +2093,11 @@ async function resolveClass() {
 // Save button it offers calls again with save=true.
 async function discoverOntology(save) {
   const msg = document.getElementById('ontology-save-msg');
+  const epoch = ontologyEpoch, tenant = document.getElementById('ontology-tenant').value;
   msg.innerHTML = '<span style="color:var(--muted);">Discovering from stored KOs...</span>';
   try {
     const data = await apiPost('/api/v1/discover-ontology', {preview: !save});
+    if (!ontologyReadStillCurrent(epoch, tenant)) return;
     const d = data.data || data;
     const html = esc(d.classes)+' classes, '+esc(d.relationships)+' relationships, '+esc(d.mappings)+' mappings from '+esc((d.types_discovered||[]).length)+' types';
     if (save) {
@@ -2056,7 +2106,7 @@ async function discoverOntology(save) {
     } else {
       msg.innerHTML = '<span style="color:var(--accent);">Proposal: '+html+' — not saved yet.</span> <button class="btn btn-pri btn-sm" data-click="discoverOntologySave">Save discovered ontology</button>';
     }
-  } catch(e) { msg.innerHTML = '<span style="color:var(--red);">'+esc(e.message)+'</span>'; }
+  } catch(e) { if (ontologyReadStillCurrent(epoch, tenant)) msg.innerHTML = '<span style="color:var(--red);">'+esc(e.message)+'</span>'; }
 }
 
 async function saveOntology() {
@@ -3193,18 +3243,18 @@ async function recordSourceProposals() {
   const names = [...document.querySelectorAll('.src-pick:checked')].map(e => e.dataset.name);
   if (!names.length) { sourcesMsg('Check at least one source before recording proposals.'); return; }
   const epoch = sourcesState.epoch;
+  const scope = document.getElementById('sources-tenant').value;
   sourcesMsg('Recording proposals…');
   try {
     const r = (await apiPost('/api/v1/sources/proposals', sourcesBody({sources: names}))).data;
-    if (epoch !== sourcesState.epoch) return;
-    const scope = document.getElementById('sources-tenant').value;
+    if (epoch !== sourcesState.epoch || scope !== document.getElementById('sources-tenant').value) return;
     const target = document.getElementById('ontology-tenant');
     target.value = scope;
     document.getElementById('ontology-review-run').value = r.run;
     reviewRunInputChanged();
     sourcesMsg('Recorded '+r.proposals+' proposals in run '+r.run+'.');
     document.getElementById('sources-msg').insertAdjacentHTML('beforeend', ' <button class="btn btn-pri btn-sm" data-click="openRecordedReview" data-run="'+esc(r.run)+'" data-tenant="'+esc(scope)+'">Open review</button>');
-  } catch (e) { if (epoch === sourcesState.epoch) sourcesMsg(e.message); }
+  } catch (e) { if (epoch === sourcesState.epoch && scope === document.getElementById('sources-tenant').value) sourcesMsg(e.message); }
 }
 async function openRecordedReview(el) {
   const run = el.dataset.run, scope = el.dataset.tenant || '';
