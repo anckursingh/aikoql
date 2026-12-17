@@ -1622,6 +1622,102 @@ async function main() {
     await page.keyboard.press('Enter'); await page.waitForTimeout(500);
     ok('...and does', (await page.inputValue('#tenant-context')) === 't1');
     await page.selectOption('#tenant-context', ''); await page.click('button[data-panel="query"]'); await page.waitForTimeout(300);
+    // A tenant selector may change while another panel is visible. Held replies
+    // must not repaint the old tenant under the new selector on return.
+    const holdReply = async (pattern, body, start, change) => {
+      let release, began;
+      const pending = new Promise(resolve => { began = resolve; });
+      const handler = route => { release = () => route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) }); began(); };
+      await page.route(pattern, handler);
+      try {
+        await start();
+        await Promise.race([pending, sleep(5000).then(() => { throw new Error('held request did not start'); })]);
+        await change();
+        await release();
+        await page.waitForTimeout(200);
+      } finally { await page.unroute(pattern, handler); }
+    };
+    await page.evaluate(() => window.__cmSetValue('MATCH Company RETURN *'));
+    await holdReply(/\/api\/aikoql\?/, { results: [{ koid: 'stale-query', type_name: 'Thing', properties: { name: 'stale tenant result' } }] },
+      () => page.click('[data-click="runQuery"]'), async () => {
+        await page.click('button[data-panel="sources"]');
+        await page.selectOption('#tenant-context', 't1');
+      });
+    ok('hidden Query rejects an old-tenant reply and export state', await page.evaluate(() =>
+      document.getElementById('query-tenant').value === 't1' && document.getElementById('query-results').textContent === '' && lastResult === null));
+    await page.selectOption('#tenant-context', '');
+    await page.click('button[data-panel="graph"]'); await page.waitForTimeout(350);
+    await holdReply(/\/api\/graph\?/, { nodes: [{ koid: 'stale-graph', type_name: 'Thing', label: 'stale tenant graph' }], edges: [] },
+      () => page.click('[data-click="loadGraph"]'), async () => {
+        await page.click('button[data-panel="sources"]');
+        await page.selectOption('#tenant-context', 't1');
+      });
+    ok('hidden Graph rejects an old-tenant reply and clears node data', await page.evaluate(() =>
+      document.getElementById('graph-tenant').value === 't1' && graphRawData === null && graphNodes.get().length === 0));
+    await page.selectOption('#tenant-context', '');
+    await page.click('button[data-panel="ask"]'); await page.waitForTimeout(250);
+    await page.fill('#ask-question', 'What is Acme?');
+    await holdReply('**/api/v1/chat', { data: { answer: 'stale tenant answer', grounded: true, retrieved: [] } },
+      () => page.click('#ask-submit'), async () => {
+        await page.click('button[data-panel="sources"]');
+        await page.selectOption('#tenant-context', 't1');
+      });
+    ok('hidden Ask rejects an old-tenant reply and remains usable', await page.evaluate(() =>
+      document.getElementById('ask-tenant').value === 't1' && document.getElementById('ask-result').textContent === '' && !document.getElementById('ask-submit').disabled));
+    await page.selectOption('#tenant-context', '');
+    await page.click('button[data-panel="ontology"]'); await page.waitForTimeout(300);
+    await page.fill('#semantic-playground-query', 'MATCH Company RETURN *');
+    await holdReply(/\/api\/aikoql\?/, { results: [{ koid: 'stale-semantic', type_name: 'Thing' }] },
+      () => page.click('[data-click="runSemanticPlayground"]'), async () => {
+        await page.click('button[data-panel="sources"]');
+        await page.selectOption('#tenant-context', 't1');
+      });
+    ok('hidden Ontology rejects an old-tenant playground reply and clears results', await page.evaluate(() =>
+      document.getElementById('ontology-tenant').value === 't1'
+      && document.getElementById('semantic-playground-result').textContent === ''
+      && document.getElementById('ontology-edit-result').textContent === ''));
+    await page.selectOption('#tenant-context', '');
+    await page.click('button[data-panel="ontology"]'); await page.waitForTimeout(300);
+    await page.fill('#interchange-document', '{}');
+    await holdReply('**/api/v1/ontology/interchange/import', { report: { losses: [{ reason_code:'OLD', path:'old', disposition:'ignored' }] } },
+      () => page.click('[data-click="interchangePreview"]'), async () => {
+        await page.click('button[data-panel="sources"]');
+        await page.selectOption('#tenant-context', 't1');
+      });
+    ok('hidden Ontology rejects an old interchange preview', await page.evaluate(() =>
+      document.getElementById('interchange-report').textContent === '' && document.getElementById('interchange-loss-detail').textContent === ''));
+    await page.selectOption('#tenant-context', '');
+    await page.click('button[data-panel="query"]'); await page.waitForTimeout(200);
+    await holdReply(/\/api\/aikoql\?/, { results: [{ koid: 'stale-direct-query', type_name: 'Thing' }] },
+      () => page.click('[data-click="runQuery"]'), () => page.selectOption('#query-tenant', 't1'));
+    ok('direct Query tenant edit rejects a held reply', await page.evaluate(() =>
+      document.getElementById('query-results').textContent === '' && lastResult === null));
+    await page.selectOption('#query-tenant', '');
+    await page.click('button[data-panel="ask"]');
+    await page.fill('#ask-question', 'What is Acme?');
+    await holdReply('**/api/v1/chat', { data: { answer: 'stale direct answer', grounded: true, retrieved: [] } },
+      () => page.click('#ask-submit'), () => page.selectOption('#ask-tenant', 't1'));
+    ok('direct Ask tenant edit rejects a held reply', await page.evaluate(() =>
+      document.getElementById('ask-result').textContent === '' && !document.getElementById('ask-submit').disabled));
+    await page.selectOption('#ask-tenant', '');
+    await page.click('button[data-panel="graph"]'); await page.waitForTimeout(250);
+    let releaseOldGraph, startedOldGraph;
+    const oldGraphPending = new Promise(resolve => { startedOldGraph = resolve; });
+    const directGraphRoute = route => {
+      if (route.request().url().includes('tenant=t1')) return route.fulfill({contentType:'application/json', body:JSON.stringify({nodes:[], edges:[]})});
+      releaseOldGraph = () => route.fulfill({contentType:'application/json', body:JSON.stringify({nodes:[{koid:'stale-direct-graph', type_name:'Thing'}], edges:[]})});
+      startedOldGraph();
+    };
+    await page.route(/\/api\/graph\?/, directGraphRoute);
+    await page.click('[data-click="loadGraph"]');
+    await Promise.race([oldGraphPending, sleep(5000).then(() => { throw new Error('held graph did not start'); })]);
+    await page.selectOption('#graph-tenant', 't1');
+    await releaseOldGraph(); await page.waitForTimeout(200);
+    ok('direct Graph tenant edit rejects a held reply', await page.evaluate(() =>
+      document.getElementById('graph-tenant').value === 't1' && !graphNodes.get().some(n => n.id === 'stale-direct-graph')));
+    await page.unroute(/\/api\/graph\?/, directGraphRoute);
+    await page.selectOption('#graph-tenant', '');
+    await page.click('button[data-panel="query"]');
     // ---- P1: light and dark, by system preference or by choice ----
     const lum = rgb => { const [r, g, b] = rgb.match(/[\d.]+/g).slice(0, 3).map(Number).map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
     const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };

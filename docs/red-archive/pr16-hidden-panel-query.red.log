@@ -1,0 +1,15 @@
+AssertionError [ERR_ASSERTION]: the old tenant response repainted Query under the new tenant
++ actual - expected
+
++ '<div class="empty-state">Query returned 0 results.</div>'
+- ''
+
+    at /Users/pukku/coding/aikoql/.claude/worktrees/feature+enterprise-tiers/docs/red-archive/pr16-hidden-panel-query.red.js:31:10 {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: '<div class="empty-state">Query returned 0 results.</div>',
+  expected: '',
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+EXIT=1
