@@ -480,8 +480,14 @@ pub(crate) fn tool_source_schema_tables(k: &Kernel, args: &J) -> Result<J, Strin
             let ko = k
                 .get(subject.clone(), &id)
                 .map_err(|_| "legacy schema catalog unavailable".to_string())?;
-            if ko.metadata.type_name != store::T_TABLE || ko.metadata.tenant != tenant {
+            if ko.metadata.tenant != tenant {
                 return Err("legacy schema catalog unavailable".into());
+            }
+            if ko.metadata.type_name != store::T_TABLE {
+                // A pre-upgrade retype can leave an old type-index entry. It
+                // still consumes one bounded slot and advances the cursor.
+                readable.push((id, None));
+                continue;
             }
             let trusted = k
                 .source_schema_trust_version(&id)
