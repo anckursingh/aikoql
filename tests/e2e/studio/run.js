@@ -1771,6 +1771,31 @@ async function main() {
     ok('an in-flight Copy survives result invalidation without a stale success', consoleErrors.length === copyErrors
       && !/Copied/.test((await page.locator('#toasts [role=status]').last().innerText().catch(() => ''))));
     await page.selectOption('#query-tenant', '');
+    await page.evaluate(() => window.__cmSetValue('CREATE Thing name == "chunked-created-e2e"'));
+    await page.click('[data-click="streamQuery"]');
+    await page.waitForFunction(() => /Created|0 results/.test(document.getElementById('query-results').textContent), null, {timeout:5000});
+    ok('Chunked acknowledges a committed CREATE instead of reporting zero rows',
+      /Created/.test(await page.innerText('#query-results')) && !/0 results/.test(await page.innerText('#query-results')),
+      await page.innerText('#query-results'));
+    let releaseChunkedCreate, chunkedStarted, createdByChunked;
+    const pendingChunkedCreate = new Promise(resolve => { chunkedStarted = resolve; });
+    const holdChunkedCreate = async route => {
+      const response = await route.fetch();
+      createdByChunked = await response.json();
+      releaseChunkedCreate = () => route.fulfill({response});
+      chunkedStarted();
+    };
+    await page.route(/\/api\/aikoql\?/, holdChunkedCreate);
+    await page.evaluate(() => window.__cmSetValue('CREATE Thing name == "chunked-held-e2e"'));
+    await page.click('[data-click="streamQuery"]');
+    await Promise.race([pendingChunkedCreate, sleep(5000).then(() => { throw new Error('held Chunked CREATE did not commit'); })]);
+    await page.selectOption('#query-tenant', 't1');
+    await releaseChunkedCreate(); await page.waitForTimeout(150);
+    ok('a held Chunked CREATE acknowledges its original tenant after selection changes', await page.evaluate(koid =>
+      document.getElementById('query-results').textContent === '' && document.getElementById('toasts').textContent.includes(koid)
+      && /default tenant/.test(document.getElementById('toasts').textContent), createdByChunked.created), JSON.stringify(createdByChunked));
+    await page.unroute(/\/api\/aikoql\?/, holdChunkedCreate);
+    await page.selectOption('#query-tenant', '');
     await page.evaluate(() => window.__cmSetValue('CREATE Thing { name: "ack-race" }'));
     await holdReply(/\/api\/aikoql\?/, {created:'000000000000000000000000000000aa', version:1},
       () => page.click('[data-click="runQuery"]'), () => page.selectOption('#query-tenant', 't1'));
