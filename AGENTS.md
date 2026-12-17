@@ -188,7 +188,9 @@ Answer each item for the change, with the test that pins the answer:
     fields, ask whether to discard them; if the user declines after a newer head arrives,
     keep the text visible and block validation and publication under the changed base.
     Programmatically opening another scope must clear that scope's ontology display before
-    a failed or delayed load. Label results with the version in the
+    a failed or delayed load. After an awaited follow-up read, recheck context again before
+    reporting success; the read may have discarded its stale response while the caller continues.
+    Label results with the version in the
     response that produced them, never a cached panel version. Exercise these cases through the
     real browser; the Studio Chrome suite runs in `scripts/prepush.sh` for every feature.
 17. **Build-stage isolation.** Does a test or local build load publishing-only extensions or

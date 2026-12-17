@@ -58,3 +58,4 @@ miss only, not design detail.
 | 2026-12-17 | #90 (strict re-review) | Recording a cross-tenant run preassigned review scope and suppressed ontology display clearing | Programmatic scope sentinel collision | Item 16 and held-load Studio Chrome recorded-run test |
 | 2026-12-17 | #90 (strict re-review) | Same-run page navigation left prior proposal decisions usable | Page transition invalidation | Item 16 and held-page Studio Chrome test |
 | 2026-12-17 | #90 (strict re-review) | A new scope or revision could silently replace a dirty structured form | Async draft/base mismatch | Item 16 and declined-discard Studio Chrome tests |
+| 2026-12-17 | #90 (strict second pass) | A decision refresh discarded stale detail but its caller still reported success under a new run | Post-await context attribution | Item 16 and held-refresh Studio Chrome test |
