@@ -134,7 +134,10 @@ Answer each item for the change, with the test that pins the answer:
    interrupt after replay too and prove restored bytes are physically purged on restart.
    An archive restore that crashes before writing replay intent must leave a durable external
    lock that server startup checks before opening the target. A fenced standby with pending
-   erasures must refuse service until a writable recovery path has consumed them.
+   erasures must refuse service until a writable recovery path has consumed them. Sync the lock
+   file and parent before materialization, resolve final-component path aliases, and check the
+   lock in the shared CLI/server opener. Never delete an error target that another writer may
+   have claimed while the restore was in progress.
    An index key must not expose the plaintext of a field whose encryption policy permits it.
    Exercise insertion, update, and hard erasure with that encrypted identity.
    Maintenance rotations must not create operator-visible domain revisions when the domain
