@@ -117,14 +117,6 @@ pub(crate) fn purged() -> u64 {
     PURGED.load(Ordering::Acquire)
 }
 
-/// After the store's files were replaced (an in-process restore): purge again whatever was ever erased.
-pub(crate) fn reset() {
-    PURGED.store(0, Ordering::Release);
-    if let Some(dir) = DIR.get() {
-        let _ = std::fs::remove_file(dir.join(MARKER));
-    }
-}
-
 /// `purge_status`: the newest erase, the newest purged erase, and whether a purge is still due.
 pub(crate) fn tool_purge_status(k: &Kernel) -> Result<J, String> {
     let erased = k.last_erase_seq().map_err(|e| e.to_string())?;

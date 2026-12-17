@@ -1433,7 +1433,7 @@ async function main() {
 
     // ---- sweep: every delegated control, in every panel, must REACT -------
     // downloads stall page.click (a file save is not a DOM change); downloadResults has its own explicit check
-    const SKIP = new Set(['logout', 'adminRestoreBackup', 'signInSso', 'downloadAuditExport', 'downloadResults', 'saveDocument', 'removeDocumentKnowledge']); // the last two write/delete data: explicit checks below
+    const SKIP = new Set(['logout', 'signInSso', 'downloadAuditExport', 'downloadResults', 'saveDocument', 'removeDocumentKnowledge']); // the last two write/delete data: explicit checks below
     const panels = await page.$$eval('#sidebar nav button[data-panel]', b => b.map(x => x.dataset.panel));
     const reactions = [], unclickable = [];
     for (const name of panels) {

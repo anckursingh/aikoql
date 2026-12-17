@@ -6834,42 +6834,6 @@ impl Kernel {
         self.repo.source_schema_trust_version(koid)
     }
 
-    /// Swap a restored store under the writer lock and reload state derived from its rows.
-    /// The caller reapplies legal erasures only after this returns, using the restored journal.
-    pub fn restore_store<T>(&self, restore: impl FnOnce() -> KResult<T>) -> KResult<T> {
-        let mut pipe = self.pipe.lock().unwrap();
-        let result = restore()?;
-        self.repo.ensure_source_table_secret(false)?;
-        let (seq, audit, last_ts) = self.repo.journal_head()?.unwrap_or((0, [0; 32], 0));
-        let auth = AuthManager::load(&self.repo)?;
-        let schemas = load_schemas(&self.repo)?;
-        let heads = self.repo.scan_heads()?;
-        let mut tenant_rows = HashMap::new();
-        for (koid, _, ts, state) in &heads {
-            if *state != LifecycleState::Deleted {
-                let row = self
-                    .repo
-                    .get_object_version(koid, *ts)?
-                    .ok_or_else(|| KError::Codec("restored head has no object version".into()))?;
-                tenant_rows.insert(*koid, row.metadata.tenant);
-            }
-        }
-        self.tenants
-            .rebuild(&heads, |koid, _| tenant_rows.get(koid).cloned().flatten());
-        *self.auth.write().unwrap() = auth;
-        *self.schemas.write().unwrap() = schemas;
-        *self.events.lock().unwrap() = EventManager::load(&self.repo)?;
-        self.statistics_cache.write().unwrap().clear();
-        pipe.seq = seq;
-        pipe.audit = audit;
-        pipe.prev_sig = [0; 64];
-        pipe.pair_pin = None;
-        self.hlc.observe(last_ts);
-        drop(pipe);
-        crate::catalog::load_property_indexes_with(self, false)?;
-        Ok(result)
-    }
-
     /// Whether `tenant`'s type index holds `koid` under `type_name`: one point read, the same for
     /// another tenant's object and for one that never existed.
     pub fn tenant_type_contains(

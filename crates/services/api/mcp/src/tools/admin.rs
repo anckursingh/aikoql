@@ -340,54 +340,12 @@ pub(crate) fn tool_backup(
 }
 
 pub(crate) fn tool_restore(
-    k: &Kernel,
-    args: &J,
-    admin: Option<&dyn aikoql_storage_v2::engine::StorageAdminApi>,
-    db_path: &str,
+    _k: &Kernel,
+    _args: &J,
+    _admin: Option<&dyn aikoql_storage_v2::engine::StorageAdminApi>,
+    _db_path: &str,
 ) -> Result<J, String> {
-    let backup_arg = args
-        .get("backup")
-        .and_then(|b| b.as_str())
-        .ok_or("missing argument: backup")?;
-    let backup = resolve_backup_confined(args, backup_arg, db_path)?;
-    let meta_str = std::fs::read_to_string(format!("{}/meta.json", backup.display()))
-        .map_err(|e| format!("not a valid backup: {}", e))?;
-    let meta: J = serde_json::from_str(&meta_str).map_err(|e| format!("bad meta: {}", e))?;
-    // P3-M3 §60: the engine-native path — verify, materialize, swap rows in
-    // one frame. A v2-native backup (marker present) is the only backup
-    // format post-S-02.
-    let admin = admin.ok_or("storage admin unavailable on this backend")?;
-    snapshot_marker_in(&backup).ok_or("not a v2-native backup: no SNAPSHOT marker")?;
-    // AK-7: a local backup does not consult the archive's ledger, but the live store knows what it erased: erase it
-    // again after the restore (an older backup still holds those records)
-    let erased: Vec<_> = k
-        .erasures()
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .map(|(koid, _)| koid)
-        .collect();
-    let info = k
-        .restore_store(|| admin.restore_from(&backup))
-        .map_err(|e| format!("restore or restored state initialization failed: {e}"))?;
-    let reapplied = crate::archive::erase_again(k, &erased).map_err(|e| {
-        format!("restored, but the store's erasures could not be applied again: {e}")
-    })?;
-    // AK-7: the restored files may hold erases the purge already counted for the old ones
-    crate::purge::reset();
-    let pitr_seq = meta.get("journal_seq").and_then(|v| v.as_u64());
-    let pitr_ts = meta.get("timestamp").and_then(|v| v.as_u64());
-    Ok(json!({
-        "restored": true,
-        "erasures_reapplied": reapplied,
-        "engine": "aikoql-v2",
-        "generation": info.generation,
-        "rows_restored": info.rows_restored,
-        "meta": meta,
-        "recovery_point": {
-            "journal_seq": pitr_seq,
-            "timestamp": pitr_ts,
-        }
-    }))
+    Err("live restore is unavailable: stop the server and use `aikoql restore` with the backup directory and database path".into())
 }
 
 pub(crate) fn tool_list_backups(db_path: &str) -> Result<J, String> {

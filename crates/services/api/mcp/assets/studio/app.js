@@ -2428,6 +2428,7 @@ async function loadAdminPanel() {
     }
     // Backups card (upgraded: actions + correct columns)
     html += '<div class="card"><h3>Backups & Recovery</h3>';
+    html += '<div style="font-size:11px;color:var(--muted);margin-bottom:8px;">To restore, stop the server and run <code>aikoql restore &lt;backup-dir&gt; &lt;db-path&gt;</code> on the host. Start the server after the command succeeds.</div>';
     html += '<div style="display:flex;gap:8px;margin-bottom:10px;">';
     html += '<button class="btn btn-pri btn-sm" data-click="adminCreateBackup">Create Backup</button>';
     html += '</div>';
@@ -2440,7 +2441,6 @@ async function loadAdminPanel() {
         html += '<tr><td class="mono" style="font-size:10px;">'+esc(b.name)+'</td><td>'+esc(meta.object_count||'?')+'</td><td>'+esc(meta.journal_seq||'?')+'</td>';
         html += '<td>';
         html += '<button class="btn btn-sec btn-sm" data-name="'+esc(b.name)+'" data-click="adminVerifyBackup" style="margin-right:4px;">Verify</button>';
-        html += '<button class="btn btn-sec btn-sm" data-name="'+esc(b.name)+'" data-click="adminRestoreBackup">Restore</button>';
         html += '</td></tr>';
       });
       html += '</tbody></table>';
@@ -2569,16 +2569,6 @@ async function adminVerifyBackup(name) {
     const data = await apiPost('/api/v1/verify-backup', {backup: name});
     const d = data.data || data;
     adminMsg('<span style="color:'+esc(d.verified?'var(--green)':'var(--red)')+';">Backup '+esc(name)+': '+esc(d.verified?'Verified':'Invalid')+' (seq '+esc(d.expected_journal_seq)+')</span>');
-  } catch(e) { adminMsg('<span style="color:var(--red);">'+esc(e.message)+'</span>'); }
-}
-async function adminRestoreBackup(name) {
-  if (!confirm('Restore backup "'+name+'"? This will replace the current database.')) return;
-  adminMsg('<span style="color:var(--orange);">Restoring from '+esc(name)+'... server may restart.</span>');
-  try {
-    const data = await apiPost('/api/v1/restore', {backup: name});
-    const d = data.data || data;
-    adminMsg('<span style="color:var(--green);">Restored from '+esc(name)+'. Recovery point: seq '+esc(d.recovery_point?.journal_seq||'?')+'</span>');
-    setTimeout(() => loadAdminPanel(), 2000);
   } catch(e) { adminMsg('<span style="color:var(--red);">'+esc(e.message)+'</span>'); }
 }
 async function loadAuditReport() {
@@ -4110,7 +4100,6 @@ const ACTIONS = Object.assign(Object.create(null), {
   openInInspector: el => openInInspector(el.dataset.koid),
   inspectorLoadKOID: el => inspectorLoadKOID(el.dataset.koid),
   adminVerifyBackup: el => adminVerifyBackup(el.dataset.name),
-  adminRestoreBackup: el => adminRestoreBackup(el.dataset.name),
   setUserRoles: el => setUserRoles(el.dataset.sub),
   setUserTenants: el => setUserTenants(el.dataset.sub),
   loadProgramDeps: el => loadProgramDeps(el.dataset.koid),
