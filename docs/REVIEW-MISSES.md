@@ -151,3 +151,4 @@ miss only, not design detail.
 | 2026-12-17 | #90 (CI) | Mixed separators in a verbatim Windows allow-list path rejected an otherwise allowed secret file | Windows path component normalization | Item 4 and public runtime-registration tests on Windows |
 | 2026-12-17 | #90 (red team) | A canonical verbatim Windows allow-list path rejected the same file named by an ordinary drive path | Equivalent absolute path spellings | Item 4 and public Windows ordinary-path registration test |
 | 2026-12-17 | #90 (red team re-review) | An ordinary path under a junction's canonical target was refused by the lexical allow-list check | Canonical target path spellings | Item 4 and Windows written-form coverage |
+| 2026-12-17 | #90 (CI) | A Java fuzz property coerced a malformed message value unlike the public decoder | Fuzz oracle drift | Item 17 and minimized malformed-message seed |

@@ -322,6 +322,8 @@ Answer each item for the change, with the test that pins the answer:
 17. **Build-stage isolation.** Does a test or local build load publishing-only extensions or
     plugins while reading its project model? Keep packaging and signing tools in an explicit
     release profile, and pin both the ordinary build and release activation in a local gate.
+    Fuzz target assertions must use the public decoder's contract for malformed field types;
+    add each minimized crash input as a deterministic seed so a short smoke catches it.
 
 18. **Public names and retries.** Does every externally promised tool name appear in `tools/list`
     and reach the same authorized dispatcher path? For register or create calls that clients may
