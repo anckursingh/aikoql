@@ -12,6 +12,56 @@ mod pr16_history_tests {
     use serde_json::json;
 
     #[test]
+    fn catalog_is_source_scoped_and_ignores_caller_built_table_objects() {
+        let db_a = tmp_db("pr16-catalog-a");
+        let db_b = tmp_db("pr16-catalog-b");
+        for i in 0..105 {
+            make(
+                &db_a,
+                &format!("CREATE TABLE many_{i:03} (id INTEGER PRIMARY KEY);"),
+            );
+        }
+        make(&db_b, "CREATE TABLE only_b (id INTEGER PRIMARY KEY);");
+        let _serial = crate::http::ontology_serial();
+        with_test_sources(
+            vec![sqlite_source("many", None), sqlite_source("few", None)],
+            vec![("many".into(), conn(&db_a)), ("few".into(), conn(&db_b))],
+            || {
+                let k = kernel();
+                let mut fake_request = crate::RememberRequest::create(
+                    crate::Subject::new("caller"),
+                    crate::Metadata {
+                        type_name: super::store::T_TABLE.into(),
+                        tenant: None,
+                        schema_version: 1,
+                        tags: vec![],
+                    },
+                );
+                fake_request
+                    .properties
+                    .insert("source".into(), crate::Value::Text("few".into()));
+                fake_request
+                    .properties
+                    .insert("name".into(), crate::Value::Text("rogue".into()));
+                let forged = k.remember(fake_request).unwrap();
+                tool_sources_discover(&k, &json!({"source":"many"}), "x").unwrap();
+                tool_sources_discover(&k, &json!({"source":"few"}), "x").unwrap();
+                let page = super::tool_source_schema_tables(
+                    &k,
+                    &json!({"source":"few", "subject":"admin", "roles":["admin"], "limit":1}),
+                )
+                .unwrap();
+                assert_eq!(page["tables"][0]["name"], "only_b");
+                assert!(
+                    page["next_after"].is_null(),
+                    "unrelated tables must not consume this page: {page}"
+                );
+                assert_ne!(page["tables"][0]["koid"], forged.koid.to_hex());
+            },
+        );
+    }
+
+    #[test]
     fn recorded_table_catalog_pages_past_live_summary_and_retains_dropped_tables() {
         let db = tmp_db("pr16-schema-catalog");
         for i in 0..105 {
