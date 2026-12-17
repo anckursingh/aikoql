@@ -485,6 +485,7 @@ the **physical** container name, tagged `src:<source>`.
 | `POST /api/v1/sources/ontology` | admin | preview / publish |
 | `POST /api/v1/sources/proposals` `{sources, type_model?, type_model_budget_ms?, tenant?}` | admin | record what discovery proposes |
 | `POST /api/v1/sources/schema-history` `{koid, before?, at?, limit?, tenant?}` | admin | bounded table revisions or an exact revision; timestamps are strings |
+| `POST /api/v1/sources/schema-tables` `{source, after?, limit?, tenant?}` | admin | bounded pages of recorded table names and IDs, including dropped tables; `after` is an opaque table ID cursor |
 | `POST /api/v1/sources/import` `{source, containers, tenant?}` | admin | copy tables |
 
 MCP twins, admin only and in the session's own tenant: `discover_source` (discover) and `source_profiles`

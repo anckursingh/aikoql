@@ -213,9 +213,17 @@ Answer each item for the change, with the test that pins the answer:
     confirmed server write separately from stale UI rendering: a newer input or request may
     suppress an old success message, but must never suppress revision invalidation. Successful
     query writes also need an origin-labelled acknowledgement if their result panel
-    was invalidated. A same-tenant ontology reload invalidates semantic playground answers.
+    was invalidated. Check every action sharing a write-capable route, including alternate
+    result views, for both immediate and delayed write acknowledgements. A same-tenant ontology
+    reload invalidates semantic playground answers.
+    After a confirmed ontology write, clear every display derived from the prior revision even
+    when a dirty draft makes the user decline the refresh; preserve the draft text but disable
+    its publish action. A history control must enumerate persisted records independently of
+    truncated live summaries, including deleted heads, with bounded pages.
     Graph document pickers and document views must honor the selected tenant, including entry
-    from another panel. Rebuilding tenant selectors after an asynchronous list response must
+    from another panel. When setting a select before its options load, ensure the selected value
+    can actually be represented before deriving a request filter from the control. Rebuilding
+    tenant selectors after an asynchronous list response must
     preserve local choices made while that response was pending. Serialize repeat Publish clicks
     while a write is in flight. Capture
     input values just before replacing their controls after an awaited preview. Include the

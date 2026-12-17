@@ -82,3 +82,8 @@ miss only, not design detail.
 | 2026-12-17 | #90 (strict re-review) | A same-tenant ontology reload kept a previous playground answer and pending request alive | Same-scope result invalidation | Item 16 and held reload Chrome test |
 | 2026-12-17 | #90 (strict re-review) | A delayed tenant-list response overwrote a local Ontology review selection | Startup response ordering | Item 16 and held tenant refresh Chrome test |
 | 2026-12-17 | #90 (auth re-review) | An SSO hand-off credential remained in the URL and could replay after sign-out | Session credential replay | Item 6 and browser hand-off URL regression |
+| 2026-12-17 | #90 (stage-5 re-review) | A document opened before tenant options arrived lost its tenant filter when assigned to an absent select option | Pre-option scope loss | Item 16 and held startup Graph Chrome test |
+| 2026-12-17 | #90 (red-team re-review) | An alternate Query action used the write-capable route but rendered a committed CREATE as zero rows | Alternate action write acknowledgement | Item 16 and immediate/held Chunked CREATE browser tests |
+| 2026-12-17 | #90 (browser GREEN) | A tenant-filtered document lookup surfaced an expected access refusal as a server error | Scoped lookup classification | Item 8 and authenticated public Graph status test |
+| 2026-12-17 | #90 (strict re-review) | A declined refresh after a successful ontology write left prior-revision details visible | Post-write stale display | Item 16 and declined-refresh browser regression |
+| 2026-12-17 | #90 (strict re-review) | Source history controls were derived from the truncated live import list, hiding dropped and later tables | Persisted catalog reachability | Item 16 and paged catalog kernel/browser regressions |
