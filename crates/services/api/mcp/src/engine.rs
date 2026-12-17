@@ -1175,6 +1175,39 @@ mod tests {
         );
     }
 
+    #[test]
+    fn kr024_admin_created_tenant_field_uses_the_stored_tenant_key() {
+        use aikoql_kernel::{Metadata, RememberRequest, Subject, Value};
+        let dir = scratch("kr024");
+        let enc = secret_enc(&dir);
+        TEMP_PATHS.with(|t| t.borrow_mut().paths.push(enc.key_path.clone().into()));
+        let admin = Subject::with_roles("system", &["admin"]).internal();
+        let id = {
+            let (k, _) = super::open_kernel(&dir, &enc, false, None).unwrap();
+            let mut req = RememberRequest::create(
+                admin.clone(),
+                Metadata {
+                    type_name: "Secret".into(),
+                    tenant: Some("t1".into()),
+                    schema_version: 1,
+                    tags: vec![],
+                },
+            );
+            req.properties.insert("pin".into(), Value::Text("alpha".into()));
+            let id = k.remember(req).unwrap().koid;
+            assert_eq!(
+                k.get(admin.clone(), &id).unwrap().properties.get("pin"),
+                Some(&Value::Text("alpha".into()))
+            );
+            id
+        };
+        let (reopened, _) = super::open_kernel(&dir, &enc, false, None).unwrap();
+        assert_eq!(
+            reopened.get(admin, &id).unwrap().properties.get("pin"),
+            Some(&Value::Text("alpha".into()))
+        );
+    }
+
     /// A roll stopped part-way (a crash) is resumed by the next run under the same generation,
     /// migrating only what is left; the run after a completed roll is a new rotation.
     /// No roll loses data: a legacy ontology forgotten before the upgrade, then the migration,
