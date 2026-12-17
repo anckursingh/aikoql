@@ -1202,6 +1202,16 @@ async function loadOntologyPanel(fill) {
   let requestEpoch;
   try {
     const tenant = document.getElementById('ontology-tenant').value;
+    if (editorState.dirty && (editorState.scope !== tenant || fill)) {
+      if (!window.confirm('Discard unpublished ontology edits?')) {
+        document.getElementById('ontology-tenant').value = editorState.scope || '';
+        return;
+      }
+      editorState.dirty = false;
+    }
+    editorState.epoch++;
+    editorState.draft = null;
+    document.getElementById('ontology-edit-publish').disabled = true;
     if (advancedState.scope !== tenant) document.getElementById('ontology-save-msg').textContent = '';
     advancedState.stale = true;
     advancedState.epoch++;
@@ -1378,12 +1388,12 @@ async function loadReviewRun(offset) {
   if (reviewState.run !== run) {
     reviewState.run = run;
     reviewState.offset = 0;
-    reviewState.proposal = null;
-    reviewState.detail = null;
-    reviewState.evidence = [];
-    document.getElementById('ontology-review-list').innerHTML = '';
-    document.getElementById('ontology-review-detail').innerHTML = '';
   }
+  reviewState.proposal = null;
+  reviewState.detail = null;
+  reviewState.evidence = [];
+  document.getElementById('ontology-review-list').textContent = '';
+  document.getElementById('ontology-review-detail').textContent = '';
   if (!run) { reviewStatus('Enter a discovery run ID.', true); return; }
   const page = Number.isSafeInteger(offset) && offset >= 0 ? offset : 0;
   reviewStatus('Loading proposals…');
@@ -1513,6 +1523,13 @@ function editorItemLabel(item) {
 }
 function startOntologyEditor(props, scope, force) {
   if (!force && editorState.base && editorState.scope === scope && editorState.version === ontologyVersion && editorState.koid === ontologyKoid) return;
+  if (editorState.dirty && !window.confirm('Discard unpublished ontology edits?')) {
+    editorState.epoch++;
+    editorState.draft = null;
+    document.getElementById('ontology-edit-publish').disabled = true;
+    document.getElementById('ontology-edit-result').textContent = 'Your draft is preserved in the form. It belongs to an older ontology revision; copy it or reload this panel to discard it.';
+    return;
+  }
   Object.assign(editorState, {scope, version: ontologyVersion, koid: ontologyKoid, source: ontologySource,
     base: JSON.parse(JSON.stringify(props || {})), section: 'classes', item: 'new', draft: null, dirty: false, epoch: editorState.epoch + 1});
   document.getElementById('ontology-edit-section').value = 'classes';
@@ -1624,7 +1641,9 @@ function ontologyEditorChanged() {
   document.getElementById('ontology-edit-result').textContent = '';
 }
 function ontologyEditorDraft() {
-  if (!editorState.base || editorState.scope !== document.getElementById('ontology-tenant').value) throw new Error('Load this tenant’s ontology before editing.');
+  if (!editorState.base || editorState.scope !== document.getElementById('ontology-tenant').value
+      || editorState.version !== ontologyVersion || editorState.koid !== ontologyKoid || editorState.source !== ontologySource)
+    throw new Error('Reload this ontology before checking the draft; its tenant or revision changed.');
   const v = id => document.getElementById(id).value.trim();
   const list = id => v(id).split(',').map(s => s.trim()).filter(Boolean);
   const draft = JSON.parse(JSON.stringify(editorState.base));
@@ -1687,6 +1706,12 @@ async function validateOntologyDraft() {
 async function publishOntologyDraft() {
   if (!editorState.draft) return;
   const out = document.getElementById('ontology-edit-result');
+  if (!editorState.base || editorState.scope !== document.getElementById('ontology-tenant').value
+      || editorState.version !== ontologyVersion || editorState.koid !== ontologyKoid || editorState.source !== ontologySource) {
+    out.textContent = 'Reload this ontology before publishing; its tenant or revision changed.';
+    document.getElementById('ontology-edit-publish').disabled = true;
+    return;
+  }
   const epoch = editorState.epoch;
   const body = {definition: editorState.draft};
   if (editorState.scope) body.tenant = editorState.scope;
@@ -1699,6 +1724,7 @@ async function publishOntologyDraft() {
     const r = (await apiPost('/api/v1/ontology', body)).data;
     if (epoch !== editorState.epoch) return;
     out.innerHTML = '<div style="color:var(--green);">Published revision '+esc(r.version)+'.</div>';
+    editorState.dirty = false;
     await loadOntologyPanel(true);
   } catch (e) {
     if (epoch === editorState.epoch) out.innerHTML = '<div role="alert" class="error-text">'+esc(e.message)+' — reload this panel if the ontology changed.</div>';
@@ -3171,21 +3197,26 @@ async function recordSourceProposals() {
     const scope = document.getElementById('sources-tenant').value;
     const target = document.getElementById('ontology-tenant');
     target.value = scope;
-    if (reviewState.scope !== scope) resetReviewScope(scope);
     document.getElementById('ontology-review-run').value = r.run;
     reviewRunInputChanged();
     sourcesMsg('Recorded '+r.proposals+' proposals in run '+r.run+'.');
-    document.getElementById('sources-msg').insertAdjacentHTML('beforeend', ' <button class="btn btn-pri btn-sm" data-click="openRecordedReview" data-run="'+esc(r.run)+'">Open review</button>');
+    document.getElementById('sources-msg').insertAdjacentHTML('beforeend', ' <button class="btn btn-pri btn-sm" data-click="openRecordedReview" data-run="'+esc(r.run)+'" data-tenant="'+esc(scope)+'">Open review</button>');
   } catch (e) { if (epoch === sourcesState.epoch) sourcesMsg(e.message); }
 }
 async function openRecordedReview(el) {
-  const run = el.dataset.run;
+  const run = el.dataset.run, scope = el.dataset.tenant || '';
   if (!run) return;
-  if (document.getElementById('ontology-review-run').value !== run) {
-    document.getElementById('ontology-review-run').value = run;
-    reviewRunInputChanged();
+  if (editorState.dirty && editorState.scope !== scope) {
+    if (!window.confirm('Discard unpublished ontology edits?')) {
+      document.getElementById('ontology-tenant').value = editorState.scope || '';
+      return;
+    }
+    editorState.dirty = false;
   }
+  document.getElementById('ontology-tenant').value = scope;
   switchPanel('ontology');
+  document.getElementById('ontology-review-run').value = run;
+  reviewRunInputChanged();
   await loadReviewRun();
   const list = document.getElementById('ontology-review-list');
   list.setAttribute('tabindex', '-1');
