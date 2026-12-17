@@ -239,6 +239,36 @@ const LEDGER: &str = "erasures/";
 /// The file a restore leaves in the restored store: koids the next start erases before it serves.
 pub(crate) const PENDING_ERASURES: &str = "ERASURES.pending";
 
+/// Persist erasure intent before replacing store rows. The sidecar is outside
+/// engine snapshots, so it survives a row swap and a process crash. A startup
+/// replays it before serving any request.
+pub(crate) fn stage_pending_erasures(dir: &Path, koids: &[String]) -> Result<(), String> {
+    if koids.is_empty() {
+        return Ok(());
+    }
+    let path = dir.join(PENDING_ERASURES);
+    let tmp = dir.join(format!(
+        ".{PENDING_ERASURES}.{}.{}.tmp",
+        std::process::id(),
+        now_ms()
+    ));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(|e| format!("{}: {e}", tmp.display()))?;
+    let body = koids.join("\n");
+    file.write_all(body.as_bytes())
+        .and_then(|_| file.sync_all())
+        .map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
+    #[cfg(unix)]
+    std::fs::File::open(dir)
+        .and_then(|d| d.sync_all())
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
+    Ok(())
+}
+
 /// Erase every koid a restore left in `{dir}/ERASURES.pending` (one hex koid per line), then drop the file; returns how
 /// many were erased (0 when there is no file). A koid the restored point never had, or already erased, is skipped; any
 /// other failure leaves the file, so the next start tries again and nothing is served meanwhile.
@@ -926,8 +956,7 @@ fn restore_inner(
         }
         if !erased.is_empty() {
             // the next start erases these before it serves (and purges them)
-            std::fs::write(target.join(PENDING_ERASURES), erased.join("\n"))
-                .map_err(|e| format!("write the pending erasures: {e}"))?;
+            stage_pending_erasures(target, &erased)?;
         }
         return Ok((goal, *term));
     }

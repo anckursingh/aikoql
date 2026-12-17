@@ -160,6 +160,14 @@ pub(crate) fn run_restore(backup_dir: &str, target_path: &str) {
         std::process::exit(1);
     };
     // AK-7: what the store being replaced erased is erased again in the restored one (a local backup has no ledger)
+    // Finish an interrupted earlier restore before reading the current erasure
+    // ledger. A failed replay leaves the sidecar and refuses this restore.
+    if let Err(e) =
+        crate::archive::apply_pending_erasures(&kernel, std::path::Path::new(target_path))
+    {
+        eprintln!("restore: pending erasures: {e}");
+        std::process::exit(1);
+    }
     let erased: Vec<_> = kernel
         .erasures()
         .unwrap_or_else(|e| {
@@ -203,12 +211,25 @@ pub(crate) fn run_restore(backup_dir: &str, target_path: &str) {
     let restore_path = pinned
         .as_ref()
         .map_or_else(|| std::path::Path::new(backup_dir), |p| p.dir.as_path());
+    if let Err(e) = crate::archive::stage_pending_erasures(
+        std::path::Path::new(target_path),
+        &erased.iter().map(|koid| koid.to_hex()).collect::<Vec<_>>(),
+    ) {
+        eprintln!("restore: stage erasures: {e}");
+        std::process::exit(1);
+    }
     let restored = admin.restore_from(restore_path);
     drop(pinned);
     let info = restored.unwrap_or_else(|e| {
         eprintln!("restore: {}", e);
         std::process::exit(1);
     });
+    #[cfg(debug_assertions)]
+    if std::env::var_os("AIKOQL_TEST_RESTORE_EXIT_AFTER_SWAP").as_deref()
+        == Some(std::ffi::OsStr::new("1"))
+    {
+        std::process::exit(86);
+    }
     // The old handle still holds the replaced journal head, HLC and auth state.
     // Erasure replay must run through a kernel opened on the restored rows.
     drop(admin);
@@ -217,7 +238,9 @@ pub(crate) fn run_restore(backup_dir: &str, target_path: &str) {
         eprintln!("restore: reopen restored store: {e}");
         std::process::exit(1);
     });
-    if let Err(e) = crate::archive::erase_again(&restored, &erased) {
+    if let Err(e) =
+        crate::archive::apply_pending_erasures(&restored, std::path::Path::new(target_path))
+    {
         eprintln!("restore: restored, but the store's erasures could not be applied again: {e}");
         std::process::exit(1);
     }

@@ -2354,7 +2354,11 @@ fn offline_cli_restore_recovers_erasures_after_interruption_between_swap_and_rep
         .args(["backup", db.to_str().unwrap()])
         .output()
         .unwrap();
-    assert!(backup.status.success(), "{}", String::from_utf8_lossy(&backup.stderr));
+    assert!(
+        backup.status.success(),
+        "{}",
+        String::from_utf8_lossy(&backup.stderr)
+    );
     let output = String::from_utf8_lossy(&backup.stdout);
     let backup_dir = output
         .lines()
@@ -2383,14 +2387,23 @@ fn offline_cli_restore_recovers_erasures_after_interruption_between_swap_and_rep
         "restore did not reach the crash window: {}",
         String::from_utf8_lossy(&interrupted.stderr)
     );
-    assert!(db.join("ERASURES.pending").exists(), "erasure intent was lost at the swap");
+    assert!(
+        db.join("ERASURES.pending").exists(),
+        "erasure intent was lost at the swap"
+    );
     let mut resumed = Mcp::start(&db, &[]);
     let missing = resumed.request(
         "tools/call",
         json!({"name": "get", "arguments": {"subject": "admin", "koid": erased}}),
     );
-    assert_eq!(missing["isError"], true, "erased record was served: {missing}");
-    assert!(!db.join("ERASURES.pending").exists(), "startup did not finish replay");
+    assert_eq!(
+        missing["isError"], true,
+        "erased record was served: {missing}"
+    );
+    assert!(
+        !db.join("ERASURES.pending").exists(),
+        "startup did not finish replay"
+    );
 }
 
 #[test]
