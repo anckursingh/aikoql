@@ -2760,7 +2760,10 @@ fn the_reranker_loads_by_choice_and_is_off_when_the_default_is_not_installed() {
 /// back. The live store knows its erasures: the restore collects them first and erases them again after.
 #[test]
 fn restoring_a_local_backup_erases_again_what_the_live_store_had_erased() {
-    use aikoql_kernel::{ForgetMode, KnowledgeContext, Metadata, RememberRequest, Subject};
+    use aikoql_kernel::{
+        ForgetMode, KnowledgeContext, Metadata, RememberRequest, SecurityDescriptor,
+        SourceSchemaGrant, Subject, Value,
+    };
     let root = std::env::temp_dir().join(format!("aikoql-ak7-localrestore-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
@@ -2783,9 +2786,35 @@ fn restoring_a_local_backup_erases_again_what_the_live_store_had_erased() {
         .remember(RememberRequest::create(who.clone(), meta("note")))
         .unwrap()
         .koid;
+    let source_subject = Subject::with_roles("source-discovery", &["admin"]).internal();
+    let mut source = RememberRequest::create(source_subject.clone(), meta("aikoql:source-table"));
+    source
+        .properties
+        .insert("source".into(), Value::Text("crm".into()));
+    source
+        .properties
+        .insert("name".into(), Value::Text("customers".into()));
+    source.security = Some(SecurityDescriptor {
+        owner: "system".into(),
+        acl: vec![],
+        classification: None,
+    });
+    let source_id = k
+        .remember_source_schema(source, &SourceSchemaGrant::for_connector())
+        .unwrap()
+        .koid;
     let bk = crate::tools::tool_backup(&k, db_s, Some(admin.as_ref())).unwrap();
     k.forget(who.clone(), &canary, ForgetMode::Erase, None, None)
         .unwrap();
+    k.forget_source_schema(
+        &source_subject,
+        &source_id,
+        ForgetMode::Erase,
+        None,
+        None,
+        &SourceSchemaGrant::for_connector(),
+    )
+    .unwrap();
     let r = crate::tools::tool_restore(
         &k,
         &serde_json::json!({"backup": bk["backup"]}),
@@ -2798,7 +2827,8 @@ fn restoring_a_local_backup_erases_again_what_the_live_store_had_erased() {
         "the backup brought the erased record back: {r}"
     );
     assert!(k.get(who, &keep).is_ok(), "the other record is restored");
-    assert_eq!(r["erasures_reapplied"], 1, "{r}");
+    assert!(k.get(&source_subject, &source_id).is_err());
+    assert_eq!(r["erasures_reapplied"], 2, "{r}");
     drop(k);
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_dir_all(bk["backup"].as_str().unwrap());
@@ -2847,8 +2877,11 @@ fn restoring_another_database_refreshes_the_source_catalog_index() {
         kernel.remember_source_schema(req, &grant).unwrap().koid
     };
     let donor_id = record(&donor, "customers");
+    let donor_seq = donor.journal_head().unwrap().0;
+    let donor_events = donor.journal().unwrap().len();
     let backup = crate::tools::tool_backup(&donor, donor_s, donor_admin.as_deref()).unwrap();
     record(&live, "stale");
+    record(&live, "also-stale");
     crate::tools::tool_restore(
         &live,
         &serde_json::json!({"backup": backup["backup"]}),
@@ -2859,6 +2892,8 @@ fn restoring_another_database_refreshes_the_source_catalog_index() {
     let page = live.source_table_koids_page(None, "crm", None, 10).unwrap();
     assert_eq!(page.koids, vec![donor_id]);
     let next_id = record(&live, "orders");
+    assert_eq!(live.journal_head().unwrap().0, donor_seq + 1);
+    assert_eq!(live.journal().unwrap().len(), donor_events + 1);
     drop(live);
     drop(live_admin);
     let (reopened, _) = crate::engine::open_kernel_auto(live_s).unwrap();
@@ -2868,6 +2903,7 @@ fn restoring_another_database_refreshes_the_source_catalog_index() {
     assert_eq!(page.koids.len(), 2);
     assert!(page.koids.contains(&donor_id));
     assert!(page.koids.contains(&next_id));
+    assert!(reopened.prove(&subject, &next_id).unwrap().chain_valid);
     drop(reopened);
     drop(donor);
     drop(donor_admin);

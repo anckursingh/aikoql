@@ -933,8 +933,35 @@ async function main() {
     await releaseSameRunPost(); await page.waitForTimeout(200);
     ok('late decision cannot report success beside another proposal in the same run', /Orders/.test(await page.innerText('#ontology-review-detail'))
       && !/Decision recorded/.test(await page.innerText('#ontology-review-status')));
+    ok('switching proposals after a committed decision clears the old run row',
+      !/pending/.test(await page.innerText('#ontology-review-list')));
     ok('same-run decision retains an origin-labelled notice', (await page.innerText('#toasts')).includes(inspectedKoid));
     await page.unroute('**/api/v1/ontology/review', holdSameRunPost);
+    let releaseSecondPost, secondPostStarted, releaseStaleList, staleListStarted;
+    const secondPost = new Promise(resolve => { secondPostStarted = resolve; });
+    const staleList = new Promise(resolve => { staleListStarted = resolve; });
+    const holdSecondPost = route => { releaseSecondPost = () => route.fulfill({contentType: 'application/json', body: JSON.stringify({data: {state: 'approved'}})}); secondPostStarted(); };
+    const holdStaleList = route => {
+      releaseStaleList = () => route.fulfill({contentType: 'application/json', body: JSON.stringify({data: {total: 2, next_offset: null, proposals: [inspectedKoid, otherProposal].map(koid => ({
+        koid, kind: 'Class', state: 'pending', score: 0.9, evidence_total: 0, current_run: recordedRun,
+      }))}})}); staleListStarted();
+    };
+    await page.route('**/api/v1/ontology/review', holdSecondPost);
+    await page.click('[data-click="loadReviewRun"]');
+    await page.waitForSelector('#ontology-review-list [data-koid="'+inspectedKoid+'"]');
+    await page.click('#ontology-review-list [data-koid="'+inspectedKoid+'"]');
+    await page.waitForSelector('#ontology-review-detail [data-kind="approve"]');
+    await page.click('#ontology-review-detail [data-kind="approve"]');
+    await Promise.race([secondPost, sleep(5000).then(() => { throw new Error('second decision did not start'); })]);
+    await page.route('**/api/v1/ontology/review-run', holdStaleList);
+    await page.click('[data-click="loadReviewRun"]');
+    await Promise.race([staleList, sleep(5000).then(() => { throw new Error('stale list did not start'); })]);
+    await releaseSecondPost(); await page.waitForTimeout(100);
+    await releaseStaleList(); await page.waitForTimeout(100);
+    ok('a list requested before the committed decision cannot restore a pending row',
+      !/pending/.test(await page.innerText('#ontology-review-list')));
+    await page.unroute('**/api/v1/ontology/review-run', holdStaleList);
+    await page.unroute('**/api/v1/ontology/review', holdSecondPost);
     await page.unroute('**/api/v1/ontology/review-run', sameRunRoute);
     await page.fill('#ontology-review-run', recordedRun);
     await page.click('[data-click="loadReviewRun"]');
