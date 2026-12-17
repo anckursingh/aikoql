@@ -138,6 +138,9 @@ Answer each item for the change, with the test that pins the answer:
    file and parent before materialization, resolve final-component path aliases, and check the
    lock in the shared CLI/server opener. Never delete an error target that another writer may
    have claimed while the restore was in progress.
+   A live restore needs a server-wide admission barrier and a cold rebuild of every store-derived
+   runtime component, including encryption keys, authorization, indexes, jobs and ID generation.
+   Until that exists, REST/MCP restore must refuse before any row swap; verify the offline CLI path.
    An index key must not expose the plaintext of a field whose encryption policy permits it.
    Exercise insertion, update, and hard erasure with that encrypted identity.
    Maintenance rotations must not create operator-visible domain revisions when the domain

@@ -144,7 +144,7 @@ Try it with any PDF on your machine.
 | **Documents** | `document_ingest`, `document_status`, `document_compile` |
 | **Agent Runtime** | `agent_memory`, `session_init`, `batch` |
 | **Audit** | `trace`, `explain`, `prove`, `verify`, `audit_report` |
-| **Backup** | `backup`, `verify_backup`, `restore`, `list_backups` |
+| **Backup** | `backup`, `verify_backup`, `list_backups`; stop the server and use `aikoql restore` to restore |
 | **Compliance** | `compliance_report` (encryption audit), `evidence_pack` (GDPR/HIPAA pack; Ed25519-signed with `AIKOQL_AUDIT_SIGNING_KEY`) |
 | **Ops** | `health`, `metrics`, `eval_recall`, `eval_staleness`, `eval_contradictions` |
 

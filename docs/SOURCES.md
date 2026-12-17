@@ -521,6 +521,8 @@ outside the snapshot. If the CLI stops after the swap, the next CLI restore or s
 replays that sidecar before serving records, then removes it. A failed replay leaves the sidecar
 for the next attempt. Replay also invalidates the old physical-purge marker before consuming the
 sidecar, so a restart purges restored bytes even when the new erasure has the old sequence number.
+REST and MCP restore refuse before changing rows; stop the server and run the offline CLI command.
+Studio displays that operator step beside the backup list.
 
 MCP twins, admin only and in the session's own tenant: `discover_source` (discover) and `source_profiles`
 (profiles), beside `record_discovery_run` (proposals).
