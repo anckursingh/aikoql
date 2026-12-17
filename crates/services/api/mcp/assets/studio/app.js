@@ -1292,7 +1292,7 @@ async function inspectorLoadKOID(koid) {
 // The ontology the compiler uses (GET /api/v1/ontology) — never an arbitrary
 // row. Its version and source are kept for saveOntology's CAS.
 let ontologyVersion = null, ontologySource = null, ontologyKoid = null;
-const advancedState = {scope: null, version: null, koid: null, source: null, dirty: false, stale: true, epoch: 0};
+const advancedState = {scope: null, version: null, koid: null, source: null, dirty: false, stale: true, saving: false, epoch: 0};
 function advancedEditorChanged() {
   advancedState.dirty = true;
   advancedState.epoch++;
@@ -1303,7 +1303,7 @@ function adoptAdvancedSnapshot(scope, ko, fill) {
   const version = ko?.version ?? null, koid = ko?.koid ?? null, source = ko?.source ?? null;
   const same = advancedState.scope === scope && advancedState.version === version
     && advancedState.koid === koid && advancedState.source === source;
-  if (same && !fill) { advancedState.stale = false; save.disabled = false; return; }
+  if (same && !fill) { advancedState.stale = false; save.disabled = advancedState.saving; return; }
   if (advancedState.dirty && !window.confirm('Discard unpublished Advanced JSON edits?')) {
     advancedState.stale = true;
     save.disabled = true;
@@ -1312,7 +1312,7 @@ function adoptAdvancedSnapshot(scope, ko, fill) {
   }
   Object.assign(advancedState, {scope, version, koid, source, dirty: false, stale: false, epoch: advancedState.epoch + 1});
   editor.value = ko ? JSON.stringify(ko.properties || {}, null, 2) : '';
-  save.disabled = false;
+  save.disabled = advancedState.saving;
 }
 const reviewState = {scope: null, epoch: 0, listEpoch: 0, run: null, offset: 0, proposal: null, detail: null, evidence: []};
 let ontologyEpoch = 0, ontologyLoadedScope = null, governanceEpoch = -1;
@@ -2343,7 +2343,9 @@ async function discoverOntology(save) {
 }
 
 async function saveOntology() {
+  if (advancedState.saving) return;
   const msg = document.getElementById('ontology-save-msg');
+  const save = document.getElementById('ontology-advanced-save');
   const tenant = document.getElementById('ontology-tenant').value;
   if (advancedState.stale || advancedState.scope !== tenant || advancedState.version !== ontologyVersion
     || advancedState.koid !== ontologyKoid || advancedState.source !== ontologySource) {
@@ -2353,6 +2355,7 @@ async function saveOntology() {
   }
   const epoch = advancedState.epoch;
   const session = authEpoch;
+  let sent = false;
   msg.innerHTML = '<span style="color:var(--muted);">Saving...</span>';
   try {
     const raw = document.getElementById('ontology-yaml-input').value.trim();
@@ -2368,8 +2371,11 @@ async function saveOntology() {
     payload.expected_active_version = advancedState.version || 0;
     payload.expected_active_koid = advancedState.koid;
     if (advancedState.source === 'manual') payload.expected_version = advancedState.version;
+    advancedState.saving = true;
+    save.disabled = true;
+    sent = true;
     const r = await apiPost('/api/v1/ontology', payload);
-    if (epoch !== advancedState.epoch) { ontologyWriteCommitted(tenant, 'Advanced ontology saved', session); return; }
+    if (epoch !== advancedState.epoch) { await ontologyWriteCommitted(tenant, 'Advanced ontology saved', session); return; }
     const d = r.data || r;
     const saved = '<span style="color:var(--green);">✓ Ontology saved (revision '+esc(d.version)+').</span>';
     advancedState.dirty = false;
@@ -2380,6 +2386,13 @@ async function saveOntology() {
       msg.innerHTML = saved;
   } catch(e) {
     if (epoch === advancedState.epoch) msg.innerHTML = '<span style="color:var(--red);">'+esc(e.message)+' — reload the panel if the ontology changed since you opened it.</span>';
+  } finally {
+    if (sent) {
+      advancedState.saving = false;
+      save.disabled = advancedState.stale || advancedState.scope !== document.getElementById('ontology-tenant').value
+        || advancedState.version !== ontologyVersion || advancedState.koid !== ontologyKoid
+        || advancedState.source !== ontologySource;
+    }
   }
 }
 
