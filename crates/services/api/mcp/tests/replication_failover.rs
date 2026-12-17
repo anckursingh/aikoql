@@ -2328,6 +2328,10 @@ fn offline_cli_restore_reopens_the_restored_journal_before_replaying_erasures() 
         .lines()
         .find_map(|line| line.strip_prefix("Backup created: "))
     {
+        assert_ne!(
+            path, backup_dir,
+            "each CLI backup must retain its own snapshot"
+        );
         common::register_temp_path(Path::new(path));
     }
     assert_eq!(
@@ -2634,6 +2638,20 @@ fn offline_cli_restore_refuses_while_the_server_has_the_store_open() {
     let backup = m.tool("backup", json!({"subject": "admin"}));
     let backup_dir = backup["backup"].as_str().expect("backup path");
     common::register_temp_path(Path::new(backup_dir));
+    let second = m.tool("backup", json!({"subject": "admin"}));
+    let second_dir = second["backup"].as_str().expect("second backup path");
+    assert_ne!(
+        second_dir, backup_dir,
+        "each MCP backup needs its own snapshot"
+    );
+    common::register_temp_path(Path::new(second_dir));
+    for path in [backup_dir, second_dir] {
+        let verified = m.tool("verify_backup", json!({"subject": "admin", "backup": path}));
+        assert_eq!(
+            verified["verified"], true,
+            "backup marker must verify: {path}"
+        );
+    }
     let restore = Command::new(bin())
         .args(["restore", backup_dir, db.to_str().unwrap()])
         .output()
