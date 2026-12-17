@@ -1380,8 +1380,8 @@ async function main() {
     await page.click('button[data-panel="graph"]'); await page.waitForTimeout(600);
     await page.click('[data-click="loadGraphAll"]'); await page.waitForTimeout(1500);
     ok('the global graph hides saved document objects and says how many', /saved document objects are in the knowledge base/.test(await page.innerText('#graph-banner')), await page.innerText('#graph-banner').catch(() => 'no banner'));
-    await page.click('button[data-panel="documents"]'); await page.waitForTimeout(800);
     await page.selectOption('#graph-tenant', 't1');
+    await page.click('button[data-panel="documents"]'); await page.waitForTimeout(800);
     await storyRow().locator('[data-click="viewDocumentGraph"]').click(); await page.waitForTimeout(2000);
     ok('opening a document from Documents aligns the Graph tenant selector', await page.inputValue('#graph-tenant') === '');
     const banner = await page.innerText('#graph-banner');
@@ -1860,9 +1860,12 @@ async function main() {
     await page.evaluate(() => window.__cmSetValue('MATCH Company RETURN *'));
     await page.click('[data-click="runQuery"]'); await page.waitForTimeout(500);
     ok('a result exists before signing out', (await page.locator('#query-results tbody tr').count()) > 0);
+    const signedOut = page.waitForResponse(r => r.url().endsWith('/api/logout'));
+    const signedOutReload = page.waitForNavigation({waitUntil:'domcontentloaded', timeout:3000}).catch(() => null);
     await page.click('#user-badge');
+    await signedOut; await signedOutReload;
     await page.waitForSelector('#login-overlay', {state:'visible', timeout:10000});
-    ok('signing out clears the password field', await page.inputValue('#login-pass') === '');
+    ok('signing out clears the login credentials', await page.inputValue('#login-pass') === '' && await page.inputValue('#login-user') === '');
     await page.fill('#login-user', 'admin'); await page.fill('#login-pass', PW);
     await page.click('[data-click="doLogin"]');
     await page.waitForSelector('#login-overlay', {state:'hidden', timeout:10000});
