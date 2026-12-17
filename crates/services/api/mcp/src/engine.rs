@@ -1116,6 +1116,15 @@ mod tests {
                 put_secret(&k, None, "beta"),
             ]
         };
+        // An unscoped admin reads tenant history under the object's tenant key.
+        // This must hold even before rotation, then continue to hold after each roll.
+        {
+            let (k, _) = super::open_kernel(&dir, &enc, false, None).unwrap();
+            let admin = Subject::with_roles("system", &["admin"]).internal();
+            for (koid, _, _) in &want {
+                assert_eq!(k.history(admin.clone(), koid).unwrap().len(), 1);
+            }
+        }
         let gen0 = key_of(&dir);
         assert_eq!(super::roll_deks(&dir, &enc).unwrap(), 2, "first roll");
         let gen1 = key_of(&dir);
