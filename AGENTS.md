@@ -191,7 +191,9 @@ Answer each item for the change, with the test that pins the answer:
     fields, ask whether to discard them; if the user declines after a newer head arrives,
     keep the text visible and block validation and publication under the changed base.
     Programmatically opening another scope must clear that scope's ontology display before
-    a failed or delayed load. After an awaited follow-up read, recheck context again before
+    a failed or delayed load. Every reload clears the previous ontology details and disables
+    its actions before the request, including a failed reload for the same tenant; preserve
+    unsaved draft text only as an invalidated, unsaveable form. After an awaited follow-up read, recheck context again before
     reporting success; the read may have discarded its stale response while the caller continues.
     On a scope change, clear every tenant-attributed detail, history, status and action selector,
     then reject late responses from the previous scope. Check pending actions while their panel

@@ -69,3 +69,5 @@ miss only, not design detail.
 | 2026-12-17 | #90 (stage-5 reviews) | A successful write response could be dropped with a stale UI epoch, leaving the old ontology revision actionable | Committed-write acknowledgement | Item 16 and held save browser test |
 | 2026-12-17 | #90 (stage-5 review) | Public history bypassed current-head ACL revocation and its cursor signalled an unreadable older revision | Historical access and cursor signal | Items 6–7 and kernel revocation/cursor tests |
 | 2026-12-17 | #90 (stage-5 review) | Streaming scan reads returned encrypted fields as ciphertext | Scan decryption parity | Item 7 and encrypted public scan test |
+| 2026-12-17 | #90 (stage-5 re-review) | Stopping generic history at a denied or deleted revision hid older readable versions | History completeness versus cursor privacy | Items 6–7 and source-schema-only invariant gate with tombstone/page tests |
+| 2026-12-17 | #90 (strict code review) | A failed same-tenant ontology reload left old classes and fields visible | Same-scope failed-load invalidation | Item 16 and browser reload regression |
