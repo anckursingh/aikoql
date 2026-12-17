@@ -211,19 +211,43 @@ fn a_registered_source_is_discovered_and_imported_without_a_restart() {
 /// not changed through the tools.
 #[test]
 fn duplicate_update_and_remove_follow_the_documented_semantics() {
+    let listed = crate::tool_registry::tools_list();
+    let names: Vec<_> = listed["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert!(
+        names.contains(&"register_source"),
+        "Fabric probe must see the alias in tools/list"
+    );
     let rig = Rig::new("reg-life");
     let db = crm_db("reg-life-db");
     let file = rig.secret("global", "crm.url", db.to_str().unwrap());
     let global = dir_str(&rig.dir.join("global"));
     let conn = format!("file:{file}");
     with_policy(vec![sqlite_source("cfg", None)], &[], &[&global], || {
-        let first = rig.admin("register_source", None, sqlite("crm", &conn)).unwrap();
-        let dup = rig.admin("source_register", None, sqlite("crm", &conn)).unwrap();
-        assert_eq!(dup["version"], first["version"], "exact retry must not write: {dup}");
+        let first = rig
+            .admin("register_source", None, sqlite("crm", &conn))
+            .unwrap();
+        let dup = rig
+            .admin("source_register", None, sqlite("crm", &conn))
+            .unwrap();
+        assert_eq!(
+            dup["version"], first["version"],
+            "exact retry must not write: {dup}"
+        );
         assert_eq!(dup["fingerprint"], first["fingerprint"]);
-        let changed = rig.admin("register_source", None, json!({
-            "name": "crm", "kind": "sqlite", "connection": conn, "sample_limit": 7
-        })).unwrap_err();
+        let changed = rig
+            .admin(
+                "register_source",
+                None,
+                json!({
+                    "name": "crm", "kind": "sqlite", "connection": conn, "sample_limit": 7
+                }),
+            )
+            .unwrap_err();
         assert_eq!(code(&changed), "FAILED_PRECONDITION", "{changed}");
         let u = rig
             .admin(
@@ -388,9 +412,9 @@ fn only_an_admin_registers_and_a_tenant_never_sees_another_tenants_source() {
                 json!({"name": "x", "kind": "sqlite", "connection": "env:X", "tenant": "globex"}),
             )
             .unwrap_err();
-        assert!(
-            named.contains("globex") && named.contains("token's tenant"),
-            "{named}"
+        assert_eq!(
+            named, "globex",
+            "the session injector returns only the named foreign tenant"
         );
     });
 }

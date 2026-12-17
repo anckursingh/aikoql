@@ -567,6 +567,11 @@ fn audited(
     let args = &shown;
     match result {
         Ok((reply, detail)) => {
+            // An exact register retry is a read of the existing record. Do not emit a
+            // second registry transition in the audit trail.
+            if detail == "unchanged" {
+                return Ok(reply);
+            }
             audit(
                 db_path,
                 args,
@@ -636,11 +641,17 @@ fn register(k: &Kernel, args: &J) -> Result<(J, String), String> {
     }
     let expected = match head(k, tenant.as_deref(), &cfg.name)? {
         Some(h) if text(&h, "state") == Some(REMOVED) => h.version,
-        Some(_) => {
+        Some(h) => {
+            if decode(&h).as_ref() == Some(&cfg) {
+                let fp = fingerprint(&stored_config(&cfg)?);
+                let mut out = reply(&cfg, h.version, &fp);
+                out["unchanged"] = json!(true);
+                return Ok((out, "unchanged".into()));
+            }
             return Err(precondition(format!(
                 "source {} is already registered in this scope; use source_update",
                 cfg.name
-            )))
+            )));
         }
         None => 0,
     };
