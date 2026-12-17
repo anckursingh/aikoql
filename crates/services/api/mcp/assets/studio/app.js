@@ -1505,7 +1505,10 @@ async function decideReviewProposal(kind) {
     const decision = (await apiPost('/api/v1/ontology/review', reviewBody({proposal: r.proposal.koid, kind, rationale,
       expected_target_version: r.proposal.version, evidence, expected_evidence_versions}))).data;
     if (epoch !== reviewState.epoch) return;
-    await viewReviewProposal(r.proposal.koid);
+    const refresh = viewReviewProposal(r.proposal.koid);
+    const refreshEpoch = reviewState.epoch;
+    await refresh;
+    if (refreshEpoch !== reviewState.epoch || reviewState.proposal !== r.proposal.koid) return;
     reviewStatus('Decision recorded: '+decision.state+'.');
   } catch (e) { if (epoch === reviewState.epoch) reviewStatus(e.message, true); }
 }
