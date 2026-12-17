@@ -2585,4 +2585,12 @@ mod tests {
             "panels open at different nesting depths: {depths:?}"
         );
     }
+
+    #[test]
+    fn served_studio_exposes_the_fabric_application() {
+        let page = page_for_tests();
+        assert!(page.contains("data-panel=\"fabric\""), "Fabric must be in Studio navigation");
+        assert!(page.contains("id=\"panel-fabric\""), "the Fabric panel must be served");
+        assert!(page.contains("/studio/assets/fabric.js"), "the panel script must be served from this origin");
+    }
 }

@@ -1,0 +1,19 @@
+   Compiling aikoql v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/feature+enterprise-tiers/crates/services/api/mcp)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 15.04s
+     Running unittests src/main.rs (target/debug/deps/aikoql-a85d67e7b87cb075)
+
+running 1 test
+
+thread 'studio::tests::served_studio_exposes_the_fabric_application' (59710442) panicked at crates/services/api/mcp/src/studio.rs:2592:9:
+Fabric must be in Studio navigation
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test studio::tests::served_studio_exposes_the_fabric_application ... FAILED
+
+failures:
+
+failures:
+    studio::tests::served_studio_exposes_the_fabric_application
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1048 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
