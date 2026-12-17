@@ -116,7 +116,9 @@ Answer each item for the change, with the test that pins the answer:
    public API, network handler, CLI), never through hand-built internal state production can't reach?
 4. **Upgrade and restart.** Start from data and config written by the previous release, load them
    with the supported new configuration, read them through the normal path, then restart and repeat
-   any rotation or migration. When adding a field to an idempotency record, retry an unchanged
+   any rotation or migration. If a trust migration removes old objects from operational indexes,
+   test the historical read path after restart, label unverified data as such, and prove it cannot
+   re-enter trusted operations. When adding a field to an idempotency record, retry an unchanged
    previous-release record through its normal entry point; missing new fields must not break that
    supported retry. A newly required seal field must have a verified recovery path for an older
    run that is adopted after restart, not only for an unchanged retry. If a test edits a checked-in text fixture, run its mutation against both LF

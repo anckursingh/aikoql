@@ -112,3 +112,4 @@ miss only, not design detail.
 | 2026-12-17 | #90 (whole-feature re-review) | Restore error cleanup could delete a database claimed by a concurrent server | Unowned cleanup after race | Item 4 and fail-closed retained-lock behavior |
 | 2026-12-17 | #90 (whole-feature review) | In-place network restore kept stale runtime state and had no durable erasure replay window | Live restore admission and cold reopen | Item 4 and MCP refusal plus offline CLI round-trip tests |
 | 2026-12-17 | #90 (second re-review) | Restore tool behavior changed while generated protocol registry and OpenAPI still advertised live restore | Generated public contract drift | Item 9, SDK compatibility gate and OpenAPI summary check |
+| 2026-12-17 | #90 (owner migration choice) | A trust migration removed older rows from the source history view | Historical access after trust migration | Item 4 and the legacy restart/read-only regression plus real-browser flow |

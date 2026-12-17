@@ -489,15 +489,21 @@ the **physical** container name, tagged `src:<source>`.
 | `POST /api/v1/sources/profiles` `{source, tenant?}` | admin | the profiles the last profile run stored |
 | `POST /api/v1/sources/ontology` | admin | preview / publish |
 | `POST /api/v1/sources/proposals` `{sources, type_model?, type_model_budget_ms?, tenant?}` | admin | record what discovery proposes |
-| `POST /api/v1/sources/schema-history` `{koid, before?, at?, limit?, tenant?}` | admin | bounded table revisions or an exact revision; timestamps are strings |
-| `POST /api/v1/sources/schema-tables` `{source, after?, limit?, tenant?}` | admin | bounded pages of recorded table names and IDs, including dropped tables; `after` is an opaque table ID cursor |
+| `POST /api/v1/sources/schema-history` `{koid, before?, at?, limit?, tenant?, legacy?}` | admin | bounded table revisions or an exact revision; timestamps are strings; `legacy: true` reads unverified pre-provenance history only |
+| `POST /api/v1/sources/schema-tables` `{source, after?, limit?, tenant?, legacy?}` | admin | bounded pages of recorded table names and IDs, including dropped tables; `after` is a table ID cursor; `legacy: true` lists unverified pre-provenance records only |
 | `POST /api/v1/sources/import` `{source, containers, tenant?}` | admin | copy tables |
 
 Recorded table pages use a tenant-and-source index of discovery-authored records. A database
 upgraded from a release that allowed generic admin edits to source metadata starts with an empty
-trusted source catalog. Run Discover for each configured source to re-record its current schema;
-older source rows stay in general knowledge history but are excluded from source-specific views.
-The upgrade removes old index keys in bounded pages. Subsequent discovery retains tombstoned table
+trusted source catalog. Run Discover for each configured source to re-record its current schema.
+Studio's **Legacy unverified history** button reads older table revisions separately, including
+dropped tables. The API requires `legacy: true` for that read-only view and labels its records
+`legacy_unverified`; neither the list nor its revisions establish connector origin or become
+discovery input. A trusted record is refused by the legacy history path, and an unverified record
+is refused by the trusted history path. Historical revision reads check the current head and every
+examined revision for tenant and read access. The legacy list scans at most `limit + 1` IDs in the
+tenant's type index per call, so sparse sources can have an empty page with a next cursor.
+The upgrade removes old trusted-index keys in bounded pages. Subsequent discovery retains tombstoned table
 heads in the source catalog. Discovery metadata is
 excluded from background embedding so a schema revision changes only when discovery records it.
 Its source prefix is an HMAC under a database-local key, so an encrypted source name is not
