@@ -6119,12 +6119,21 @@ impl Kernel {
         koid: &KOID,
     ) -> KResult<Vec<(u64, KnowledgeObject)>> {
         let ctx = ctx.into();
+        let snap = self.snapshot_now();
+        let head = self.object_at(koid, snap)?.ok_or(KError::NotFound(*koid))?;
+        self.auth
+            .read()
+            .unwrap()
+            .authorize(&ctx.subject, &head, Action::Read)?;
         let mut out = Vec::new();
         let versions = self.objects.scan_versions(koid)?;
         let auth = self.auth.read().unwrap();
         let mut masker = auth.masker(&ctx.subject);
         for (ts, mut ko) in versions {
-            if ko.lifecycle.state == LifecycleState::Deleted {
+            if ts > snap
+                || ko.metadata.tenant != head.metadata.tenant
+                || ko.lifecycle.state == LifecycleState::Deleted
+            {
                 continue;
             }
             if auth.authorize(&ctx.subject, &ko, Action::Read).is_err() {
@@ -6140,8 +6149,9 @@ impl Kernel {
     }
 
     /// A newest-first history page. Both the current head and every returned version must be
-    /// readable at one snapshot. The cursor is an exclusive commit timestamp; each page
-    /// examines at most `limit + 1` versions, regardless of the object's revision count.
+    /// readable at one snapshot. A denied, deleted, or cross-tenant revision ends the visible
+    /// chain; the cursor never exposes a hidden revision's timestamp. A full page always has a
+    /// cursor, even when the next page is empty. Each page examines at most `limit` versions.
     pub fn history_page(
         &self,
         ctx: impl Into<KnowledgeContext>,
@@ -6168,15 +6178,10 @@ impl Kernel {
         }
         .min(snap);
         let mut out = Vec::new();
-        let mut last_scanned = None;
-        for index in 0..=limit {
+        for _ in 0..limit {
             let Some((ts, _)) = self.repo.get_version_at(koid, at)? else {
                 return Ok((out, None));
             };
-            if index == limit {
-                return Ok((out, last_scanned));
-            }
-            last_scanned = Some(ts);
             match self.get_at(ctx.clone(), koid, ts) {
                 Ok(ko)
                     if ko.metadata.tenant == head.metadata.tenant
@@ -6184,7 +6189,7 @@ impl Kernel {
                 {
                     out.push((ts, ko))
                 }
-                Ok(_) | Err(KError::AccessDenied { .. }) => {}
+                Ok(_) | Err(KError::AccessDenied { .. }) => return Ok((out, None)),
                 Err(e) => return Err(e),
             }
             at = match ts.checked_sub(1) {
@@ -6192,7 +6197,8 @@ impl Kernel {
                 None => return Ok((out, None)),
             };
         }
-        Ok((out, None))
+        let cursor = out.last().map(|(ts, _)| *ts);
+        Ok((out, cursor))
     }
 
     // ---- v0.3 K3: derivation (anti-CRUD-cosplay, review H4/H6) ---------------
@@ -6641,6 +6647,9 @@ impl Kernel {
             .is_err()
         {
             return Ok(None);
+        }
+        if let Some(ref fc) = self.field_crypto {
+            self.decrypt_read(fc, subject.tenant.as_deref(), &mut ko)?;
         }
         masker.apply(&mut ko);
         Ok(Some(ko))
@@ -8461,6 +8470,51 @@ mod tests {
             ),
             "the old readable revision cannot bypass current-head revocation"
         );
+    }
+
+    #[test]
+    fn history_page_cursor_does_not_signal_an_inaccessible_older_revision() {
+        let (k, _clock) = kernel();
+        let alice = Subject::new("alice");
+        let bob = Subject::new("bob");
+        let mut hidden = RememberRequest::create(alice.clone(), meta("fact"));
+        hidden.security = Some(SecurityDescriptor {
+            owner: "alice".into(),
+            acl: vec![],
+            classification: None,
+        });
+        let hidden_id = k.remember(hidden).unwrap().koid;
+        let readable = SecurityDescriptor {
+            owner: "alice".into(),
+            acl: vec![AclEntry {
+                principal: "bob".into(),
+                action: Action::Read,
+                effect: Effect::Allow,
+            }],
+            classification: None,
+        };
+        let mut update = RememberRequest::update(alice.clone(), hidden_id, meta("fact"));
+        update.security = Some(readable.clone());
+        k.remember(update).unwrap();
+        let mut one = RememberRequest::create(alice, meta("fact"));
+        one.security = Some(readable);
+        let one_id = k.remember(one).unwrap().koid;
+
+        let (hidden_first, hidden_cursor) = k.history_page(&bob, &hidden_id, None, 1).unwrap();
+        let (one_first, one_cursor) = k.history_page(&bob, &one_id, None, 1).unwrap();
+        assert_eq!(hidden_first.len(), 1);
+        assert_eq!(one_first.len(), 1);
+        assert_eq!(hidden_cursor.is_some(), one_cursor.is_some());
+        assert!(k
+            .history_page(&bob, &hidden_id, hidden_cursor, 1)
+            .unwrap()
+            .0
+            .is_empty());
+        assert!(k
+            .history_page(&bob, &one_id, one_cursor, 1)
+            .unwrap()
+            .0
+            .is_empty());
     }
 
     #[test]

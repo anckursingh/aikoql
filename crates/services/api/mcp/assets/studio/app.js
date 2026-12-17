@@ -264,10 +264,13 @@ function initApp() {
 const TENANT_SELECTS = ['query-tenant', 'ontology-tenant', 'sources-tenant', 'ask-tenant', 'graph-tenant'];
 let tenantContext = '';
 function applyTenantContext() {
+  const sourceBefore = document.getElementById('sources-tenant')?.value;
   TENANT_SELECTS.forEach(id => {
     const sel = document.getElementById(id);
     if (sel && sel.value !== tenantContext) sel.value = tenantContext;
   });
+  const sourceAfter = document.getElementById('sources-tenant')?.value;
+  if (sourceBefore !== sourceAfter) resetSourceScope(sourceAfter);
   const g = document.getElementById('tenant-context');
   if (g && g.value !== tenantContext) g.value = tenantContext;
 }
@@ -1193,6 +1196,12 @@ function invalidateLoadedOntologyAfterWrite() {
   editorState.draft = null;
   document.getElementById('ontology-edit-publish').disabled = true;
 }
+function ontologyWriteCommitted(scope) {
+  const selected = document.getElementById('ontology-tenant').value;
+  if (ontologyLoadedScope !== scope && selected !== scope) return;
+  invalidateLoadedOntologyAfterWrite();
+  if (selected === scope) loadOntologyPanel(true);
+}
 function currentOntologyContext() {
   const tenant = document.getElementById('ontology-tenant').value;
   if (ontologyLoadedScope !== tenant || ontologyVersion === null) return null;
@@ -1757,6 +1766,7 @@ async function publishOntologyDraft() {
     return;
   }
   const epoch = editorState.epoch;
+  const scope = editorState.scope;
   const body = {definition: editorState.draft};
   if (editorState.scope) body.tenant = editorState.scope;
   body.expected_active_version = editorState.version || 0;
@@ -1766,10 +1776,11 @@ async function publishOntologyDraft() {
   out.textContent = 'Publishing checked draft…';
   try {
     const r = (await apiPost('/api/v1/ontology', body)).data;
-    if (epoch !== editorState.epoch) return;
-    out.innerHTML = '<div style="color:var(--green);">Published revision '+esc(r.version)+'.</div>';
-    editorState.dirty = false;
-    await loadOntologyPanel(true);
+    if (epoch === editorState.epoch) {
+      out.innerHTML = '<div style="color:var(--green);">Published revision '+esc(r.version)+'.</div>';
+      editorState.dirty = false;
+    }
+    ontologyWriteCommitted(scope);
   } catch (e) {
     if (epoch === editorState.epoch) out.innerHTML = '<div role="alert" class="error-text">'+esc(e.message)+' — reload this panel if the ontology changed.</div>';
   }
@@ -1894,10 +1905,8 @@ async function rollbackOntology(el) {
   const out = document.getElementById('ontology-history-detail');
   try {
     const r = (await apiPost('/api/v1/ontology/rollback', ontologyScope({to_version: to, expected_version: ontologyVersion}))).data;
-    if (!ontologyContextStillCurrent(context)) return;
-    out.innerHTML = '<span style="color:var(--green);">Revision '+esc(r.version)+' published ('+esc(r.semantic_version)+').</span>';
-    invalidateLoadedOntologyAfterWrite();
-    await loadOntologyPanel(true);
+    if (ontologyContextStillCurrent(context)) out.innerHTML = '<span style="color:var(--green);">Revision '+esc(r.version)+' published ('+esc(r.semantic_version)+').</span>';
+    ontologyWriteCommitted(context.tenant);
   } catch (e) { if (ontologyContextStillCurrent(context)) out.innerHTML = '<span class="error-text">'+esc(e.message)+'</span>'; }
 }
 async function certifyElement() {
@@ -2130,13 +2139,12 @@ async function discoverOntology(save) {
   msg.innerHTML = '<span style="color:var(--muted);">Discovering from stored KOs...</span>';
   try {
     const data = await apiPost('/api/v1/discover-ontology', tenant ? {preview: !save, tenant} : {preview: !save});
+    if (save) ontologyWriteCommitted(tenant);
     if (!ontologyReadStillCurrent(epoch, tenant) || serial !== discoverEpoch) return;
     const d = data.data || data;
     const html = esc(d.classes)+' classes, '+esc(d.relationships)+' relationships, '+esc(d.mappings)+' mappings from '+esc((d.types_discovered||[]).length)+' types';
     if (save) {
       msg.innerHTML = '<span style="color:var(--green);">✓ Saved: '+html+esc(d.changed===false?' (unchanged)':'')+'.</span>';
-      invalidateLoadedOntologyAfterWrite();
-      loadOntologyPanel(true);
     } else {
       msg.innerHTML = '<span style="color:var(--accent);">Proposal: '+html+' — not saved yet.</span> <button class="btn btn-pri btn-sm" data-click="discoverOntologySave">Save discovered ontology</button>';
     }
@@ -2169,12 +2177,11 @@ async function saveOntology() {
     payload.expected_active_koid = advancedState.koid;
     if (advancedState.source === 'manual') payload.expected_version = advancedState.version;
     const r = await apiPost('/api/v1/ontology', payload);
-    if (epoch !== advancedState.epoch) return;
+    if (epoch !== advancedState.epoch) { ontologyWriteCommitted(tenant); return; }
     const d = r.data || r;
     msg.innerHTML = '<span style="color:var(--green);">✓ Ontology saved (revision '+esc(d.version)+').</span>';
     advancedState.dirty = false;
-    invalidateLoadedOntologyAfterWrite();
-    loadOntologyPanel(true);
+    ontologyWriteCommitted(tenant);
   } catch(e) {
     if (epoch === advancedState.epoch) msg.innerHTML = '<span style="color:var(--red);">'+esc(e.message)+' — reload the panel if the ontology changed since you opened it.</span>';
   }
@@ -3147,6 +3154,7 @@ function resetSourceScope(scope) {
     recordEpoch: sourcesState.recordEpoch + 1, previewEpoch: sourcesState.previewEpoch + 1,
     draftEpoch: sourcesState.draftEpoch + 1, publishEpoch: sourcesState.publishEpoch + 1});
   document.getElementById('sources-preview').textContent = '';
+  document.getElementById('sources-list').innerHTML = '<div class="loading">Loading this tenant’s sources…</div>';
   document.getElementById('sources-result').textContent = '';
   document.getElementById('sources-schema-history').style.display = 'none';
   document.getElementById('sources-schema-history').textContent = '';
@@ -3597,14 +3605,14 @@ async function applySourceOntology() {
   const publishSerial = ++sourcesState.publishEpoch;
   const body = sourcesBody(Object.assign({sources: sourcesState.names, merges: sourcesState.merges, preview: false, fingerprints: sourcesState.fingerprints}, declaredBody(sourcesState.names)));
   if (sourcesState.activeVersion !== null && sourcesState.activeVersion !== undefined) body.expected_version = sourcesState.activeVersion;
+  sourcesState.fingerprints = null;
   try {
     const r = (await apiPost('/api/v1/sources/ontology', body)).data;
+    if (r.saved) ontologyWriteCommitted(body.tenant || '');
     if (sourcesState.epoch !== epoch || publishSerial !== sourcesState.publishEpoch) return;
-    if (r.saved) invalidateLoadedOntologyAfterWrite();
     if (draftSerial !== sourcesState.draftEpoch || previewSerial !== sourcesState.previewEpoch) {
       sourcesState.fingerprints = null;
       sourcesMsg('Published the previous preview. Newer edits need another preview.');
-      if (r.saved) loadOntologyPanel(true);
       return;
     }
     sourcesMsg(r.saved ? 'Published — ontology version ' + r.version + '.' : 'Nothing to change — the ontology already matches.');
@@ -3612,7 +3620,6 @@ async function applySourceOntology() {
     sourcesState.fingerprints = null;
     // what was just published is now the ontology's, not pending: the next preview reports it
     if (r.saved) { sourcesState.identities = {}; sourcesState.links = []; sourcesState.assertions = []; }
-    if (r.saved && document.getElementById('panel-ontology')) loadOntologyPanel(true);
   } catch (e) {
     if (sourcesState.epoch !== epoch || publishSerial !== sourcesState.publishEpoch) return;
     sourcesMsg(/schema changed/.test(e.message) ? 'The schema changed since the preview — preview again.' : e.message);
