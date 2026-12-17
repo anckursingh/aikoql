@@ -326,6 +326,22 @@ mod tests {
     }
 
     #[test]
+    fn query_tokens_never_reach_the_fabric_upstream() {
+        assert!(target("http://localhost:9000", "/fabric/v1/catalog?token=stolen").is_none());
+        assert!(target("http://localhost:9000", "/fabric/v1/catalog?%74oken=stolen").is_none());
+    }
+
+    #[test]
+    fn tenant_binding_requires_a_grant_and_an_unambiguous_selection() {
+        assert_eq!(select_org(Some("alpha"), false, &["alpha".into(), "beta".into()], None), Ok("alpha".into()));
+        assert!(select_org(Some("beta"), false, &["alpha".into()], None).is_err());
+        assert!(select_org(None, false, &["alpha".into(), "beta".into()], None).is_err());
+        assert_eq!(select_org(None, false, &["alpha".into()], None), Ok("alpha".into()));
+        assert_eq!(select_org(Some("beta"), true, &[], None), Ok("beta".into()));
+        assert!(select_org(Some("aikoql:catalog"), true, &[], None).is_err());
+    }
+
+    #[test]
     fn target_keeps_the_query_and_refuses_escapes() {
         let base = "http://127.0.0.1:8088";
         assert_eq!(
