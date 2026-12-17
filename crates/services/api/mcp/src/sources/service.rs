@@ -199,7 +199,7 @@ pub(crate) fn tool_sources_list(k: &Kernel, args: &J) -> Result<J, String> {
 }
 
 /// A bounded catalog of recorded source tables, including heads that were tombstoned.
-/// The cursor advances over index entries, so unrelated sources cannot force an unbounded scan.
+/// The cursor advances through this source's provenance-checked index, not another source's KOs.
 pub(crate) fn tool_source_schema_tables(k: &Kernel, args: &J) -> Result<J, String> {
     let o = args_obj(args)?;
     let tenant = tenant_arg(o)?;
@@ -220,9 +220,9 @@ pub(crate) fn tool_source_schema_tables(k: &Kernel, args: &J) -> Result<J, Strin
     let mut subject = crate::session::subject_of(args);
     subject.tenant = tenant.clone();
     let page = k
-        .tenant_type_koids_page_after_koid(
+        .source_table_koids_page(
             tenant.as_deref(),
-            store::T_TABLE,
+            &source,
             after.as_ref(),
             limit as usize + 1,
         )

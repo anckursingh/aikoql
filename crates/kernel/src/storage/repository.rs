@@ -57,6 +57,9 @@ const K_REVIEW_DECISION_INDEX: &[u8] = b"meta/review_decision_index";
 /// The tenant-scoped type index: `ttype/` + tenant tag + type name + koid. A reader walks only
 /// its own tenant's entries, so what it examines never depends on another tenant's data.
 const P_TTYPE: &[u8] = b"ttype/";
+/// Recorded source-table heads, keyed by tenant and source before the KOID.
+const P_SOURCE_TABLE: &[u8] = b"stable/";
+const K_SOURCE_TABLE_INDEX: &[u8] = b"meta/source_table_index";
 /// Written last by the tenant-index backfill; a read without it refuses (never answers empty).
 const K_TENANT_TYPE_INDEX: &[u8] = b"meta/tenant_type_index";
 /// Heads read and written per backfill batch: one page at a time, never the whole store.
@@ -230,6 +233,19 @@ fn ttype_prefix(tenant: Option<&str>, type_name: &str) -> Vec<u8> {
 }
 fn ttype_key(tenant: Option<&str>, type_name: &str, koid: &KOID) -> Vec<u8> {
     let mut v = ttype_prefix(tenant, type_name);
+    v.extend_from_slice(koid.as_bytes());
+    v
+}
+fn source_table_prefix(tenant: Option<&str>, source: &str) -> Vec<u8> {
+    let mut v = Vec::with_capacity(P_SOURCE_TABLE.len() + 17 + 4 + source.len() + KOID_LEN);
+    v.extend_from_slice(P_SOURCE_TABLE);
+    v.extend_from_slice(&tenant_tag(tenant));
+    v.extend_from_slice(&(source.len() as u32).to_be_bytes());
+    v.extend_from_slice(source.as_bytes());
+    v
+}
+fn source_table_key(tenant: Option<&str>, source: &str, koid: &KOID) -> Vec<u8> {
+    let mut v = source_table_prefix(tenant, source);
     v.extend_from_slice(koid.as_bytes());
     v
 }
@@ -683,23 +699,113 @@ impl KnowledgeRepository {
         Ok(page_koids(&prefix, rows))
     }
 
-    /// Page a tenant's type index from a typed object ID. Callers never supply raw index keys.
-    pub fn scan_tenant_type_page_after_koid(
+    pub fn write_source_table_index(
+        &self,
+        batch: &mut WriteBatch,
+        tenant: Option<&str>,
+        source: &str,
+        id: &KOID,
+    ) {
+        batch.put(source_table_key(tenant, source, id), vec![]);
+    }
+
+    pub fn delete_source_table_index(
+        &self,
+        batch: &mut WriteBatch,
+        tenant: Option<&str>,
+        source: &str,
+        id: &KOID,
+    ) {
+        batch.del(source_table_key(tenant, source, id));
+    }
+
+    /// Reads only one configured source's entries and refuses an unbuilt index on a standby.
+    pub fn scan_source_table_page(
         &self,
         tenant: Option<&str>,
-        type_name: &str,
+        source: &str,
         after: Option<&KOID>,
         limit: usize,
     ) -> KResult<TypePage> {
-        self.tenant_index_built()?;
-        let prefix = ttype_prefix(tenant, type_name);
-        let cursor = after.map(|id| ttype_key(tenant, type_name, id));
+        if self.engine().get(K_SOURCE_TABLE_INDEX)?.is_none() {
+            return Err(KError::Store(
+                "the source-table index is not built yet; reopen the store on a primary".into(),
+            ));
+        }
+        let prefix = source_table_prefix(tenant, source);
+        let cursor = after.map(|id| source_table_key(tenant, source, id));
         let rows = self.engine().scan_page(&prefix, cursor.as_deref(), limit)?;
         let page = page_koids(&prefix, rows);
         if page.koids.len() != page.examined {
-            return Err(KError::Codec("invalid tenant type index entry".into()));
+            return Err(KError::Codec("invalid source-table index entry".into()));
         }
         Ok(page)
+    }
+
+    /// One-time paged backfill. Historical caller-built KOs are excluded by their first event
+    /// actor, even if an admin gave them the same owner and source properties as discovery KOs.
+    pub fn backfill_source_table_index(&self) -> KResult<usize> {
+        if self.engine().get(K_SOURCE_TABLE_INDEX)?.is_some() {
+            return Ok(0);
+        }
+        let mut indexed = 0;
+        let mut cursor: Option<Vec<u8>> = None;
+        loop {
+            let heads = self
+                .engine()
+                .scan_page(P_HEAD, cursor.as_deref(), BACKFILL_PAGE)?;
+            let Some((last, _)) = heads.last() else {
+                break;
+            };
+            cursor = Some(last.clone());
+            let mut batch = WriteBatch::new();
+            for (key, _) in heads {
+                if key.len() != P_HEAD.len() + KOID_LEN {
+                    return Err(KError::Codec("invalid source-table backfill head".into()));
+                }
+                let mut bytes = [0u8; KOID_LEN];
+                bytes.copy_from_slice(&key[P_HEAD.len()..]);
+                let id = KOID(bytes);
+                let Some((_, ts, _)) = self.get_head(&id)? else {
+                    continue;
+                };
+                let Some(ko) = self.get_object_version(&id, ts)? else {
+                    continue;
+                };
+                if ko.metadata.type_name != "aikoql:source-table"
+                    || ko.security.owner != "system"
+                    || !ko.security.acl.is_empty()
+                    || ko.security.classification.is_some()
+                {
+                    continue;
+                }
+                let Some(first) = ko.event_refs.first() else {
+                    continue;
+                };
+                if !self
+                    .get_event(first.seq)?
+                    .is_some_and(|e| e.actor == "source-discovery")
+                {
+                    continue;
+                }
+                if let Some(crate::knowledge::kom::Value::Text(source)) =
+                    ko.properties.get("source")
+                {
+                    self.write_source_table_index(
+                        &mut batch,
+                        ko.metadata.tenant.as_deref(),
+                        source,
+                        &id,
+                    );
+                    indexed += 1;
+                }
+            }
+            self.write_batch(&batch)?;
+        }
+        let mut batch = WriteBatch::new();
+        batch.put(K_SOURCE_TABLE_INDEX.to_vec(), vec![]);
+        self.write_batch(&batch)?;
+        Ok(indexed)
     }
 
     /// `scan_type` over `tenant`'s entries only.

@@ -110,7 +110,10 @@ impl SemanticEngine {
         // its publication stores, a certification, a governance policy) is not content to embed,
         // and the kernel refuses to version it outside publication: an enrichment write would
         // move the version its editors' compare-and-swap names.
-        if is_governed_type(&ko.metadata.type_name) {
+        if is_governed_type(&ko.metadata.type_name)
+            || ko.metadata.type_name.starts_with("aikoql:source-")
+            || ko.metadata.type_name == "aikoql:schema-run"
+        {
             return Ok(());
         }
         // AG-23b2: the bound model is the enrichment target — skip only when
@@ -650,6 +653,35 @@ mod tests {
         })
         .unwrap()
         .koid
+    }
+
+    #[test]
+    fn background_enrichment_skips_source_schema_records() {
+        let k = mk();
+        let admin = Subject::with_roles("admin", &["admin"]);
+        let table = remember_body(&k, &admin, "aikoql:source-table", "schema fields");
+        let provider = Arc::new(RecordingProvider::new());
+        let engine = Arc::new(SemanticEngine::new(provider.clone()));
+        let sched = Scheduler::new();
+        sched.register(engine.clone());
+        sched.start_all(&k).unwrap();
+        let control = remember_body(&k, &admin, "fact", "ordinary content");
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while engine.water() < k.journal_head().unwrap().0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "enrichment watermark stalled"
+            );
+            std::thread::yield_now();
+        }
+        sched.shutdown_all();
+        assert_eq!(
+            provider.requested().len(),
+            1,
+            "only the ordinary control was embedded"
+        );
+        assert_eq!(k.get(&admin, &table).unwrap().version, 1);
+        assert_eq!(k.get(&admin, &control).unwrap().version, 2);
     }
 
     /// A bound collection enriches with its bound model; an unbound one keeps

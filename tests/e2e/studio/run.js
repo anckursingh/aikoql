@@ -374,8 +374,9 @@ async function main() {
     await page.click('[data-click="rollbackOntology"][data-version="1"]'); await page.waitForTimeout(1500);
     page.removeAllListeners('dialog'); page.on('dialog', d => { dialogs++; d.dismiss().catch(() => {}); });
     ok('rolling back publishes a new revision', /revision 3/.test(await page.innerText('#ontology-status')) && JSON.stringify(await histRows()) === '["3","2","1"]', JSON.stringify(await histRows()));
-    ok('rollback keeps a committed-write acknowledgement after its refresh', /rollback published revision 3/i.test(await page.innerText('#ontology-save-msg')));
-    ok('the newest version is the rollback', /rollback/.test(await page.innerText('#ontology-history tr[data-version="3"]')), await page.innerText('#ontology-history'));
+    ok('rollback keeps a committed-write acknowledgement after its refresh', /rollback published revision 3/i.test(await page.innerText('#ontology-write-status')));
+    await page.waitForSelector('#ontology-history tr[data-version="3"]', {timeout: 10000}).catch(() => {});
+    ok('the newest version is the rollback', /rollback/.test(await page.locator('#ontology-history tr[data-version="3"]').textContent().catch(() => '')), await page.innerText('#ontology-history'));
     ok('a version cannot be rolled back to itself', (await page.$('[data-click="rollbackOntology"][data-version="3"]')) === null);
     // switching tenant must swap the editor to that tenant's ontology (empty if
     // none), never leave another scope's text to be saved over it
@@ -823,6 +824,7 @@ async function main() {
     await page.waitForFunction(run => document.querySelector('#ontology-review-run')?.value === run, newestRun);
     await releaseFirstRecord(); await page.waitForTimeout(200);
     ok('late same-tenant recording cannot replace the newer run', await page.inputValue('#ontology-review-run') === newestRun);
+    ok('late recorded run remains acknowledged with its origin', /Recorded.*run/.test(await page.innerText('#toasts')) && (await page.innerText('#toasts')).includes(olderRun));
     await page.unroute('**/api/v1/sources/proposals', outOfOrderRecord);
     await tryClick('[data-click="recordSourceProposals"]');
     const recordedRun = await page.locator('#ontology-review-run').inputValue({timeout: 1000}).catch(() => '');
@@ -841,6 +843,8 @@ async function main() {
     const decidedText = await page.innerText('#ontology-review-detail', {timeout: 1000}).catch(() => '');
     const decidedStatus = await page.innerText('#ontology-review-status', {timeout: 1000}).catch(() => '');
     ok('a version-pinned review decision reports the approved state', /approved/.test(decidedText), decidedStatus+' '+decidedText.slice(0, 250));
+    await page.waitForFunction(() => /approved/.test(document.querySelector('#ontology-review-list')?.innerText || ''), null, {timeout: 4000}).catch(() => {});
+    ok('a committed decision refreshes its run row', /approved/.test(await page.innerText('#ontology-review-list')));
     const inspectedKoid = await page.locator('#ontology-review-list [data-click="viewReviewProposal"]').first().getAttribute('data-koid');
     const partialEvidence = Array.from({length: 20}, (_, i) => ({koid: i.toString(16).padStart(32, '0'), version: 1, properties: {subject: 'evidence '+i}}));
     const partialReviewRoute = route => {
@@ -899,6 +903,7 @@ async function main() {
     await page.fill('#ontology-review-run', 'd'.repeat(32));
     await releaseDecisionRefresh(); await page.waitForTimeout(200);
     ok('late decision refresh cannot report success under another run', !/Decision recorded/.test(await page.innerText('#ontology-review-status')));
+    ok('a decision committed before a run change retains an origin-labelled notice', /Decision.*recorded/.test(await page.innerText('#toasts')));
     await page.unroute('**/api/v1/ontology/review-run', holdDecisionRefresh);
     await page.unroute('**/api/v1/ontology/review', stubDecision);
     await page.fill('#ontology-review-run', recordedRun);
@@ -1241,7 +1246,7 @@ async function main() {
       await screenshot('pr16-structured-editor', '#ontology-editor');
       await tryClick('[data-click="publishOntologyDraft"]');
       ok('the class edit saves under the loaded revision', /Edited in the structured workbench/.test(await page.innerText('#ontology-classes')));
-      ok('structured publish keeps a committed-write acknowledgement after its refresh', /structured draft published revision/i.test(await page.innerText('#ontology-save-msg')));
+      ok('structured publish keeps a committed-write acknowledgement after its refresh', /structured draft published revision/i.test(await page.innerText('#ontology-write-status')));
       await page.selectOption('#ontology-edit-item', 'new');
       await page.fill('#ontology-edit-class-name', 'Discarded draft');
       let releaseValidation, validationStarted;
@@ -1972,6 +1977,7 @@ async function main() {
     await staleOntologyPage.fill('#ontology-edit-class-description', 'Preserved draft after another write');
     const advancedForWrite = JSON.parse(await staleOntologyPage.inputValue('#ontology-yaml-input'));
     advancedForWrite.namespace += '-new-head';
+    await staleOntologyPage.click('details:has(#ontology-yaml-input) summary');
     await staleOntologyPage.fill('#ontology-yaml-input', JSON.stringify(advancedForWrite));
     await staleOntologyPage.click('[data-click="saveOntology"]');
     await staleOntologyPage.waitForFunction(() => /Ontology changed/.test(document.querySelector('#ontology-status')?.innerText || ''));
@@ -2003,4 +2009,7 @@ main().then(() => {
   for (const r of results) console.log(r[0], '-', r[1], r[2] ? `  [${r[2].slice(0, 220)}]` : '');
   console.log(`\n${results.length - failed.length}/${results.length} passed`);
   process.exit(failed.length ? 1 : 0);
-}).catch(e => { console.error('HARNESS ERROR:', e); process.exit(1); });
+}).catch(e => {
+  for (const r of results.slice(-20)) console.error(r[0], '-', r[1], r[2] ? ` [${r[2].slice(0, 220)}]` : '');
+  console.error('HARNESS ERROR:', e); process.exit(1);
+});

@@ -73,6 +73,9 @@ fn owned(k: &Kernel, src: &SourceConfig, ty: &str) -> Result<Vec<KnowledgeObject
         .filter(|ko| {
             ko.metadata.tenant.as_deref() == src.tenant.as_deref()
                 && text(ko, key) == Some(src.name.as_str())
+                && ko.security.owner == "system"
+                && ko.security.acl.is_empty()
+                && ko.security.classification.is_none()
         })
         .collect())
 }

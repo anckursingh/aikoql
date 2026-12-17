@@ -427,6 +427,42 @@ fn decay_leaves_governed_records_alone() {
     );
 }
 
+#[test]
+fn background_memory_jobs_leave_source_schema_versions_alone() {
+    let k = open("source-schema-jobs");
+    let admin = subject();
+    let mut ids = Vec::new();
+    for name in ["one", "two"] {
+        let mut req = RememberRequest::create(
+            admin.clone(),
+            Metadata {
+                type_name: "aikoql:source-table".into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec![],
+            },
+        );
+        req.properties
+            .insert("source".into(), Value::Text("crm".into()));
+        req.properties
+            .insert("name".into(), Value::Text(name.into()));
+        req.properties
+            .insert("body".into(), Value::Text("same schema".into()));
+        ids.push(k.remember(req).unwrap().koid);
+    }
+    let ordinary = memory(&k, "shared", Origin::Agent("ag13".into()));
+    k.record_access(&ids);
+    k.record_access(std::slice::from_ref(&ordinary));
+    decay(&k, &admin, SESSION_TTL_MS, DEMOTE_BELOW).unwrap();
+    note(&k, "duplicate", "x");
+    note(&k, "duplicate", "x");
+    assert_eq!(consolidate(&k, &admin, THRESHOLD).unwrap().len(), 1);
+    for id in ids {
+        assert_eq!(k.get(&admin, &id).unwrap().version, 1);
+    }
+    assert_eq!(k.get(&admin, &ordinary).unwrap().version, 2);
+}
+
 /// Two publications store near-identical decisions and impact reports (they differ in the
 /// ontology they name). Consolidation must not try to merge governed records: the kernel
 /// refuses it, and that refusal would end the run for every other type.

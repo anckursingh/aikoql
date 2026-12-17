@@ -850,6 +850,25 @@ pub struct Kernel {
     pub(crate) statistics_cache: Arc<RwLock<HashMap<String, Statistics>>>,
 }
 
+fn recorded_source_table<'a>(ko: &'a KnowledgeObject, actor: &str) -> Option<&'a str> {
+    if actor != "source-discovery"
+        || ko.metadata.type_name != "aikoql:source-table"
+        || ko.security.owner != "system"
+        || !ko.security.acl.is_empty()
+        || ko.security.classification.is_some()
+    {
+        return None;
+    }
+    match ko.properties.get("source") {
+        Some(Value::Text(s)) => Some(s),
+        _ => None,
+    }
+}
+
+fn is_source_schema_type(ty: &str) -> bool {
+    ty.starts_with("aikoql:source-") || ty == "aikoql:schema-run"
+}
+
 /// REC-002: the persisted schemas. Fail closed — a corrupt schema row
 /// must not silently drop constraints.
 fn load_schemas(repo: &KnowledgeRepository) -> KResult<SchemaRegistry> {
@@ -942,6 +961,10 @@ impl Kernel {
             let indexed = repo.backfill_tenant_type_index()?;
             if indexed > 0 {
                 eprintln!("tenant type index: backfilled {indexed} objects");
+            }
+            let source_tables = repo.backfill_source_table_index()?;
+            if source_tables > 0 {
+                eprintln!("source table index: backfilled {source_tables} records");
             }
         }
         // Prior releases found review state by scanning every DECIDES edge.
@@ -2538,6 +2561,14 @@ impl Kernel {
             &ko.metadata.type_name,
             &ko.koid,
         );
+        if let Some(source) = recorded_source_table(&ko, actor) {
+            self.repo.write_source_table_index(
+                &mut batch,
+                ko.metadata.tenant.as_deref(),
+                source,
+                &ko.koid,
+            );
+        }
         self.repo.put_event(&mut batch, seq, &ke);
         self.repo.put_journal(&mut batch, seq, audit, commit_ts);
         // AG-32b: the usage head watermark rides every commit so a clean
@@ -2900,6 +2931,11 @@ impl Kernel {
             .authorize(&ctx.subject, &head, Action::Write)?;
         // a governed record's version is its editors' compare-and-swap: only publication moves it
         crate::knowledge::governance::check_governed_head(&head)?;
+        if is_source_schema_type(&head.metadata.type_name) {
+            return Err(KError::InvalidObject(
+                "source schema records are not salience content".into(),
+            ));
+        }
         // HLC packs epoch_ms << 16 | counter — the raw clock compares in
         // plain millis, so the age must decode the packed timestamp.
         let age_ms = self.clock_now().saturating_sub(head.commit_ts >> 16);
@@ -2960,6 +2996,11 @@ impl Kernel {
         // editors name, and only publication moves it. Checked after authorization, so a caller
         // out of the record's tenant gets the same NotFound as for an id nothing was stored under.
         crate::knowledge::governance::check_governed_head(&head)?;
+        if is_source_schema_type(&head.metadata.type_name) {
+            return Err(KError::InvalidObject(
+                "source schema records are not enrichment content".into(),
+            ));
+        }
         let cur_v = head.version;
         let expected = expected_version.unwrap_or(cur_v);
         if expected != cur_v {
@@ -5380,6 +5421,14 @@ impl Kernel {
                 &ko.metadata.type_name,
                 &koid,
             );
+            if let Some(source) = recorded_source_table(&ko, &ke.actor) {
+                self.repo.write_source_table_index(
+                    &mut batch,
+                    ko.metadata.tenant.as_deref(),
+                    source,
+                    &koid,
+                );
+            }
             self.repo.put_event(&mut batch, seq, &ke);
             events.push(ke);
             prev_audit = audit;
@@ -5899,6 +5948,16 @@ impl Kernel {
                     self.repo
                         .delete_type_index(&mut batch, tenant.as_deref(), ty, koid);
                 }
+                if head.metadata.type_name == "aikoql:source-table" {
+                    if let Some(Value::Text(source)) = head.properties.get("source") {
+                        self.repo.delete_source_table_index(
+                            &mut batch,
+                            head.metadata.tenant.as_deref(),
+                            source,
+                            koid,
+                        );
+                    }
+                }
                 for ts in versions {
                     self.repo.delete_object_version(&mut batch, koid, ts);
                 }
@@ -6151,7 +6210,8 @@ impl Kernel {
     /// A bounded page of source-table schema revisions. Discovery writes these with one fixed
     /// tenant and security descriptor. Refuse a broken lineage before returning any later page;
     /// a numeric cursor is safe only while every scanned revision has that same access policy.
-    /// Tombstones are scanned but not returned. At most `limit + 1` revisions are examined per
+    /// Tombstones and legacy background enrichment versions are scanned but not returned.
+    /// At most `limit + 1` revisions are examined per
     /// call; even the extra cursor probe passes the same invariant and authorization checks.
     pub fn source_schema_history_page(
         &self,
@@ -6212,7 +6272,14 @@ impl Kernel {
                 return Ok((out, last_scanned));
             }
             last_scanned = Some(ts);
-            if ko.lifecycle.state != LifecycleState::Deleted {
+            let recorded = match ko.event_refs.last() {
+                Some(event) => self
+                    .repo
+                    .get_event(event.seq)?
+                    .is_some_and(|e| e.actor == "source-discovery"),
+                None => false,
+            };
+            if ko.lifecycle.state != LifecycleState::Deleted && recorded {
                 if let Some(ref fc) = self.field_crypto {
                     self.decrypt_read(fc, ctx.tenant.as_deref(), &mut ko)?;
                 }
@@ -6550,16 +6617,16 @@ impl Kernel {
             .scan_tenant_type_page(tenant, type_name, after, limit)
     }
 
-    /// A bounded tenant type page with an object-ID cursor for external catalog readers.
-    pub fn tenant_type_koids_page_after_koid(
+    /// One source's recorded table IDs; the index includes tombstoned heads.
+    pub fn source_table_koids_page(
         &self,
         tenant: Option<&str>,
-        type_name: &str,
+        source: &str,
         after: Option<&KOID>,
         limit: usize,
     ) -> KResult<crate::storage::repository::TypePage> {
         self.repo
-            .scan_tenant_type_page_after_koid(tenant, type_name, after, limit)
+            .scan_source_table_page(tenant, source, after, limit)
     }
 
     /// Whether `tenant`'s type index holds `koid` under `type_name`: one point read, the same for
@@ -8537,6 +8604,117 @@ mod tests {
             k.source_schema_history_page(&admin, &fact.koid, None, 1),
             Err(KError::InvalidObject(_))
         ));
+    }
+
+    #[test]
+    fn source_schema_head_cannot_be_versioned_by_background_enrichment() {
+        let (k, _) = kernel();
+        let admin = Subject::with_roles("source-discovery", &["admin"]).internal();
+        let created = k
+            .remember(RememberRequest::create(
+                admin.clone(),
+                meta("aikoql:source-table"),
+            ))
+            .unwrap();
+        let block = SemanticBlock {
+            embedding_model: Some("mock".into()),
+            embedding: Some(vec![0.1]),
+            confidence: None,
+            source: Some("semantic-engine".into()),
+            summary: None,
+        };
+        assert!(matches!(
+            k.attach_semantic(&admin, created.koid, block, Some(1)),
+            Err(KError::InvalidObject(_))
+        ));
+        assert!(matches!(
+            k.refresh_salience(&admin, &created.koid, 1, 1000),
+            Err(KError::InvalidObject(_))
+        ));
+        assert_eq!(k.get(&admin, &created.koid).unwrap().version, 1);
+    }
+
+    #[test]
+    fn source_schema_history_skips_legacy_enrichment_versions() {
+        let (k, _) = kernel();
+        let service = Subject::with_roles("source-discovery", &["admin"]).internal();
+        let mut create = RememberRequest::create(service.clone(), meta("aikoql:source-table"));
+        create.security = Some(SecurityDescriptor {
+            owner: "system".into(),
+            acl: vec![],
+            classification: None,
+        });
+        create
+            .properties
+            .insert("source".into(), Value::Text("crm".into()));
+        let id = k.remember(create).unwrap().koid;
+        let mut enriched = RememberRequest::update(
+            Subject::with_roles("semantic-engine", &["admin"]),
+            id,
+            meta("aikoql:source-table"),
+        );
+        enriched.properties = k.get(&service, &id).unwrap().properties;
+        enriched.semantic = Some(SemanticBlock {
+            embedding_model: Some("legacy".into()),
+            embedding: Some(vec![0.1]),
+            confidence: None,
+            source: Some("semantic-engine".into()),
+            summary: None,
+        });
+        k.remember(enriched).unwrap();
+        let (versions, _) = k
+            .source_schema_history_page(&service, &id, None, 2)
+            .unwrap();
+        assert_eq!(versions.len(), 1);
+        assert_eq!(versions[0].1.version, 1);
+    }
+
+    #[test]
+    fn source_table_index_backfill_keeps_tombstones_and_excludes_forged_owner() {
+        let store = Arc::new(MemoryEngine::new());
+        let clock = Arc::new(ManualClock::new(1_000));
+        let k = Kernel::open(store.clone(), clock.clone(), 42).unwrap();
+        let service = Subject::with_roles("source-discovery", &["admin"]).internal();
+        let mut authentic = RememberRequest::create(service.clone(), meta("aikoql:source-table"));
+        authentic
+            .properties
+            .insert("source".into(), Value::Text("crm".into()));
+        authentic.security = Some(SecurityDescriptor {
+            owner: "system".into(),
+            acl: vec![],
+            classification: None,
+        });
+        let id = k.remember(authentic).unwrap().koid;
+        k.forget(&service, &id, ForgetMode::Tombstone, Some(1), None)
+            .unwrap();
+        let admin = Subject::with_roles("caller", &["admin"]);
+        let mut forged = RememberRequest::create(admin, meta("aikoql:source-table"));
+        forged
+            .properties
+            .insert("source".into(), Value::Text("crm".into()));
+        forged.security = Some(SecurityDescriptor {
+            owner: "system".into(),
+            acl: vec![],
+            classification: None,
+        });
+        let fake = k.remember(forged).unwrap().koid;
+        let mut legacy = WriteBatch::new();
+        legacy.del(b"meta/source_table_index".to_vec());
+        for (key, _) in store.scan(b"stable/").unwrap() {
+            legacy.del(key);
+        }
+        store.write_batch(&legacy).unwrap();
+        drop(k);
+        let reopened = Kernel::open(store, clock, 99).unwrap();
+        let page = reopened
+            .source_table_koids_page(None, "crm", None, 10)
+            .unwrap();
+        assert_eq!(page.koids, vec![id]);
+        assert!(!page.koids.contains(&fake));
+        assert_eq!(
+            reopened.get(&service, &id).unwrap().lifecycle.state,
+            LifecycleState::Deleted
+        );
     }
 
     #[test]

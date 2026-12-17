@@ -536,6 +536,7 @@ td a:hover { text-decoration: underline; }
           <label>Ontology tenant <select id="ontology-tenant" data-change="loadOntologyPanel"><option value="">Global</option></select></label>
           <p style="font-size:11px;color:var(--muted);">Review, edit, publish, and inspect this tenant's ontology below.</p>
           <div id="ontology-status"><div class="loading">Loading ontology...</div></div>
+          <div id="ontology-write-status" role="status" aria-live="polite"></div>
         </div>
         <div class="card" id="ontology-review">
           <h3>Review discovery evidence</h3>

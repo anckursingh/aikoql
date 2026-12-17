@@ -35,6 +35,10 @@ pub const SESSION_TTL_MS: u64 = 86_400_000; // 24 h
 /// Salience below this demotes a TTL-expired session memory.
 pub const DEMOTE_BELOW: f64 = 0.5;
 
+fn is_source_schema_type(ty: &str) -> bool {
+    ty.starts_with("aikoql:source-") || ty == "aikoql:schema-run"
+}
+
 /// AG-13: merge near-duplicate KOs type by type. Returns the KOIDs of the
 /// derived (merged) KOs. Idempotent across runs: merged sources carry
 /// `derived_from` edges and are skipped thereafter. Never deletes.
@@ -46,7 +50,7 @@ pub fn consolidate(k: &Kernel, subject: &Subject, threshold: f64) -> KResult<Vec
             continue;
         }
         // nor governed records: only publication writes them, and the kernel refuses the merge
-        if is_governed_type(&type_name) {
+        if is_governed_type(&type_name) || is_source_schema_type(&type_name) {
             continue;
         }
         let kos = k.scan_by_type(subject, &type_name)?;
@@ -103,7 +107,12 @@ pub fn decay(
         ) {
             // the kernel refuses to version a governed record outside publication, so it carries
             // no salience
-            Ok(ko) if is_governed_type(&ko.metadata.type_name) => continue,
+            Ok(ko)
+                if is_governed_type(&ko.metadata.type_name)
+                    || is_source_schema_type(&ko.metadata.type_name) =>
+            {
+                continue
+            }
             Ok(_) => {}
             Err(e) if gone(&e) => {
                 skipped += 1;

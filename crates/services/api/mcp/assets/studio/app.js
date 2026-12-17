@@ -306,6 +306,7 @@ function applyTenantContext(preserve = null, previous = null) {
     advancedState.epoch++;
     document.getElementById('ontology-advanced-save').disabled = true;
     document.getElementById('ontology-save-msg').textContent = '';
+    document.getElementById('ontology-write-status').textContent = '';
     editorState.epoch++;
     editorState.draft = null;
     document.getElementById('ontology-edit-publish').disabled = true;
@@ -1344,11 +1345,24 @@ function invalidateLoadedOntologyAfterWrite() {
   document.getElementById('ontology-edit-publish').disabled = true;
   document.getElementById('ontology-edit-result').textContent = 'Ontology changed. Reload to validate this draft against the current revision.';
 }
-function ontologyWriteCommitted(scope) {
+function ontologyWriteCommitted(scope, message, session) {
+  if (session !== authEpoch) return;
+  const notice = message + ' in ' + (scope || 'default') + ' tenant.';
+  toast('success', notice, 15000);
+  if (document.getElementById('ontology-tenant').value === scope)
+    document.getElementById('ontology-write-status').textContent = notice;
   const selected = document.getElementById('ontology-tenant').value;
   if (ontologyLoadedScope !== scope && selected !== scope) return;
   invalidateLoadedOntologyAfterWrite();
-  if (selected === scope) return loadOntologyPanel(true);
+  if (selected === scope) {
+    const refresh = loadOntologyPanel(true, true);
+    const refreshEpoch = ontologyEpoch;
+    return Promise.resolve(refresh).then(() => {
+      if (session === authEpoch && ontologyEpoch === refreshEpoch
+          && document.getElementById('ontology-tenant').value === scope)
+        document.getElementById('ontology-write-status').textContent = notice;
+    });
+  }
 }
 function currentOntologyContext() {
   const tenant = document.getElementById('ontology-tenant').value;
@@ -1381,7 +1395,7 @@ function resetReviewScope(scope) {
 // scope has none): after a tenant switch or a save, never leave another
 // scope's text there to be saved over this one.
 let playgroundScope = null, playgroundEpoch = 0;
-async function loadOntologyPanel(fill) {
+async function loadOntologyPanel(fill, preserveWriteNotice) {
   let requestEpoch;
   try {
     const tenant = document.getElementById('ontology-tenant').value;
@@ -1393,6 +1407,7 @@ async function loadOntologyPanel(fill) {
       editorState.dirty = false;
     }
     editorState.epoch++;
+    if (!preserveWriteNotice) document.getElementById('ontology-write-status').textContent = '';
     editorState.draft = null;
     document.getElementById('ontology-edit-publish').disabled = true;
     ontologyLoadedScope = null;
@@ -1569,6 +1584,23 @@ function reviewRunInputChanged() {
   document.getElementById('ontology-review-detail').textContent = '';
   reviewStatus('Load this run to inspect its proposals.');
 }
+function renderReviewRunPage(r, run, page) {
+  let h = '<h4>'+esc(r.total)+' proposals in this run</h4>';
+  if (!r.total) h += '<div class="empty-state">This run recorded no proposals.</div>';
+  else {
+    h += '<table><thead><tr><th>Kind</th><th>State</th><th>Score</th><th>Evidence</th><th></th></tr></thead><tbody>';
+    (r.proposals || []).forEach(p => {
+      h += '<tr><td>'+esc(p.kind);
+      if (p.current_run !== run) h += ' <span class="badge badge-orange">updated later</span>';
+      h += '</td><td>'+esc(p.state)+'</td><td>'+esc(p.score == null ? '—' : Number(p.score).toFixed(2))+'</td><td>'+esc(p.evidence_total)+'</td>'
+        + '<td><button class="btn btn-sec btn-sm" data-click="viewReviewProposal" data-koid="'+esc(p.koid)+'">Inspect</button></td></tr>';
+    });
+    h += '</tbody></table>';
+    if (page > 0) h += '<button class="btn btn-sec btn-sm" data-click="reviewRunPage" data-offset="'+esc(Math.max(0, page-20))+'">Previous</button> ';
+    if (r.next_offset !== null) h += '<button class="btn btn-sec btn-sm" data-click="reviewRunPage" data-offset="'+esc(r.next_offset)+'">Next</button>';
+  }
+  document.getElementById('ontology-review-list').innerHTML = h;
+}
 async function loadReviewRun(offset) {
   const scope = document.getElementById('ontology-tenant').value;
   if (reviewState.scope !== scope) resetReviewScope(scope);
@@ -1590,21 +1622,7 @@ async function loadReviewRun(offset) {
     const r = (await apiPost('/api/v1/ontology/review-run', reviewBody({run, offset: page, limit: 20}))).data;
     if (epoch !== reviewState.epoch || reviewState.run !== run) return;
     reviewState.offset = page;
-    let h = '<h4>'+esc(r.total)+' proposals in this run</h4>';
-    if (!r.total) h += '<div class="empty-state">This run recorded no proposals.</div>';
-    else {
-      h += '<table><thead><tr><th>Kind</th><th>State</th><th>Score</th><th>Evidence</th><th></th></tr></thead><tbody>';
-      (r.proposals || []).forEach(p => {
-        h += '<tr><td>'+esc(p.kind);
-        if (p.current_run !== run) h += ' <span class="badge badge-orange">updated later</span>';
-        h += '</td><td>'+esc(p.state)+'</td><td>'+esc(p.score == null ? '—' : Number(p.score).toFixed(2))+'</td><td>'+esc(p.evidence_total)+'</td>'
-          + '<td><button class="btn btn-sec btn-sm" data-click="viewReviewProposal" data-koid="'+esc(p.koid)+'">Inspect</button></td></tr>';
-      });
-      h += '</tbody></table>';
-      if (page > 0) h += '<button class="btn btn-sec btn-sm" data-click="reviewRunPage" data-offset="'+esc(Math.max(0, page-20))+'">Previous</button> ';
-      if (r.next_offset !== null) h += '<button class="btn btn-sec btn-sm" data-click="reviewRunPage" data-offset="'+esc(r.next_offset)+'">Next</button>';
-    }
-    document.getElementById('ontology-review-list').innerHTML = h;
+    renderReviewRunPage(r, run, page);
     reviewStatus('Showing '+esc((r.proposals || []).length)+' proposals from this run.');
   } catch (e) {
     if (epoch === reviewState.epoch) reviewStatus(e.message, true);
@@ -1689,16 +1707,29 @@ async function decideReviewProposal(kind) {
   const expected_evidence_versions = Object.fromEntries(reviewState.evidence.map(e => [e.koid, e.version]));
   const rationale = document.getElementById('review-rationale').value.trim();
   const epoch = reviewState.epoch;
+  const session = authEpoch, scope = reviewState.scope, run = reviewState.run, page = reviewState.offset;
   reviewStatus('Recording '+kind+'…');
   try {
     const decision = (await apiPost('/api/v1/ontology/review', reviewBody({proposal: r.proposal.koid, kind, rationale,
       expected_target_version: r.proposal.version, evidence, expected_evidence_versions}))).data;
-    if (epoch !== reviewState.epoch) return;
-    const refresh = viewReviewProposal(r.proposal.koid);
-    const refreshEpoch = reviewState.epoch;
-    await refresh;
-    if (refreshEpoch !== reviewState.epoch || reviewState.proposal !== r.proposal.koid) return;
-    reviewStatus('Decision recorded: '+decision.state+'.');
+    if (session !== authEpoch) return;
+    toast('success', 'Decision '+decision.state+' recorded for proposal '+r.proposal.koid+' in '+(scope || 'default')+' tenant.', 15000);
+    if (reviewState.scope !== scope || reviewState.run !== run) return;
+    document.getElementById('ontology-review-list').textContent = '';
+    if (reviewState.proposal === r.proposal.koid)
+      await viewReviewProposal(r.proposal.koid);
+    if (session !== authEpoch || reviewState.scope !== scope || reviewState.run !== run) return;
+    const listEpoch = reviewState.epoch;
+    try {
+      const body = Object.assign(scope ? {tenant: scope} : {}, {run, offset: page, limit: 20});
+      const updated = (await apiPost('/api/v1/ontology/review-run', body)).data;
+      if (session !== authEpoch || reviewState.scope !== scope || reviewState.run !== run || listEpoch !== reviewState.epoch) return;
+      renderReviewRunPage(updated, run, page);
+      reviewStatus('Decision recorded: '+decision.state+'.');
+    } catch (e) {
+      if (session === authEpoch && reviewState.scope === scope && reviewState.run === run && listEpoch === reviewState.epoch)
+        reviewStatus('Decision recorded. Reload this run to see its current rows.', true);
+    }
   } catch (e) { if (epoch === reviewState.epoch) reviewStatus(e.message, true); }
 }
 
@@ -1912,6 +1943,7 @@ async function publishOntologyDraft() {
   }
   const epoch = editorState.epoch;
   const scope = editorState.scope;
+  const session = authEpoch;
   const body = {definition: editorState.draft};
   if (editorState.scope) body.tenant = editorState.scope;
   body.expected_active_version = editorState.version || 0;
@@ -1925,7 +1957,7 @@ async function publishOntologyDraft() {
       out.innerHTML = '<div style="color:var(--green);">Published revision '+esc(r.version)+'.</div>';
       editorState.dirty = false;
     }
-    ontologyWriteCommitted(scope);
+    ontologyWriteCommitted(scope, 'Structured draft published revision '+r.version, session);
   } catch (e) {
     if (epoch === editorState.epoch) out.innerHTML = '<div role="alert" class="error-text">'+esc(e.message)+' — reload this panel if the ontology changed.</div>';
   }
@@ -2045,13 +2077,14 @@ function ontologyHistoryDetail(el) {
 async function rollbackOntology(el) {
   const to = Number(el.dataset.version);
   const context = currentOntologyContext();
+  const session = authEpoch;
   if (!context || governanceEpoch !== context.epoch || !ontologyHistory.some(v => v.version === to)) return;
   if (!window.confirm('Publish the content of revision '+to+' as the next revision?\n\nEvery earlier revision stays as it is.')) return;
   const out = document.getElementById('ontology-history-detail');
   try {
     const r = (await apiPost('/api/v1/ontology/rollback', ontologyScope({to_version: to, expected_version: ontologyVersion}))).data;
     if (ontologyContextStillCurrent(context)) out.innerHTML = '<span style="color:var(--green);">Revision '+esc(r.version)+' published ('+esc(r.semantic_version)+').</span>';
-    ontologyWriteCommitted(context.tenant);
+    ontologyWriteCommitted(context.tenant, 'Rollback published revision '+r.version, session);
   } catch (e) { if (ontologyContextStillCurrent(context)) out.innerHTML = '<span class="error-text">'+esc(e.message)+'</span>'; }
 }
 async function certifyElement() {
@@ -2281,6 +2314,7 @@ async function discoverOntology(save) {
   const msg = document.getElementById('ontology-save-msg');
   const serial = ++discoverEpoch;
   const epoch = ontologyEpoch, tenant = document.getElementById('ontology-tenant').value;
+  const session = authEpoch;
   msg.innerHTML = '<span style="color:var(--muted);">Discovering from stored KOs...</span>';
   try {
     const data = await apiPost('/api/v1/discover-ontology', tenant ? {preview: !save, tenant} : {preview: !save});
@@ -2290,7 +2324,7 @@ async function discoverOntology(save) {
     if (save) {
       const saved = '<span style="color:var(--green);">✓ Saved: '+html+esc(d.changed===false?' (unchanged)':'')+'.</span>';
       if (current) msg.innerHTML = saved;
-      const refresh = ontologyWriteCommitted(tenant);
+      const refresh = ontologyWriteCommitted(tenant, 'Discovered ontology saved', session);
       const refreshEpoch = ontologyEpoch;
       await refresh;
       if (current && serial === discoverEpoch && ontologyEpoch === refreshEpoch
@@ -2311,6 +2345,7 @@ async function saveOntology() {
     return;
   }
   const epoch = advancedState.epoch;
+  const session = authEpoch;
   msg.innerHTML = '<span style="color:var(--muted);">Saving...</span>';
   try {
     const raw = document.getElementById('ontology-yaml-input').value.trim();
@@ -2327,11 +2362,11 @@ async function saveOntology() {
     payload.expected_active_koid = advancedState.koid;
     if (advancedState.source === 'manual') payload.expected_version = advancedState.version;
     const r = await apiPost('/api/v1/ontology', payload);
-    if (epoch !== advancedState.epoch) { ontologyWriteCommitted(tenant); return; }
+    if (epoch !== advancedState.epoch) { ontologyWriteCommitted(tenant, 'Advanced ontology saved', session); return; }
     const d = r.data || r;
     const saved = '<span style="color:var(--green);">✓ Ontology saved (revision '+esc(d.version)+').</span>';
     advancedState.dirty = false;
-    const refresh = ontologyWriteCommitted(tenant);
+    const refresh = ontologyWriteCommitted(tenant, 'Advanced ontology saved at revision '+d.version, session);
     const refreshEpoch = ontologyEpoch;
     await refresh;
     if (ontologyEpoch === refreshEpoch && tenant === document.getElementById('ontology-tenant').value)
@@ -3300,7 +3335,7 @@ document.addEventListener('DOMContentLoaded', () => {
 // Panel: Data Sources (/api/v1/sources*)
 // ═══════════════════════════════════════════
 const sourcesState = { scope: null, epoch: 0, merges: [], names: [], fingerprints: null, activeVersion: null, suggestions: [],
-  identities: {}, links: [], assertions: [], listEpoch: 0, resultEpoch: 0, recordEpoch: 0, previewEpoch: 0, draftEpoch: 0, publishEpoch: 0 };
+  identities: {}, links: [], assertions: [], listEpoch: 0, resultEpoch: 0, recordEpoch: 0, recordRequestSerial: 0, previewEpoch: 0, draftEpoch: 0, publishEpoch: 0 };
 function resetSourceScope(scope) {
   Object.assign(sourcesState, {scope, epoch: sourcesState.epoch + 1, merges: [], names: [], fingerprints: null,
     activeVersion: null, suggestions: [], lastPreview: null, identities: {}, links: [], assertions: [],
@@ -3485,25 +3520,31 @@ async function viewSourceSchemaVersion(el) {
 async function recordSourceProposals() {
   const names = selectedSourceNames();
   if (!names.length) { sourcesMsg('Check at least one source before recording proposals.'); return; }
+  const session = authEpoch, requestSerial = ++sourcesState.recordRequestSerial, reviewEpoch = reviewState.epoch;
   const epoch = sourcesState.epoch;
   const serial = ++sourcesState.recordEpoch;
   const scope = document.getElementById('sources-tenant').value;
   sourcesMsg('Recording proposals…');
   try {
     const r = (await apiPost('/api/v1/sources/proposals', sourcesBody({sources: names}))).data;
-    if (epoch !== sourcesState.epoch || serial !== sourcesState.recordEpoch || scope !== document.getElementById('sources-tenant').value
-      || JSON.stringify(names) !== JSON.stringify(selectedSourceNames())) return;
-    const target = document.getElementById('ontology-tenant');
-    target.value = scope;
-    advancedState.epoch++;
-    advancedState.stale = true;
-    document.getElementById('ontology-advanced-save').disabled = true;
-    editorState.epoch++;
-    editorState.draft = null;
-    document.getElementById('ontology-edit-publish').disabled = true;
-    document.getElementById('ontology-review-run').value = r.run;
-    reviewRunInputChanged();
-    sourcesMsg('Recorded '+r.proposals+' proposals in run '+r.run+'.');
+    if (session !== authEpoch) return;
+    toast('success', 'Recorded '+r.proposals+' proposals in run '+r.run+' for '+(scope || 'default')+' tenant.', 15000);
+    if (scope !== document.getElementById('sources-tenant').value || epoch !== sourcesState.epoch
+      || requestSerial !== sourcesState.recordRequestSerial) return;
+    const sameSelection = serial === sourcesState.recordEpoch && JSON.stringify(names) === JSON.stringify(selectedSourceNames());
+    if (sameSelection && reviewEpoch === reviewState.epoch) {
+      const target = document.getElementById('ontology-tenant');
+      target.value = scope;
+      advancedState.epoch++;
+      advancedState.stale = true;
+      document.getElementById('ontology-advanced-save').disabled = true;
+      editorState.epoch++;
+      editorState.draft = null;
+      document.getElementById('ontology-edit-publish').disabled = true;
+      document.getElementById('ontology-review-run').value = r.run;
+      reviewRunInputChanged();
+    }
+    sourcesMsg('Recorded '+r.proposals+' proposals in '+(sameSelection ? 'run ' : 'the previous selection’s run ')+r.run+'.');
     document.getElementById('sources-msg').insertAdjacentHTML('beforeend', ' <button class="btn btn-pri btn-sm" data-click="openRecordedReview" data-run="'+esc(r.run)+'" data-tenant="'+esc(scope)+'">Open review</button>');
   } catch (e) { if (epoch === sourcesState.epoch && serial === sourcesState.recordEpoch && scope === document.getElementById('sources-tenant').value) sourcesMsg(e.message); }
 }
@@ -3781,6 +3822,7 @@ async function applySourceOntology() {
   if (!sourcesState.fingerprints) { sourcesMsg('Preview first.'); return; }
   if (JSON.stringify(sourcesState.names) !== JSON.stringify(selectedSourceNames())) { sourceSelectionChanged(); return; }
   const epoch = sourcesState.epoch;
+  const session = authEpoch;
   const previewSerial = sourcesState.previewEpoch;
   const draftSerial = sourcesState.draftEpoch;
   const publishSerial = ++sourcesState.publishEpoch;
@@ -3789,7 +3831,7 @@ async function applySourceOntology() {
   sourcesState.fingerprints = null;
   try {
     const r = (await apiPost('/api/v1/sources/ontology', body)).data;
-    if (r.saved) ontologyWriteCommitted(body.tenant || '');
+    if (r.saved) ontologyWriteCommitted(body.tenant || '', 'Source ontology published at revision '+r.version, session);
     if (sourcesState.epoch !== epoch || publishSerial !== sourcesState.publishEpoch) return;
     if (draftSerial !== sourcesState.draftEpoch || previewSerial !== sourcesState.previewEpoch) {
       sourcesState.fingerprints = null;
