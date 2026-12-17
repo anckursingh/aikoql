@@ -7671,6 +7671,11 @@ impl Kernel {
         self.repo.scan_events_after(seq)
     }
 
+    /// Point read of a journal event for restore ancestry checks.
+    pub fn journal_event(&self, seq: u64) -> KResult<Option<KnowledgeEvent>> {
+        self.repo.get_event(seq)
+    }
+
     pub fn journal_head(&self) -> KResult<(u64, [u8; 32])> {
         match self.repo.journal_head()? {
             Some((seq, audit, _)) => Ok((seq, audit)),

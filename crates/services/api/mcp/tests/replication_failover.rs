@@ -2241,6 +2241,63 @@ fn an_erased_record_is_not_found_by_search_nor_kept_in_the_index_checkpoint() {
 /// re-applies it (the record is erased again before the restored store serves, and purged), and a restore refuses when
 /// the ledger is shorter than the newest snapshot recorded or gone, leaving no directory that looks usable.
 #[test]
+fn offline_cli_restore_keeps_target_locked_after_reading_erasures() {
+    let db = tmp("cli-restore-erasure-lock-target");
+    let mut m = Mcp::start(&db, &[]);
+    let erased = m.remember(1);
+    drop(m);
+    let backup = Command::new(bin())
+        .args(["backup", db.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(backup.status.success(), "{backup:?}");
+    let output = String::from_utf8_lossy(&backup.stdout);
+    let backup_dir = output
+        .lines()
+        .find_map(|line| line.strip_prefix("Backup created: "))
+        .expect("backup path");
+    common::register_temp_path(Path::new(backup_dir));
+    let mut m = Mcp::start(&db, &[]);
+    m.tool(
+        "forget",
+        json!({"subject": "admin", "koid": erased, "mode": "erase"}),
+    );
+    drop(m);
+
+    let park = tmp("cli-restore-erasure-lock-park");
+    let release = park.with_extension("release");
+    let mut restore = Command::new(bin())
+        .args(["restore", backup_dir, db.to_str().unwrap()])
+        .env("AIKOQL_TEST_RESTORE_PARK_AFTER_ERASURE_READ", &park)
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !park.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "restore did not reach erasure read"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let competing_open = Command::new(bin())
+        .args(["backup", db.to_str().unwrap()])
+        .output()
+        .unwrap();
+    std::fs::write(&release, b"resume").unwrap();
+    assert!(
+        !competing_open.status.success(),
+        "target unlocked before erasure intent was durable: {competing_open:?}"
+    );
+    assert!(restore.wait().unwrap().success());
+    let mut m = Mcp::start(&db, &[]);
+    let missing = m.request(
+        "tools/call",
+        json!({"name": "get", "arguments": {"subject": "admin", "koid": erased}}),
+    );
+    assert_eq!(missing["isError"], true, "{missing}");
+}
+
+#[test]
 fn offline_cli_restore_rejects_nonempty_snapshot_without_journal() {
     let db = tmp("cli-restore-unattested-target");
     let mut m = Mcp::start(&db, &[]);

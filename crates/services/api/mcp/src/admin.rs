@@ -17,7 +17,7 @@ impl Drop for PinnedRestore {
 
 fn pin_ancestor_snapshot(
     backup: &std::path::Path,
-    target: &std::path::Path,
+    target: &aikoql_kernel::Kernel,
 ) -> Result<PinnedRestore, String> {
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -41,21 +41,30 @@ fn pin_ancestor_snapshot(
         let last_event = db
             .predecessor(b"ke/", &last_event_key)
             .map_err(|e| format!("read backup journal: {e}"))?;
+        if last_event.is_none()
+            && !db
+                .scan_page(b"", None, 1)
+                .map_err(|e| format!("read backup rows: {e}"))?
+                .is_empty()
+        {
+            return Err("unattested backup rows without a journal event".into());
+        }
         // Take a fresh engine-native snapshot of the verified materialization.
         // The later swap reads this private copy, never the caller's mutable path.
         db.snapshot_to(&pinned.dir)
             .map_err(|e| format!("pin verified backup: {e}"))?;
         drop(db);
-        // A prewrite snapshot is the empty prefix of any later journal. It
-        // contains no domain records, so the target's erasures cannot delete
-        // an unrelated backup record. Every nonempty prefix still needs an
-        // exact event match to prevent cross-timeline erasure replay.
-        if let Some((last_key, last_value)) = last_event {
-            let raw = aikoql_storage_v2::engine::AikoqlStorageEngineV2::open(target)
+        // Keep the target's exclusive engine handle open through the check,
+        // erasure staging and row swap. A second writer cannot erase after
+        // the erasure set was captured and before replay intent is durable.
+        if let Some((_, last_value)) = last_event {
+            let backup_event = aikoql_kernel::codec::decode_ke(&last_value)
+                .map_err(|e| format!("decode backup journal: {e}"))?;
+            let target_event = target
+                .journal_event(backup_event.seq)
                 .map_err(|e| format!("read target journal: {e}"))?;
-            let target_event = aikoql_kernel::StorageEngine::get(&raw, &last_key)
-                .map_err(|e| format!("read target journal: {e}"))?;
-            if target_event.as_deref() != Some(last_value.as_slice()) {
+            if target_event.as_ref().map(|event| event.audit_hash) != Some(backup_event.audit_hash)
+            {
                 return Err(
                     "different database timeline; target erasures cannot be replayed into this backup"
                         .into(),
@@ -213,37 +222,32 @@ pub(crate) fn run_restore(backup_dir: &str, target_path: &str) {
         .into_iter()
         .map(|(koid, _)| koid)
         .collect();
+    #[cfg(debug_assertions)]
+    if let Some(park) = std::env::var_os("AIKOQL_TEST_RESTORE_PARK_AFTER_ERASURE_READ") {
+        let park = std::path::PathBuf::from(park);
+        std::fs::write(&park, b"ready").expect("write restore park marker");
+        let release = park.with_extension("release");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !release.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "restore park timed out"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
     let mut pinned = None;
-    let (kernel, admin) = if erased.is_empty() {
-        (kernel, admin)
-    } else {
+    if !erased.is_empty() {
         // An audit-event prefix proves this backup belongs to the target's
         // current timeline, including snapshots from before the source-index
         // marker existed. A copied marker alone cannot distinguish a fork.
-        drop(admin);
-        drop(kernel);
         pinned = Some(
-            pin_ancestor_snapshot(
-                std::path::Path::new(backup_dir),
-                std::path::Path::new(target_path),
-            )
-            .unwrap_or_else(|e| {
+            pin_ancestor_snapshot(std::path::Path::new(backup_dir), &kernel).unwrap_or_else(|e| {
                 eprintln!("restore: {e}");
                 std::process::exit(1);
             }),
         );
-        let (reopened, admin) = engine::open_kernel_auto(target_path).unwrap_or_else(|e| {
-            drop(pinned.take());
-            eprintln!("restore: reopen target: {e}");
-            std::process::exit(1);
-        });
-        let admin = admin.unwrap_or_else(|| {
-            drop(pinned.take());
-            eprintln!("storage admin unavailable on this backend");
-            std::process::exit(1);
-        });
-        (reopened, admin)
-    };
+    }
     let restore_path = pinned
         .as_ref()
         .map_or_else(|| std::path::Path::new(backup_dir), |p| p.dir.as_path());
