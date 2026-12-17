@@ -2241,6 +2241,40 @@ fn an_erased_record_is_not_found_by_search_nor_kept_in_the_index_checkpoint() {
 /// re-applies it (the record is erased again before the restored store serves, and purged), and a restore refuses when
 /// the ledger is shorter than the newest snapshot recorded or gone, leaving no directory that looks usable.
 #[test]
+fn offline_cli_restore_rejects_nonempty_snapshot_without_journal() {
+    let db = tmp("cli-restore-unattested-target");
+    let mut m = Mcp::start(&db, &[]);
+    let erased = m.remember(1);
+    m.tool(
+        "forget",
+        json!({"subject": "admin", "koid": erased, "mode": "erase"}),
+    );
+    drop(m);
+
+    let donor = tmp("cli-restore-unattested-donor");
+    let backup = tmp("cli-restore-unattested-snapshot");
+    let raw = aikoql_storage_v2::engine::AikoqlStorageEngineV2::open(&donor).unwrap();
+    raw.db()
+        .write(&[aikoql_storage_v2::wal::Op::Put(
+            b"head/foreign".to_vec(),
+            b"unattested".to_vec(),
+        )])
+        .unwrap();
+    raw.db().snapshot_to(&backup).unwrap();
+    drop(raw);
+
+    let restored = Command::new(bin())
+        .args(["restore", backup.to_str().unwrap(), db.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!restored.status.success(), "{restored:?}");
+    assert!(
+        String::from_utf8_lossy(&restored.stderr).contains("unattested"),
+        "{restored:?}"
+    );
+}
+
+#[test]
 fn offline_cli_restore_accepts_prewrite_backup_and_replays_erasures() {
     let db = tmp("cli-restore-prewrite");
     let backup_dir = tmp("cli-restore-prewrite-snapshot");
