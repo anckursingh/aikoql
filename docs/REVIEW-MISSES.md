@@ -105,3 +105,4 @@ miss only, not design detail.
 | 2026-12-17 | #90 (stage-5 reviews) | A restored source record bypassed legal-erasure replay, and a different backup retained the live journal head | Restore state and protected erasure | Item 4 and divergent-head/erasure restore tests |
 | 2026-12-17 | #90 (stage-5 review) | A committed decision could leave or restore an older pending run row | Async list generation | Item 16 and held POST/list browser tests |
 | 2026-12-17 | #90 (second review) | An interrupted offline restore could lose in-memory legal-erasure replay intent | Crash-safe restore intent | Item 4 and interrupted CLI/server startup regression |
+| 2026-12-17 | #90 (second re-review) | An old purge marker could outlive replay intent after a restore crash and skip physical deletion | Restore invalidates purge progress | Item 4 and post-replay CLI/server restart regression |

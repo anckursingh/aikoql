@@ -129,7 +129,9 @@ Answer each item for the change, with the test that pins the answer:
    protected records. Test a backup with a different journal head, then write and restart.
    Before a restore replaces durable rows, persist any legal-erasure replay intent outside the
    replaced image and sync it. Interrupt immediately after the swap in a CLI test, restart through
-   the real server entry point, and prove no erased record is served.
+   the real server entry point, and prove no erased record is served. If a separate marker says
+   bytes were already purged, invalidate and sync that marker before consuming replay intent;
+   interrupt after replay too and prove restored bytes are physically purged on restart.
    An index key must not expose the plaintext of a field whose encryption policy permits it.
    Exercise insertion, update, and hard erasure with that encrypted identity.
    Maintenance rotations must not create operator-visible domain revisions when the domain

@@ -519,7 +519,8 @@ private copy of the exact verified rows it checked, so a changed backup director
 the image between the check and the swap. Before replacing rows, it syncs an erasure-intent sidecar
 outside the snapshot. If the CLI stops after the swap, the next CLI restore or server startup
 replays that sidecar before serving records, then removes it. A failed replay leaves the sidecar
-for the next attempt.
+for the next attempt. Replay also invalidates the old physical-purge marker before consuming the
+sidecar, so a restart purges restored bytes even when the new erasure has the old sequence number.
 
 MCP twins, admin only and in the session's own tenant: `discover_source` (discover) and `source_profiles`
 (profiles), beside `record_discovery_run` (proposals).
