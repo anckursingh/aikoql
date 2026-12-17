@@ -491,6 +491,14 @@ the **physical** container name, tagged `src:<source>`.
 Recorded table pages use a tenant-and-source index of discovery-authored records. An upgrade
 backfills that index in bounded pages, retaining tombstoned table heads. Discovery metadata is
 excluded from background embedding so a schema revision changes only when discovery records it.
+Its source prefix is an HMAC under a database-local key, so an encrypted source name is not
+written into an index key. The key is persisted with the store and travels with replication.
+The generic remember, transaction, lifecycle and delete paths reject recorded source-schema writes;
+the in-process connector writer carries the source grant. As with the importer grant, an
+embedder that opens the kernel and owns its storage is trusted, while REST and MCP callers
+cannot obtain the grant. If a prior release encrypted the source identity field, upgrade
+leaves the index unavailable until the configured field key and policy decrypt the old heads;
+the completed marker is written only after that backfill succeeds.
 
 MCP twins, admin only and in the session's own tenant: `discover_source` (discover) and `source_profiles`
 (profiles), beside `record_discovery_run` (proposals).

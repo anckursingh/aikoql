@@ -92,3 +92,8 @@ miss only, not design detail.
 | 2026-12-17 | #90 (strict review) | Recording a run after the source selection changed hid its persisted ID | Recorded run attribution | Item 16 and out-of-order recording browser regression |
 | 2026-12-17 | #90 (whole-feature review) | A caller-created source-table object could block another source's history, and filtering after a tenant-wide page made small sources hard to reach | Provenance and scoped pagination | Items 1, 5 and 16 and indexed catalog/backfill tests |
 | 2026-12-17 | #90 (red team) | Background embedding versioned a source-table record between discovery's read and tombstone compare-and-swap | Background writer boundary | Items 4 and 16 and kernel/worker exclusion tests |
+| 2026-12-17 | #90 (stage-5 reviews) | A caller-chosen actor name and generic lifecycle paths could modify a connector table | Writer provenance across paths | Items 1 and 16, source writer gate, kernel and public HTTP tests |
+| 2026-12-17 | #90 (stage-5 review) | An encrypted source identity could be absent from an index after upgrade | Encrypted index migration | Item 4 and encrypted restart/backfill test |
+| 2026-12-17 | #90 (self-review) | A new source index key exposed an identity field that its policy could encrypt | Encrypted field in index key | Item 4 and raw-key confidentiality assertion |
+| 2026-12-17 | #90 (self-review) | Hard erasure read an encrypted identity without decrypting before index deletion | Encrypted index cleanup | Item 4 and encrypted erase test |
+| 2026-12-17 | #90 (stage-5 review) | A late decision detail refresh could replace a newly selected run page | Post-await page selection | Item 16 and held navigation browser test |
