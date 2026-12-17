@@ -1047,6 +1047,7 @@ fn history_refuses_versions_after_current_head_revokes_reader() {
     let id = k.remember(create).unwrap().koid;
     let bob = Subject::new("bob");
     assert_eq!(k.history(&bob, &id).unwrap().len(), 1);
+    assert_eq!(k.authorized_head_type_name(&bob, &id).unwrap(), "fact");
 
     let mut revoke = RememberRequest::update(alice(), id, meta("fact"));
     revoke.security = Some(SecurityDescriptor {
@@ -1057,6 +1058,10 @@ fn history_refuses_versions_after_current_head_revokes_reader() {
     k.remember(revoke).unwrap();
     assert!(matches!(
         k.history(&bob, &id),
+        Err(KError::AccessDenied { .. })
+    ));
+    assert!(matches!(
+        k.authorized_head_type_name(&bob, &id),
         Err(KError::AccessDenied { .. })
     ));
 }

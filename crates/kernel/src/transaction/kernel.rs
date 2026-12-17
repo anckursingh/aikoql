@@ -6275,19 +6275,16 @@ impl Kernel {
         Ok(ko)
     }
 
-    /// Read the type at a snapshot after the normal Read authorization check, without opening
+    /// Read the current head's type after the normal Read authorization check, without opening
     /// property ciphertext. Maintenance jobs use this to classify records whose fields they do
     /// not need; the caller receives no other metadata or field values.
-    pub fn authorized_type_name_at(
+    pub fn authorized_head_type_name(
         &self,
         ctx: impl Into<KnowledgeContext>,
         koid: &KOID,
-        snap_ts: u64,
     ) -> KResult<String> {
         let ctx = ctx.into();
-        let ko = self
-            .object_at(koid, snap_ts)?
-            .ok_or(KError::NotFound(*koid))?;
+        let ko = self.head_object(koid)?.ok_or(KError::NotFound(*koid))?;
         self.auth
             .read()
             .unwrap()
