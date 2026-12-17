@@ -65,8 +65,13 @@ pub(crate) fn run_backup(db_path: &str) {
 }
 pub(crate) fn run_restore(backup_dir: &str, target_path: &str) {
     let meta_path = format!("{}/meta.json", backup_dir);
+    let mut backup_source = None;
     if let Ok(meta_str) = std::fs::read_to_string(&meta_path) {
         if let Ok(meta) = serde_json::from_str::<serde_json::Value>(&meta_str) {
+            backup_source = meta
+                .get("source")
+                .and_then(|s| s.as_str())
+                .map(str::to_owned);
             println!("Restoring from: {}", backup_dir);
             println!(
                 "  Original source: {}",
@@ -108,6 +113,29 @@ pub(crate) fn run_restore(backup_dir: &str, target_path: &str) {
         .into_iter()
         .map(|(koid, _)| koid)
         .collect();
+    if !erased.is_empty() {
+        // The target's erasure ledger is meaningful only for its own backup.
+        // A fork can reuse a KOID for different content, so replaying the
+        // target's erasures into a foreign snapshot would delete that content.
+        let source = backup_source.unwrap_or_else(|| {
+            eprintln!("restore: backup source is unknown; cannot safely replay target erasures");
+            std::process::exit(1);
+        });
+        let source = std::fs::canonicalize(&source).unwrap_or_else(|e| {
+            eprintln!("restore: cannot verify backup source for erasure replay: {e}");
+            std::process::exit(1);
+        });
+        let target = std::fs::canonicalize(target_path).unwrap_or_else(|e| {
+            eprintln!("restore: cannot verify target for erasure replay: {e}");
+            std::process::exit(1);
+        });
+        if source != target {
+            eprintln!(
+                "restore: different database; target erasures cannot be replayed into this backup"
+            );
+            std::process::exit(1);
+        }
+    }
     let info = admin
         .restore_from(std::path::Path::new(backup_dir))
         .unwrap_or_else(|e| {
