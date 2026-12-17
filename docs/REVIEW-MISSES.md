@@ -141,3 +141,4 @@ miss only, not design detail.
 | 2026-12-17 | #90 (strict reviewer rerun) | A public kernel registry writer could mark a caller-built literal connection as trusted | Complete validation at shared writer boundary | Item 1, direct-kernel literal and config-mismatch regression |
 | 2026-12-17 | #90 (strict reviewer rerun) | A valid prewrite snapshot was rejected during offline restore after an erasure | Empty journal prefix in restore ancestry | Item 4 and prewrite snapshot CLI restore/restart regression |
 | 2026-12-17 | #90 (whole-feature re-review) | Offline restore released the target writer lock after reading erasures and before staging replay intent | Continuous restore admission | Item 4 and held restore/competing CLI regression |
+| 2026-12-17 | #90 (second re-review) | Restore ancestry compared an audit hash that omitted event fields | Exact stored event ancestry | Item 4 and same-hash changed-event CLI regression |

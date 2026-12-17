@@ -144,6 +144,8 @@ Answer each item for the change, with the test that pins the answer:
    then restore it after an erasure and verify the restarted server still excludes that record.
    Keep the target's exclusive writer lock from reading its erasure set through durable
    replay-intent staging and row swap; a held restore must refuse a competing opener.
+   Compare the exact stored journal event bytes for ancestry while holding that lock;
+   an audit hash alone does not bind every event field.
    An archive restore that crashes before writing replay intent must leave a durable external
    lock that server startup checks before opening the target. A fenced standby with pending
    erasures must refuse service until a writable recovery path has consumed them. Sync the lock

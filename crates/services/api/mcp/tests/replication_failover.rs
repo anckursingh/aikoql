@@ -2241,6 +2241,61 @@ fn an_erased_record_is_not_found_by_search_nor_kept_in_the_index_checkpoint() {
 /// re-applies it (the record is erased again before the restored store serves, and purged), and a restore refuses when
 /// the ledger is shorter than the newest snapshot recorded or gone, leaving no directory that looks usable.
 #[test]
+fn offline_cli_restore_rejects_event_row_with_same_audit_hash() {
+    let db = tmp("cli-restore-event-wire-target");
+    let mut m = Mcp::start(&db, &[]);
+    let erased = m.remember(1);
+    drop(m);
+    let backup = Command::new(bin())
+        .args(["backup", db.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(backup.status.success(), "{backup:?}");
+    let output = String::from_utf8_lossy(&backup.stdout);
+    let backup_dir = output
+        .lines()
+        .find_map(|line| line.strip_prefix("Backup created: "))
+        .expect("backup path");
+    common::register_temp_path(Path::new(backup_dir));
+    let image_dir = tmp("cli-restore-event-wire-image");
+    let changed_backup = tmp("cli-restore-event-wire-snapshot");
+    let image =
+        aikoql_storage_v2::snapshot::restore_from(Path::new(backup_dir), image_dir).unwrap();
+    let mut max_key = b"ke/".to_vec();
+    max_key.extend_from_slice(&u64::MAX.to_be_bytes());
+    let (key, old_wire) = image.predecessor(b"ke/", &max_key).unwrap().unwrap();
+    let mut changed = aikoql_kernel::codec::decode_ke(&old_wire).unwrap();
+    changed.origin = aikoql_kernel::Origin::SemanticEnrichment;
+    let new_wire = aikoql_kernel::codec::encode_ke(&changed);
+    assert_ne!(new_wire, old_wire);
+    image
+        .write(&[aikoql_storage_v2::wal::Op::Put(key, new_wire)])
+        .unwrap();
+    image.snapshot_to(&changed_backup).unwrap();
+    drop(image);
+
+    let mut m = Mcp::start(&db, &[]);
+    m.tool(
+        "forget",
+        json!({"subject": "admin", "koid": erased, "mode": "erase"}),
+    );
+    drop(m);
+    let restored = Command::new(bin())
+        .args([
+            "restore",
+            changed_backup.to_str().unwrap(),
+            db.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!restored.status.success(), "{restored:?}");
+    assert!(
+        String::from_utf8_lossy(&restored.stderr).contains("different database timeline"),
+        "{restored:?}"
+    );
+}
+
+#[test]
 fn offline_cli_restore_keeps_target_locked_after_reading_erasures() {
     let db = tmp("cli-restore-erasure-lock-target");
     let mut m = Mcp::start(&db, &[]);

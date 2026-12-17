@@ -1512,6 +1512,11 @@ impl KnowledgeRepository {
         }
     }
 
+    /// Compare restore ancestry without exposing the stored event bytes.
+    pub(crate) fn event_wire_matches(&self, seq: u64, expected: &[u8]) -> KResult<bool> {
+        Ok(self.engine().get(&ke_key(seq))?.as_deref() == Some(expected))
+    }
+
     pub fn scan_events(&self) -> KResult<Vec<KnowledgeEvent>> {
         let mut out = Vec::new();
         for (_, v) in self.engine().scan(P_KE)? {

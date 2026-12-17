@@ -57,14 +57,15 @@ fn pin_ancestor_snapshot(
         // Keep the target's exclusive engine handle open through the check,
         // erasure staging and row swap. A second writer cannot erase after
         // the erasure set was captured and before replay intent is durable.
-        if let Some((_, last_value)) = last_event {
-            let backup_event = aikoql_kernel::codec::decode_ke(&last_value)
-                .map_err(|e| format!("decode backup journal: {e}"))?;
-            let target_event = target
-                .journal_event(backup_event.seq)
+        if let Some((last_key, last_value)) = last_event {
+            let seq: [u8; 8] = last_key
+                .strip_prefix(b"ke/")
+                .and_then(|bytes| bytes.try_into().ok())
+                .ok_or("malformed backup journal key")?;
+            let matches = target
+                .journal_event_wire_matches(u64::from_be_bytes(seq), &last_value)
                 .map_err(|e| format!("read target journal: {e}"))?;
-            if target_event.as_ref().map(|event| event.audit_hash) != Some(backup_event.audit_hash)
-            {
+            if !matches {
                 return Err(
                     "different database timeline; target erasures cannot be replayed into this backup"
                         .into(),

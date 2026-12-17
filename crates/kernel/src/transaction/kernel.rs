@@ -7671,9 +7671,10 @@ impl Kernel {
         self.repo.scan_events_after(seq)
     }
 
-    /// Point read of a journal event for restore ancestry checks.
-    pub fn journal_event(&self, seq: u64) -> KResult<Option<KnowledgeEvent>> {
-        self.repo.get_event(seq)
+    /// Exact restore ancestry check. Unlike the decoded journal, this
+    /// compares immutable stored bytes without substituting erased note text.
+    pub fn journal_event_wire_matches(&self, seq: u64, expected: &[u8]) -> KResult<bool> {
+        self.repo.event_wire_matches(seq, expected)
     }
 
     pub fn journal_head(&self) -> KResult<(u64, [u8; 32])> {
