@@ -61,7 +61,7 @@ const P_TTYPE: &[u8] = b"ttype/";
 /// Recorded source-table heads, keyed by tenant and source before the KOID.
 const P_SOURCE_TABLE: &[u8] = b"stable/";
 const K_SOURCE_TABLE_INDEX: &[u8] = b"meta/source_table_trusted_index";
-const K_SOURCE_TABLE_SECRET: &[u8] = b"meta/source_table_index_secret";
+pub const K_SOURCE_TABLE_SECRET: &[u8] = b"meta/source_table_index_secret";
 const P_SOURCE_AUTH: &[u8] = b"ssauth/";
 /// Written last by the tenant-index backfill; a read without it refuses (never answers empty).
 const K_TENANT_TYPE_INDEX: &[u8] = b"meta/tenant_type_index";

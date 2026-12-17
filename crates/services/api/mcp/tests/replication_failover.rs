@@ -2328,44 +2328,33 @@ fn offline_cli_restore_reopens_the_restored_journal_before_replaying_erasures() 
 
 #[test]
 fn offline_cli_restore_refuses_foreign_backup_when_target_has_erasures() {
+    use aikoql_kernel::{Kernel, Metadata, RememberRequest, Subject, SystemClock, Value, KOID};
+    use aikoql_storage_v2::engine::AikoqlStorageEngineV2;
+    use std::sync::Arc;
     let target = tmp("cli-restore-foreign-target");
     let donor = tmp("cli-restore-foreign-donor");
     let mut m = Mcp::start(&target, &[]);
     let keep = m.remember(1);
     let erased = m.remember(2);
     drop(m);
-    let clone_backup = Command::new(bin())
-        .args(["backup", target.to_str().unwrap()])
-        .output()
-        .unwrap();
-    assert!(
-        clone_backup.status.success(),
-        "{}",
-        String::from_utf8_lossy(&clone_backup.stderr)
+    // Independent store, same caller-selected KOID. The previous guard trusted
+    // the editable metadata path and erased this unrelated donor record.
+    let storage = Arc::new(AikoqlStorageEngineV2::open(&donor).unwrap());
+    let kernel = Kernel::open(storage, Arc::new(SystemClock), 7).unwrap();
+    let mut request = RememberRequest::create(
+        Subject::with_roles("admin", &["admin"]),
+        Metadata {
+            type_name: "note".into(),
+            tenant: None,
+            schema_version: 1,
+            tags: vec![],
+        },
     );
-    let clone_output = String::from_utf8_lossy(&clone_backup.stdout);
-    let clone_dir = clone_output
-        .lines()
-        .find_map(|line| line.strip_prefix("Backup created: "))
-        .expect("clone backup path");
-    common::register_temp_path(Path::new(clone_dir));
-    let cloned = Command::new(bin())
-        .args(["restore", clone_dir, donor.to_str().unwrap()])
-        .output()
-        .unwrap();
-    assert!(
-        cloned.status.success(),
-        "{}",
-        String::from_utf8_lossy(&cloned.stderr)
-    );
-
-    let mut donor_server = Mcp::start(&donor, &[]);
-    let foreign = donor_server.tool(
-        "remember",
-        json!({"subject": "admin", "koid": erased, "type_name": "note", "properties": {"n": 99}}),
-    );
-    assert_eq!(foreign["koid"], erased);
-    drop(donor_server);
+    request.koid = Some(KOID::from_hex(&erased).unwrap());
+    request.expected_version = Some(0);
+    request.properties.insert("n".into(), Value::Int(99));
+    assert_eq!(kernel.remember(request).unwrap().koid.to_hex(), erased);
+    drop(kernel);
     let backup = Command::new(bin())
         .args(["backup", donor.to_str().unwrap()])
         .output()

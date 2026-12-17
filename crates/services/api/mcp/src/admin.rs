@@ -2,6 +2,27 @@
 //! No behavior changes.
 
 use crate::engine;
+
+/// Read the lineage value from a snapshot only after the engine has verified and
+/// materialized it. `meta.json` is outside that integrity boundary.
+fn verified_snapshot_lineage(dir: &std::path::Path) -> Result<Option<Vec<u8>>, String> {
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let temp = std::env::temp_dir().join(format!(
+        "aikoql-lineage-check-{}-{nonce}",
+        std::process::id()
+    ));
+    let result = (|| {
+        let db = aikoql_storage_v2::snapshot::restore_from(dir, temp.clone())
+            .map_err(|e| format!("verify backup lineage: {e}"))?;
+        db.get(aikoql_kernel::storage::repository::K_SOURCE_TABLE_SECRET)
+            .map_err(|e| format!("read backup lineage: {e}"))
+    })();
+    let _ = std::fs::remove_dir_all(&temp);
+    result
+}
 pub(crate) fn run_backup(db_path: &str) {
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -65,13 +86,8 @@ pub(crate) fn run_backup(db_path: &str) {
 }
 pub(crate) fn run_restore(backup_dir: &str, target_path: &str) {
     let meta_path = format!("{}/meta.json", backup_dir);
-    let mut backup_source = None;
     if let Ok(meta_str) = std::fs::read_to_string(&meta_path) {
         if let Ok(meta) = serde_json::from_str::<serde_json::Value>(&meta_str) {
-            backup_source = meta
-                .get("source")
-                .and_then(|s| s.as_str())
-                .map(str::to_owned);
             println!("Restoring from: {}", backup_dir);
             println!(
                 "  Original source: {}",
@@ -113,29 +129,47 @@ pub(crate) fn run_restore(backup_dir: &str, target_path: &str) {
         .into_iter()
         .map(|(koid, _)| koid)
         .collect();
-    if !erased.is_empty() {
-        // The target's erasure ledger is meaningful only for its own backup.
-        // A fork can reuse a KOID for different content, so replaying the
-        // target's erasures into a foreign snapshot would delete that content.
-        let source = backup_source.unwrap_or_else(|| {
-            eprintln!("restore: backup source is unknown; cannot safely replay target erasures");
+    let (kernel, admin) = if erased.is_empty() {
+        (kernel, admin)
+    } else {
+        // The verified snapshot must carry the same database-local secret as
+        // the target. Paths and meta.json are not lineage: either can be reused
+        // or edited while a KOID names unrelated content in a donor store.
+        drop(admin);
+        drop(kernel);
+        let backup_lineage = verified_snapshot_lineage(std::path::Path::new(backup_dir))
+            .unwrap_or_else(|e| {
+                eprintln!("restore: {e}");
+                std::process::exit(1);
+            });
+        let raw = aikoql_storage_v2::engine::AikoqlStorageEngineV2::open(target_path)
+            .unwrap_or_else(|e| {
+                eprintln!("restore: read target lineage: {e}");
+                std::process::exit(1);
+            });
+        let target_lineage = aikoql_kernel::StorageEngine::get(
+            &raw,
+            aikoql_kernel::storage::repository::K_SOURCE_TABLE_SECRET,
+        )
+        .unwrap_or_else(|e| {
+            eprintln!("restore: read target lineage: {e}");
             std::process::exit(1);
         });
-        let source = std::fs::canonicalize(&source).unwrap_or_else(|e| {
-            eprintln!("restore: cannot verify backup source for erasure replay: {e}");
-            std::process::exit(1);
-        });
-        let target = std::fs::canonicalize(target_path).unwrap_or_else(|e| {
-            eprintln!("restore: cannot verify target for erasure replay: {e}");
-            std::process::exit(1);
-        });
-        if source != target {
-            eprintln!(
-                "restore: different database; target erasures cannot be replayed into this backup"
-            );
+        drop(raw);
+        if backup_lineage.is_none() || backup_lineage != target_lineage {
+            eprintln!("restore: different database lineage; target erasures cannot be replayed into this backup");
             std::process::exit(1);
         }
-    }
+        let (reopened, admin) = engine::open_kernel_auto(target_path).unwrap_or_else(|e| {
+            eprintln!("restore: reopen target: {e}");
+            std::process::exit(1);
+        });
+        let admin = admin.unwrap_or_else(|| {
+            eprintln!("storage admin unavailable on this backend");
+            std::process::exit(1);
+        });
+        (reopened, admin)
+    };
     let info = admin
         .restore_from(std::path::Path::new(backup_dir))
         .unwrap_or_else(|e| {
