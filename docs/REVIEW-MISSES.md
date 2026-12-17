@@ -93,7 +93,12 @@ miss only, not design detail.
 | 2026-12-17 | #90 (whole-feature review) | A caller-created source-table object could block another source's history, and filtering after a tenant-wide page made small sources hard to reach | Provenance and scoped pagination | Items 1, 5 and 16 and indexed catalog/backfill tests |
 | 2026-12-17 | #90 (red team) | Background embedding versioned a source-table record between discovery's read and tombstone compare-and-swap | Background writer boundary | Items 4 and 16 and kernel/worker exclusion tests |
 | 2026-12-17 | #90 (stage-5 reviews) | A caller-chosen actor name and generic lifecycle paths could modify a connector table | Writer provenance across paths | Items 1 and 16, source writer gate, kernel and public HTTP tests |
-| 2026-12-17 | #90 (stage-5 review) | An encrypted source identity could be absent from an index after upgrade | Encrypted index migration | Item 4 and encrypted restart/backfill test |
+| 2026-12-17 | #90 (stage-5 review) | An encrypted source identity could be absent from an index after upgrade | Encrypted index migration | Item 4 and encrypted restart/rediscovery test |
 | 2026-12-17 | #90 (self-review) | A new source index key exposed an identity field that its policy could encrypt | Encrypted field in index key | Item 4 and raw-key confidentiality assertion |
 | 2026-12-17 | #90 (self-review) | Hard erasure read an encrypted identity without decrypting before index deletion | Encrypted index cleanup | Item 4 and encrypted erase test |
 | 2026-12-17 | #90 (stage-5 review) | A late decision detail refresh could replace a newly selected run page | Post-await page selection | Item 16 and held navigation browser test |
+| 2026-12-17 | #90 (second review) | In-place restore retained a derived index secret from the prior store | Restore invalidates derived caches | Item 4 and cross-store restore/restart test |
+| 2026-12-17 | #90 (stage-5 review) | Legacy actor and owner fields were treated as proof of connector provenance | Historical provenance is untrusted | Item 4 and legacy rediscovery test |
+| 2026-12-17 | #90 (stage-5 review) | A semantic composite wrote a successor before rejecting a protected source row | Composite preflight before write | Item 2 and semantic composite no-write test |
+| 2026-12-17 | #90 (stage-5 review) | Field-key rotation created a source schema version outside discovery | Maintenance cannot change domain revision | Item 4 and encrypted rotation/restart test |
+| 2026-12-17 | #90 (second review) | A completed decision reported success beside another proposal in the same run | Async selection attribution | Item 16 and held POST browser test |

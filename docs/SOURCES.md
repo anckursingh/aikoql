@@ -488,17 +488,20 @@ the **physical** container name, tagged `src:<source>`.
 | `POST /api/v1/sources/schema-tables` `{source, after?, limit?, tenant?}` | admin | bounded pages of recorded table names and IDs, including dropped tables; `after` is an opaque table ID cursor |
 | `POST /api/v1/sources/import` `{source, containers, tenant?}` | admin | copy tables |
 
-Recorded table pages use a tenant-and-source index of discovery-authored records. An upgrade
-backfills that index in bounded pages, retaining tombstoned table heads. Discovery metadata is
+Recorded table pages use a tenant-and-source index of discovery-authored records. A database
+upgraded from a release that allowed generic admin edits to source metadata starts with an empty
+trusted source catalog. Run Discover for each configured source to re-record its current schema;
+older source rows stay in general knowledge history but are excluded from source-specific views.
+The upgrade removes old index keys in bounded pages. Subsequent discovery retains tombstoned table
+heads in the source catalog. Discovery metadata is
 excluded from background embedding so a schema revision changes only when discovery records it.
 Its source prefix is an HMAC under a database-local key, so an encrypted source name is not
 written into an index key. The key is persisted with the store and travels with replication.
 The generic remember, transaction, lifecycle and delete paths reject recorded source-schema writes;
 the in-process connector writer carries the source grant. As with the importer grant, an
 embedder that opens the kernel and owns its storage is trusted, while REST and MCP callers
-cannot obtain the grant. If a prior release encrypted the source identity field, upgrade
-leaves the index unavailable until the configured field key and policy decrypt the old heads;
-the completed marker is written only after that backfill succeeds.
+cannot obtain the grant. A restored store uses its own persisted index key; field-key rotation
+keeps prior keys for recorded source metadata and does not add schema revisions.
 
 MCP twins, admin only and in the session's own tenant: `discover_source` (discover) and `source_profiles`
 (profiles), beside `record_discovery_run` (proposals).

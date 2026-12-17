@@ -107,8 +107,11 @@ Answer each item for the change, with the test that pins the answer:
    must also pin its target; otherwise a concurrent target update can change that evidence set.
    An audit actor name is caller-chosen data, never proof that a reserved writer ran; gate
    creation, update, retype, lifecycle and deletion at the shared kernel write boundary.
+   Prior-release actor and owner fields cannot retroactively prove writer provenance; keep
+   legacy records out of trusted views until a real writer re-records them.
 2. **Enforcement layer.** Is each rule enforced at the lowest layer that every path goes through,
-   or only in one front end that another path skips?
+   or only in one front end that another path skips? Preflight every protected input of a
+   composite operation before its first persistent write, including both sides of a conflict.
 3. **Production entry point.** Does every test enter through the real entry point (config loader,
    public API, network handler, CLI), never through hand-built internal state production can't reach?
 4. **Upgrade and restart.** Start from data and config written by the previous release, load them
@@ -118,10 +121,13 @@ Answer each item for the change, with the test that pins the answer:
    supported retry. A newly required seal field must have a verified recovery path for an older
    run that is adopted after restart, not only for an unchanged retry. If a test edits a checked-in text fixture, run its mutation against both LF
    and CRLF or assert that the replacement actually changed the fixture on every platform.
-   If a new index uses a field that a previous release could encrypt, defer its completion
-   marker until keys and policies can decrypt old heads; retry after policy installation.
+   If a new index uses a field that a previous release could encrypt, ensure migration never
+   exposes its plaintext and fail closed for unverified legacy rows. An in-place restore must
+   refresh any store-derived cached secret or index state before serving reads or writes.
    An index key must not expose the plaintext of a field whose encryption policy permits it.
    Exercise insertion, update, and hard erasure with that encrypted identity.
+   Maintenance rotations must not create operator-visible domain revisions when the domain
+   writer did not run; retain old decrypt keys where needed and verify the revision after restart.
 5. **Bounded before budget.** Is any work, allocation or I/O proportional to data the caller does
    not own, or done before a limit is checked?
 6. **Cross-tenant signals.** Can errors, counts, sizes, budgets, ordering or timing reveal another
@@ -227,12 +233,14 @@ Answer each item for the change, with the test that pins the answer:
     its publish action. A history control must enumerate persisted records independently of
     truncated live summaries, including deleted heads, with bounded pages. Index such pages by
     every selection key (tenant and source here), and prove their provenance before indexing:
-    caller-created records must not hide another source's history. Backfill the index on upgrade
+    caller-created records must not hide another source's history. Clean old index keys on upgrade
     in bounded pages and fail closed on a standby until its marker arrives. Background writers
     must skip records whose version is an operator-visible schema revision. A successful decision,
     proposal recording or publication remains acknowledged with its original scope and ID when
     the selected item changes, and any old summary row is refreshed or cleared. After a decision
     refresh awaits a detail read, recheck the selected page before replacing its rows.
+    A write completion shown inside a selected detail must also match that exact item; preserve
+    an origin-labelled notice elsewhere if the selection changed while the write was pending.
     Graph document pickers and document views must honor the selected tenant, including entry
     from another panel. When setting a select before its options load, ensure the selected value
     can actually be represented before deriving a request filter from the control. Rebuilding
