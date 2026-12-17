@@ -1898,6 +1898,25 @@ async function main() {
     await page.waitForSelector('#login-overlay', {state:'hidden', timeout:10000});
     ok('a new session cannot see or export prior-session query rows', await page.evaluate(() =>
       document.getElementById('query-results').textContent === '' && lastResult === null));
+    const startupGraphPage = await page.context().newPage();
+    let releaseGraphTenants;
+    await startupGraphPage.route('**/api/v1/tenants', route => { releaseGraphTenants = () => route.continue(); });
+    await startupGraphPage.route('**/api/v1/list-documents', route => route.fulfill({contentType:'application/json', body:JSON.stringify({data:{documents:[{
+      koid:'33333333333333333333333333333333', filename:'tenant-one.txt', tenant:'t1', mime_type:'text/plain',
+      size_bytes:1, sha256:'a'.repeat(64), status:'extracted', graph:{status:'saved', manifest:{complete:true,kinds:{},gaps:[]}}
+    }]}})}));
+    await startupGraphPage.route(/\/api\/graph\?/, route => route.fulfill({contentType:'application/json', body:JSON.stringify({nodes:[],edges:[]})}));
+    const startupGraphRequests = [];
+    startupGraphPage.on('request', request => { if (/\/api\/graph\?/.test(request.url())) startupGraphRequests.push(request.url()); });
+    await startupGraphPage.goto(BASE + '/studio#/documents');
+    await startupGraphPage.waitForSelector('#documents-list [data-click="viewDocumentGraph"]', {timeout:10000});
+    await startupGraphPage.click('#documents-list [data-click="viewDocumentGraph"]');
+    ok('document Graph keeps its tenant before tenant-list bootstrap completes',
+      await startupGraphPage.inputValue('#graph-tenant') === 't1'
+      && startupGraphRequests.some(url => /[?&]document=33333333333333333333333333333333/.test(url) && /[?&]tenant=t1/.test(url)),
+      JSON.stringify(startupGraphRequests));
+    if (releaseGraphTenants) await releaseGraphTenants();
+    await startupGraphPage.close();
     const ssoPage = await page.context().newPage();
     await ssoPage.goto(BASE + '/studio');
     const handoff = await ssoPage.evaluate(() => {
