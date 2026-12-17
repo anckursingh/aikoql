@@ -6019,7 +6019,7 @@ impl Kernel {
         let mut ko = self
             .object_at(koid, snap_ts)?
             .ok_or(KError::NotFound(*koid))?;
-        self.authorize_and_mask(&ctx.subject, &mut ko)?;
+        self.authorize_decrypt_and_mask(&ctx, &mut ko)?;
         Ok(ko)
     }
 
@@ -6069,7 +6069,7 @@ impl Kernel {
             return Ok(None);
         }
         let mut ko = ko;
-        self.authorize_and_mask(&ctx.subject, &mut ko)?;
+        self.authorize_decrypt_and_mask(&ctx, &mut ko)?;
         Ok(Some(ko))
     }
 
@@ -6105,7 +6105,7 @@ impl Kernel {
             return Ok(None);
         }
         let mut ko = ko;
-        self.authorize_and_mask(&ctx.subject, &mut ko)?;
+        self.authorize_decrypt_and_mask(&ctx, &mut ko)?;
         Ok(Some(ko))
     }
 
@@ -6129,6 +6129,9 @@ impl Kernel {
             }
             if auth.authorize(&ctx.subject, &ko, Action::Read).is_err() {
                 continue;
+            }
+            if let Some(ref fc) = self.field_crypto {
+                self.decrypt_read(fc, ctx.tenant.as_deref(), &mut ko)?;
             }
             masker.apply(&mut ko);
             out.push((ts, ko));
@@ -6643,11 +6646,21 @@ impl Kernel {
         Ok(Some(ko))
     }
 
-    /// The single-object read check plus the mask, under one auth guard.
-    fn authorize_and_mask(&self, subject: &Subject, ko: &mut KnowledgeObject) -> KResult<()> {
-        let auth = self.auth.read().unwrap();
-        auth.authorize(subject, ko, Action::Read)?;
-        auth.masker(subject).apply(ko);
+    /// Historical reads use the same authorize → decrypt → mask order as `get`.
+    fn authorize_decrypt_and_mask(
+        &self,
+        ctx: &KnowledgeContext,
+        ko: &mut KnowledgeObject,
+    ) -> KResult<()> {
+        let mut masker = {
+            let auth = self.auth.read().unwrap();
+            auth.authorize(&ctx.subject, ko, Action::Read)?;
+            auth.masker(&ctx.subject)
+        };
+        if let Some(ref fc) = self.field_crypto {
+            self.decrypt_read(fc, ctx.tenant.as_deref(), ko)?;
+        }
+        masker.apply(ko);
         Ok(())
     }
 
