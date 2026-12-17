@@ -400,3 +400,39 @@ fn ordering_and_grouping_joined_rows_fuzz() {
         }
     }
 }
+
+#[test]
+fn projection_over_join_filters_both_sides_and_keeps_joined_shape() {
+    let k = mk();
+    let _ = dept(&k, "Eng", 1);
+    emp(&k, "A", Some(1));
+
+    let plan = parser::compile_with_subject(
+        "MATCH Employee JOIN Department ON dept_id == id RETURN name, title",
+        "alice",
+    )
+    .expect("projection over a join compiles");
+    let pairs = match Interpreter::execute(&k, &plan).unwrap() {
+        RowSet::Joined(p) => p,
+        other => panic!("expected Joined, got {:?}", other),
+    };
+    assert_eq!(pairs.len(), 1);
+    let (left, right) = &pairs[0];
+    assert_eq!(
+        left.properties.keys().map(String::as_str).collect::<Vec<_>>(),
+        vec!["name"],
+        "only the requested left field survives"
+    );
+    assert_eq!(left.properties["name"], Value::Text("A".into()));
+    let right = right.as_ref().expect("inner join keeps its match");
+    assert_eq!(
+        right
+            .properties
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        vec!["title"],
+        "only the requested joined field survives"
+    );
+    assert_eq!(right.properties["title"], Value::Text("Eng".into()));
+}

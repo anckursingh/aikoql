@@ -13,6 +13,7 @@
 
 use aikoql_kernel::knowledge::kom::*;
 use rusqlite::{Connection, OpenFlags};
+use std::collections::HashMap;
 
 // ---------------------------------------------------------------------------
 // Schema types
@@ -665,16 +666,24 @@ impl SqliteConnector {
             .map_err(|e| format!("query {}: {}", schema.name, e))?;
 
         let mut objects = Vec::new();
+        let mut content_seen: HashMap<String, usize> = HashMap::new();
         for r in rows {
             let (props, pk_parts) = r.map_err(|e| format!("row: {}", e))?;
-            // If no explicit PK, use rowid-style: hash of all values.
+            // If no explicit PK, content decides identity; identical rows get an
+            // occurrence suffix so every source row stays addressable.
             let pk = if pk_parts.is_empty() {
                 let combined: String = props
                     .values()
                     .map(value_to_string)
                     .collect::<Vec<_>>()
                     .join("|");
-                vec![combined]
+                let n = content_seen.entry(combined.clone()).or_insert(0);
+                *n += 1;
+                if *n == 1 {
+                    vec![combined]
+                } else {
+                    vec![format!("{combined}\u{1f}{}", *n)]
+                }
             } else {
                 pk_parts
             };
@@ -1119,6 +1128,22 @@ mod tests {
         );
         let (objs, cut) = c.import_table_limited(&schema, None, 0).unwrap();
         assert_eq!((objs.len(), cut), (0, true));
+    }
+
+    #[test]
+    fn import_keeps_identical_rows_in_a_keyless_table() {
+        let c = SqliteConnector::open(":memory:").unwrap();
+        c.conn
+            .execute_batch(
+                "CREATE TABLE notes (body TEXT, n INTEGER);
+                 INSERT INTO notes VALUES ('same', 1), ('same', 1), ('other', 2);",
+            )
+            .unwrap();
+        let schema = c.introspect_table("notes").unwrap();
+        let objs = c.import_table(&schema, None).unwrap();
+        assert_eq!(objs.len(), 3, "no keyless row may be collapsed");
+        let unique: std::collections::HashSet<_> = objs.iter().map(|o| o.koid).collect();
+        assert_eq!(unique.len(), 3, "every row gets its own KOID");
     }
 
     /// SQLite's authorizer sees every column a statement reads, ORDER BY keys included; it records here,

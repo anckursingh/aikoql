@@ -494,6 +494,23 @@ fn rekey(
     Ok(())
 }
 
+/// A provider must not return two rows with the same KOID unless the source
+/// itself declares them the same entity. Refuse the container loudly rather
+/// than letting the importer silently overwrite one row with another.
+fn require_unique_row_ids(objects: &[KnowledgeObject], container: &str) -> Result<(), String> {
+    let mut seen: HashSet<KOID> = HashSet::with_capacity(objects.len());
+    for ko in objects {
+        if !seen.insert(ko.koid) {
+            return Err(format!(
+                "container '{container}' has more than one row with the same identity ({}); \
+                 declare an identity key or use a source row id",
+                ko.koid.to_hex()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// `POST /api/v1/sources/import {source, containers, tenant?}`.
 pub(crate) fn tool_sources_import(k: &Kernel, args: &J, db_path: &str) -> Result<J, String> {
     let result = run(k, args);
@@ -720,6 +737,9 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
                 skipped.push(skip(c, why));
                 continue;
             }
+        } else if let Err(why) = require_unique_row_ids(&objects, c) {
+            skipped.push(skip(c, why));
+            continue;
         }
         // relationships the ontology declares by column values
         if let Some(defs) = links.get(c.as_str()) {
@@ -855,6 +875,48 @@ mod tests {
     fn run<R>(src: SourceConfig, db: &std::path::Path, f: impl FnOnce() -> R) -> R {
         let name = src.name.clone();
         with_test_sources(vec![src], vec![(name, conn(db))], f)
+    }
+
+    #[test]
+    fn duplicate_row_identities_are_refused_not_collapsed() {
+        use aikoql_kernel::knowledge::kom::*;
+        fn ko(koid: KOID) -> KnowledgeObject {
+            KnowledgeObject {
+                koid,
+                version: 0,
+                commit_ts: 0,
+                metadata: Metadata {
+                    type_name: "notes".into(),
+                    tenant: None,
+                    schema_version: 1,
+                    tags: vec![],
+                },
+                properties: PropertyMap::new(),
+                semantic: None,
+                relationships: vec![],
+                event_refs: vec![],
+                security: SecurityDescriptor {
+                    owner: "importer".into(),
+                    acl: vec![],
+                    classification: None,
+                },
+                lifecycle: Lifecycle {
+                    state: LifecycleState::Draft,
+                    origin: Origin::Human,
+                },
+                extensions: ExtensionMap::new(),
+            }
+        }
+        let err = require_unique_row_ids(
+            &[ko(KOID([1u8; 16])), ko(KOID([1u8; 16]))],
+            "notes",
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("more than one row") && err.contains("notes"),
+            "{err}"
+        );
+        assert!(require_unique_row_ids(&[ko(KOID([2u8; 16]))], "notes").is_ok());
     }
 
     /// What the store holds, whatever a policy hides from callers.

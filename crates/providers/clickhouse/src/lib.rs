@@ -5,6 +5,7 @@
 //! query *parameter* (`param_db` + `{db:String}`), never spliced into SQL, and
 //! credentials go in headers, never in a URL, a log line or an error.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 /// Largest reply body accepted from the server.
@@ -443,6 +444,7 @@ impl ClickHouseConnector {
             Vec::new()
         };
         let (mut objects, mut total, mut line) = (Vec::new(), 0u64, Vec::new());
+        let mut content_seen: HashMap<String, usize> = HashMap::new();
         loop {
             line.clear();
             let n = (&mut reader)
@@ -471,7 +473,7 @@ impl ClickHouseConnector {
                 return Err("clickhouse reply was not JSON".into());
             };
             let identity = if key_cols.is_empty() {
-                row.to_string()
+                content_identity(row.to_string(), &mut content_seen)
             } else {
                 key_cols
                     .iter()
@@ -1140,6 +1142,18 @@ fn import_sql(t: &TableSchema, limit: u64) -> String {
     }
     sql.push_str(&format!(" LIMIT {}", limit.saturating_add(1)));
     sql
+}
+
+/// Content-keyed rows get an occurrence suffix so identical source rows stay
+/// individually addressable instead of collapsing to one KOID.
+fn content_identity(content: String, seen: &mut HashMap<String, usize>) -> String {
+    let n = seen.entry(content.clone()).or_insert(0);
+    *n += 1;
+    if *n == 1 {
+        content
+    } else {
+        format!("{content}\u{1f}{}", *n)
+    }
 }
 
 #[cfg(test)]
@@ -1901,6 +1915,22 @@ mod tests {
         assert_ne!(objects[0].koid, objects[1].koid);
         let (all, cut) = c.import_table_limited(&two_col(), None, 3).unwrap();
         assert_eq!((all.len(), cut), (3, false));
+        assert_eq!(all.len(), 3);
+
+        // identical content-keyed rows must remain individually addressable
+        let (url, _) = serve(import_router(|| {
+            Reply::ok(&rows(&[
+                r#"{"id":"1","label":"same"}"#,
+                r#"{"id":"1","label":"same"}"#,
+                r#"{"id":"2","label":"other"}"#,
+            ]))
+        }));
+        let c = ClickHouseConnector::connect_with_timeout(&url, "d", Some(2_000)).unwrap();
+        let (dup, _) = c.import_table_limited(&two_col(), None, 10).unwrap();
+        assert_eq!(dup.len(), 3, "no keyless row may be collapsed");
+        let unique: std::collections::HashSet<_> = dup.iter().map(|o| o.koid).collect();
+        assert_eq!(unique.len(), 3, "every row gets its own KOID");
+
         // the request is read-only and binds the table as a parameter, never in the text
         let seen = seen.lock().unwrap();
         let req = seen
