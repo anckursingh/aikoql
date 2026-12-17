@@ -1,0 +1,75 @@
+# github.com/anckursingh/aikoql/crates/sdk/go [github.com/anckursingh/aikoql/crates/sdk/go.test]
+./corpus_test.go:168:11: undefined: SourceParams
+./corpus_test.go:173:22: undefined: sourceArgs
+FAIL	github.com/anckursingh/aikoql/crates/sdk/go [build failed]
+FAIL
+/opt/homebrew/opt/python@3.15/bin/python3.15: No module named pytest
+
+==================================== ERRORS ====================================
+__________________ ERROR collecting tests/test_corpus_pin.py ___________________
+crates/sdk/python/tests/test_corpus_pin.py:36: in <module>
+    _source_args = _mcp.source_args
+                   ^^^^^^^^^^^^^^^^
+E   AttributeError: module 'aikoql_mcp_client_under_test' has no attribute 'source_args'
+=========================== short test summary info ============================
+ERROR crates/sdk/python/tests/test_corpus_pin.py - AttributeError: module 'ai...
+!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!
+1 error in 0.04s
+file:///Users/pukku/coding/aikoql/.claude/worktrees/slice-c-sources/crates/sdk/typescript/tests/corpus-pin.test.ts:13
+import { classifyID, decodeSessionIdentity, decodeToolEnvelope, decodeToolsPage, missingTools, parseVersion, rpcError, sourceArgs, streamNotify } from "../src/client.ts";
+                                                                                                                       ^^^^^^^^^^
+SyntaxError: The requested module '../src/client.ts' does not provide an export named 'sourceArgs'
+    at #asyncInstantiate (node:internal/modules/esm/module_job:463:21)
+    at async ModuleJob.run (node:internal/modules/esm/module_job:561:5)
+    at async node:internal/modules/esm/loader:650:26
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:105:5)
+
+Node.js v26.12.1
+✖ tests/corpus-pin.test.ts (129.533042ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 0
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 132.884709
+
+✖ failing tests:
+
+test at tests/corpus-pin.test.ts:1:1
+✖ tests/corpus-pin.test.ts (129.533042ms)
+  'test failed'
+[ERROR] COMPILATION ERROR : 
+[ERROR] /Users/pukku/coding/aikoql/.claude/worktrees/slice-c-sources/crates/sdk/java/src/test/java/com/aikoql/client/CorpusPinTest.java:[150,31] cannot find symbol
+  symbol:   class SourceCall
+  location: class com.aikoql.client.Connection
+[ERROR] /Users/pukku/coding/aikoql/.claude/worktrees/slice-c-sources/crates/sdk/java/src/test/java/com/aikoql/client/CorpusPinTest.java:[152,29] cannot find symbol
+  symbol:   variable SourceParams
+  location: class com.aikoql.client.CorpusPinTest
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.13.0:testCompile (default-testCompile) on project aikoql-client: Compilation failure: Compilation failure: 
+[ERROR] /Users/pukku/coding/aikoql/.claude/worktrees/slice-c-sources/crates/sdk/java/src/test/java/com/aikoql/client/CorpusPinTest.java:[150,31] cannot find symbol
+[ERROR]   symbol:   class SourceCall
+[ERROR]   location: class com.aikoql.client.Connection
+[ERROR] /Users/pukku/coding/aikoql/.claude/worktrees/slice-c-sources/crates/sdk/java/src/test/java/com/aikoql/client/CorpusPinTest.java:[152,29] cannot find symbol
+[ERROR]   symbol:   variable SourceParams
+[ERROR]   location: class com.aikoql.client.CorpusPinTest
+[ERROR] -> [Help 1]
+[ERROR] 
+[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.
+[ERROR] Re-run Maven using the -X switch to enable full debug logging.
+[ERROR] 
+[ERROR] For more information about the errors and possible solutions, please read the following articles:
+[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/MojoFailureException
+   Compiling aikoql-sdk v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/slice-c-sources/crates/sdk/rust)
+error[E0432]: unresolved imports `aikoql_sdk::fuzz::source_args`, `aikoql_sdk::fuzz::SourceParams`
+  --> crates/sdk/rust/tests/fuzz_corpus_pin.rs:11:54
+   |
+11 |     decode_tools_page, missing_tools, parse_version, source_args, Corr, RpcResponse, SourceParams,
+   |                                                      ^^^^^^^^^^^                     ^^^^^^^^^^^^ no `SourceParams` in `fuzz`
+   |                                                      |
+   |                                                      no `source_args` in `fuzz`
+
+For more information about this error, try `rustc --explain E0432`.
+error: could not compile `aikoql-sdk` (test "fuzz_corpus_pin") due to 1 previous error
+EXIT=101

@@ -908,7 +908,7 @@ pub(crate) fn route(
                 }
             }
             for source in bindings.values() {
-                if crate::sources::find_source(source, tenant).is_err() {
+                if crate::sources::find_source(kernel, source, tenant).is_err() {
                     return (403, json!({"error": {"code": "ACCESS_DENIED"}}));
                 }
             }

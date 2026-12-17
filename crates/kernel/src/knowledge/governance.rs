@@ -31,8 +31,22 @@ pub const GOVERNANCE_POLICY_TYPE: &str = "aikoql:governance-policy";
 /// ontology), moved only by publication. Its history is the ontology's activation log.
 pub const ACTIVE_ONTOLOGY_TYPE: &str = "aikoql:active-ontology";
 
+/// A runtime source registration (AIKOQL-001): one record per (tenant, source name), written only
+/// by [`crate::Kernel::write_source_registration`]. It names its connection by reference, never by
+/// value; removal is a new version, so its history is the registration's audit trail.
+pub const SOURCE_REGISTRATION_TYPE: &str = "aikoql:source-registration";
+
+/// The id of the registration of source `name` in `tenant`: one per name and scope, so a second
+/// registration of a name meets the first at the kernel's version check.
+pub fn source_registration_koid(tenant: Option<&str>, name: &str) -> KOID {
+    super::proposal::content_koid(
+        "aikoql:source-registration/1",
+        &[&super::proposal::tenant_bytes(tenant), name.as_bytes()],
+    )
+}
+
 /// Whether objects of `ty` are written only by publication (or, for governance policies, only by
-/// the kernel's policy operations).
+/// the kernel's policy operations, and for source registrations only by the source registry).
 pub fn is_governed_type(ty: &str) -> bool {
     matches!(
         ty,
@@ -42,6 +56,7 @@ pub fn is_governed_type(ty: &str) -> bool {
             | CERTIFICATION_TYPE
             | GOVERNANCE_POLICY_TYPE
             | ACTIVE_ONTOLOGY_TYPE
+            | SOURCE_REGISTRATION_TYPE
     )
 }
 

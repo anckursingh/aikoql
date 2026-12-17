@@ -56,8 +56,8 @@ pub(crate) fn audit_counts(reply: &J) -> String {
 /// Discovery over stored objects: does the operator re-admit `property` of an object of the
 /// imported type `<source>:<container>`? Only the source's own tenant's objects (a global source:
 /// untenanted objects), as `find_source` sees sources.
-pub(crate) fn admitted_in_kb() -> impl Fn(&aikoql_kernel::Metadata, &str) -> bool {
-    let sources = super::configured();
+pub(crate) fn admitted_in_kb(k: &crate::Kernel) -> impl Fn(&aikoql_kernel::Metadata, &str) -> bool {
+    let sources = super::configured(k);
     move |m: &aikoql_kernel::Metadata, property: &str| {
         sources.iter().any(|s| {
             s.tenant.as_deref() == m.tenant.as_deref()
@@ -153,7 +153,7 @@ mod tests {
         with(sqlite_source("fab", None), &db, || {
             tool_sources_discover(&k, &json!({"source": "fab"}), "x").unwrap();
             // the snapshot records the source as it is
-            let src = crate::sources::find_source("fab", None).unwrap();
+            let src = crate::sources::find_source(&k, "fab", None).unwrap();
             let snap = store::latest_snapshot(&k, &src).unwrap().unwrap();
             assert!(snap
                 .containers

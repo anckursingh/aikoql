@@ -486,6 +486,8 @@ enum Writer {
     Publication,
     /// The governance policy operations: policy versions and retirements.
     Policy,
+    /// The source registry: runtime source registrations (AIKOQL-001).
+    SourceRegistry,
 }
 
 /// A recorded source-schema commit is reserved to the connector writer or kernel maintenance.
@@ -3535,10 +3537,13 @@ impl Kernel {
                 || head
                     .as_ref()
                     .is_some_and(|h| policy_record(&h.metadata.type_name));
+            // nor the source registry's: no test hook unlocks a registration
+            let is_registration =
+                Self::is_source_registration(&ko.metadata.type_name, head.as_ref());
             crate::knowledge::governance::check_governed_write(
                 &ko,
                 head.as_ref(),
-                !is_policy && !self.govern_ontology_writes,
+                !is_policy && !is_registration && !self.govern_ontology_writes,
             )?;
             crate::knowledge::proposal::check_record_write(
                 &ko,
@@ -4635,6 +4640,87 @@ impl Kernel {
         Ok(koid)
     }
 
+    /// Whether a write touches a source registration: it is one, or it replaces one.
+    fn is_source_registration(ty: &str, head: Option<&KnowledgeObject>) -> bool {
+        use crate::knowledge::governance::SOURCE_REGISTRATION_TYPE as T;
+        ty == T || head.is_some_and(|h| h.metadata.type_name == T)
+    }
+
+    /// AIKOQL-001: one version of the registration of source `name` in `subject`'s tenant, written
+    /// by the source registry only, against `expected_version` (0 = a new registration). Admin
+    /// only. The caller checks the configuration and tests its connection first; the kernel
+    /// stores what it is given under the registration's id and refuses everything else.
+    pub fn write_source_registration(
+        &self,
+        subject: &Subject,
+        name: &str,
+        expected_version: u64,
+        props: PropertyMap,
+    ) -> KResult<Remembered> {
+        self.write_source_registration_checked(subject, name, expected_version, props, &|| Ok(()))
+    }
+
+    /// `write_source_registration`, with `check` run under the commit lock just before the write:
+    /// every write that committed before is visible to it, and none can commit between it and
+    /// the write. An `Err` from `check` stores nothing and is returned as it is.
+    pub fn write_source_registration_checked(
+        &self,
+        subject: &Subject,
+        name: &str,
+        expected_version: u64,
+        props: PropertyMap,
+        check: &dyn Fn() -> KResult<()>,
+    ) -> KResult<Remembered> {
+        use crate::knowledge::governance::{source_registration_koid, SOURCE_REGISTRATION_TYPE};
+        let tenant = subject.tenant.as_deref();
+        let koid = source_registration_koid(tenant, name);
+        if !subject.is_admin() {
+            return Err(KError::AccessDenied {
+                subject: subject.name.clone(),
+                action: Action::Write,
+                koid,
+            });
+        }
+        let named = matches!(props.get("name"), Some(Value::Text(n)) if n == name);
+        if name.is_empty()
+            || name.len() > 64
+            || !name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            || !named
+        {
+            return Err(KError::InvalidObject(
+                "a source registration names its source: 1-64 characters of [A-Za-z0-9_-]".into(),
+            ));
+        }
+        let mut req = RememberRequest::create(
+            subject.clone(),
+            Metadata {
+                type_name: SOURCE_REGISTRATION_TYPE.into(),
+                tenant: tenant.map(String::from),
+                schema_version: 1,
+                tags: vec![],
+            },
+        );
+        req.koid = Some(koid);
+        req.expected_version = Some(expected_version);
+        req.properties = props;
+        // only the system and admins read it: it names where a secret lives
+        req.security = Some(SecurityDescriptor {
+            owner: "system".into(),
+            acl: vec![],
+            classification: None,
+        });
+        req.origin = Origin::Human;
+        let op = TransactionOp::new(subject.clone(), req);
+        Self::refuse_managed_extensions(&op.request)?;
+        let mut out = self
+            .transact_guarded(vec![op], None, None, Writer::SourceRegistry, Some(check))?
+            .0;
+        out.pop()
+            .ok_or_else(|| KError::Store("a source registration write stored nothing".into()))
+    }
+
     /// One policy record version, written by the policy writer only, against the head read.
     fn write_policy(
         &self,
@@ -4944,6 +5030,19 @@ impl Kernel {
         txn_id: Option<&str>,
         writer: Writer,
     ) -> KResult<(Vec<Remembered>, bool)> {
+        self.transact_guarded(ops, schema_row, txn_id, writer, None)
+    }
+
+    /// `transact_inner`, with `guard` run first under the commit lock (reads only: it must not
+    /// write or take the lock). An `Err` from it commits nothing.
+    fn transact_guarded(
+        &self,
+        ops: Vec<TransactionOp>,
+        schema_row: Option<&Schema>,
+        txn_id: Option<&str>,
+        writer: Writer,
+        guard: Option<&dyn Fn() -> KResult<()>>,
+    ) -> KResult<(Vec<Remembered>, bool)> {
         if ops.is_empty() && txn_id.is_none() {
             let Some(schema) = schema_row else {
                 return Ok((Vec::new(), false));
@@ -4959,6 +5058,9 @@ impl Kernel {
             return Ok((Vec::new(), false));
         }
         let mut pipe = self.pipe.lock().unwrap();
+        if let Some(guard) = guard {
+            guard()?;
+        }
 
         // P5-M10/P5-M20: recorded retry. The check sits under the pipe lock
         // so a concurrent same-id commit can never slip between the check and
@@ -5251,7 +5353,9 @@ impl Kernel {
                 crate::knowledge::governance::check_governed_write(
                     &ko,
                     r.head.as_ref(),
-                    if is_policy {
+                    if Self::is_source_registration(&ko.metadata.type_name, r.head.as_ref()) {
+                        writer == Writer::SourceRegistry
+                    } else if is_policy {
                         writer == Writer::Policy
                     } else {
                         writer == Writer::Publication || !self.govern_ontology_writes
@@ -8728,6 +8832,43 @@ mod tests {
             schema_version: 1,
             tags: vec![],
         }
+    }
+
+    /// AIKOQL-001: a source registration's check runs under the commit lock, so no write can
+    /// commit between it and the registration; a refusing check stores nothing.
+    #[test]
+    fn a_registration_check_runs_under_the_commit_lock_and_a_refusal_stores_nothing() {
+        let (k, _) = kernel();
+        let admin = Subject::with_roles("ops", &["admin"]);
+        let props = |name: &str| {
+            let mut p = PropertyMap::new();
+            p.insert("name".into(), Value::Text(name.into()));
+            p
+        };
+        let held = std::cell::Cell::new(false);
+        k.write_source_registration_checked(&admin, "crm", 0, props("crm"), &|| {
+            held.set(k.pipe.try_lock().is_err());
+            Ok(())
+        })
+        .unwrap();
+        assert!(held.get(), "the check ran while the commit lock was held");
+        // a write every other check accepts: only the guard refuses it
+        let ran = std::cell::Cell::new(false);
+        let refused =
+            k.write_source_registration_checked(&admin, "crm2", 0, props("crm2"), &|| {
+                ran.set(true);
+                Err(KError::InvalidObject("mapped".into()))
+            });
+        assert!(ran.get(), "the guard ran");
+        assert!(
+            matches!(&refused, Err(KError::InvalidObject(m)) if m == "mapped"),
+            "the guard's refusal: {refused:?}"
+        );
+        let koid = crate::knowledge::governance::source_registration_koid(None, "crm2");
+        assert!(matches!(
+            k.get(KnowledgeContext::from(admin.clone()), &koid),
+            Err(KError::NotFound(_))
+        ));
     }
 
     #[test]

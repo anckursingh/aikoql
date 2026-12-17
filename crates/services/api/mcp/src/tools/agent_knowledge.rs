@@ -782,7 +782,7 @@ pub(crate) fn tool_discover_ontology(k: &Kernel, args: &J) -> Result<J, String> 
         }
     }
     let (mut def, excluded) =
-        discover_ontology_with(&kos, &crate::sources::reserved::admitted_in_kb());
+        discover_ontology_with(&kos, &crate::sources::reserved::admitted_in_kb(k));
     let (excluded, excluded_cut) = crate::sources::reserved::listed_kb(&excluded);
     def.origin = Some(aikoql_kernel::OntologyOrigin::Discovered);
     let summary = |saved: bool, koid: Option<String>, version: Option<u64>, changed: bool| {

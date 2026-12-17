@@ -134,3 +134,54 @@ async fn list_tools_over_the_native_protocol_is_a_typed_error() {
         Err(e) => panic!("own tenant: {e:?}"),
     }
 }
+
+/// AIKOQL-001: the typed source calls reach the server's source tools, over MCP and over the
+/// native protocol. The test server has no [source_registration] allow-list, so a registration
+/// is refused there by design; a literal connection never leaves the client.
+#[tokio::test]
+async fn the_typed_source_calls_reach_the_source_tools_over_mcp_and_native() {
+    let Some(bin) = std::env::var_os("AIKOQL_MCP_BIN") else {
+        eprintln!("AIKOQL_MCP_BIN not set — real-server capability test skipped");
+        return;
+    };
+    let code = |r: Result<serde_json::Value, aikoql_sdk::Error>| match r {
+        Err(aikoql_sdk::Error::Mcp(e)) => (e.code.clone(), e.to_string()),
+        other => panic!("want a typed refusal, got {other:?}"),
+    };
+    for flag in ["--listen", "--native-port"] {
+        let (_srv, addr) = spawn_with(&bin.to_string_lossy(), flag);
+        let c = if flag == "--listen" {
+            Client::dial(&addr).await.unwrap()
+        } else {
+            Client::connect_native(&addr).await.unwrap()
+        }
+        .with_token("rust-sdk02");
+        c.initialize().await.unwrap();
+        let list = c.source_list(None).await.unwrap();
+        assert!(list.is_array(), "{flag}: source_list answered {list}");
+        let p = aikoql_sdk::SourceParams {
+            name: "crm".into(),
+            kind: "sqlite".into(),
+            connection: "env:SDK_SOURCE_CRM".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            code(c.source_register(&p).await).0,
+            "VALIDATION_ERROR",
+            "{flag}"
+        );
+        assert_eq!(
+            code(c.source_remove("no_such_source", None).await).0,
+            "NOT_FOUND",
+            "{flag}"
+        );
+        let literal = aikoql_sdk::SourceParams {
+            connection: "postgres://u:pw@h/x".into(),
+            kind: "postgres".into(),
+            ..p
+        };
+        let (c0, msg) = code(c.source_register(&literal).await);
+        assert_eq!(c0, "INVALID_ARGUMENT", "{flag}");
+        assert!(!msg.contains("pw@h"), "{flag}: {msg}");
+    }
+}

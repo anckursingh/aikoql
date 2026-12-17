@@ -462,7 +462,7 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
     unique.dedup();
     let mut snapshots = Vec::new();
     for n in &unique {
-        let src = find_source(n, tenant.as_deref())?;
+        let src = find_source(k, n, tenant.as_deref())?;
         let meta = store::latest_snapshot(k, &src)?
             .ok_or_else(|| format!("source {n} has {NO_SCHEMA} - discover it first"))?;
         snapshots.push((src, meta));

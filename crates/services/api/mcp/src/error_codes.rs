@@ -22,10 +22,15 @@ pub enum ErrorCode {
     NotLeader,
     /// AIKOQL-004: MATCH named a type the caller can see nowhere (set by prefix, never guessed).
     UnknownConcept,
+    /// AIKOQL-001: the request is well formed but the state refuses it (a source still mapped, a
+    /// name already registered); set by prefix, never guessed.
+    FailedPrecondition,
 }
 
 /// The message prefix that marks an unknown MATCH type; `classify` matches it exactly.
 pub const UNKNOWN_CONCEPT: &str = "UNKNOWN_ONTOLOGY_CONCEPT";
+/// The message prefix that marks a refusal by state; `classify` matches it exactly.
+pub const FAILED_PRECONDITION: &str = "FAILED_PRECONDITION";
 
 impl ErrorCode {
     pub fn as_str(&self) -> &str {
@@ -42,6 +47,7 @@ impl ErrorCode {
             ErrorCode::CompileError => "COMPILE_ERROR",
             ErrorCode::NotLeader => "NOT_LEADER",
             ErrorCode::UnknownConcept => UNKNOWN_CONCEPT,
+            ErrorCode::FailedPrecondition => FAILED_PRECONDITION,
         }
     }
 
@@ -70,6 +76,7 @@ impl ErrorCode {
             ErrorCode::CompileError => "The aikoql query has a syntax error. Check the query and retry",
             ErrorCode::NotLeader => "This node no longer accepts writes. Retry the write against the leader (`leader`, when known)",
             ErrorCode::UnknownConcept => "Check the type's spelling. Use discover_schema or the ontology to see the types you can query",
+            ErrorCode::FailedPrecondition => "Change the state the message names first (remove the mapping, use the update tool), then retry",
         }
     }
 
@@ -91,6 +98,7 @@ impl ErrorCode {
             ErrorCode::CompileError => "The aikoql query failed to parse",
             ErrorCode::NotLeader => "This node is fenced; another node leads",
             ErrorCode::UnknownConcept => "No class, schema or readable object has this type",
+            ErrorCode::FailedPrecondition => "The current state does not allow this request",
         }
     }
 
@@ -98,6 +106,9 @@ impl ErrorCode {
     pub fn classify(msg: &str) -> Self {
         if msg.starts_with(UNKNOWN_CONCEPT) {
             return ErrorCode::UnknownConcept;
+        }
+        if msg.starts_with(FAILED_PRECONDITION) {
+            return ErrorCode::FailedPrecondition;
         }
         let lower = msg.to_lowercase();
         if lower.contains("not leader") {

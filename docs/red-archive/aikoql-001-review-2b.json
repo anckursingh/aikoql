@@ -1,0 +1,9 @@
+{
+  "id": "aikoql-001-review-2b",
+  "pre_fix_commit": "df0c8dc3",
+  "command": "bash -c cargo test -p aikoql --bin aikoql -- a_secret_file_whose_path a_tenant_without_its_own",
+  "captured_at": "2026-12-12T10:42:39Z",
+  "captured_head": "df0c8dc37e44f389267cb791c84884dcf4afdf6c",
+  "exit_code": 101,
+  "note": "RED (advisor check of the review-2 fixes): (1) 1f453e6c's user:pass@host rule refused every file: reference whose path holds '@' (the 'file:' prefix supplied the ':'); (2) a tenant with no ontology of its own compiles against the global one (http::registry_for falls back), but removal looked only at the tenant's scope, so a global active ontology mapping the tenant's source did not block removal."
+}

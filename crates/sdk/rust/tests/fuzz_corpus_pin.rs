@@ -8,11 +8,12 @@
 
 use aikoql_sdk::fuzz::{
     classify_id, decode_notify, decode_response, decode_session_identity, decode_tool_envelope,
-    decode_tools_page, missing_tools, parse_version, Corr, RpcResponse, ToolInfo,
+    decode_tools_page, missing_tools, parse_version, source_args, Corr, RpcResponse, SourceParams,
+    ToolInfo,
 };
 use serde_json::{json, Value};
 
-const CASE_IDS: [&str; 161] = [
+const CASE_IDS: [&str; 180] = [
     "corp-b01", "corp-b02", "corp-b03", "corp-b04", "corp-b05", "corp-b06", "corp-b07", "corp-b08",
     "corp-b09", "corp-b10", "corp-c01", "corp-c02", "corp-c03", "corp-c04", "corp-d01", "corp-d02",
     "corp-d03", "corp-d04", "corp-d05", "corp-d06", "corp-d07", "corp-d08", "corp-d09", "corp-d10",
@@ -33,9 +34,11 @@ const CASE_IDS: [&str; 161] = [
     "corp-t29", "corp-t30", "corp-t31", "corp-t32", "corp-t33", "corp-t34", "corp-t35", "corp-t36",
     "corp-v01", "corp-v02", "corp-v03", "corp-v04", "corp-v05", "corp-w01", "corp-w02", "corp-w03",
     "corp-w04", "corp-w05", "corp-w06", "corp-w07", "corp-w08", "corp-w09", "corp-w10", "corp-w11",
-    "corp-w12",
+    "corp-w12", "corp-g01", "corp-g02", "corp-g03", "corp-g04", "corp-g05", "corp-g06", "corp-g07",
+    "corp-g08", "corp-g09", "corp-g10", "corp-g11", "corp-g12", "corp-g13", "corp-g14", "corp-g15",
+    "corp-g16", "corp-g17", "corp-g18", "corp-g19",
 ];
-const SURFACES: [&str; 14] = [
+const SURFACES: [&str; 15] = [
     "version",
     "rpc_error",
     "response_id",
@@ -50,6 +53,7 @@ const SURFACES: [&str; 14] = [
     "schema_profile",
     "query_args",
     "stream_rows",
+    "source_args",
 ];
 
 /// The §16 stream the notify verdicts run against (the client loop's
@@ -198,6 +202,16 @@ fn evaluate(surface: &str, input: &Value) -> Value {
             Err(aikoql_sdk::Error::Mcp(_)) => json!("error"),
             Err(other) => panic!("schema_profile must fail as an Mcp error, got {other:?}"),
         },
+        "source_args" => {
+            // source_args — what the typed source_* methods send
+            let op = input["op"].as_str().expect("an op");
+            let fields: SourceParams =
+                serde_json::from_value(input["fields"].clone()).expect("source fields");
+            match source_args(op, &fields) {
+                Ok((tool, arguments)) => json!({"tool": tool, "arguments": arguments}),
+                Err(e) => json!({"error": e.code}),
+            }
+        }
         other => panic!("unknown surface {other}"),
     }
 }
@@ -432,6 +446,58 @@ fn decode_session_identity_seeded_fuzz() {
                 id.tenant.as_deref() != Some("") && id.run_id.as_deref() != Some(""),
                 "{result}"
             );
+        }
+    }
+}
+
+/// AIKOQL-001 seeded fuzz: source_args either refuses INVALID_ARGUMENT without repeating the
+/// connection, or sends source_<op> with a reference connection.
+#[test]
+fn source_args_seeded_fuzz() {
+    let mut seed: u64 = 1;
+    let mut next = move || {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 33) as usize
+    };
+    let ops = ["register", "update", "remove", "list", "drop", ""];
+    let conns = [
+        "",
+        "env:X",
+        "file:/s/x",
+        "postgres://u:SECRETCANARY@h/x",
+        "password=SECRETCANARY",
+        " env:X",
+        "ENV:X",
+        "env:",
+        "SECRETCANARY",
+    ];
+    let keys = ["sample_limit", "connection", "name", "x"];
+    for _ in 0..5000 {
+        let op = ops[next() % ops.len()];
+        let mut p = SourceParams {
+            name: ["", "crm"][next() % 2].into(),
+            kind: ["", "sqlite"][next() % 2].into(),
+            connection: conns[next() % conns.len()].into(),
+            tenant: ["", "acme"][next() % 2].into(),
+            ..Default::default()
+        };
+        if next() % 3 == 0 {
+            p.options
+                .insert(keys[next() % keys.len()].into(), json!(next() % 9));
+        }
+        match source_args(op, &p) {
+            Err(e) => assert!(
+                e.code == "INVALID_ARGUMENT" && !e.message.contains("SECRETCANARY"),
+                "{op} {p:?}: {e}"
+            ),
+            Ok((tool, args)) => {
+                assert_eq!(tool, format!("source_{op}"));
+                if let Some(c) = args.get("connection").and_then(Value::as_str) {
+                    assert!(c.starts_with("env:") || c.starts_with("file:"), "{op}: {c}");
+                }
+            }
         }
     }
 }

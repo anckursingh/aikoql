@@ -196,6 +196,9 @@ fn ontology_refusal_status(msg: &str) -> Option<u16> {
 /// Interchange routes dispatch before `route_inner` through their own strict
 /// validator; they are not entries in this table.
 const REST_TOOLS: &[(&str, &str, &str)] = &[
+    ("POST", "/api/v1/sources/register", "source_register"),
+    ("POST", "/api/v1/sources/update", "source_update"),
+    ("POST", "/api/v1/sources/remove", "source_remove"),
     ("POST", "/api/v1/discover-ontology", "discover_ontology"),
     ("POST", "/api/v1/ontology/validate", "validate_ontology"),
     ("POST", "/api/v1/ontology/history", "ontology_history"),
@@ -378,6 +381,18 @@ fn route_inner(
         ("POST", "/api/v1/sources/ontology") => {
             need_auth()?;
             crate::sources::ontology::tool_sources_ontology(k, &args(), db_path)
+        }
+        ("POST", "/api/v1/sources/register") => {
+            need_auth()?;
+            crate::sources::registry::tool_source_register(k, &args(), db_path)
+        }
+        ("POST", "/api/v1/sources/update") => {
+            need_auth()?;
+            crate::sources::registry::tool_source_update(k, &args(), db_path)
+        }
+        ("POST", "/api/v1/sources/remove") => {
+            need_auth()?;
+            crate::sources::registry::tool_source_remove(k, &args(), db_path)
         }
         ("POST", "/api/v1/chat") => {
             need_auth()?;
@@ -1264,6 +1279,9 @@ fn is_admin_route(path: &str) -> bool {
             | "/api/v1/sources/proposals"
             | "/api/v1/ontology/interchange/import"
             | "/api/v1/ontology/interchange/adopt"
+            | "/api/v1/sources/register"
+            | "/api/v1/sources/update"
+            | "/api/v1/sources/remove"
     )
 }
 
@@ -6504,6 +6522,9 @@ models:
             "/api/v1/sources/resolve",
             "/api/v1/sources/import",
             "/api/v1/sources/proposals",
+            "/api/v1/sources/register",
+            "/api/v1/sources/update",
+            "/api/v1/sources/remove",
         ] {
             assert!(is_admin_route(p), "{p}");
         }
@@ -6740,6 +6761,21 @@ models:
                         "POST",
                         "/api/v1/sources/proposals",
                         serde_json::json!({"sources": ["crm"]}),
+                    ),
+                    (
+                        "POST",
+                        "/api/v1/sources/register",
+                        serde_json::json!({"name": "crm2", "kind": "sqlite", "connection": "env:X"}),
+                    ),
+                    (
+                        "POST",
+                        "/api/v1/sources/update",
+                        serde_json::json!({"name": "crm", "sample_limit": 3}),
+                    ),
+                    (
+                        "POST",
+                        "/api/v1/sources/remove",
+                        serde_json::json!({"name": "crm"}),
                     ),
                 ] {
                     let (st, out) = m3_call_as(&k, &db, &["viewer"], m, p, body);
