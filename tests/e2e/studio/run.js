@@ -1749,6 +1749,27 @@ async function main() {
     await page.unroute('**/api/v1/list-documents', crossTenantDocs);
     await page.selectOption('#graph-tenant', '');
     await page.click('button[data-panel="query"]');
+    const copyRows = route => route.fulfill({contentType:'application/json', body:JSON.stringify({results:[
+      {koid:'11111111111111111111111111111111', type_name:'Thing', properties:{name:'copied'}}
+    ]})});
+    await page.route(/\/api\/aikoql\?/, copyRows);
+    await page.evaluate(() => window.__cmSetValue('MATCH Thing RETURN *'));
+    await page.click('[data-click="runQuery"]'); await page.waitForTimeout(100);
+    await page.unroute(/\/api\/aikoql\?/, copyRows);
+    await page.evaluate(() => {
+      const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+      window.__restoreClipboard = () => original ? Object.defineProperty(navigator, 'clipboard', original) : delete navigator.clipboard;
+      Object.defineProperty(navigator, 'clipboard', {configurable:true, value:{writeText:() => new Promise(resolve => { window.__releaseCopy = resolve; })}});
+    });
+    const copyErrors = consoleErrors.length;
+    await page.click('#query-results [data-click="copyResults"][data-kind="json"]');
+    await page.waitForFunction(() => typeof window.__releaseCopy === 'function');
+    await page.selectOption('#query-tenant', 't1');
+    await page.evaluate(() => { window.__releaseCopy(); window.__restoreClipboard(); });
+    await page.waitForTimeout(100);
+    ok('an in-flight Copy survives result invalidation without a stale success', consoleErrors.length === copyErrors
+      && !/Copied/.test((await page.locator('#toasts [role=status]').last().innerText().catch(() => ''))));
+    await page.selectOption('#query-tenant', '');
     await page.evaluate(() => window.__cmSetValue('CREATE Thing { name: "ack-race" }'));
     await holdReply(/\/api\/aikoql\?/, {created:'000000000000000000000000000000aa', version:1},
       () => page.click('[data-click="runQuery"]'), () => page.selectOption('#query-tenant', 't1'));
