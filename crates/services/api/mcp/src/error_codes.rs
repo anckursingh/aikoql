@@ -186,6 +186,57 @@ pub fn wrap_result(result: Result<J, String>) -> J {
 mod tests {
     use super::*;
 
+    fn mcp_call(k: &crate::Kernel, name: &str, args: J) -> J {
+        let mut session = crate::session::McpSession {
+            agent_id: "fabric-probe".into(),
+            roles: vec!["admin".into()],
+            trust_mode: crate::session::TrustMode::Tcp,
+            ..Default::default()
+        };
+        let txns: crate::tools::txn::TxnRegistry = Default::default();
+        let db = crate::sources::testkit::tmp_db("fabric-errors");
+        let out = crate::tool_registry::call_tool(
+            k, name, &args, &db.to_string_lossy(), &mut session, None, &txns,
+        )
+        .unwrap();
+        serde_json::from_str(out["content"][0]["text"].as_str().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn malformed_create_is_a_compile_error_on_the_mcp_tool() {
+        let k = crate::sources::testkit::kernel();
+        let out = mcp_call(
+            &k,
+            "aikoql",
+            json!({"query": "CREATE District { district_code: 33 }", "subject": "fabric-probe", "roles": ["admin"]}),
+        );
+        assert_eq!(out["error"]["code"], "COMPILE_ERROR", "{out}");
+        assert_eq!(out["error"]["retryable"], false);
+    }
+
+    #[test]
+    fn a_valid_non_document_koid_is_a_validation_error_on_filter_secrets() {
+        let k = crate::sources::testkit::kernel();
+        let ko = k
+            .remember(aikoql_kernel::RememberRequest::create(
+                crate::Subject::with_roles("fabric-probe", &["admin"]),
+                crate::Metadata {
+                    type_name: "Note".into(),
+                    tenant: None,
+                    schema_version: 1,
+                    tags: vec![],
+                },
+            ))
+            .unwrap();
+        let out = mcp_call(
+            &k,
+            "filter_secrets",
+            json!({"koid": ko.koid.to_hex(), "subject": "fabric-probe", "roles": ["admin"]}),
+        );
+        assert_eq!(out["error"]["code"], "VALIDATION_ERROR", "{out}");
+        assert_eq!(out["error"]["retryable"], false);
+    }
+
     /// A stale version from a caller who may not read the object carries no version, and is still
     /// a VERSION_CONFLICT to every client.
     #[test]

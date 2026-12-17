@@ -1,0 +1,30 @@
+   Compiling aikoql v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/feature+enterprise-tiers/crates/services/api/mcp)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 17.02s
+     Running unittests src/main.rs (target/debug/deps/aikoql-a85d67e7b87cb075)
+
+running 4 tests
+test error_codes::tests::a_stale_version_without_found_is_still_a_version_conflict ... ok
+test error_codes::tests::a_fenced_write_is_not_leader_with_the_leader_hint ... ok
+
+thread 'error_codes::tests::a_valid_non_document_koid_is_a_validation_error_on_filter_secrets' (59706378) panicked at crates/services/api/mcp/src/error_codes.rs:236:9:
+assertion `left == right` failed: {"ok":false,"error":{"code":"INTERNAL","message":"KO has neither sha256 (document) nor ir_json (direct knowledge) — use document_ingest or ingest-dir first","retryable":false,"suggestion":"An unexpected error occurred. Report this if it persists","hint":"The server hit an unexpected condition","next":"An unexpected error occurred. Report this if it persists"}}
+  left: String("INTERNAL")
+ right: "VALIDATION_ERROR"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+thread 'error_codes::tests::malformed_create_is_a_compile_error_on_the_mcp_tool' (59706379) panicked at crates/services/api/mcp/src/error_codes.rs:213:9:
+assertion `left == right` failed: {"ok":false,"error":{"code":"RATE_LIMITED","message":"AIKOQL1010: unexpected character '{' at line 1, column 17. Hint: write CREATE District <property> == <value>, <property> == <value> — separate properties with commas","retryable":true,"suggestion":"Wait and retry with exponential backoff","hint":"Request rate exceeded the configured limit","next":"Wait and retry with exponential backoff"}}
+  left: String("RATE_LIMITED")
+ right: "COMPILE_ERROR"
+test error_codes::tests::malformed_create_is_a_compile_error_on_the_mcp_tool ... FAILED
+test error_codes::tests::a_valid_non_document_koid_is_a_validation_error_on_filter_secrets ... FAILED
+
+failures:
+
+failures:
+    error_codes::tests::a_valid_non_document_koid_is_a_validation_error_on_filter_secrets
+    error_codes::tests::malformed_create_is_a_compile_error_on_the_mcp_tool
+
+test result: FAILED. 2 passed; 2 failed; 0 ignored; 0 measured; 1042 filtered out; finished in 0.02s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
