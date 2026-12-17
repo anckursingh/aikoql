@@ -133,7 +133,8 @@ Answer each item for the change, with the test that pins the answer:
    and CRLF or assert that the replacement actually changed the fixture on every platform.
    Build filesystem fixtures from native absolute paths and serialize them into TOML instead of
    interpolating paths into quoted strings; exercise a Windows drive path containing `@` through
-   the public source-registration path.
+   the public source-registration path. Compare configured and canonical paths by native
+   components after normalizing accepted separator forms, including verbatim Windows paths.
    If a new index uses a field that a previous release could encrypt, ensure migration never
    exposes its plaintext and fail closed for unverified legacy rows. An in-place restore must
    refresh any store-derived cached secret or index state before serving reads or writes.

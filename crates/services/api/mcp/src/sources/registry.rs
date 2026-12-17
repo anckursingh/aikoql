@@ -324,7 +324,14 @@ fn file_entries(policy: &RegistrationPolicy, tenant: Option<&str>) -> Vec<String
             && t.chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
     };
-    entries_for(&policy.file_dirs, tenant, part)
+    let entries = entries_for(&policy.file_dirs, tenant, part);
+    // Windows canonical paths use the verbatim `\\?\` prefix. Within such a path,
+    // a `/` in the operator's configured suffix is not treated as a separator by
+    // component comparisons. Normalize before both the written-path and canonical
+    // containment checks.
+    #[cfg(windows)]
+    let entries = entries.into_iter().map(|d| d.replace('/', "\\")).collect();
+    entries
 }
 
 /// The canonical directories the allow-list gives `tenant`'s secret files.
