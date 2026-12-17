@@ -680,7 +680,15 @@ fn decay_reads_no_encrypted_field() {
     let stale = memory(&k, "session", Origin::Agent("ag13".into()));
     clock.tick(SESSION_TTL_MS + SESSION_TTL_MS / 2);
     k.record_access(&[damaged, ordinary]);
-    let damaged_v = k.history(subject(), &damaged).unwrap().len();
+    let head_version = || {
+        k.scan_heads()
+            .unwrap()
+            .into_iter()
+            .find(|head| head.0 == damaged)
+            .unwrap()
+            .1
+    };
+    let damaged_v = head_version();
     let decayed = decay(&k, &subject(), SESSION_TTL_MS, DEMOTE_BELOW)
         .expect("a field that does not decrypt does not end the pass");
     assert_eq!(
@@ -690,11 +698,7 @@ fn decay_reads_no_encrypted_field() {
             skipped: 0
         }
     );
-    assert_eq!(
-        k.history(subject(), &damaged).unwrap().len(),
-        damaged_v + 1,
-        "its salience was refreshed"
-    );
+    assert_eq!(head_version(), damaged_v + 1, "its salience was refreshed");
     assert_eq!(
         k.get(KnowledgeContext::new(subject()), &stale)
             .unwrap()

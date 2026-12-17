@@ -6275,6 +6275,26 @@ impl Kernel {
         Ok(ko)
     }
 
+    /// Read the type at a snapshot after the normal Read authorization check, without opening
+    /// property ciphertext. Maintenance jobs use this to classify records whose fields they do
+    /// not need; the caller receives no other metadata or field values.
+    pub fn authorized_type_name_at(
+        &self,
+        ctx: impl Into<KnowledgeContext>,
+        koid: &KOID,
+        snap_ts: u64,
+    ) -> KResult<String> {
+        let ctx = ctx.into();
+        let ko = self
+            .object_at(koid, snap_ts)?
+            .ok_or(KError::NotFound(*koid))?;
+        self.auth
+            .read()
+            .unwrap()
+            .authorize(&ctx.subject, &ko, Action::Read)?;
+        Ok(ko.metadata.type_name)
+    }
+
     // ---- v0.3 K2: temporal reads -------------------------------------------
 
     /// Current wall-clock millis from the kernel clock — "now" for valid-time

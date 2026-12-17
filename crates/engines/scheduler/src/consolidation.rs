@@ -100,17 +100,14 @@ pub fn decay(
     for (koid, n) in &counts {
         // the type is all decay reads: an authorized head read that decrypts no field, so a field
         // that does not decrypt cannot end the pass
-        match k.get_at(
+        match k.authorized_type_name_at(
             KnowledgeContext::new(subject.clone()),
             koid,
             k.snapshot_now(),
         ) {
             // the kernel refuses to version a governed record outside publication, so it carries
             // no salience
-            Ok(ko)
-                if is_governed_type(&ko.metadata.type_name)
-                    || is_source_schema_type(&ko.metadata.type_name) =>
-            {
+            Ok(type_name) if is_governed_type(&type_name) || is_source_schema_type(&type_name) => {
                 continue
             }
             Ok(_) => {}
