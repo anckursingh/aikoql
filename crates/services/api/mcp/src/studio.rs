@@ -477,10 +477,10 @@ td a:hover { text-decoration: underline; }
             <button class="btn btn-pri" data-click="runQuery">▶ Run</button>
             <button class="btn btn-sec" data-click="explainQuery">Explain Plan</button>
             <button class="btn btn-sec btn-sm" data-click="streamQuery" title="Runs the query, then shows the rows in chunks of 100 — paged in the browser (client-side), not a server stream">Chunked</button>
-            <select id="query-tenant" style="padding:5px 8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:11px;font-family:var(--font);">
+            <select id="query-tenant" data-change="invalidateQueryContext" style="padding:5px 8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:11px;font-family:var(--font);">
               <option value="">Default tenant</option>
             </select>
-            <label class="tenant-ctx" title="Show each source's own column names instead of the ontology's"><input type="checkbox" id="query-raw"> Raw names</label>
+            <label class="tenant-ctx" title="Show each source's own column names instead of the ontology's"><input type="checkbox" id="query-raw" data-change="invalidateQueryContext"> Raw names</label>
           </div>
         </div>
         <div id="query-results"></div>
@@ -500,8 +500,8 @@ td a:hover { text-decoration: underline; }
       <div class="panel" id="panel-graph">
         <div id="graph-area">
           <div class="graph-toolbar">
-            <input type="text" id="graph-search" placeholder="KOID hex or type name..." />
-            <select id="graph-tenant" data-change="loadGraph"><option value="">All tenants</option></select>
+            <input type="text" id="graph-search" data-input="invalidateGraphContext" placeholder="KOID hex or type name..." />
+            <select id="graph-tenant" data-change="graphTenantChanged"><option value="">All tenants</option></select>
             <button class="btn btn-pri btn-sm" data-click="loadGraph">Search</button>
             <button class="btn btn-sec btn-sm" data-click="loadGraphAll">View All</button>
             <select id="graph-document" data-change="graphPickDocument" aria-label="Show one saved document" style="display:none;"></select>
@@ -748,7 +748,7 @@ td a:hover { text-decoration: underline; }
           <div id="ask-model" style="font-size:11px;color:var(--muted);"></div>
         </div>
         <div class="card" id="ask-form" style="margin-bottom:12px;">
-          <label style="font-size:11px;color:var(--muted);">Tenant <select id="ask-tenant"><option value="">All tenants</option></select></label>
+          <label style="font-size:11px;color:var(--muted);">Tenant <select id="ask-tenant" data-change="invalidateAskContext"><option value="">All tenants</option></select></label>
           <textarea id="ask-question" rows="3" maxlength="2000" placeholder="Ask a question… (Ctrl/Cmd+Enter to send)" style="width:100%;margin-top:8px;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:12px;box-sizing:border-box;"></textarea>
           <div style="margin-top:8px;"><button class="btn btn-pri btn-sm" id="ask-submit" data-click="askQuestion">Ask</button></div>
         </div>

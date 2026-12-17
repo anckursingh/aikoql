@@ -266,12 +266,21 @@ let tenantContext = '';
 function applyTenantContext() {
   const sourceBefore = document.getElementById('sources-tenant')?.value;
   const ontologyBefore = document.getElementById('ontology-tenant')?.value;
+  const queryBefore = document.getElementById('query-tenant')?.value;
+  const graphBefore = document.getElementById('graph-tenant')?.value;
+  const askBefore = document.getElementById('ask-tenant')?.value;
   TENANT_SELECTS.forEach(id => {
     const sel = document.getElementById(id);
     if (sel && sel.value !== tenantContext) sel.value = tenantContext;
   });
   const sourceAfter = document.getElementById('sources-tenant')?.value;
   if (sourceBefore !== sourceAfter) resetSourceScope(sourceAfter);
+  if (queryBefore !== document.getElementById('query-tenant')?.value) invalidateQueryContext();
+  if (graphBefore !== document.getElementById('graph-tenant')?.value) {
+    graphDocView = null;
+    invalidateGraphContext();
+  }
+  if (askBefore !== document.getElementById('ask-tenant')?.value) invalidateAskContext();
   const ontologyAfter = document.getElementById('ontology-tenant')?.value;
   if (ontologyBefore !== ontologyAfter) {
     ontologyEpoch++;
@@ -279,12 +288,19 @@ function applyTenantContext() {
     governanceEpoch = -1;
     ontologyVersion = null; ontologySource = null; ontologyKoid = null; ontologyProps = {};
     resetReviewScope(ontologyAfter);
+    playgroundScope = ontologyAfter;
+    playgroundEpoch++;
+    document.getElementById('semantic-playground-result').textContent = '';
+    invalidateInterchangePreview();
     advancedState.stale = true;
     advancedState.epoch++;
     document.getElementById('ontology-advanced-save').disabled = true;
+    document.getElementById('ontology-save-msg').textContent = '';
     editorState.epoch++;
     editorState.draft = null;
     document.getElementById('ontology-edit-publish').disabled = true;
+    document.getElementById('ontology-edit-result').textContent = editorState.dirty
+      ? 'Draft preserved; reload this ontology before checking or publishing it.' : '';
     document.getElementById('ontology-status').innerHTML = '<div class="loading">Load this tenant’s ontology…</div>';
     for (const id of ['ontology-classes', 'ontology-relationships', 'ontology-mappings', 'ontology-definitions',
       'ontology-history', 'ontology-history-detail', 'ontology-certifications', 'cert-msg', 'ontology-check',
@@ -347,6 +363,12 @@ function loadTenants() {
 // Panel: Query Editor
 // ═══════════════════════════════════════════
 // The query panel's request: its tenant, and raw names when asked for.
+let queryEpoch = 0;
+function invalidateQueryContext() {
+  queryEpoch++;
+  lastResult = null;
+  document.getElementById('query-results').textContent = '';
+}
 function queryUrl(path, query) {
   let url = path + '?query=' + encodeURIComponent(query);
   const tenant = document.getElementById('query-tenant').value;
@@ -368,12 +390,15 @@ function warningsHtml(warnings) {
 async function runQuery() {
   const query = window.__cmGetValue().trim();
   if (!query) return;
+  invalidateQueryContext();
+  const epoch = queryEpoch;
   const resDiv = document.getElementById('query-results');
   resDiv.innerHTML = '<div class="loading">Running...</div>';
   const url = queryUrl('/api/aikoql', query);
   const started = performance.now();
   try {
     const data = await api(url);
+    if (epoch !== queryEpoch) return;
     pushHistory(query, !data.error);
     if (data.error) {
       resDiv.innerHTML = queryErrorHtml(data.error);
@@ -386,16 +411,19 @@ async function runQuery() {
     if (data.warnings && data.warnings.length) resDiv.insertAdjacentHTML('afterbegin', warningsHtml(data.warnings));
     // a policy hid some properties of what this answer read: the rows are partial, not complete
     if (data.masked) resDiv.insertAdjacentHTML('afterbegin', '<div class="error-text" style="color:var(--orange);"><span class="badge badge-orange">partial</span> Policy hid some properties of '+esc(data.masked.toLocaleString())+' objects this query read. Their hidden columns are left out.</div>');
-  } catch(e) { pushHistory(query, false); resDiv.innerHTML = queryErrorHtml(e.message); }
+  } catch(e) { if (epoch === queryEpoch) { pushHistory(query, false); resDiv.innerHTML = queryErrorHtml(e.message); } }
 }
 window.runQuery = runQuery;
 async function explainQuery() {
   const query = window.__cmGetValue().trim();
   if (!query) return;
+  invalidateQueryContext();
+  const epoch = queryEpoch;
   const resDiv = document.getElementById('query-results');
   resDiv.innerHTML = '<div class="loading">Explaining...</div>';
   try {
     const data = await api(queryUrl('/api/explain', query));
+    if (epoch !== queryEpoch) return;
     if (data.error) { resDiv.innerHTML = '<div class="error-text">'+esc(data.error)+'</div>'; return; }
     // what the ontology made of the query first: it is what a reader of a class query needs
     let html = semanticPlanHtml(data.semantic);
@@ -407,7 +435,7 @@ async function explainQuery() {
     (data.operators||[]).forEach((op,i) => { html += '<tr><td style="color:var(--muted);">'+esc(i+1)+'</td><td class="mono">'+esc(op)+'</td></tr>'; });
     html += '</tbody></table></div>';
     resDiv.innerHTML = html;
-  } catch(e) { resDiv.innerHTML = '<div class="error-text">'+esc(e.message)+'</div>'; }
+  } catch(e) { if (epoch === queryEpoch) resDiv.innerHTML = '<div class="error-text">'+esc(e.message)+'</div>'; }
 }
 // What explain says about the ontology: its version, the class named, and the mapping each plan reads.
 function semanticPlanHtml(sem) {
@@ -563,6 +591,8 @@ function downloadResults(el) {
 async function streamQuery() {
   const query = window.__cmGetValue().trim();
   if (!query) return;
+  invalidateQueryContext();
+  const epoch = queryEpoch;
   const resDiv = document.getElementById('query-results');
   resDiv.innerHTML = '<div class="loading">Running; rows will be shown in chunks of 100 (client-side)...</div>';
   let chunks = [];
@@ -571,6 +601,7 @@ async function streamQuery() {
   // For now: run the query and chunk the results client-side.
   try {
     const data = await api(queryUrl('/api/aikoql', query));
+    if (epoch !== queryEpoch) return;
     if (data.error) { resDiv.innerHTML = '<div class="error-text">'+esc(data.error)+'</div>'; return; }
     if (!data.results || data.results.length === 0) { resDiv.innerHTML = '<div class="empty-state">0 results.</div>'; return; }
     const all = data.results;
@@ -586,7 +617,7 @@ async function streamQuery() {
     });
     html += '<div style="font-size:10px;color:var(--muted);margin-top:4px;">'+esc(all.length)+' total rows in '+esc(chunks.length)+' chunk'+esc(chunks.length!==1?'s':'')+'</div>';
     resDiv.innerHTML = html;
-  } catch(e) { resDiv.innerHTML = '<div class="error-text">'+esc(e.message)+'</div>'; }
+  } catch(e) { if (epoch === queryEpoch) resDiv.innerHTML = '<div class="error-text">'+esc(e.message)+'</div>'; }
 }
 // Workspace memory: what a person typed, saved and ran survives a reload. Browser
 // storage can be absent, blocked or full, so every access is guarded and a failed
@@ -606,6 +637,7 @@ function wireDraft() {
     draftWired = true;
     const ed = document.getElementById('query-editor');
     ['keyup', 'input'].forEach(ev => ed.addEventListener(ev, persistDraft));
+    ed.addEventListener('input', invalidateQueryContext);
     window.addEventListener('pagehide', () => store.set('draft', window.__cmGetValue()));
   }
   const d = store.get('draft', '');
@@ -650,6 +682,7 @@ function loadQuery(el) {
   const list = store.get(el.dataset.kind === 'saved' ? 'saved' : 'history', []);
   const entry = list[Number(el.dataset.index)];
   if (!entry) return;
+  invalidateQueryContext();
   window.__cmSetValue(entry.q);
   persistDraft();
 }
@@ -698,7 +731,7 @@ function paletteCommands() {
   });
   ['auto', 'light', 'dark'].forEach(m => cmds.push({label: 'Theme: ' + m, hint: 'Appearance', run: () => applyTheme(m)}));
   cmds.push({label: 'Sign out', hint: 'Session', risky: true, run: logout});
-  const load = q => () => { switchPanel('query'); window.__cmSetValue(q); persistDraft(); };
+  const load = q => () => { switchPanel('query'); invalidateQueryContext(); window.__cmSetValue(q); persistDraft(); };
   store.get('saved', []).forEach(s => cmds.push({label: 'Load saved: ' + s.name, hint: firstLine(s.q), run: load(s.q)}));
   store.get('history', []).slice(0, 10).forEach(h => cmds.push({label: 'Recent: ' + firstLine(h.q), hint: h.ok ? 'ok' : 'error', run: load(h.q)}));
   return cmds;
@@ -788,6 +821,17 @@ function initGraph() {
   graphNetwork.on('hoverNode', p => showGraphTooltip(p.node));
   graphNetwork.on('blurNode', () => { const tt = document.getElementById('graph-tooltip'); if(tt) tt.style.display='none'; });
 }
+let graphEpoch = 0;
+function invalidateGraphContext() {
+  graphEpoch++;
+  graphRawData = null;
+  if (graphNodes) graphNodes.clear();
+  if (graphEdges) graphEdges.clear();
+  for (const id of ['graph-banner', 'legend', 'status-center', 'graph-document'])
+    document.getElementById(id).textContent = '';
+  for (const id of ['graph-tooltip', 'graph-detail-card']) document.getElementById(id)?.remove();
+}
+function graphTenantChanged() { graphDocView = null; return loadGraph(); }
 function loadGraphAll() { graphDocView = null; document.getElementById('graph-search').value=''; document.getElementById('graph-tenant').value=''; loadGraph(); }
 // One saved document drawn a page at a time (the knowledge base holds all of it; a browser draws a page).
 let graphDocView = null;
@@ -799,7 +843,7 @@ function viewDocumentGraph(koid) {
 function graphKind(kind) { if (graphDocView) { graphDocView.kind = kind; graphDocView.offset = 0; return loadGraph(); } }
 function graphPage(dir) { if (graphDocView) { graphDocView.offset = Math.max(0, graphDocView.offset + dir * graphDocView.size); return loadGraph(); } }
 async function graphPickDocument(koid) { if (!koid) { graphDocView = null; return loadGraph(); } return viewDocumentGraph(koid); }
-async function renderGraphBanner(data) {
+async function renderGraphBanner(data, epoch) {
   const el = document.getElementById('graph-banner');
   let h = '';
   if (data.view) {
@@ -817,17 +861,21 @@ async function renderGraphBanner(data) {
   const sel = document.getElementById('graph-document');
   try {
     const listed = await api('/api/v1/list-documents');
+    if (epoch !== graphEpoch) return;
     const docs = (listed.documents || (listed.data || {}).documents || []).filter(d => d.graph && d.graph.status === 'saved');
     let o = '<option value="">All objects (documents hidden)</option>';
     docs.forEach(d => { o += '<option value="'+esc(d.koid)+'"'+esc(graphDocView && graphDocView.koid === d.koid ? ' selected' : '')+'>'+esc(d.filename)+'</option>'; });
     sel.innerHTML = o;
     sel.style.display = docs.length ? '' : 'none';
-  } catch(_) {}
+  } catch(_) { if (epoch !== graphEpoch) return; }
+  if (epoch !== graphEpoch) return;
   el.innerHTML = h;
   el.style.display = h ? '' : 'none';
 }
 async function loadGraph() {
   initGraph();
+  invalidateGraphContext();
+  const epoch = graphEpoch;
   const koid = document.getElementById('graph-search').value.trim();
   const tenant = document.getElementById('graph-tenant').value;
   let url = '/api/graph';
@@ -842,6 +890,7 @@ async function loadGraph() {
   if (params.length) url += '?'+params.join('&');
   try {
     const data = await api(url);
+    if (epoch !== graphEpoch || tenant !== document.getElementById('graph-tenant').value) return;
     graphRawData = data;
     typeColors={}; colorIdx=0;
     graphNodes.clear(); graphEdges.clear();
@@ -893,9 +942,9 @@ async function loadGraph() {
     for (const [t,c] of Object.entries(typeColors)) { const cnt = data.nodes.filter(n=>n.type_name===t).length; lh += '<div class="legend-item"><div class="legend-dot" style="background:'+esc(c)+'"></div>'+esc(t)+' ('+esc(cnt)+')</div>'; }
     document.getElementById('legend').innerHTML = lh||'<div style="color:var(--muted)">No types</div>';
     document.getElementById('status-center').textContent = data.nodes.length+' objects, '+edges.length+' relationships';
-    renderGraphBanner(data);
-    setTimeout(() => { if(graphNetwork&&nodes.length>0) graphNetwork.fit({animation:{duration:400}}); }, 200);
-  } catch(e) { document.getElementById('status-center').textContent = 'Error: '+e.message; }
+    renderGraphBanner(data, epoch);
+    setTimeout(() => { if(epoch === graphEpoch && graphNetwork && nodes.length>0) graphNetwork.fit({animation:{duration:400}}); }, 200);
+  } catch(e) { if (epoch === graphEpoch) document.getElementById('status-center').textContent = 'Error: '+e.message; }
 }
 function showGraphTooltip(nodeId) {
   if (!graphRawData) return;
@@ -919,8 +968,10 @@ function showGraphTooltip(nodeId) {
   tt.innerHTML = h;
 }
 async function inspectNode(koid) {
+  const epoch = graphEpoch;
   try {
     const data = await api('/api/graph?koid='+encodeURIComponent(koid)+'&detail=1');
+    if (epoch !== graphEpoch) return;
     const node = data.nodes.find(n => n.koid === koid);
     if (!node) return;
     let h = renderNodeDetail(node);
@@ -1281,7 +1332,8 @@ async function loadOntologyPanel(fill) {
       'ontology-check', 'reconcile-result', 'metric-ask-result']) document.getElementById(id).textContent = '';
     document.getElementById('cert-element').replaceChildren();
     document.querySelector('[data-click="certifyElement"]').disabled = true;
-    if (advancedState.scope !== tenant) document.getElementById('ontology-save-msg').textContent = '';
+    document.getElementById('ontology-save-msg').textContent = '';
+    document.getElementById('ontology-edit-result').textContent = '';
     advancedState.stale = true;
     advancedState.epoch++;
     document.getElementById('ontology-advanced-save').disabled = true;
@@ -2209,9 +2261,13 @@ async function saveOntology() {
     const r = await apiPost('/api/v1/ontology', payload);
     if (epoch !== advancedState.epoch) { ontologyWriteCommitted(tenant); return; }
     const d = r.data || r;
-    msg.innerHTML = '<span style="color:var(--green);">✓ Ontology saved (revision '+esc(d.version)+').</span>';
+    const saved = '<span style="color:var(--green);">✓ Ontology saved (revision '+esc(d.version)+').</span>';
     advancedState.dirty = false;
-    ontologyWriteCommitted(tenant);
+    const refresh = ontologyWriteCommitted(tenant);
+    const refreshEpoch = ontologyEpoch;
+    await refresh;
+    if (ontologyEpoch === refreshEpoch && tenant === document.getElementById('ontology-tenant').value)
+      msg.innerHTML = saved;
   } catch(e) {
     if (epoch === advancedState.epoch) msg.innerHTML = '<span style="color:var(--red);">'+esc(e.message)+' — reload the panel if the ontology changed since you opened it.</span>';
   }
@@ -3700,22 +3756,31 @@ function renderAskResult(r) {
     + (r.retrieved || []).map((koid, i) => '<tr><td class="mono" style="padding:2px 8px 2px 0;"><a href="#" data-koid="'+esc(koid)+'" data-click="openInInspector" style="color:var(--accent);">'+esc(koid.substring(0, 16))+'...</a></td><td>'+esc((r.statements || [])[i])+'</td></tr>').join('')
     + '</table></details></div>';
 }
+let askEpoch = 0;
+function invalidateAskContext() {
+  askEpoch++;
+  document.getElementById('ask-result').textContent = '';
+  document.getElementById('ask-submit').disabled = false;
+}
 async function askQuestion() {
   const box = document.getElementById('ask-question'), btn = document.getElementById('ask-submit'), out = document.getElementById('ask-result');
   if (btn.disabled) return;
   const question = box.value.trim();
   if (!question) { out.innerHTML = '<div class="empty-state">Type a question first.</div>'; return; }
+  const epoch = ++askEpoch;
   const tenant = document.getElementById('ask-tenant').value;
   btn.disabled = true;
   out.innerHTML = '<div class="loading">Thinking...</div>';
   try {
     const r = (await apiPost('/api/v1/chat', tenant ? {question, tenant} : {question})).data;
+    if (epoch !== askEpoch || tenant !== document.getElementById('ask-tenant').value) return;
     out.innerHTML = renderAskResult(r);
   } catch (e) {
+    if (epoch !== askEpoch) return;
     const msg = e.message === 'Failed to fetch' ? 'Could not reach the server.' : e.message;
     out.innerHTML = '<div class="card" style="border-color:var(--red);">'+esc(msg)+'</div>';
   } finally {
-    btn.disabled = false;
+    if (epoch === askEpoch) btn.disabled = false;
   }
 }
 document.getElementById('ask-question').addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') askQuestion(); });
@@ -3821,6 +3886,10 @@ const ACTIONS = Object.assign(Object.create(null), {
   closeNav: el => closeNav(),
   cycleTheme: el => cycleTheme(),
   setTenantContext: el => setTenantContext(el),
+  invalidateQueryContext: el => invalidateQueryContext(),
+  invalidateAskContext: el => invalidateAskContext(),
+  invalidateGraphContext: el => invalidateGraphContext(),
+  graphTenantChanged: el => graphTenantChanged(),
   closePalette: el => closePalette(),
   paletteRun: el => runPaletteItem(Number(el.dataset.index)),
   sortResults: el => sortResults(el),
