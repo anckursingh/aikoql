@@ -150,45 +150,6 @@ pub(crate) fn reserve_backup_dir(db_path: &str, ts: u64) -> std::io::Result<Stri
     ))
 }
 
-#[cfg(test)]
-mod backup_tests {
-    #[test]
-    fn two_backups_in_one_second_reserve_distinct_directories() {
-        let root = std::env::temp_dir().join(format!(
-            "aikoql-backup-reservation-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir(&root).unwrap();
-        let db = root.join("db");
-        let db = db.to_str().unwrap();
-        let first = super::reserve_backup_dir(db, 42).unwrap();
-        let second = super::reserve_backup_dir(db, 42).unwrap();
-        assert_eq!(first, format!("{db}.backup.42"));
-        assert_eq!(second, format!("{db}.backup.42.1"));
-        assert!(std::path::Path::new(&first).is_dir());
-        assert!(std::path::Path::new(&second).is_dir());
-        let db_owned = db.to_owned();
-        let handles: Vec<_> = (0..8)
-            .map(|_| {
-                let db = db_owned.clone();
-                std::thread::spawn(move || super::reserve_backup_dir(&db, 42).unwrap())
-            })
-            .collect();
-        let mut concurrent: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
-        concurrent.sort();
-        concurrent.dedup();
-        assert_eq!(
-            concurrent.len(),
-            8,
-            "concurrent reservations must be unique"
-        );
-        std::fs::remove_dir_all(root).unwrap();
-    }
-}
 pub(crate) fn run_restore(backup_dir: &str, target_path: &str) {
     if let Err(e) = crate::archive::ensure_no_incomplete_restore(std::path::Path::new(target_path))
     {
@@ -490,4 +451,44 @@ pub(crate) fn run_keygen(path: &str) {
         "Restrict file permissions: chmod 600 {} (Linux) or equivalent.",
         path
     );
+}
+
+#[cfg(test)]
+mod backup_tests {
+    #[test]
+    fn two_backups_in_one_second_reserve_distinct_directories() {
+        let root = std::env::temp_dir().join(format!(
+            "aikoql-backup-reservation-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let db = root.join("db");
+        let db = db.to_str().unwrap();
+        let first = super::reserve_backup_dir(db, 42).unwrap();
+        let second = super::reserve_backup_dir(db, 42).unwrap();
+        assert_eq!(first, format!("{db}.backup.42"));
+        assert_eq!(second, format!("{db}.backup.42.1"));
+        assert!(std::path::Path::new(&first).is_dir());
+        assert!(std::path::Path::new(&second).is_dir());
+        let db_owned = db.to_owned();
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let db = db_owned.clone();
+                std::thread::spawn(move || super::reserve_backup_dir(&db, 42).unwrap())
+            })
+            .collect();
+        let mut concurrent: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        concurrent.sort();
+        concurrent.dedup();
+        assert_eq!(
+            concurrent.len(),
+            8,
+            "concurrent reservations must be unique"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
