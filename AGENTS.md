@@ -108,7 +108,9 @@ Answer each item for the change, with the test that pins the answer:
    An audit actor name is caller-chosen data, never proof that a reserved writer ran; gate
    creation, update, retype, lifecycle and deletion at the shared kernel write boundary.
    Prior-release actor and owner fields cannot retroactively prove writer provenance; keep
-   legacy records out of trusted views until a real writer re-records them.
+   legacy records out of trusted views until a real writer re-records them. A public privileged
+   writer that accepts caller-built properties must validate the complete record shape and
+   cross-field identity before stamping it trusted; test the writer directly.
 2. **Enforcement layer.** Is each rule enforced at the lowest layer that every path goes through,
    or only in one front end that another path skips? Preflight every protected input of a
    composite operation before its first persistent write, including both sides of a conflict.

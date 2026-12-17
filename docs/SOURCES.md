@@ -94,6 +94,9 @@ up to 256 active names per tenant; removal frees a slot while preserving history
 refuses the next active name before connection testing, and source listing stays bounded by that limit.
 An admin can reclaim a prior-release unverified registration name by registering it again; the
 server tests the connection and writes a new trusted version. The old row stays in history.
+The REST/MCP `source_register` path performs the connector schema check before storage. The
+embedded kernel registry writer requires an admin caller to supply that check callback and
+validates the full stored descriptor before recording writer provenance.
 
 **Secrets by reference only.** `connection` says where the connection string is, never what it is:
 

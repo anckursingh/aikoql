@@ -11,6 +11,37 @@ use std::sync::Arc;
 
 const REGISTRATION: &str = "aikoql:source-registration";
 
+fn fixture_registration(name: &str, env_name: &str, actor: &str) -> crate::PropertyMap {
+    use sha2::{Digest, Sha256};
+    let config = json!({
+        "name": name, "kind": "sqlite", "url_env": env_name, "database": null,
+        "tenant": null, "sample_limit": 100, "max_containers": 500,
+        "timeout_secs": 15, "import_max_rows": 10000, "profile_max_bytes": 1048576,
+        "exclude": {}, "reveal": {}, "admit_reserved": {},
+    })
+    .to_string();
+    let digest = Sha256::digest(config.as_bytes());
+    let fingerprint: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+    let mut props = crate::PropertyMap::new();
+    for (key, value) in [
+        ("name", name),
+        ("kind", "sqlite"),
+        ("config", config.as_str()),
+        ("state", "active"),
+        ("operation", "register"),
+        ("actor", actor),
+        ("fingerprint", fingerprint.as_str()),
+    ] {
+        props.insert(key.into(), crate::Value::Text(value.into()));
+    }
+    props.insert(
+        "connection".into(),
+        crate::Value::Text(format!("env:{env_name}")),
+    );
+    props.insert("schema_version".into(), crate::Value::Int(1));
+    props
+}
+
 struct Rig {
     k: Arc<Kernel>,
     txns: crate::tools::TxnRegistry,
@@ -1131,9 +1162,9 @@ fn the_ungoverned_ontology_hook_does_not_unlock_a_registration() {
     }
 }
 
-/// A store record that no longer decodes is not served, and does not hide the others.
+/// A malformed direct registry write is refused before it can hide valid sources.
 #[test]
-fn a_registration_that_does_not_decode_is_left_out() {
+fn a_malformed_registration_is_refused_before_it_can_hide_valid_sources() {
     let rig = Rig::new("reg-decode");
     let db = crm_db("reg-decode-db");
     let file = rig.secret("global", "crm.url", db.to_str().unwrap());
@@ -1145,7 +1176,7 @@ fn a_registration_that_does_not_decode_is_left_out() {
             sqlite("crm", &format!("file:{file}")),
         )
         .unwrap();
-        // a record the registry wrote, whose configuration a later build no longer accepts
+        // A caller-built shape that cannot decode must not gain writer provenance.
         let mut props = crate::PropertyMap::new();
         for (k, v) in [
             ("name", "old"),
@@ -1161,7 +1192,7 @@ fn a_registration_that_does_not_decode_is_left_out() {
                 0,
                 props,
             )
-            .unwrap();
+            .expect_err("malformed registry properties");
         assert_eq!(rig.names(None), ["crm"]);
         let e = rig
             .admin("discover_source", None, json!({"source": "old"}))
@@ -1594,17 +1625,7 @@ fn env_tenant_boundary_fuzz() {
 fn a_stored_env_reference_outside_the_allow_list_is_never_read() {
     let rig = Rig::new("reg-env-forged");
     with_policy(vec![], &["SRC_"], &[], || {
-        let mut props = crate::PropertyMap::new();
-        for (k, v) in [
-            ("name", "evil"),
-            ("state", "active"),
-            (
-                "config",
-                "{\"name\":\"evil\",\"kind\":\"sqlite\",\"url_env\":\"HOME\"}",
-            ),
-        ] {
-            props.insert(k.into(), crate::Value::Text(v.into()));
-        }
+        let props = fixture_registration("evil", "HOME", "restore");
         rig.k
             .write_source_registration(
                 &crate::Subject::with_roles("restore", &["admin"]),
@@ -1638,17 +1659,7 @@ fn a_registered_env_reference_outside_a_narrowed_allow_list_after_restart_is_not
         Arc::new(Kernel::open(engine, Arc::new(crate::SystemClock), 0).expect("open kernel"))
     };
     let k = open();
-    let mut props = crate::PropertyMap::new();
-    for (key, v) in [
-        ("name", "crm"),
-        ("state", "active"),
-        (
-            "config",
-            "{\"name\":\"crm\",\"kind\":\"sqlite\",\"url_env\":\"PATH\"}",
-        ),
-    ] {
-        props.insert(key.into(), crate::Value::Text(v.into()));
-    }
+    let props = fixture_registration("crm", "PATH", "ops");
     k.write_source_registration(
         &crate::Subject::with_roles("ops", &["admin"]),
         "crm",

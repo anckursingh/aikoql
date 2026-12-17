@@ -4662,7 +4662,9 @@ impl Kernel {
 
     /// `write_source_registration`, with `check` run under the commit lock just before the write:
     /// every write that committed before is visible to it, and none can commit between it and
-    /// the write. An `Err` from `check` stores nothing and is returned as it is.
+    /// the write. An `Err` from `check` stores nothing and is returned as it is. This is an
+    /// embedded admin writer: its caller supplies the live connector check. The REST/MCP
+    /// `source_register` path performs that check before invoking this method.
     pub fn write_source_registration_checked(
         &self,
         subject: &Subject,
@@ -4701,6 +4703,7 @@ impl Kernel {
                 "a source registration names its source: 1-64 characters of [A-Za-z0-9_-]".into(),
             ));
         }
+        validate_source_registration_properties(subject, name, &props)?;
         let mut req = RememberRequest::create(
             subject.clone(),
             Metadata {
@@ -8897,7 +8900,35 @@ thread_local! {
 mod tests {
     use super::*;
     use crate::storage::store::MemoryEngine;
+    use sha2::Digest;
     use std::collections::BTreeMap;
+
+    fn source_props(name: &str, state: &str, operation: &str) -> PropertyMap {
+        let config = serde_json::json!({
+            "name": name, "kind": "sqlite", "url_env": "SRC_REG_TEST", "database": null,
+            "tenant": null, "sample_limit": 100, "max_containers": 500,
+            "timeout_secs": 15, "import_max_rows": 10000, "profile_max_bytes": 1048576,
+            "exclude": {}, "reveal": {}, "admit_reserved": {},
+        })
+        .to_string();
+        let digest = sha2::Sha256::digest(config.as_bytes());
+        let fingerprint: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+        let mut props = PropertyMap::new();
+        for (key, value) in [
+            ("name", name),
+            ("kind", "sqlite"),
+            ("connection", "env:SRC_REG_TEST"),
+            ("config", config.as_str()),
+            ("state", state),
+            ("operation", operation),
+            ("actor", "ops"),
+            ("fingerprint", fingerprint.as_str()),
+        ] {
+            props.insert(key.into(), Value::Text(value.into()));
+        }
+        props.insert("schema_version".into(), Value::Int(1));
+        props
+    }
 
     fn kernel() -> (Kernel, Arc<ManualClock>) {
         let clock = Arc::new(ManualClock::new(1_000));
@@ -8920,12 +8951,7 @@ mod tests {
     fn a_registration_check_runs_under_the_commit_lock_and_a_refusal_stores_nothing() {
         let (k, _) = kernel();
         let admin = Subject::with_roles("ops", &["admin"]);
-        let props = |name: &str| {
-            let mut p = PropertyMap::new();
-            p.insert("name".into(), Value::Text(name.into()));
-            p.insert("state".into(), Value::Text("active".into()));
-            p
-        };
+        let props = |name: &str| source_props(name, "active", "register");
         let held = std::cell::Cell::new(false);
         k.write_source_registration_checked(&admin, "crm", 0, props("crm"), &|| {
             held.set(k.pipe.try_lock().is_err());
@@ -8943,8 +8969,7 @@ mod tests {
                 .koids,
             vec![trusted]
         );
-        let mut removed = props("crm");
-        removed.insert("state".into(), Value::Text("removed".into()));
+        let removed = source_props("crm", "removed", "remove");
         k.write_source_registration_checked(&admin, "crm", 1, removed, &|| Ok(()))
             .unwrap();
         assert!(k
@@ -8991,9 +9016,7 @@ mod tests {
         req.expected_version = Some(0);
         k.remember(req).unwrap();
         let admin = Subject::with_roles("ops", &["admin"]).in_tenant("acme");
-        let mut props = PropertyMap::new();
-        props.insert("name".into(), Value::Text("crm".into()));
-        props.insert("state".into(), Value::Text("active".into()));
+        let props = source_props("crm", "active", "register");
         let reg = k
             .write_source_registration_checked(&admin, "crm", 0, props, &|| Ok(()))
             .unwrap();
@@ -9040,8 +9063,7 @@ mod tests {
         req.properties
             .insert("name".into(), Value::Text("crm".into()));
         k.remember(req).unwrap();
-        let mut props = PropertyMap::new();
-        props.insert("name".into(), Value::Text("crm".into()));
+        let props = source_props("crm", "active", "register");
         assert!(k
             .write_source_registration_checked(&admin, "crm", 1, props.clone(), &|| Ok(()))
             .is_err());
@@ -9056,6 +9078,97 @@ mod tests {
                 .type_name,
             "Note"
         );
+    }
+
+    #[test]
+    fn a_source_writer_refuses_caller_built_literal_credentials_and_config_mismatch() {
+        let (k, _) = kernel();
+        let admin = Subject::with_roles("ops", &["admin"]);
+        let id = crate::knowledge::governance::source_registration_koid(None, "crm");
+        let mut literal = source_props("crm", "active", "register");
+        literal.insert(
+            "connection".into(),
+            Value::Text("postgres://user:secret@db".into()),
+        );
+        assert!(k
+            .write_source_registration_checked(&admin, "crm", 0, literal, &|| Ok(()))
+            .is_err());
+        let mut mismatch = source_props("crm", "active", "register");
+        mismatch.insert("connection".into(), Value::Text("env:OTHER".into()));
+        assert!(k
+            .write_source_registration_checked(&admin, "crm", 0, mismatch, &|| Ok(()))
+            .is_err());
+        let mut hidden = source_props("crm", "active", "register");
+        let mut cfg: serde_json::Value = match hidden.get("config") {
+            Some(Value::Text(s)) => serde_json::from_str(s).unwrap(),
+            _ => panic!("test config"),
+        };
+        cfg["database"] = serde_json::json!("postgres://user:secret@db");
+        let config = cfg.to_string();
+        let digest = sha2::Sha256::digest(config.as_bytes());
+        hidden.insert("config".into(), Value::Text(config));
+        hidden.insert(
+            "fingerprint".into(),
+            Value::Text(digest[..8].iter().map(|b| format!("{b:02x}")).collect()),
+        );
+        assert!(k
+            .write_source_registration_checked(&admin, "crm", 0, hidden, &|| Ok(()))
+            .is_err());
+        let mut nested = source_props("crm", "active", "register");
+        let mut cfg: serde_json::Value = match nested.get("config") {
+            Some(Value::Text(s)) => serde_json::from_str(s).unwrap(),
+            _ => panic!("test config"),
+        };
+        cfg["exclude"] = serde_json::json!({"password=secret": ["field"]});
+        let config = cfg.to_string();
+        let digest = sha2::Sha256::digest(config.as_bytes());
+        nested.insert("config".into(), Value::Text(config));
+        nested.insert(
+            "fingerprint".into(),
+            Value::Text(digest[..8].iter().map(|b| format!("{b:02x}")).collect()),
+        );
+        assert!(k
+            .write_source_registration_checked(&admin, "crm", 0, nested, &|| Ok(()))
+            .is_err());
+        let mut escaped = source_props("crm", "active", "register");
+        let old = match escaped.get("config") {
+            Some(Value::Text(s)) => s.clone(),
+            _ => panic!("test config"),
+        };
+        let config = old.replacen(
+            "\"database\":null",
+            "\"database\":\"postgres\\u003a//user:secret@db\"",
+            1,
+        );
+        let digest = sha2::Sha256::digest(config.as_bytes());
+        escaped.insert("config".into(), Value::Text(config));
+        escaped.insert(
+            "fingerprint".into(),
+            Value::Text(digest[..8].iter().map(|b| format!("{b:02x}")).collect()),
+        );
+        assert!(k
+            .write_source_registration_checked(&admin, "crm", 0, escaped, &|| Ok(()))
+            .is_err());
+        let mut duplicate = source_props("crm", "active", "register");
+        let old = match duplicate.get("config") {
+            Some(Value::Text(s)) => s.clone(),
+            _ => panic!("test config"),
+        };
+        let config = old.replacen('{', "{\"name\":\"wrong\",", 1);
+        let digest = sha2::Sha256::digest(config.as_bytes());
+        duplicate.insert("config".into(), Value::Text(config));
+        duplicate.insert(
+            "fingerprint".into(),
+            Value::Text(digest[..8].iter().map(|b| format!("{b:02x}")).collect()),
+        );
+        assert!(k
+            .write_source_registration_checked(&admin, "crm", 0, duplicate, &|| Ok(()))
+            .is_err());
+        assert_eq!(k.source_registration_trust_version(&id).unwrap(), None);
+        assert!(matches!(
+            k.get(KnowledgeContext::from(admin), &id),
+            Err(KError::NotFound(_))
+        ));
     }
 
     #[test]
@@ -9949,4 +10062,171 @@ fn legacy_fields(fc: &FieldCrypto, ko: &KnowledgeObject) -> (Vec<(String, Value)
         }
     }
     (opened, unopened)
+}
+
+/// A registry writer must not turn caller-built properties into trusted provenance. The server
+/// additionally checks the scope's allow-list and tests the live connector before calling it.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KernelSourceConfig {
+    name: String,
+    kind: String,
+    #[serde(default)]
+    url_env: String,
+    #[serde(default)]
+    url_file: Option<String>,
+    database: Option<String>,
+    tenant: Option<String>,
+    sample_limit: u64,
+    max_containers: u64,
+    timeout_secs: u64,
+    import_max_rows: u64,
+    profile_max_bytes: u64,
+    exclude: BTreeMap<String, Vec<String>>,
+    reveal: BTreeMap<String, Vec<String>>,
+    admit_reserved: BTreeMap<String, Vec<String>>,
+}
+
+fn source_registration_looks_secret(s: &str) -> bool {
+    let lower = s.to_ascii_lowercase();
+    lower.contains("://")
+        || s.split_once('@')
+            .is_some_and(|(user, _)| user.contains(':') && !user.contains('/'))
+        || [
+            "password=",
+            "passwd=",
+            "pwd=",
+            "secret=",
+            "token=",
+            "apikey=",
+            "api_key=",
+        ]
+        .iter()
+        .any(|word| lower.contains(word))
+}
+
+fn validate_source_registration_properties(
+    subject: &Subject,
+    name: &str,
+    props: &PropertyMap,
+) -> KResult<()> {
+    use sha2::{Digest, Sha256};
+    let bad = || KError::InvalidObject("invalid source registration properties".into());
+    const KEYS: [&str; 9] = [
+        "name",
+        "kind",
+        "connection",
+        "config",
+        "state",
+        "operation",
+        "actor",
+        "fingerprint",
+        "schema_version",
+    ];
+    if props.len() != KEYS.len() || props.keys().any(|key| !KEYS.contains(&key.as_str())) {
+        return Err(bad());
+    }
+    let get = |key| match props.get(key) {
+        Some(Value::Text(value)) => Some(value.as_str()),
+        _ => None,
+    };
+    let kind = get("kind").ok_or_else(bad)?;
+    if get("name") != Some(name)
+        || !["postgres", "mongodb", "neo4j", "sqlite", "clickhouse"].contains(&kind)
+        || get("actor") != Some(subject.name.as_str())
+        || source_registration_looks_secret(&subject.name)
+        || !matches!(props.get("schema_version"), Some(Value::Int(1)))
+    {
+        return Err(bad());
+    }
+    let state = get("state").ok_or_else(bad)?;
+    let operation = get("operation").ok_or_else(bad)?;
+    if !matches!(
+        (state, operation),
+        ("active", "register" | "update") | ("removed", "remove")
+    ) {
+        return Err(bad());
+    }
+    let connection = get("connection").ok_or_else(bad)?;
+    let env = connection.strip_prefix("env:").filter(|word| {
+        word.len() <= 128
+            && word
+                .bytes()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
+            && word.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+    });
+    let file = connection.strip_prefix("file:").filter(|path| {
+        path.len() <= 4096
+            && !path.chars().any(char::is_control)
+            && std::path::Path::new(path).is_absolute()
+            && !path
+                .split(['/', '\\'])
+                .any(|part| part == "." || part == "..")
+    });
+    if (env.is_none() && file.is_none()) || source_registration_looks_secret(connection) {
+        return Err(bad());
+    }
+    let config = get("config")
+        .filter(|s| s.len() <= 8 << 20)
+        .ok_or_else(bad)?;
+    let cfg: KernelSourceConfig = serde_json::from_str(config).map_err(|_| bad())?;
+    if cfg.name != name
+        || cfg.kind != kind
+        || cfg.tenant.is_some()
+        || (env.is_none() && !cfg.url_env.is_empty())
+        || (env.is_some() && Some(cfg.url_env.as_str()) != env)
+        || cfg.url_file.as_deref() != file
+        || source_registration_looks_secret(config)
+    {
+        return Err(bad());
+    }
+    let plain =
+        |s: &str| !s.is_empty() && s.chars().count() <= 128 && !s.chars().any(char::is_control);
+    if cfg
+        .database
+        .as_deref()
+        .is_some_and(|d| !plain(d) || source_registration_looks_secret(d))
+    {
+        return Err(bad());
+    }
+    if cfg.database.is_none() && ["mongodb", "clickhouse"].contains(&kind) {
+        return Err(bad());
+    }
+    for (value, max) in [
+        (cfg.sample_limit, 10_000),
+        (cfg.max_containers, 100_000),
+        (cfg.timeout_secs, 600),
+        (cfg.import_max_rows, 100_000_000),
+        (cfg.profile_max_bytes, 64 << 20),
+    ] {
+        if !(1..=max).contains(&value) {
+            return Err(bad());
+        }
+    }
+    for map in [&cfg.exclude, &cfg.reveal, &cfg.admit_reserved] {
+        let mut count = map.len();
+        if count > 10_000 {
+            return Err(bad());
+        }
+        for (container, columns) in map {
+            if !plain(container) || source_registration_looks_secret(container) {
+                return Err(bad());
+            }
+            count = count.saturating_add(columns.len());
+            if count > 10_000
+                || columns
+                    .iter()
+                    .any(|v| !plain(v) || source_registration_looks_secret(v))
+            {
+                return Err(bad());
+            }
+        }
+    }
+    let digest = Sha256::digest(config.as_bytes());
+    let fingerprint: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+    if get("fingerprint") != Some(fingerprint.as_str()) {
+        return Err(bad());
+    }
+    Ok(())
 }
