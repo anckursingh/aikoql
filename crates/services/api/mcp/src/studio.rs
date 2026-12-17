@@ -1436,7 +1436,8 @@ mod tests {
             !page_for_tests().contains("MATCH%20Ontology"),
             "the panel must not pick an arbitrary Ontology row"
         );
-        let page = page_for_tests();
+        // Git's Windows checkout may give the embedded app.js CRLF line endings.
+        let page = page_for_tests().replace("\r\n", "\n");
         let a = page
             .find("async function saveOntology()")
             .expect("saveOntology");

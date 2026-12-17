@@ -68,7 +68,6 @@ pub(crate) fn run_backup(db_path: &str) {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let dir_name = format!("{}.backup.{}", db_path, ts);
     let (kernel, admin) = match engine::open_kernel_auto(db_path) {
         Ok(v) => v,
         Err(e) => {
@@ -95,6 +94,10 @@ pub(crate) fn run_backup(db_path: &str) {
         eprintln!("storage admin unavailable on this backend");
         std::process::exit(1);
     };
+    let dir_name = reserve_backup_dir(db_path, ts).unwrap_or_else(|e| {
+        eprintln!("reserve backup directory: {e}");
+        std::process::exit(1);
+    });
     let info = admin
         .snapshot_to(std::path::Path::new(&dir_name))
         .unwrap_or_else(|e| {
@@ -123,6 +126,68 @@ pub(crate) fn run_backup(db_path: &str) {
     println!("Backup created: {}", dir_name);
     println!("  Objects: {}", object_count);
     println!("  Journal seq: {}", seq);
+}
+
+/// Reserve the backup path atomically: two CLI backups in one second must not
+/// target the same snapshot directory. The original timestamp name remains the
+/// first choice for compatibility with existing operator scripts.
+pub(crate) fn reserve_backup_dir(db_path: &str, ts: u64) -> std::io::Result<String> {
+    for suffix in 0..1000 {
+        let name = if suffix == 0 {
+            format!("{db_path}.backup.{ts}")
+        } else {
+            format!("{db_path}.backup.{ts}.{suffix}")
+        };
+        match std::fs::create_dir(&name) {
+            Ok(()) => return Ok(name),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "1000 backup directories already use this timestamp",
+    ))
+}
+
+#[cfg(test)]
+mod backup_tests {
+    #[test]
+    fn two_backups_in_one_second_reserve_distinct_directories() {
+        let root = std::env::temp_dir().join(format!(
+            "aikoql-backup-reservation-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let db = root.join("db");
+        let db = db.to_str().unwrap();
+        let first = super::reserve_backup_dir(db, 42).unwrap();
+        let second = super::reserve_backup_dir(db, 42).unwrap();
+        assert_eq!(first, format!("{db}.backup.42"));
+        assert_eq!(second, format!("{db}.backup.42.1"));
+        assert!(std::path::Path::new(&first).is_dir());
+        assert!(std::path::Path::new(&second).is_dir());
+        let db_owned = db.to_owned();
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let db = db_owned.clone();
+                std::thread::spawn(move || super::reserve_backup_dir(&db, 42).unwrap())
+            })
+            .collect();
+        let mut concurrent: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        concurrent.sort();
+        concurrent.dedup();
+        assert_eq!(
+            concurrent.len(),
+            8,
+            "concurrent reservations must be unique"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
 pub(crate) fn run_restore(backup_dir: &str, target_path: &str) {
     if let Err(e) = crate::archive::ensure_no_incomplete_restore(std::path::Path::new(target_path))

@@ -303,14 +303,6 @@ pub(crate) fn tool_backup(
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|e| e.to_string())?
         .as_secs();
-    use std::path::{Path, PathBuf};
-    let src = Path::new(db_path);
-    let backup_dir: PathBuf = {
-        let mut p = src.as_os_str().to_os_string();
-        p.push(format!(".backup.{}", ts));
-        PathBuf::from(p)
-    };
-
     // P3-M3 §58: the engine-native snapshot — pinned generation, verified
     // byte-for-byte, marker published LAST (its presence IS the commit
     // point, so `verified` needs no extra pass). Recovery-point metadata is
@@ -319,8 +311,12 @@ pub(crate) fn tool_backup(
     let admin = admin.ok_or("storage admin unavailable on this backend")?;
     let (seq, _audit) = k.journal_head().map_err(|e| e.to_string())?;
     let obj_count = k.scan_heads().map_err(|e| e.to_string())?.len();
-    let info = admin.snapshot_to(&backup_dir).map_err(|e| e.to_string())?;
-    let meta_path = backup_dir.join("meta.json");
+    let backup_dir = crate::admin::reserve_backup_dir(db_path, ts)
+        .map_err(|e| format!("reserve backup directory: {e}"))?;
+    let info = admin
+        .snapshot_to(std::path::Path::new(&backup_dir))
+        .map_err(|e| e.to_string())?;
+    let meta_path = std::path::Path::new(&backup_dir).join("meta.json");
     std::fs::write(
         &meta_path,
         json!({
