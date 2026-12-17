@@ -275,13 +275,37 @@ pub(crate) fn erase_again(
     ));
     let mut erased = 0;
     for koid in koids {
-        match kernel.forget(
-            ctx.clone(),
-            koid,
-            aikoql_kernel::ForgetMode::Erase,
-            None,
-            None,
+        let head = match kernel.get(ctx.clone(), koid) {
+            Ok(head) => head,
+            Err(aikoql_kernel::KError::NotFound(_)) => continue,
+            Err(e) => return Err(format!("read {} before erase: {e}", koid.to_hex())),
+        };
+        let result = if matches!(
+            head.metadata.type_name.as_str(),
+            "aikoql:source"
+                | "aikoql:source-table"
+                | "aikoql:schema-run"
+                | "aikoql:source-profile"
+                | "aikoql:source-links"
         ) {
+            kernel.forget_source_schema(
+                ctx.clone(),
+                koid,
+                aikoql_kernel::ForgetMode::Erase,
+                None,
+                None,
+                &aikoql_kernel::SourceSchemaGrant::for_connector(),
+            )
+        } else {
+            kernel.forget(
+                ctx.clone(),
+                koid,
+                aikoql_kernel::ForgetMode::Erase,
+                None,
+                None,
+            )
+        };
+        match result {
             Ok(_) => erased += 1,
             Err(aikoql_kernel::KError::NotFound(_)) => {}
             Err(e) => return Err(format!("erase {}: {e}", koid.to_hex())),

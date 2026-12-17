@@ -912,6 +912,6 @@ evidence = "run_warnings_ride_the_record_but_never_its_id"
 
 [[claim]]
 file = "crates/kernel/src/transaction/kernel.rs"
-line = 6374
+line = 6379
 text = "    /// A bounded page of source-table schema revisions. Discovery writes these with one fixed"
 evidence = "source_schema_page_seeks_and_crosses_tombstones"
