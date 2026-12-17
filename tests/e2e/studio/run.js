@@ -1858,7 +1858,12 @@ async function main() {
     ok('sign in again over a stale session cookie', await page.isHidden('#login-overlay'), await page.innerText('#login-error').catch(() => ''));
     await page.click('button[data-panel="query"]');
     await page.evaluate(() => window.__cmSetValue('MATCH Company RETURN *'));
+    const priorSessionRows = route => route.fulfill({contentType:'application/json', body:JSON.stringify({results:[
+      {koid:'11111111111111111111111111111111', type_name:'Company', properties:{name:'prior session'}}
+    ]})});
+    await page.route(/\/api\/aikoql\?/, priorSessionRows);
     await page.click('[data-click="runQuery"]'); await page.waitForTimeout(500);
+    await page.unroute(/\/api\/aikoql\?/, priorSessionRows);
     ok('a result exists before signing out', (await page.locator('#query-results tbody tr').count()) > 0);
     const signedOut = page.waitForResponse(r => r.url().endsWith('/api/logout'));
     const signedOutReload = page.waitForNavigation({waitUntil:'domcontentloaded', timeout:3000}).catch(() => null);
@@ -1871,6 +1876,17 @@ async function main() {
     await page.waitForSelector('#login-overlay', {state:'hidden', timeout:10000});
     ok('a new session cannot see or export prior-session query rows', await page.evaluate(() =>
       document.getElementById('query-results').textContent === '' && lastResult === null));
+    const ssoPage = await page.context().newPage();
+    await ssoPage.goto(BASE + '/studio');
+    const handoff = await ssoPage.evaluate(() => {
+      const marker = document.createElement('button'); marker.dataset.ssoButton = '1'; document.body.append(marker);
+      history.replaceState(null, '', '?token=old-query-token&user=old-user#token=handoff-secret&user=sso-user');
+      window.dispatchEvent(new Event('load'));
+      return {hash: location.hash, search: location.search, token: authToken};
+    });
+    ok('SSO hand-off removes replayable URL credentials before opening Studio',
+      handoff.hash === '#/query' && !/token|user/.test(handoff.search) && handoff.token === 'handoff-secret', JSON.stringify(handoff));
+    await ssoPage.close();
   } finally {
     await cleanup();
   }
