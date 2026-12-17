@@ -265,12 +265,39 @@ const TENANT_SELECTS = ['query-tenant', 'ontology-tenant', 'sources-tenant', 'as
 let tenantContext = '';
 function applyTenantContext() {
   const sourceBefore = document.getElementById('sources-tenant')?.value;
+  const ontologyBefore = document.getElementById('ontology-tenant')?.value;
   TENANT_SELECTS.forEach(id => {
     const sel = document.getElementById(id);
     if (sel && sel.value !== tenantContext) sel.value = tenantContext;
   });
   const sourceAfter = document.getElementById('sources-tenant')?.value;
   if (sourceBefore !== sourceAfter) resetSourceScope(sourceAfter);
+  const ontologyAfter = document.getElementById('ontology-tenant')?.value;
+  if (ontologyBefore !== ontologyAfter) {
+    ontologyEpoch++;
+    ontologyLoadedScope = null;
+    governanceEpoch = -1;
+    ontologyVersion = null; ontologySource = null; ontologyKoid = null; ontologyProps = {};
+    resetReviewScope(ontologyAfter);
+    advancedState.stale = true;
+    advancedState.epoch++;
+    document.getElementById('ontology-advanced-save').disabled = true;
+    editorState.epoch++;
+    editorState.draft = null;
+    document.getElementById('ontology-edit-publish').disabled = true;
+    document.getElementById('ontology-status').innerHTML = '<div class="loading">Load this tenant’s ontology…</div>';
+    for (const id of ['ontology-classes', 'ontology-relationships', 'ontology-mappings', 'ontology-definitions',
+      'ontology-history', 'ontology-history-detail', 'ontology-certifications', 'cert-msg', 'ontology-check',
+      'reconcile-result', 'metric-ask-result']) document.getElementById(id).textContent = '';
+    document.getElementById('cert-element').replaceChildren();
+    document.querySelector('[data-click="certifyElement"]').disabled = true;
+    fillReconcileClasses([]);
+    fillAskMetrics({});
+    if (!editorState.dirty) {
+      document.getElementById('ontology-edit-fields').textContent = '';
+      editorState.base = null;
+    }
+  }
   const g = document.getElementById('tenant-context');
   if (g && g.value !== tenantContext) g.value = tenantContext;
 }
@@ -2143,8 +2170,11 @@ async function discoverOntology(save) {
     if (save) {
       const saved = '<span style="color:var(--green);">✓ Saved: '+html+esc(d.changed===false?' (unchanged)':'')+'.</span>';
       if (current) msg.innerHTML = saved;
-      await ontologyWriteCommitted(tenant);
-      if (current && serial === discoverEpoch && document.getElementById('ontology-tenant').value === tenant) msg.innerHTML = saved;
+      const refresh = ontologyWriteCommitted(tenant);
+      const refreshEpoch = ontologyEpoch;
+      await refresh;
+      if (current && serial === discoverEpoch && ontologyEpoch === refreshEpoch
+        && document.getElementById('ontology-tenant').value === tenant) msg.innerHTML = saved;
     } else if (current) {
       msg.innerHTML = '<span style="color:var(--accent);">Proposal: '+html+' — not saved yet.</span> <button class="btn btn-pri btn-sm" data-click="discoverOntologySave">Save discovered ontology</button>';
     }
