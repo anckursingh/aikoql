@@ -511,9 +511,10 @@ records before serving the restored store. A restored store uses its own persist
 keeps prior keys for recorded source metadata and does not add schema revisions.
 
 The offline `aikoql restore` CLI reopens the restored store before replaying local legal erasures,
-so replay continues its journal. If the target has erasures, the backup must record a source path
-that resolves to the same database; a missing, unreachable or different source is refused before
-the swap. This prevents target KOIDs from erasing unrelated content in a donor backup.
+so replay continues its journal. If the target has erasures, the verified snapshot must carry the
+same persisted database lineage as the target; a missing or different lineage is refused before
+the swap. `meta.json` is outside snapshot verification and cannot attest lineage. This prevents
+target KOIDs from erasing unrelated content in a donor backup.
 
 MCP twins, admin only and in the session's own tenant: `discover_source` (discover) and `source_profiles`
 (profiles), beside `record_discovery_run` (proposals).
