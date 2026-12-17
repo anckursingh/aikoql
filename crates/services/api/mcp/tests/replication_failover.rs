@@ -2345,6 +2345,55 @@ fn offline_cli_restore_reopens_the_restored_journal_before_replaying_erasures() 
 }
 
 #[test]
+fn offline_cli_restore_recovers_erasures_after_interruption_between_swap_and_replay() {
+    let db = tmp("cli-restore-interrupted-erasure");
+    let mut m = Mcp::start(&db, &[]);
+    let erased = m.remember(2);
+    drop(m);
+    let backup = Command::new(bin())
+        .args(["backup", db.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(backup.status.success(), "{}", String::from_utf8_lossy(&backup.stderr));
+    let output = String::from_utf8_lossy(&backup.stdout);
+    let backup_dir = output
+        .lines()
+        .find_map(|line| line.strip_prefix("Backup created: "))
+        .expect("backup path");
+    common::register_temp_path(Path::new(backup_dir));
+
+    let mut m = Mcp::start(&db, &[]);
+    let gone = m.tool(
+        "forget",
+        json!({"subject": "admin", "koid": erased, "mode": "erase"}),
+    );
+    assert_eq!(gone["koid"], erased);
+    drop(m);
+
+    // The test build exits immediately after the row swap. A normal startup
+    // must finish erasure replay before it can answer requests.
+    let interrupted = Command::new(bin())
+        .args(["restore", backup_dir, db.to_str().unwrap()])
+        .env("AIKOQL_TEST_RESTORE_EXIT_AFTER_SWAP", "1")
+        .output()
+        .unwrap();
+    assert_eq!(
+        interrupted.status.code(),
+        Some(86),
+        "restore did not reach the crash window: {}",
+        String::from_utf8_lossy(&interrupted.stderr)
+    );
+    assert!(db.join("ERASURES.pending").exists(), "erasure intent was lost at the swap");
+    let mut resumed = Mcp::start(&db, &[]);
+    let missing = resumed.request(
+        "tools/call",
+        json!({"name": "get", "arguments": {"subject": "admin", "koid": erased}}),
+    );
+    assert_eq!(missing["isError"], true, "erased record was served: {missing}");
+    assert!(!db.join("ERASURES.pending").exists(), "startup did not finish replay");
+}
+
+#[test]
 fn offline_cli_restore_refuses_foreign_backup_when_target_has_erasures() {
     use aikoql_kernel::{Kernel, Metadata, RememberRequest, Subject, SystemClock, Value, KOID};
     use aikoql_storage_v2::engine::AikoqlStorageEngineV2;
