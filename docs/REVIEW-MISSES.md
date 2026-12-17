@@ -71,3 +71,6 @@ miss only, not design detail.
 | 2026-12-17 | #90 (stage-5 review) | Streaming scan reads returned encrypted fields as ciphertext | Scan decryption parity | Item 7 and encrypted public scan test |
 | 2026-12-17 | #90 (stage-5 re-review) | Stopping generic history at a denied or deleted revision hid older readable versions | History completeness versus cursor privacy | Items 6–7 and source-schema-only invariant gate with tombstone/page tests |
 | 2026-12-17 | #90 (strict code review) | A failed same-tenant ontology reload left old classes and fields visible | Same-scope failed-load invalidation | Item 16 and browser reload regression |
+| 2026-12-17 | #90 (strict re-review) | A header tenant change left a hidden Ontology review response able to populate the new tenant's panel | Hidden-panel ontology invalidation | Item 16 and held review-run browser regression |
+| 2026-12-17 | #90 (stage-5 re-review) | A Save continuation could repaint status after a newer same-tenant load completed | Post-refresh result attribution | Item 16 and held-reload browser regression |
+| 2026-12-17 | #90 (stage-5 re-review) | Schema history was tested on a persisted server only before restart | Restart read coverage | Item 4 and public HTTP reopen/page/exact regression |
