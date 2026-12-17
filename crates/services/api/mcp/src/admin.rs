@@ -125,6 +125,11 @@ pub(crate) fn run_backup(db_path: &str) {
     println!("  Journal seq: {}", seq);
 }
 pub(crate) fn run_restore(backup_dir: &str, target_path: &str) {
+    if let Err(e) = crate::archive::ensure_no_incomplete_restore(std::path::Path::new(target_path))
+    {
+        eprintln!("restore: {e}");
+        std::process::exit(1);
+    }
     let meta_path = format!("{}/meta.json", backup_dir);
     if let Ok(meta_str) = std::fs::read_to_string(&meta_path) {
         if let Ok(meta) = serde_json::from_str::<serde_json::Value>(&meta_str) {

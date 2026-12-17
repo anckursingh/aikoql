@@ -2490,8 +2490,16 @@ fn refused_restore_start(db: &Path, extra: &[&str], expected: &str) {
     loop {
         if let Some(status) = child.try_wait().unwrap() {
             let mut stderr = String::new();
-            child.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
-            assert!(!status.success() && stderr.contains(expected), "{status}: {stderr}");
+            child
+                .stderr
+                .take()
+                .unwrap()
+                .read_to_string(&mut stderr)
+                .unwrap();
+            assert!(
+                !status.success() && stderr.contains(expected),
+                "{status}: {stderr}"
+            );
             return;
         }
         if std::time::Instant::now() >= deadline {

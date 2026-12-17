@@ -439,6 +439,10 @@ fn main() {
         crate::session::watch_token_file(path, cfg.tcp_token_text.clone(), table.clone());
     }
     let db_path = cfg.db_path;
+    if let Err(e) = archive::ensure_no_incomplete_restore(std::path::Path::new(&db_path)) {
+        eprintln!("startup: {e}");
+        std::process::exit(1);
+    }
     let memory_dir = cfg.memory_dir;
     // PRR-4: [rate_limit] config — per-connection on MCP tools/call, per-token
     // on the REST surface (shared limiter below).
@@ -714,6 +718,14 @@ fn main() {
         None => (None, None),
     };
     let serving_standby = cfg.follow.is_some() || ha_standby.is_some();
+    if serving_standby {
+        if let Err(e) =
+            archive::ensure_no_pending_erasures_on_standby(std::path::Path::new(&db_path))
+        {
+            eprintln!("startup: {e}");
+            std::process::exit(1);
+        }
+    }
     // cascading replicas: a leader serves the stream, and so may a
     // `--follow` replica (downstream replicas follow it); an HA standby
     // does not — the lease names only the leader

@@ -239,6 +239,41 @@ const LEDGER: &str = "erasures/";
 /// The file a restore leaves in the restored store: koids the next start erases before it serves.
 pub(crate) const PENDING_ERASURES: &str = "ERASURES.pending";
 
+fn restore_lock_path(target: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.restore-lock", target.display()))
+}
+
+/// A crashed archive restore may leave usable-looking rows before its erasure
+/// sidecar is written. Its external lock remains until the restore completes;
+/// neither a server nor another restore may open those rows for service.
+pub(crate) fn ensure_no_incomplete_restore(target: &Path) -> Result<(), String> {
+    let lock = restore_lock_path(target);
+    match std::fs::symlink_metadata(&lock) {
+        Ok(_) => Err(format!(
+            "incomplete archive restore: {} exists; inspect the target before clearing it",
+            lock.display()
+        )),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!(
+            "inspect archive restore lock {}: {e}",
+            lock.display()
+        )),
+    }
+}
+
+/// A standby is fenced from replay and cannot clear this marker itself.
+pub(crate) fn ensure_no_pending_erasures_on_standby(dir: &Path) -> Result<(), String> {
+    let pending = dir.join(PENDING_ERASURES);
+    match std::fs::symlink_metadata(&pending) {
+        Ok(_) => Err(format!(
+            "pending erasures in {}; start this store as a writable leader to replay them before standby service",
+            pending.display()
+        )),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("inspect pending erasures {}: {e}", pending.display())),
+    }
+}
+
 /// Persist erasure intent before replacing store rows. The sidecar is outside
 /// engine snapshots, so it survives a row swap and a process crash. A startup
 /// replays it before serving any request.
@@ -820,7 +855,7 @@ pub(crate) fn restore(
 ) -> Result<(u64, u64), String> {
     // one restore per target: a lock beside it (inside, it would make the target non-empty), so a second restore cannot
     // start into the same directory and its cleanup can never remove the first's files
-    let lock = PathBuf::from(format!("{}.restore-lock", target.display()));
+    let lock = restore_lock_path(target);
     if let Some(parent) = lock.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
@@ -840,7 +875,13 @@ pub(crate) fn restore(
         Err(e) => return Err(format!("{}: {e}", lock.display())),
     }
     let r = restore_locked(store, target, until, scratch);
-    let _ = std::fs::remove_file(&lock);
+    // Keep the lock if error cleanup left any rows behind. A later server
+    // must not serve a partial image after this process exits.
+    let target_clean = !target.exists()
+        || std::fs::read_dir(target).is_ok_and(|mut entries| entries.next().is_none());
+    if r.is_ok() || target_clean {
+        let _ = std::fs::remove_file(&lock);
+    }
     r
 }
 
