@@ -6,7 +6,7 @@
 mod common;
 
 use serde_json::{json, Value as J};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc;
@@ -2474,6 +2474,55 @@ fn offline_cli_restore_invalidates_old_purge_marker_before_completing_replay() {
         files_containing(&db, CANARY.as_bytes()).is_empty(),
         "the stale purge marker skipped physical removal"
     );
+}
+
+fn refused_restore_start(db: &Path, extra: &[&str], expected: &str) {
+    let mut child = Command::new(bin())
+        .env("AIKOQL_REPLICATION_TOKEN", "restore-test-token")
+        .args(extra)
+        .arg(db)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            let mut stderr = String::new();
+            child.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
+            assert!(!status.success() && stderr.contains(expected), "{status}: {stderr}");
+            return;
+        }
+        if std::time::Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("server kept running with {expected}");
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[test]
+fn server_refuses_a_partially_restored_archive_until_its_external_lock_is_cleared() {
+    let db = tmp("archive-restore-interrupted");
+    let mut m = Mcp::start(&db, &[]);
+    m.remember(1);
+    drop(m);
+    let lock = PathBuf::from(format!("{}.restore-lock", db.display()));
+    common::register_temp_path(&lock);
+    std::fs::write(&lock, b"").unwrap();
+    refused_restore_start(&db, &[], "incomplete archive restore");
+}
+
+#[test]
+fn standby_refuses_a_restored_store_with_pending_erasures() {
+    let db = tmp("standby-pending-restore-erasures");
+    let mut m = Mcp::start(&db, &[]);
+    let erased = m.remember(2);
+    drop(m);
+    std::fs::write(db.join("ERASURES.pending"), erased).unwrap();
+    refused_restore_start(&db, &["--follow", "127.0.0.1:1"], "pending erasures");
 }
 
 #[test]
