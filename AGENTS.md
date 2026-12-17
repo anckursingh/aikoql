@@ -219,7 +219,13 @@ Answer each item for the change, with the test that pins the answer:
     After a confirmed ontology write, clear every display derived from the prior revision even
     when a dirty draft makes the user decline the refresh; preserve the draft text but disable
     its publish action. A history control must enumerate persisted records independently of
-    truncated live summaries, including deleted heads, with bounded pages.
+    truncated live summaries, including deleted heads, with bounded pages. Index such pages by
+    every selection key (tenant and source here), and prove their provenance before indexing:
+    caller-created records must not hide another source's history. Backfill the index on upgrade
+    in bounded pages and fail closed on a standby until its marker arrives. Background writers
+    must skip records whose version is an operator-visible schema revision. A successful decision,
+    proposal recording or publication remains acknowledged with its original scope and ID when
+    the selected item changes, and any old summary row is refreshed or cleared.
     Graph document pickers and document views must honor the selected tenant, including entry
     from another panel. When setting a select before its options load, ensure the selected value
     can actually be represented before deriving a request filter from the control. Rebuilding

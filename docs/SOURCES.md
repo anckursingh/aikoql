@@ -488,6 +488,10 @@ the **physical** container name, tagged `src:<source>`.
 | `POST /api/v1/sources/schema-tables` `{source, after?, limit?, tenant?}` | admin | bounded pages of recorded table names and IDs, including dropped tables; `after` is an opaque table ID cursor |
 | `POST /api/v1/sources/import` `{source, containers, tenant?}` | admin | copy tables |
 
+Recorded table pages use a tenant-and-source index of discovery-authored records. An upgrade
+backfills that index in bounded pages, retaining tombstoned table heads. Discovery metadata is
+excluded from background embedding so a schema revision changes only when discovery records it.
+
 MCP twins, admin only and in the session's own tenant: `discover_source` (discover) and `source_profiles`
 (profiles), beside `record_discovery_run` (proposals).
 
