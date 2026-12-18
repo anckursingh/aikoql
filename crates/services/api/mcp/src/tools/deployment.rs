@@ -344,6 +344,7 @@ pub(crate) fn tool_execute_program(k: &Kernel, args: &J) -> Result<J, String> {
             extensions: false,
             per_row_provenance: false,
         },
+        exec_subject.tenant.as_deref(),
     )?;
     let count = answer.rows.len();
     let mut result = answer.to_json();

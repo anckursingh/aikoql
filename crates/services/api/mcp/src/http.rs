@@ -1497,6 +1497,7 @@ pub(crate) fn aikoql_endpoint(
             extensions: false,
             per_row_provenance: false,
         },
+        tenant,
     )?;
     if answer.rows.is_empty() {
         crate::semantic_query::check_known(k, &compiled, subject)?;

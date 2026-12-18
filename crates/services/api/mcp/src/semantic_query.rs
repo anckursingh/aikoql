@@ -219,12 +219,18 @@ pub(crate) fn run(
     c: &SemanticCompile,
     mode: Mode,
     shape: Shape,
+    tenant: Option<&str>,
 ) -> Result<Answer, String> {
     let mut answer = Answer {
         rows: vec![],
         warnings: c.warnings.clone(),
         provenance: row_set_provenance(c, mode),
     };
+    // P1-1: attach each mapping's recorded import freshness to the row-set provenance block,
+    // when a source import recorded one — never invented.
+    if let Some(block) = answer.provenance.as_mut() {
+        enrich_provenance_freshness(k, tenant, block);
+    }
     // (row, its values in canonical names for the merge)
     let mut rows: Vec<(J, PropertyMap)> = vec![];
     let mut shadowed: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
@@ -494,6 +500,58 @@ fn mapping_json(m: &MappingUsed) -> J {
         "names": m.physical_of,
         "storage": m.storage,
     })
+}
+
+/// P1-1: enrich a provenance block's `mappings` (and each join's `joined` mappings) with their
+/// recorded import freshness, where a source import recorded one.
+fn enrich_provenance_freshness(k: &Kernel, tenant: Option<&str>, block: &mut J) {
+    for m in block
+        .get_mut("mappings")
+        .and_then(|m| m.as_array_mut())
+        .into_iter()
+        .flatten()
+    {
+        if let (Some(source), Some(pt)) = (
+            m.get("source").and_then(|s| s.as_str()),
+            m.get("physical_type").and_then(|p| p.as_str()),
+        ) {
+            if let Some(fresh) =
+                crate::sources::import::container_freshness(k, &read_subject(tenant), source, pt)
+            {
+                m["freshness"] = fresh;
+            }
+        }
+    }
+    if let Some(joins) = block.get_mut("joins").and_then(|j| j.as_array_mut()) {
+        for join in joins {
+            if let Some(joined) = join.get_mut("joined").and_then(|j| j.as_array_mut()) {
+                for m in joined {
+                    if let (Some(source), Some(pt)) = (
+                        m.get("source").and_then(|s| s.as_str()),
+                        m.get("physical_type").and_then(|p| p.as_str()),
+                    ) {
+                        if let Some(fresh) = crate::sources::import::container_freshness(
+                            k,
+                            &read_subject(tenant),
+                            source,
+                            pt,
+                        ) {
+                            m["freshness"] = fresh;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The internal reader subject `enrich_provenance_freshness` uses to read a freshness record.
+fn read_subject(tenant: Option<&str>) -> Subject {
+    let s = Subject::with_roles("provenance", &["admin"]).internal();
+    match tenant {
+        Some(t) => s.in_tenant(t),
+        None => s,
+    }
 }
 
 /// What a compile resolved, for explain: the ontology version, the class, each plan's source

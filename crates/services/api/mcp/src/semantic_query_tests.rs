@@ -1063,6 +1063,7 @@ fn a_compiled_query_keeps_its_ontology_version() {
             extensions: false,
             per_row_provenance: false,
         },
+        None,
     )
     .unwrap()
     .to_json();
@@ -1529,6 +1530,7 @@ fn explain_and_the_ordinary_response_agree_and_unmapped_surfaces_carry_none() {
                 extensions: false,
                 per_row_provenance: false,
             },
+            None,
         )
         .map(|a| a.to_json())
     })
@@ -1906,5 +1908,58 @@ fn red_team_per_row_composite_identity_omits_incomplete_rows() {
     assert!(
         ids.contains(&None),
         "an incomplete identity must omit source_row_id: {ids:?}"
+    );
+}
+
+/// P1-1: a mapping's recorded import freshness is named in the row-set provenance block.
+#[test]
+fn a_mapping_freshness_is_named_in_row_set_provenance() {
+    use aikoql_kernel::Value;
+    use std::collections::BTreeMap;
+    let _serial = crate::http::ontology_serial();
+    let k = crate::tests::m2_kernel("freshness-provenance");
+    crate::tools::tool_save_ontology(
+        &k,
+        &json!({"subject": "admin", "roles": ["admin"], "definition": {
+            "namespace": "global", "version": "1",
+            "classes": [{"name": "Item", "properties": ["id"]}],
+            "property_defs": [{"name": "id", "type": "Text"}],
+            "mappings": [
+                {"source": "crm", "physical_type": "crm:items", "class": "Item", "property_map": {}},
+            ],
+        }}),
+    )
+    .expect("ontology");
+    crate::tools::tool_remember(
+        &k,
+        &json!({"subject": "admin", "roles": ["admin"], "type_name": "crm:items",
+                "properties": {"id": "1"}}),
+    )
+    .expect("row");
+    let subject = crate::Subject::with_roles("admin", &["admin"]).internal();
+    let mut props = BTreeMap::new();
+    props.insert("source".into(), Value::Text("crm".into()));
+    props.insert("physical_type".into(), Value::Text("crm:items".into()));
+    props.insert("run_id".into(), Value::Text("r1".into()));
+    props.insert("truncated".into(), Value::Bool(true));
+    props.insert("imported".into(), Value::Int(3));
+    props.insert("as_of_ms".into(), Value::Int(123));
+    k.write_source_freshness(&subject, "crm", "crm:items", props)
+        .unwrap();
+
+    let answer = crate::tools::query::tool_aikoql(
+        &k,
+        &json!({"query": "MATCH Item RETURN *", "subject": "admin", "roles": ["admin"]}),
+    )
+    .unwrap();
+    assert_eq!(
+        answer["provenance"]["mappings"][0]["freshness"]["run_id"],
+        json!("r1"),
+        "{answer}"
+    );
+    assert_eq!(
+        answer["provenance"]["mappings"][0]["freshness"]["truncated"],
+        json!(true),
+        "{answer}"
     );
 }

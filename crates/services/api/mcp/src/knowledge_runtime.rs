@@ -167,6 +167,7 @@ fn run_skill(kernel: &Kernel, compiled: &Compiled) -> Result<u64, String> {
             extensions: false,
             per_row_provenance: false,
         },
+        None,
     )?;
     Ok(answer.rows.len() as u64)
 }

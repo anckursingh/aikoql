@@ -2389,6 +2389,7 @@ mod tests {
                         extensions: false,
                         per_row_provenance: false,
                     },
+                    None,
                 )
                 .unwrap();
                 let rows = a.to_json();

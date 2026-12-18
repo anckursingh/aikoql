@@ -100,6 +100,7 @@ fn semantic_answer(
             extensions: true,
             per_row_provenance: per_row,
         },
+        caller.tenant.as_deref(),
     )?;
     if strict && answer.rows.is_empty() {
         crate::semantic_query::check_known(k, &compiled, caller)?;
