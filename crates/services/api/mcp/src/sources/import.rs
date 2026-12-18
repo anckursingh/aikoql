@@ -789,10 +789,50 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
         .map(|c| physical_type(&src.name, c))
         .collect();
     let relinked = relink(k, &sink, src.tenant.as_deref(), &written);
+    // P1-1: record per-container freshness so a later query or describe_class can name the
+    // last import run, whether it was truncated, and when — never silently re-derived.
+    let as_of_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let freshness_subject = {
+        let s = Subject::with_roles("source-import", &["admin"]).internal();
+        match &src.tenant {
+            Some(t) => s.in_tenant(t.clone()),
+            None => s,
+        }
+    };
+    let mut recorded: Vec<String> = Vec::new();
+    for c in imported.keys().chain(unchanged.keys()) {
+        // an identical re-import changes nothing, so it must not move the journal: freshness
+        // records the last change (or truncation), not every no-op re-check.
+        if imported.get(c).copied().unwrap_or(0) == 0 && !truncated.contains(c) {
+            continue;
+        }
+        let physical = physical_type(&src.name, c);
+        let mut props = BTreeMap::new();
+        props.insert("source".to_string(), Value::Text(src.name.clone()));
+        props.insert("physical_type".to_string(), Value::Text(physical.clone()));
+        props.insert("run_id".to_string(), Value::Text(run_id.clone()));
+        props.insert("truncated".to_string(), Value::Bool(truncated.contains(c)));
+        props.insert(
+            "imported".to_string(),
+            Value::Int(imported.get(c).copied().unwrap_or(0) as i64),
+        );
+        props.insert(
+            "unchanged".to_string(),
+            Value::Int(unchanged.get(c).copied().unwrap_or(0) as i64),
+        );
+        props.insert("as_of_ms".to_string(), Value::Int(as_of_ms));
+        k.write_source_freshness(&freshness_subject, &src.name, &physical, props)
+            .map_err(|e| e.to_string())?;
+        recorded.push(physical);
+    }
     Ok(json!({
         "run_id": run_id, "imported": imported, "unchanged": unchanged,
         "pruned": pruned, "links": link_report, "relinked": relinked,
         "truncated": truncated, "skipped": skipped, "held": refused,
+        "freshness_recorded": recorded,
     }))
 }
 
@@ -1099,6 +1139,76 @@ mod tests {
             assert_eq!(r["truncated"], json!(["items"]));
             assert_eq!(live(&k, "crm:items", None).len(), 2);
         });
+    }
+
+    #[test]
+    fn import_records_per_container_freshness() {
+        use aikoql_kernel::knowledge::governance::{source_freshness_koid, SOURCE_FRESHNESS_TYPE};
+        let (k, db) = (kernel(), items_db("imp-fresh", 3));
+        run(sqlite_source("crm", None), &db, || {
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            let r = import(&k, &["items"]).unwrap();
+            let run_id = r["run_id"].as_str().unwrap().to_string();
+            let subject = crate::Subject::with_roles("test", &["admin"]).internal();
+            let koid = source_freshness_koid(None, "crm", "crm:items");
+            let ko = k.get(&subject, &koid).unwrap();
+            assert_eq!(ko.metadata.type_name, SOURCE_FRESHNESS_TYPE);
+            assert_eq!(
+                ko.properties.get("source"),
+                Some(&Value::Text("crm".into()))
+            );
+            assert_eq!(
+                ko.properties.get("physical_type"),
+                Some(&Value::Text("crm:items".into()))
+            );
+            assert_eq!(
+                ko.properties.get("run_id"),
+                Some(&Value::Text(run_id.clone()))
+            );
+            assert_eq!(ko.properties.get("truncated"), Some(&Value::Bool(false)));
+            assert_eq!(ko.properties.get("imported"), Some(&Value::Int(3)));
+            assert!(ko.properties.contains_key("as_of_ms"), "{ko:?}");
+
+            // a changed row rewrites the same record (idempotent identity) and grows its history
+            make(&db, "UPDATE items SET label = 'renamed' WHERE id = 1;");
+            let r2 = import(&k, &["items"]).unwrap();
+            let run_id2 = r2["run_id"].as_str().unwrap().to_string();
+            assert_ne!(run_id2, run_id);
+            let ko2 = k.get(&subject, &koid).unwrap();
+            assert_eq!(ko2.properties.get("run_id"), Some(&Value::Text(run_id2)));
+            assert_eq!(ko2.properties.get("imported"), Some(&Value::Int(1)));
+            assert!(ko2.version > ko.version, "freshness history grows");
+        });
+    }
+
+    #[test]
+    fn red_team_freshness_refuses_forgery_and_mismatch() {
+        use aikoql_kernel::knowledge::governance::{source_freshness_koid, SOURCE_FRESHNESS_TYPE};
+        let k = kernel();
+        let admin = crate::Subject::with_roles("admin", &["admin"]).internal();
+        let user = crate::Subject::with_roles("user", &["viewer"]).internal();
+        let mut props = BTreeMap::new();
+        props.insert("source".to_string(), Value::Text("crm".into()));
+        props.insert("physical_type".to_string(), Value::Text("crm:items".into()));
+        props.insert("run_id".to_string(), Value::Text("r".into()));
+        // a non-admin write is refused
+        assert!(k
+            .write_source_freshness(&user, "crm", "crm:items", props.clone())
+            .is_err());
+        // a record that misnames its source is refused, never silently rewritten
+        let mut bad = props.clone();
+        bad.insert("source".to_string(), Value::Text("other".into()));
+        assert!(k
+            .write_source_freshness(&admin, "crm", "crm:items", bad)
+            .is_err());
+        // the honest record is accepted and readable at its deterministic id
+        k.write_source_freshness(&admin, "crm", "crm:items", props)
+            .unwrap();
+        let ko = k
+            .get(&admin, &source_freshness_koid(None, "crm", "crm:items"))
+            .unwrap();
+        assert_eq!(ko.metadata.type_name, SOURCE_FRESHNESS_TYPE);
+        assert_eq!(ko.properties.get("run_id"), Some(&Value::Text("r".into())));
     }
 
     #[test]

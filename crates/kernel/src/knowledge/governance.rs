@@ -36,6 +36,25 @@ pub const ACTIVE_ONTOLOGY_TYPE: &str = "aikoql:active-ontology";
 /// value; removal is a new version, so its history is the registration's audit trail.
 pub const SOURCE_REGISTRATION_TYPE: &str = "aikoql:source-registration";
 
+/// A per-container import-freshness record (AIKOQL P1-1): one record per (tenant, source,
+/// physical_type), written by the import path after a successful run, recording the run id,
+/// whether the container was truncated, the row count and the wall-clock time. The record is
+/// rewritten in place on each import, so its history is the container's freshness log.
+pub const SOURCE_FRESHNESS_TYPE: &str = "aikoql:source-freshness";
+
+/// The id of the freshness record for `source.physical_type` in `tenant`: deterministic, so the
+/// next import meets the previous record at the kernel's version check and rewrites it.
+pub fn source_freshness_koid(tenant: Option<&str>, source: &str, physical_type: &str) -> KOID {
+    super::proposal::content_koid(
+        "aikoql:source-freshness/1",
+        &[
+            &super::proposal::tenant_bytes(tenant),
+            source.as_bytes(),
+            physical_type.as_bytes(),
+        ],
+    )
+}
+
 /// The id of the registration of source `name` in `tenant`: one per name and scope, so a second
 /// registration of a name meets the first at the kernel's version check.
 pub fn source_registration_koid(tenant: Option<&str>, name: &str) -> KOID {
@@ -57,6 +76,7 @@ pub fn is_governed_type(ty: &str) -> bool {
             | GOVERNANCE_POLICY_TYPE
             | ACTIVE_ONTOLOGY_TYPE
             | SOURCE_REGISTRATION_TYPE
+            | SOURCE_FRESHNESS_TYPE
     )
 }
 

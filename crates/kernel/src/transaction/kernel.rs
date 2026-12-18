@@ -488,6 +488,8 @@ enum Writer {
     Policy,
     /// The source registry: runtime source registrations (AIKOQL-001).
     SourceRegistry,
+    /// The import path: per-container freshness records (AIKOQL P1-1).
+    Freshness,
 }
 
 /// A recorded source-schema commit is reserved to the connector writer or kernel maintenance.
@@ -4646,6 +4648,12 @@ impl Kernel {
         ty == T || head.is_some_and(|h| h.metadata.type_name == T)
     }
 
+    /// Whether a write touches a source-freshness record: it is one, or it replaces one.
+    fn is_source_freshness(ty: &str, head: Option<&KnowledgeObject>) -> bool {
+        use crate::knowledge::governance::SOURCE_FRESHNESS_TYPE as T;
+        ty == T || head.is_some_and(|h| h.metadata.type_name == T)
+    }
+
     /// AIKOQL-001: one version of the registration of source `name` in `subject`'s tenant, written
     /// by the source registry only, against `expected_version` (0 = a new registration). Admin
     /// only. The caller checks the configuration and tests its connection first; the kernel
@@ -4760,6 +4768,82 @@ impl Kernel {
             .0;
         out.pop()
             .ok_or_else(|| KError::Store("a source registration write stored nothing".into()))
+    }
+
+    /// AIKOQL P1-1: record per-container import freshness, rewritten in place on each import so
+    /// its history is the container's freshness log. Written by the import path only; the record
+    /// self-describes its source and physical type and is refused otherwise.
+    pub fn write_source_freshness(
+        &self,
+        subject: &Subject,
+        source: &str,
+        physical_type: &str,
+        props: PropertyMap,
+    ) -> KResult<Remembered> {
+        use crate::knowledge::governance::{source_freshness_koid, SOURCE_FRESHNESS_TYPE};
+        let tenant = subject.tenant.as_deref();
+        let koid = source_freshness_koid(tenant, source, physical_type);
+        if !subject.is_admin() {
+            return Err(KError::AccessDenied {
+                subject: subject.name.clone(),
+                action: Action::Write,
+                koid,
+            });
+        }
+        if source.is_empty()
+            || source.len() > 64
+            || physical_type.is_empty()
+            || physical_type.len() > 256
+        {
+            return Err(KError::InvalidObject(
+                "a freshness record names its source (1-64) and physical type (1-256)".into(),
+            ));
+        }
+        if !matches!(props.get("source"), Some(Value::Text(s)) if s == source)
+            || !matches!(props.get("physical_type"), Some(Value::Text(p)) if p == physical_type)
+        {
+            return Err(KError::InvalidObject(
+                "a freshness record self-describes its source and physical_type".into(),
+            ));
+        }
+        let expected_version = match self.head_object(&koid)? {
+            Some(h) => {
+                if h.metadata.type_name != SOURCE_FRESHNESS_TYPE
+                    || h.metadata.tenant.as_deref() != tenant
+                {
+                    return Err(KError::InvalidObject(
+                        "source freshness update targets an unrelated object".into(),
+                    ));
+                }
+                h.version
+            }
+            None => 0,
+        };
+        let mut req = RememberRequest::create(
+            subject.clone(),
+            Metadata {
+                type_name: SOURCE_FRESHNESS_TYPE.into(),
+                tenant: tenant.map(String::from),
+                schema_version: 1,
+                tags: vec![],
+            },
+        );
+        req.koid = Some(koid);
+        req.expected_version = Some(expected_version);
+        req.properties = props;
+        req.security = Some(SecurityDescriptor {
+            owner: "system".into(),
+            acl: vec![],
+            classification: None,
+        });
+        req.origin = Origin::Human;
+        let op = TransactionOp::new(subject.clone(), req);
+        Self::refuse_managed_extensions(&op.request)?;
+        let mut out = self
+            .transact_inner(vec![op], None, None, Writer::Freshness)?
+            .0;
+        out.pop()
+            .ok_or_else(|| KError::Store("a source freshness write stored nothing".into()))
     }
 
     /// One policy record version, written by the policy writer only, against the head read.
@@ -5396,6 +5480,8 @@ impl Kernel {
                     r.head.as_ref(),
                     if Self::is_source_registration(&ko.metadata.type_name, r.head.as_ref()) {
                         writer == Writer::SourceRegistry
+                    } else if Self::is_source_freshness(&ko.metadata.type_name, r.head.as_ref()) {
+                        writer == Writer::Freshness
                     } else if is_policy {
                         writer == Writer::Policy
                     } else {
