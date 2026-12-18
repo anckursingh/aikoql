@@ -1150,6 +1150,253 @@ fn ontology_context_json(
     })
 }
 
+/// POST /api/v1/ontology/search — names a query matches across the active
+/// ontology (classes, properties, relationships, metrics, dimensions, terms,
+/// sources), so an agent can discover canonical names before planning a query.
+pub(crate) fn tool_ontology_search(k: &Kernel, args: &J) -> Result<J, String> {
+    let tenant = discovery_tenant(args)?;
+    let query = args
+        .get("query")
+        .and_then(|q| q.as_str())
+        .map(str::to_lowercase)
+        .unwrap_or_default();
+    match crate::http::active_ontology_for(k, tenant.as_deref()) {
+        None => Ok(json!({"active": null, "query": query})),
+        Some((ko, _)) => {
+            let def = aikoql_kernel::OntologyDef::decode(&ko.properties)
+                .map_err(|e| format!("the active ontology cannot be read: {e}"))?;
+            Ok(ontology_search_json(&def, &query))
+        }
+    }
+}
+
+fn ontology_search_json(def: &aikoql_kernel::OntologyDef, query: &str) -> J {
+    let q = query.to_lowercase();
+    let hits = |s: &str| s.to_lowercase().contains(&q);
+    let mut classes: Vec<J> = def
+        .classes
+        .values()
+        .filter(|c| hits(&c.name) || c.description.as_deref().is_some_and(hits))
+        .map(|c| json!({"class": c.name, "description": c.description}))
+        .collect();
+    classes.sort_by(|a, b| a["class"].as_str().cmp(&b["class"].as_str()));
+    let mut properties: Vec<String> = def
+        .property_defs
+        .keys()
+        .filter(|p| hits(p))
+        .cloned()
+        .collect();
+    properties.sort();
+    let mut relationships: Vec<J> = def
+        .relationships
+        .values()
+        .filter(|r| hits(&r.name))
+        .map(|r| json!({"name": r.name, "domain": r.domain, "range": r.range}))
+        .collect();
+    relationships.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    let mut metrics: Vec<String> = def
+        .metrics
+        .iter()
+        .filter(|m| hits(&m.id) || hits(&m.name))
+        .map(|m| m.id.clone())
+        .collect();
+    metrics.sort();
+    let mut dimensions: Vec<String> = def
+        .dimensions
+        .iter()
+        .filter(|d| hits(&d.id) || hits(&d.name))
+        .map(|d| d.id.clone())
+        .collect();
+    dimensions.sort();
+    let mut terms: Vec<String> = def
+        .terms
+        .iter()
+        .filter(|t| hits(&t.id) || hits(&t.label))
+        .map(|t| t.id.clone())
+        .collect();
+    terms.sort();
+    let sources: Vec<String> = def
+        .mappings
+        .iter()
+        .filter(|m| hits(&m.source) || hits(&m.class) || hits(&m.physical_type))
+        .map(|m| m.source.clone())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    json!({
+        "active": true,
+        "query": query,
+        "classes": classes,
+        "properties": properties,
+        "relationships": relationships,
+        "metrics": metrics,
+        "dimensions": dimensions,
+        "terms": terms,
+        "sources": sources,
+    })
+}
+
+/// POST /api/v1/ontology/describe — one class, with its properties, identity,
+/// relationship edges and source mappings, bounded and read-only.
+pub(crate) fn tool_describe_class(k: &Kernel, args: &J) -> Result<J, String> {
+    let tenant = discovery_tenant(args)?;
+    let class = args
+        .get("class")
+        .and_then(|c| c.as_str())
+        .ok_or("missing argument: class")?;
+    match crate::http::active_ontology_for(k, tenant.as_deref()) {
+        None => Ok(json!({"active": null, "class": class, "found": false})),
+        Some((ko, _)) => {
+            let def = aikoql_kernel::OntologyDef::decode(&ko.properties)
+                .map_err(|e| format!("the active ontology cannot be read: {e}"))?;
+            Ok(describe_class_json(&def, class))
+        }
+    }
+}
+
+fn describe_class_json(def: &aikoql_kernel::OntologyDef, class: &str) -> J {
+    let Some(c) = def.classes.get(class) else {
+        return json!({"class": class, "found": false});
+    };
+    let mut properties: Vec<J> = c
+        .properties
+        .iter()
+        .filter_map(|p| def.property_defs.get(p))
+        .map(|p| {
+            json!({
+                "name": p.name,
+                "value_type": p.value_type,
+                "required": p.required,
+                "nullable": p.nullable,
+                "unit": p.unit,
+                "currency": p.currency,
+            })
+        })
+        .collect();
+    properties.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    let mut mappings: Vec<J> = def
+        .mappings
+        .iter()
+        .filter(|m| m.class == class)
+        .map(|m| {
+            json!({
+                "source": m.source,
+                "physical_type": m.physical_type,
+                "property_map": m.property_map,
+                "identity": m.identity,
+                "links": m.links.iter().map(|l| json!({
+                    "name": l.name, "column": l.column, "target_source": l.target_source,
+                    "target_type": l.target_type, "target_column": l.target_column,
+                })).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    mappings.sort_by(|a, b| {
+        a["source"]
+            .as_str()
+            .cmp(&b["source"].as_str())
+            .then_with(|| a["physical_type"].as_str().cmp(&b["physical_type"].as_str()))
+    });
+    let mut outbound: Vec<J> = def
+        .relationships
+        .values()
+        .filter(|r| r.domain.as_deref() == Some(class))
+        .map(|r| json!({"name": r.name, "range": r.range, "cardinality": r.cardinality.as_ref().map(|c| c.as_str().to_string())}))
+        .collect();
+    outbound.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    let mut inbound: Vec<J> = def
+        .relationships
+        .values()
+        .filter(|r| r.range.as_deref() == Some(class))
+        .map(|r| json!({"name": r.name, "domain": r.domain, "cardinality": r.cardinality.as_ref().map(|c| c.as_str().to_string())}))
+        .collect();
+    inbound.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    json!({
+        "class": class,
+        "found": true,
+        "parent": c.parent,
+        "description": c.description,
+        "properties": properties,
+        "mappings": mappings,
+        "outbound_relationships": outbound,
+        "inbound_relationships": inbound,
+    })
+}
+
+/// POST /api/v1/ontology/path — declared relationship edges and common-key join
+/// hints between two classes, bounded to direct and one-hop paths.
+pub(crate) fn tool_relationship_path(k: &Kernel, args: &J) -> Result<J, String> {
+    let tenant = discovery_tenant(args)?;
+    let from = args.get("from").and_then(|f| f.as_str()).ok_or("missing argument: from")?;
+    let to = args.get("to").and_then(|t| t.as_str()).ok_or("missing argument: to")?;
+    match crate::http::active_ontology_for(k, tenant.as_deref()) {
+        None => Ok(json!({"active": null, "from": from, "to": to, "paths": []})),
+        Some((ko, _)) => {
+            let def = aikoql_kernel::OntologyDef::decode(&ko.properties)
+                .map_err(|e| format!("the active ontology cannot be read: {e}"))?;
+            Ok(relationship_path_json(&def, from, to))
+        }
+    }
+}
+
+fn relationship_path_json(def: &aikoql_kernel::OntologyDef, from: &str, to: &str) -> J {
+    let props = |cls: &str| -> Vec<String> {
+        def.classes
+            .get(cls)
+            .map(|c| c.properties.clone())
+            .unwrap_or_default()
+    };
+    let mut paths: Vec<J> = Vec::new();
+    for r in def.relationships.values() {
+        if r.domain.as_deref() == Some(from) && r.range.as_deref() == Some(to) {
+            paths.push(json!({"kind": "relationship", "edges": [r.name], "via": to}));
+        }
+        if r.range.as_deref() == Some(from) && r.domain.as_deref() == Some(to) {
+            paths.push(json!({"kind": "relationship", "edges": [r.name], "reverse": true, "via": to}));
+        }
+    }
+    let left_props = props(from);
+    let right_props = props(to);
+    let common: Vec<&String> = left_props.iter().filter(|p| right_props.contains(p)).collect();
+    if !common.is_empty() {
+        paths.push(json!({"kind": "join", "keys": common, "via": null}));
+    }
+    for first in def.relationships.values() {
+        if first.domain.as_deref() != Some(from) {
+            continue;
+        }
+        let Some(mid) = first.range.as_deref() else { continue };
+        for second in def.relationships.values() {
+            if second.domain.as_deref() == Some(mid) && second.range.as_deref() == Some(to) {
+                paths.push(json!({"kind": "relationship", "edges": [first.name, second.name], "via": mid}));
+            }
+        }
+    }
+    json!({"from": from, "to": to, "paths": paths})
+}
+
+/// POST /api/v1/ontology/plan — compile a query against the active ontology and
+/// return its explain plan without reading a row.
+pub(crate) fn tool_query_plan(k: &Kernel, args: &J) -> Result<J, String> {
+    let _ = k;
+    let query = args.get("query").and_then(|q| q.as_str()).ok_or("missing argument: query")?;
+    let tenant = discovery_tenant(args)?;
+    let subject = discovery_subject(&tenant);
+    let fallback = aikoql_kernel::OntologyRegistry::empty();
+    let compiled =
+        crate::semantic_query::compile(query, &subject, tenant.as_deref(), &fallback)?;
+    Ok(json!({"query": query, "plan": crate::semantic_query::explain(&compiled)}))
+}
+
+/// GET /api/v1/capability-manifest — the agent-readable tool surface, with the
+/// schema list and group catalogue, so an agent can discover what it may call.
+pub(crate) fn tool_capability_manifest(k: &Kernel, args: &J) -> Result<J, String> {
+    let _ = k;
+    let _ = args;
+    let tools = crate::tool_registry::tools_list();
+    Ok(json!({"tools": tools["tools"], "groups": tools["groups"]}))
+}
+
 /// POST /api/v1/ontology — save the manual ontology. The definition is
 /// validated by the kernel decoder first (nothing invalid is stored); an
 /// existing manual ontology is updated in place under a CAS on its version,
@@ -1535,6 +1782,100 @@ mod ontology_context_tests {
         assert_eq!(j["counts"]["crosswalks"], 1);
         assert_eq!(j["classes"], serde_json::json!([]));
         assert!(!j.to_string().contains("password"));
+    }
+
+    fn two_class_def() -> OntologyDef {
+        let mut def = OntologyDef::default();
+        for (name, prop) in [("RestaurantInspection", "row_id"), ("PostalArea", "zipcode")] {
+            def.classes.insert(
+                name.into(),
+                ClassDef {
+                    name: name.into(),
+                    parent: None,
+                    description: Some(format!("class {name}")),
+                    properties: vec![prop.into()],
+                    extra: Default::default(),
+                },
+            );
+            def.property_defs.insert(
+                prop.into(),
+                PropertyDef {
+                    name: prop.into(),
+                    value_type: "Text".into(),
+                    required: true,
+                    nullable: false,
+                    unit: None,
+                    currency: None,
+                    currency_property: None,
+                    decimal: None,
+                    extra: Default::default(),
+                },
+            );
+        }
+        def
+    }
+
+    #[test]
+    fn ontology_search_matches_class_property_and_description() {
+        let def = two_class_def();
+        let j = super::ontology_search_json(&def, "restaurant");
+        assert_eq!(j["classes"], serde_json::json!([{"class": "RestaurantInspection", "description": "class RestaurantInspection"}]));
+        assert_eq!(j["properties"], serde_json::json!([]));
+        let j = super::ontology_search_json(&def, "zipcode");
+        assert_eq!(j["classes"], serde_json::json!([]));
+        assert_eq!(j["properties"], serde_json::json!(["zipcode"]));
+    }
+
+    #[test]
+    fn describe_class_reports_properties_identity_and_relationships() {
+        use aikoql_kernel::knowledge::ontology::{Cardinality, RelDef};
+        let mut def = two_class_def();
+        def.mappings.push(MappingEntry {
+            source: "nyc_food".into(),
+            physical_type: "nyc_food:restaurant_inspections".into(),
+            class: "RestaurantInspection".into(),
+            property_map: Default::default(),
+            identity: vec!["row_id".into()],
+            links: vec![],
+            asserts: vec![],
+            extra: Default::default(),
+        });
+        def.relationships.insert(
+            ("in_postal_area".to_string(), Some("RestaurantInspection".to_string())),
+            RelDef {
+                name: "in_postal_area".into(),
+                domain: Some("RestaurantInspection".into()),
+                range: Some("PostalArea".into()),
+                cardinality: Some(Cardinality::ManyToOne),
+                max_count: None,
+                extra: Default::default(),
+            },
+        );
+        let j = super::describe_class_json(&def, "RestaurantInspection");
+        assert_eq!(j["found"], true);
+        assert_eq!(j["mappings"][0]["identity"], serde_json::json!(["row_id"]));
+        assert_eq!(j["outbound_relationships"][0]["range"], "PostalArea");
+        assert_eq!(super::describe_class_json(&def, "Ghost")["found"], false);
+    }
+
+    #[test]
+    fn relationship_path_reports_declared_and_common_key_paths() {
+        use aikoql_kernel::knowledge::ontology::{Cardinality, RelDef};
+        let mut def = two_class_def();
+        def.relationships.insert(
+            ("in_postal_area".to_string(), Some("RestaurantInspection".to_string())),
+            RelDef {
+                name: "in_postal_area".into(),
+                domain: Some("RestaurantInspection".into()),
+                range: Some("PostalArea".into()),
+                cardinality: Some(Cardinality::ManyToOne),
+                max_count: None,
+                extra: Default::default(),
+            },
+        );
+        let j = super::relationship_path_json(&def, "RestaurantInspection", "PostalArea");
+        let paths = j["paths"].as_array().unwrap();
+        assert!(paths.iter().any(|p| p["kind"] == "relationship" && p["edges"][0] == "in_postal_area"));
     }
 }
 

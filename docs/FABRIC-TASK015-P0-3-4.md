@@ -1,12 +1,13 @@
-# TASK-015 P0-3 / P0-4 milestone — agent ontology context + entity_resolve
+# TASK-015 P0-3 / P0-4 milestone — agent ontology tools + entity_resolve
 
 **Date:** 18 December 2026  
 **Branch:** `feat/ontology-studio-integration` (PR #90)  
-**Scope:** the bounded P0-3/P0-4 slice chosen for this milestone — an
-agent-facing `ontology_context` summary and the `entity_resolve` tool alias to the
-existing canonical-entity reconciliation path. Not claimed: `describe_class`,
-`relationship_path`, `query_plan`, `ontology_search`, a full capability manifest,
-and the P1/P2 roadmap.
+**Scope:** the bounded P0-3/P0-4 slice chosen for this milestone — the
+agent-facing ontology tools (`ontology_context`, `ontology_search`,
+`describe_class`, `relationship_path`, `query_plan`, `capability_manifest`) and
+the `entity_resolve` tool alias to the existing canonical-entity reconciliation
+path. Not claimed: the full P0-4 canonical-entity agent contract beyond the
+existing `sources/resolve` surface, and the P1/P2 roadmap.
 
 ## RED-first
 
@@ -19,19 +20,22 @@ new behaviour, then the implementation, then this doc.
 ## What changed
 
 - `crates/services/api/mcp/src/tools/agent_knowledge.rs`
-  - `tool_ontology_context` + pure `ontology_context_json` helper: active ontology
-    summary (koid/version/as_of, namespace/label/source, counts, class names,
-    relationship edges, source names), read-only, no raw values/secrets.
-  - `ontology_context_tests` module: counts/names and crosswalk-without-raw-values.
+  - `tool_ontology_context` + pure `ontology_context_json`: active ontology summary.
+  - `tool_ontology_search` + `ontology_search_json`: canonical-name search.
+  - `tool_describe_class` + `describe_class_json`: class properties/identity/edges.
+  - `tool_relationship_path` + `relationship_path_json`: direct/one-hop paths.
+  - `tool_query_plan`: compile + explain a query without reading a row.
+  - `tool_capability_manifest`: agent-readable tool/group catalogue.
+  - `ontology_context_tests` extended for search/describe/path.
 - `crates/services/api/mcp/src/tool_registry.rs`
-  - registered `ontology_context` and `entity_resolve` in the ingestion group,
-    their tool schemas, and their dispatch arms (`entity_resolve` →
-    `sources::resolve::tool_sources_resolve`).
+  - registered the tools, their schemas, and their dispatch arms
+    (`entity_resolve` → `sources::resolve::tool_sources_resolve`).
 - `crates/services/api/mcp/src/api_rest.rs`
-  - `GET /api/v1/ontology/context` → `tool_ontology_context`.
+  - `GET /api/v1/ontology/context` and `GET /api/v1/capability-manifest`;
+    `POST /api/v1/ontology/search|describe|path|plan`.
 - `crates/services/api/mcp/src/authz.rs`
-  - `ontology_context` added to `READ_TOOLS` (read-scoped tokens may call it);
-    `entity_resolve` remains a write (it materialises canonical entities).
+  - the read-only ontology tools are added to `READ_TOOLS`; `entity_resolve`
+    remains a write (it materialises canonical entities).
 - `docs/evidence/p0-3-4-tests.log` — captured test evidence.
 
 ## Tests

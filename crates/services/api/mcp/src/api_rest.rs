@@ -202,6 +202,10 @@ const REST_TOOLS: &[(&str, &str, &str)] = &[
     ("POST", "/api/v1/sources/remove", "source_remove"),
     ("POST", "/api/v1/discover-ontology", "discover_ontology"),
     ("POST", "/api/v1/ontology/validate", "validate_ontology"),
+    ("POST", "/api/v1/ontology/search", "ontology_search"),
+    ("POST", "/api/v1/ontology/describe", "describe_class"),
+    ("POST", "/api/v1/ontology/path", "relationship_path"),
+    ("POST", "/api/v1/ontology/plan", "query_plan"),
     ("POST", "/api/v1/ontology/history", "ontology_history"),
     ("POST", "/api/v1/metrics/query", "metric_query"),
     ("POST", "/api/v1/metrics/answerable", "metric_answerable"),
@@ -420,6 +424,26 @@ fn route_inner(
         ("GET", "/api/v1/ontology/context") => {
             need_auth()?;
             crate::tools::tool_ontology_context(k, &args())
+        }
+        ("POST", "/api/v1/ontology/search") => {
+            need_auth()?;
+            crate::tools::tool_ontology_search(k, &args())
+        }
+        ("POST", "/api/v1/ontology/describe") => {
+            need_auth()?;
+            crate::tools::tool_describe_class(k, &args())
+        }
+        ("POST", "/api/v1/ontology/path") => {
+            need_auth()?;
+            crate::tools::tool_relationship_path(k, &args())
+        }
+        ("POST", "/api/v1/ontology/plan") => {
+            need_auth()?;
+            crate::tools::tool_query_plan(k, &args())
+        }
+        ("GET", "/api/v1/capability-manifest") => {
+            need_auth()?;
+            crate::tools::tool_capability_manifest(k, &args())
         }
         ("POST", "/api/v1/ontology") => {
             need_auth()?;

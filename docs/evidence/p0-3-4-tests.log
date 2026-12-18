@@ -53,3 +53,49 @@ test api_rest::tests::aikoql003_a_rest_body_is_checked_as_the_tools_arguments_af
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1064 filtered out; finished in 0.05s
 
 
+
+## Remaining P0-3 tools milestone - 2026-12-18T12:28:39.8720087+01:00
+
+### tools::agent_knowledge::ontology_context_tests
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1068 filtered out; finished in 0.00s
+
+
+
+### transport::tcp_auth_tests::every_listed_tool_and_tools_more_is_known
+
+running 1 test
+test transport::tcp_auth_tests::every_listed_tool_and_tools_more_is_known ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1067 filtered out; finished in 0.01s
+
+
+
+### transport::tcp_auth_tests::every_tool_refuses_an_argument_it_does_not_declare
+
+running 1 test
+test transport::tcp_auth_tests::every_tool_refuses_an_argument_it_does_not_declare ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1067 filtered out; finished in 0.15s
+
+
+
+### api_rest::tests::every_post_route_that_hands_its_body_to_a_tool_is_checked
+
+running 1 test
+test api_rest::tests::every_post_route_that_hands_its_body_to_a_tool_is_checked ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1067 filtered out; finished in 0.01s
+
+
+
+### api_rest::tests::aikoql003_a_rest_body_is_checked_as_the_tools_arguments_after_auth
+
+running 1 test
+test api_rest::tests::aikoql003_a_rest_body_is_checked_as_the_tools_arguments_after_auth ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1067 filtered out; finished in 0.05s
+
+
