@@ -1750,3 +1750,53 @@ fn per_row_provenance_carries_source_mapping_and_row_id() {
         "{rowed}"
     );
 }
+
+/// P1-1 (storage mode): a mapping's declared `storage` mode is named in the row-set
+/// provenance block (and defaults to `materialized` when undeclared).
+#[test]
+fn a_mapping_storage_mode_is_named_in_row_set_provenance() {
+    let _serial = crate::http::ontology_serial();
+    let k = crate::tests::m2_kernel("storage-provenance");
+    crate::tools::tool_save_ontology(
+        &k,
+        &json!({"subject": "admin", "roles": ["admin"], "definition": {
+            "namespace": "global", "version": "1",
+            "classes": [{"name": "Customer", "properties": ["key"]}],
+            "property_defs": [{"name": "key", "type": "Text"}],
+            "mappings": [
+                {"source": "kernel", "physical_type": "crm_customers", "class": "Customer",
+                 "property_map": {"cust_id": "key"}, "storage": "federated"},
+            ],
+        }}),
+    )
+    .expect("ontology");
+    crate::tools::tool_remember(
+        &k,
+        &json!({"subject": "admin", "roles": ["admin"], "type_name": "crm_customers",
+                "properties": {"cust_id": "c1"}}),
+    )
+    .expect("row");
+
+    let answer = crate::tools::query::tool_aikoql(
+        &k,
+        &json!({"query": "MATCH Customer RETURN *", "subject": "admin", "roles": ["admin"]}),
+    )
+    .unwrap();
+    assert_eq!(
+        answer["provenance"]["mappings"][0]["storage"],
+        json!("federated"),
+        "{answer}"
+    );
+
+    // the default remains materialized when the mapping declares nothing
+    let plain = crate::tools::query::tool_aikoql(
+        &crate::semantic_query_tests::two_source_store("storage-default"),
+        &json!({"query": "MATCH Customer RETURN *", "subject": "admin", "roles": ["admin"]}),
+    )
+    .unwrap();
+    assert_eq!(
+        plain["provenance"]["mappings"][0]["storage"],
+        json!("materialized"),
+        "{plain}"
+    );
+}

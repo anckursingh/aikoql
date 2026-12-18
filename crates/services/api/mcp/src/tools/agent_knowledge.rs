@@ -1280,6 +1280,7 @@ fn describe_class_json(def: &aikoql_kernel::OntologyDef, class: &str) -> J {
                 "physical_type": m.physical_type,
                 "property_map": m.property_map,
                 "identity": m.identity,
+                "storage": m.storage(),
                 "links": m.links.iter().map(|l| json!({
                     "name": l.name, "column": l.column, "target_source": l.target_source,
                     "target_type": l.target_type, "target_column": l.target_column,
@@ -1769,6 +1770,8 @@ mod ontology_context_tests {
             class: "RestaurantInspection".into(),
             property_map: Default::default(),
             identity: vec!["row_id".into()],
+            storage: "cached".into(),
+
             links: vec![],
             asserts: vec![],
             extra: Default::default(),
@@ -1859,6 +1862,8 @@ mod ontology_context_tests {
             class: "RestaurantInspection".into(),
             property_map: Default::default(),
             identity: vec!["row_id".into()],
+            storage: "cached".into(),
+
             links: vec![],
             asserts: vec![],
             extra: Default::default(),
@@ -1880,6 +1885,7 @@ mod ontology_context_tests {
         let j = super::describe_class_json(&def, "RestaurantInspection");
         assert_eq!(j["found"], true);
         assert_eq!(j["mappings"][0]["identity"], serde_json::json!(["row_id"]));
+        assert_eq!(j["mappings"][0]["storage"], "cached");
         assert_eq!(j["outbound_relationships"][0]["range"], "PostalArea");
         assert_eq!(super::describe_class_json(&def, "Ghost")["found"], false);
     }

@@ -197,6 +197,11 @@ pub struct MappingEntry {
     /// updates in place instead of becoming a new object. Empty: the source's
     /// own primary key (or, failing that, the row content) decides.
     pub identity: Vec<String>,
+    /// Per-container storage/execution mode (AIKOQL P1-1): `materialized`
+    /// (rows copied into the KB — the current default), `federated` (rows stay
+    /// at the source; the plan is pushed down), or `cached` (federated with a
+    /// TTL/watermark). Empty means the default `materialized`.
+    pub storage: String,
     /// Relationships this container's rows have to rows of another container,
     /// declared by column values rather than by a source foreign key.
     pub links: Vec<LinkDef>,
@@ -217,6 +222,15 @@ impl MappingEntry {
                 .or_insert_with(|| physical.clone());
         }
         out
+    }
+
+    /// The effective storage mode: empty means the `materialized` default.
+    pub fn storage(&self) -> &str {
+        if self.storage.is_empty() {
+            "materialized"
+        } else {
+            &self.storage
+        }
     }
 }
 
@@ -410,6 +424,7 @@ const MAPPING_KEYS: &[&str] = &[
     "class",
     "property_map",
     "identity",
+    "storage",
     "links",
     "asserts",
 ];
@@ -785,6 +800,9 @@ impl OntologyDef {
                     Value::List(me.identity.iter().cloned().map(Value::Text).collect()),
                 );
             }
+            if !me.storage.is_empty() {
+                mm.insert("storage".into(), Value::Text(me.storage.clone()));
+            }
             if !me.links.is_empty() {
                 let list = me
                     .links
@@ -1056,6 +1074,14 @@ impl OntologyDef {
             let what = format!("ontology mapping '{source}.{physical_type}'");
             let property_map = text_map(mm, "property_map", &what)?;
             let identity = text_list(mm, "identity", &what)?;
+            let storage = opt_text(mm, "storage", &what)?.unwrap_or_default();
+            if !storage.is_empty()
+                && !matches!(storage.as_str(), "materialized" | "federated" | "cached")
+            {
+                return Err(KError::InvalidObject(format!(
+                    "{what} storage must be materialized, federated or cached, not '{storage}'"
+                )));
+            }
             let mut links = Vec::new();
             for (j, it) in opt_list(mm, "links", &what)?.iter().enumerate() {
                 let lm = item_map(it, "links", j)?;
@@ -1114,6 +1140,7 @@ impl OntologyDef {
                 class,
                 property_map,
                 identity,
+                storage,
                 links,
                 asserts,
                 extra: Extra::unknown(mm, MAPPING_KEYS),
@@ -3055,6 +3082,39 @@ mod tests {
         }
         let err = OntologyDef::from_property_map(&junk).unwrap_err();
         assert!(format!("{err:?}").contains("identity"), "{err:?}");
+    }
+
+    #[test]
+    fn a_mapping_storage_mode_defaults_materialized_and_round_trips() {
+        let mut def = sample_ontology();
+        assert!(!def.mappings.is_empty(), "the sample has a mapping");
+        // empty means the materialized default, but is not stored as such
+        assert_eq!(def.mappings[0].storage, "");
+        assert_eq!(def.mappings[0].storage(), "materialized");
+        // a declared mode round-trips and is surfaced through the accessor
+        def.mappings[0].storage = "federated".into();
+        let props = def.to_property_map();
+        if let Some(Value::List(ml)) = props.get("mappings") {
+            if let Value::Map(mm) = &ml[0] {
+                assert_eq!(
+                    mm.get("storage"),
+                    Some(&Value::Text("federated".into())),
+                    "a non-default storage is written"
+                );
+            }
+        }
+        let back = OntologyDef::from_property_map(&props).unwrap();
+        assert_eq!(back.mappings[0].storage, "federated");
+        assert_eq!(back.mappings[0].storage(), "federated");
+        // an unknown mode is refused by name, never silently coerced
+        let mut junk = def.to_property_map();
+        if let Some(Value::List(ml)) = junk.get_mut("mappings") {
+            if let Value::Map(mm) = &mut ml[0] {
+                mm.insert("storage".into(), Value::Text("cloud".into()));
+            }
+        }
+        let err = OntologyDef::from_property_map(&junk).unwrap_err();
+        assert!(format!("{err:?}").contains("storage"), "{err:?}");
     }
 
     #[test]

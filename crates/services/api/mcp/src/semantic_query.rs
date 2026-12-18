@@ -478,6 +478,7 @@ fn mapping_json(m: &MappingUsed) -> J {
         "physical_type": m.physical_type,
         "class": m.class,
         "names": m.physical_of,
+        "storage": m.storage,
     })
 }
 
@@ -544,6 +545,7 @@ mod provenance_fuzz_tests {
             class: format!("c{}", r.next() % 4),
             physical_of: BTreeMap::new(),
             identity: vec![],
+            storage: "materialized".into(),
         }
     }
 

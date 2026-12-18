@@ -24,6 +24,9 @@ pub struct MappingUsed {
     /// The physical columns that identify one source row, in key order; empty when the
     /// source has no declared identity.
     pub identity: Vec<String>,
+    /// The container's storage/execution mode (AIKOQL P1-1): `materialized`,
+    /// `federated` or `cached`.
+    pub storage: String,
 }
 
 /// A source row in canonical names, and the physical columns whose names those took.
@@ -283,6 +286,7 @@ fn used(me: &MappingEntry) -> MappingUsed {
         class: me.class.clone(),
         physical_of: me.physical_columns(),
         identity: me.identity.clone(),
+        storage: me.storage().to_string(),
     }
 }
 
