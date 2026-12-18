@@ -1245,7 +1245,31 @@ pub(crate) fn tool_describe_class(k: &Kernel, args: &J) -> Result<J, String> {
         Some((ko, _)) => {
             let def = aikoql_kernel::OntologyDef::decode(&ko.properties)
                 .map_err(|e| format!("the active ontology cannot be read: {e}"))?;
-            Ok(describe_class_json(&def, class))
+            let mut out = describe_class_json(&def, class);
+            // P1-1: attach each mapping's recorded import freshness (run id, truncated, counts),
+            // when a source import recorded one — never invented.
+            let subject = {
+                let s = crate::Subject::with_roles("describe-class", &["admin"]).internal();
+                match &tenant {
+                    Some(t) => s.in_tenant(t.clone()),
+                    None => s,
+                }
+            };
+            if let Some(arr) = out.get_mut("mappings").and_then(|m| m.as_array_mut()) {
+                for m in arr {
+                    if let (Some(source), Some(pt)) = (
+                        m.get("source").and_then(|s| s.as_str()),
+                        m.get("physical_type").and_then(|p| p.as_str()),
+                    ) {
+                        if let Some(fresh) =
+                            crate::sources::import::container_freshness(k, &subject, source, pt)
+                        {
+                            m["freshness"] = fresh;
+                        }
+                    }
+                }
+            }
+            Ok(out)
         }
     }
 }
@@ -1888,6 +1912,60 @@ mod ontology_context_tests {
         assert_eq!(j["mappings"][0]["storage"], "cached");
         assert_eq!(j["outbound_relationships"][0]["range"], "PostalArea");
         assert_eq!(super::describe_class_json(&def, "Ghost")["found"], false);
+    }
+
+    #[test]
+    fn describe_class_attaches_recorded_import_freshness() {
+        use aikoql_kernel::Value;
+        use std::collections::BTreeMap;
+        let k = crate::tests::m2_kernel("describe-freshness");
+        super::tool_save_ontology(
+            &k,
+            &serde_json::json!({"subject": "admin", "roles": ["admin"], "definition": {
+                "namespace": "global", "version": "1",
+                "classes": [{"name": "Item", "properties": ["id"]}],
+                "property_defs": [{"name": "id", "type": "Text"}],
+                "mappings": [
+                    {"source": "crm", "physical_type": "crm:items", "class": "Item", "property_map": {}},
+                ],
+            }}),
+        )
+        .expect("ontology");
+        let subject = crate::Subject::with_roles("admin", &["admin"]).internal();
+        let mut props = BTreeMap::new();
+        props.insert("source".into(), Value::Text("crm".into()));
+        props.insert("physical_type".into(), Value::Text("crm:items".into()));
+        props.insert("run_id".into(), Value::Text("r1".into()));
+        props.insert("truncated".into(), Value::Bool(true));
+        props.insert("imported".into(), Value::Int(7));
+        props.insert("as_of_ms".into(), Value::Int(123));
+        k.write_source_freshness(&subject, "crm", "crm:items", props)
+            .unwrap();
+
+        let out = super::tool_describe_class(
+            &k,
+            &serde_json::json!({"class": "Item", "subject": "admin", "roles": ["admin"]}),
+        )
+        .unwrap();
+        assert_eq!(
+            out["mappings"][0]["freshness"]["run_id"],
+            serde_json::json!("r1"),
+            "{out}"
+        );
+        assert_eq!(
+            out["mappings"][0]["freshness"]["truncated"],
+            serde_json::json!(true),
+            "{out}"
+        );
+        assert_eq!(
+            out["mappings"][0]["freshness"]["imported"],
+            serde_json::json!(7),
+            "{out}"
+        );
+        assert!(
+            out["mappings"][0]["freshness"]["as_of_ms"].is_number(),
+            "{out}"
+        );
     }
 
     #[test]

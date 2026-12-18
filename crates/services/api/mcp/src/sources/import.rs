@@ -836,6 +836,30 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
     }))
 }
 
+/// The last recorded freshness of `source.physical_type` in `subject`'s tenant, or `None`
+/// (AIKOQL P1-1). Read by `describe_class` so an agent can see when a container was last
+/// refreshed and whether that import was truncated — never silently re-derived.
+pub(crate) fn container_freshness(
+    k: &Kernel,
+    subject: &Subject,
+    source: &str,
+    physical_type: &str,
+) -> Option<J> {
+    let koid = aikoql_kernel::knowledge::governance::source_freshness_koid(
+        subject.tenant.as_deref(),
+        source,
+        physical_type,
+    );
+    let ko = k.get(subject, &koid).ok()?;
+    Some(json!({
+        "run_id": ko.properties.get("run_id").map(crate::helpers::value_to_json).unwrap_or(J::Null),
+        "truncated": ko.properties.get("truncated").map(crate::helpers::value_to_json).unwrap_or(json!(false)),
+        "imported": ko.properties.get("imported").map(crate::helpers::value_to_json).unwrap_or(J::Null),
+        "unchanged": ko.properties.get("unchanged").map(crate::helpers::value_to_json).unwrap_or(J::Null),
+        "as_of_ms": ko.properties.get("as_of_ms").map(crate::helpers::value_to_json).unwrap_or(J::Null),
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
