@@ -52,6 +52,7 @@ const READ_TOOLS: &[&str] = &[
     "ontology_export",
     "ontology_import",
     "ontology_context",
+    "entity_claims",
     "ontology_search",
     "describe_class",
     "relationship_path",

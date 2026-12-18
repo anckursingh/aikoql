@@ -27,6 +27,9 @@ new behaviour, then the implementation, then this doc.
   - `tool_query_plan`: compile + explain a query without reading a row.
   - `tool_capability_manifest`: agent-readable tool/group catalogue.
   - `ontology_context_tests` extended for search/describe/path.
+- `crates/services/api/mcp/src/sources/resolve.rs`
+  - `tool_entity_claims`: read-only canonical-entity/claims/contradictions view
+    (the P0-4 read path), with a regression test.
 - `crates/services/api/mcp/src/tool_registry.rs`
   - registered the tools, their schemas, and their dispatch arms
     (`entity_resolve` → `sources::resolve::tool_sources_resolve`).

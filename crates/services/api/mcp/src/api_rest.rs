@@ -379,6 +379,10 @@ fn route_inner(
             need_auth()?;
             crate::sources::resolve::tool_sources_resolve(k, &args(), db_path)
         }
+        ("GET", "/api/v1/sources/entity-claims") => {
+            need_auth()?;
+            crate::sources::resolve::tool_entity_claims(k, &args())
+        }
         ("POST", "/api/v1/sources/proposals") => {
             need_auth()?;
             crate::sources::proposals::tool_sources_proposals(k, &args(), db_path)
