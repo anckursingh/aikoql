@@ -1,0 +1,25 @@
+P1-3 per-row provenance (AIKOQL-002) — RED-first evidence
+===========================================================
+
+RED-first test:
+  semantic_query_tests::per_row_provenance_carries_source_mapping_and_row_id
+  (asserts plain rows carry no source_mapping/source_row_id; provenance:"row"
+   carries both, source_row_id equals the declared identity value, and the
+   row-set provenance block is unchanged)
+
+GREEN (aikoql bin, semantic_query_tests module — 28 passed):
+
+$ cargo test -p aikoql --bin aikoql semantic_query_tests::
+running 28 tests
+  ... a_join_provenance_names_the_on_keys_and_the_joined_mappings ... ok
+  ... per_row_provenance_carries_source_mapping_and_row_id ... ok
+  ... (all 28) ...
+test result: ok. 28 passed; 0 failed; 0 ignored; 1042 filtered out
+
+Compiler regression (aikoql-compiler — all passed, incl. semantic_resolution):
+
+$ cargo test -p aikoql-compiler
+  semantic_resolution: 19 passed; 0 failed
+  proptest_planner:     3 passed; 0 failed
+  (plus planner/qm/… unit tests)
+

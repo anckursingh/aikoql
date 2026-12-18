@@ -21,6 +21,9 @@ pub struct MappingUsed {
     /// Canonical property → this source's physical column. When several columns claim one
     /// canonical name, the lexicographically first is the one the plan reads.
     pub physical_of: BTreeMap<String, String>,
+    /// The physical columns that identify one source row, in key order; empty when the
+    /// source has no declared identity.
+    pub identity: Vec<String>,
 }
 
 /// A source row in canonical names, and the physical columns whose names those took.
@@ -279,6 +282,7 @@ fn used(me: &MappingEntry) -> MappingUsed {
         physical_type: me.physical_type.clone(),
         class: me.class.clone(),
         physical_of: me.physical_columns(),
+        identity: me.identity.clone(),
     }
 }
 

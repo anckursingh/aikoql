@@ -907,11 +907,8 @@ mod tests {
                 extensions: ExtensionMap::new(),
             }
         }
-        let err = require_unique_row_ids(
-            &[ko(KOID([1u8; 16])), ko(KOID([1u8; 16]))],
-            "notes",
-        )
-        .unwrap_err();
+        let err = require_unique_row_ids(&[ko(KOID([1u8; 16])), ko(KOID([1u8; 16]))], "notes")
+            .unwrap_err();
         assert!(
             err.contains("more than one row") && err.contains("notes"),
             "{err}"
@@ -2254,7 +2251,10 @@ mod tests {
                     &k,
                     &c,
                     crate::semantic_query::Mode::Semantic,
-                    crate::semantic_query::Shape { extensions: false },
+                    crate::semantic_query::Shape {
+                        extensions: false,
+                        per_row_provenance: false,
+                    },
                 )
                 .unwrap();
                 let rows = a.to_json();

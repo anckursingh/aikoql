@@ -1257,7 +1257,10 @@ mod tests {
             deterministic_koid("notes", &other),
             "distinct content must not collide"
         );
-        assert!(!second[0].ends_with('\u{1f}'), "suffix carries an occurrence");
+        assert!(
+            !second[0].ends_with('\u{1f}'),
+            "suffix carries an occurrence"
+        );
     }
 
     #[test]

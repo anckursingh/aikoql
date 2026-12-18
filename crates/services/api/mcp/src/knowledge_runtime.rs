@@ -163,7 +163,10 @@ fn run_skill(kernel: &Kernel, compiled: &Compiled) -> Result<u64, String> {
         kernel,
         compiled,
         crate::semantic_query::Mode::Semantic,
-        crate::semantic_query::Shape { extensions: false },
+        crate::semantic_query::Shape {
+            extensions: false,
+            per_row_provenance: false,
+        },
     )?;
     Ok(answer.rows.len() as u64)
 }

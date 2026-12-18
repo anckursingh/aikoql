@@ -419,7 +419,10 @@ fn projection_over_join_filters_both_sides_and_keeps_joined_shape() {
     assert_eq!(pairs.len(), 1);
     let (left, right) = &pairs[0];
     assert_eq!(
-        left.properties.keys().map(String::as_str).collect::<Vec<_>>(),
+        left.properties
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
         vec!["name"],
         "only the requested left field survives"
     );

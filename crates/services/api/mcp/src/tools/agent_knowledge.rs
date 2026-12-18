@@ -1118,11 +1118,7 @@ fn ontology_context_json(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    let class_properties: usize = def
-        .classes
-        .values()
-        .map(|c| c.properties.len())
-        .sum();
+    let class_properties: usize = def.classes.values().map(|c| c.properties.len()).sum();
     json!({
         "active": true,
         "koid": koid_hex,
@@ -1295,7 +1291,11 @@ fn describe_class_json(def: &aikoql_kernel::OntologyDef, class: &str) -> J {
         a["source"]
             .as_str()
             .cmp(&b["source"].as_str())
-            .then_with(|| a["physical_type"].as_str().cmp(&b["physical_type"].as_str()))
+            .then_with(|| {
+                a["physical_type"]
+                    .as_str()
+                    .cmp(&b["physical_type"].as_str())
+            })
     });
     let mut outbound: Vec<J> = def
         .relationships
@@ -1327,8 +1327,14 @@ fn describe_class_json(def: &aikoql_kernel::OntologyDef, class: &str) -> J {
 /// hints between two classes, bounded to direct and one-hop paths.
 pub(crate) fn tool_relationship_path(k: &Kernel, args: &J) -> Result<J, String> {
     let tenant = discovery_tenant(args)?;
-    let from = args.get("from").and_then(|f| f.as_str()).ok_or("missing argument: from")?;
-    let to = args.get("to").and_then(|t| t.as_str()).ok_or("missing argument: to")?;
+    let from = args
+        .get("from")
+        .and_then(|f| f.as_str())
+        .ok_or("missing argument: from")?;
+    let to = args
+        .get("to")
+        .and_then(|t| t.as_str())
+        .ok_or("missing argument: to")?;
     match crate::http::active_ontology_for(k, tenant.as_deref()) {
         None => Ok(json!({"active": null, "from": from, "to": to, "paths": []})),
         Some((ko, _)) => {
@@ -1352,12 +1358,17 @@ fn relationship_path_json(def: &aikoql_kernel::OntologyDef, from: &str, to: &str
             paths.push(json!({"kind": "relationship", "edges": [r.name], "via": to}));
         }
         if r.range.as_deref() == Some(from) && r.domain.as_deref() == Some(to) {
-            paths.push(json!({"kind": "relationship", "edges": [r.name], "reverse": true, "via": to}));
+            paths.push(
+                json!({"kind": "relationship", "edges": [r.name], "reverse": true, "via": to}),
+            );
         }
     }
     let left_props = props(from);
     let right_props = props(to);
-    let common: Vec<&String> = left_props.iter().filter(|p| right_props.contains(p)).collect();
+    let common: Vec<&String> = left_props
+        .iter()
+        .filter(|p| right_props.contains(p))
+        .collect();
     if !common.is_empty() {
         paths.push(json!({"kind": "join", "keys": common, "via": null}));
     }
@@ -1365,10 +1376,14 @@ fn relationship_path_json(def: &aikoql_kernel::OntologyDef, from: &str, to: &str
         if first.domain.as_deref() != Some(from) {
             continue;
         }
-        let Some(mid) = first.range.as_deref() else { continue };
+        let Some(mid) = first.range.as_deref() else {
+            continue;
+        };
         for second in def.relationships.values() {
             if second.domain.as_deref() == Some(mid) && second.range.as_deref() == Some(to) {
-                paths.push(json!({"kind": "relationship", "edges": [first.name, second.name], "via": mid}));
+                paths.push(
+                    json!({"kind": "relationship", "edges": [first.name, second.name], "via": mid}),
+                );
             }
         }
     }
@@ -1379,12 +1394,14 @@ fn relationship_path_json(def: &aikoql_kernel::OntologyDef, from: &str, to: &str
 /// return its explain plan without reading a row.
 pub(crate) fn tool_query_plan(k: &Kernel, args: &J) -> Result<J, String> {
     let _ = k;
-    let query = args.get("query").and_then(|q| q.as_str()).ok_or("missing argument: query")?;
+    let query = args
+        .get("query")
+        .and_then(|q| q.as_str())
+        .ok_or("missing argument: query")?;
     let tenant = discovery_tenant(args)?;
     let subject = discovery_subject(&tenant);
     let fallback = aikoql_kernel::OntologyRegistry::empty();
-    let compiled =
-        crate::semantic_query::compile(query, &subject, tenant.as_deref(), &fallback)?;
+    let compiled = crate::semantic_query::compile(query, &subject, tenant.as_deref(), &fallback)?;
     Ok(json!({"query": query, "plan": crate::semantic_query::explain(&compiled)}))
 }
 
@@ -1786,7 +1803,10 @@ mod ontology_context_tests {
 
     fn two_class_def() -> OntologyDef {
         let mut def = OntologyDef::default();
-        for (name, prop) in [("RestaurantInspection", "row_id"), ("PostalArea", "zipcode")] {
+        for (name, prop) in [
+            ("RestaurantInspection", "row_id"),
+            ("PostalArea", "zipcode"),
+        ] {
             def.classes.insert(
                 name.into(),
                 ClassDef {
@@ -1819,7 +1839,10 @@ mod ontology_context_tests {
     fn ontology_search_matches_class_property_and_description() {
         let def = two_class_def();
         let j = super::ontology_search_json(&def, "restaurant");
-        assert_eq!(j["classes"], serde_json::json!([{"class": "RestaurantInspection", "description": "class RestaurantInspection"}]));
+        assert_eq!(
+            j["classes"],
+            serde_json::json!([{"class": "RestaurantInspection", "description": "class RestaurantInspection"}])
+        );
         assert_eq!(j["properties"], serde_json::json!([]));
         let j = super::ontology_search_json(&def, "zipcode");
         assert_eq!(j["classes"], serde_json::json!([]));
@@ -1841,7 +1864,10 @@ mod ontology_context_tests {
             extra: Default::default(),
         });
         def.relationships.insert(
-            ("in_postal_area".to_string(), Some("RestaurantInspection".to_string())),
+            (
+                "in_postal_area".to_string(),
+                Some("RestaurantInspection".to_string()),
+            ),
             RelDef {
                 name: "in_postal_area".into(),
                 domain: Some("RestaurantInspection".into()),
@@ -1863,7 +1889,10 @@ mod ontology_context_tests {
         use aikoql_kernel::knowledge::ontology::{Cardinality, RelDef};
         let mut def = two_class_def();
         def.relationships.insert(
-            ("in_postal_area".to_string(), Some("RestaurantInspection".to_string())),
+            (
+                "in_postal_area".to_string(),
+                Some("RestaurantInspection".to_string()),
+            ),
             RelDef {
                 name: "in_postal_area".into(),
                 domain: Some("RestaurantInspection".into()),
@@ -1875,7 +1904,8 @@ mod ontology_context_tests {
         );
         let j = super::relationship_path_json(&def, "RestaurantInspection", "PostalArea");
         let paths = j["paths"].as_array().unwrap();
-        assert!(paths.iter().any(|p| p["kind"] == "relationship" && p["edges"][0] == "in_postal_area"));
+        assert!(paths
+            .iter()
+            .any(|p| p["kind"] == "relationship" && p["edges"][0] == "in_postal_area"));
     }
 }
-

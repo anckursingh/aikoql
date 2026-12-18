@@ -87,7 +87,11 @@ pub(crate) fn tool_entity_claims(k: &Kernel, args: &J) -> Result<J, String> {
     let o = args_obj(args)?;
     let class = match o.get("class") {
         Some(J::String(c)) if !c.trim().is_empty() && c.chars().count() <= 128 => c.clone(),
-        _ => return Err(format!("{INVALID}class must be a string of 1-128 characters")),
+        _ => {
+            return Err(format!(
+                "{INVALID}class must be a string of 1-128 characters"
+            ))
+        }
     };
     let tenant = tenant_arg(o)?;
     let key = o.get("key").and_then(|k| k.as_str()).map(String::from);
@@ -101,7 +105,9 @@ pub(crate) fn tool_entity_claims(k: &Kernel, args: &J) -> Result<J, String> {
             && matches!(ko.properties.get("class"), Some(Value::Text(c)) if c.as_str() == class.as_str())
             && key
                 .as_deref()
-                .map(|k| matches!(ko.properties.get("key"), Some(Value::Text(v)) if v.as_str() == k))
+                .map(
+                    |k| matches!(ko.properties.get("key"), Some(Value::Text(v)) if v.as_str() == k),
+                )
                 .unwrap_or(true)
     };
     let claim_json = |ko: &KnowledgeObject| {
@@ -1200,8 +1206,12 @@ mod tests {
             let out = tool_entity_claims(&k, &json!({"class": "Account"})).unwrap();
             assert!(out["count"].as_u64().unwrap_or(0) > 0, "{out}");
             assert!(!out["claims"].as_array().unwrap().is_empty(), "{out}");
-            assert!(!out["contradictions"].as_array().unwrap().is_empty(), "{out}");
-            let one = tool_entity_claims(&k, &json!({"class": "Account", "key": "acct_77"})).unwrap();
+            assert!(
+                !out["contradictions"].as_array().unwrap().is_empty(),
+                "{out}"
+            );
+            let one =
+                tool_entity_claims(&k, &json!({"class": "Account", "key": "acct_77"})).unwrap();
             assert_eq!(one["count"].as_u64().unwrap_or(0), 1, "{one}");
         });
     }

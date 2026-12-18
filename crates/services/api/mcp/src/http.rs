@@ -1493,7 +1493,10 @@ pub(crate) fn aikoql_endpoint(
         k,
         &compiled,
         mode,
-        crate::semantic_query::Shape { extensions: false },
+        crate::semantic_query::Shape {
+            extensions: false,
+            per_row_provenance: false,
+        },
     )?;
     if answer.rows.is_empty() {
         crate::semantic_query::check_known(k, &compiled, subject)?;

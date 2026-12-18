@@ -100,6 +100,9 @@ fn not_computed(ont: &OntologyRegistry, error: &str) -> Option<(&'static str, St
 pub(crate) struct Shape {
     /// The epistemic extensions of each object row (MCP and its stream).
     pub extensions: bool,
+    /// Opt-in per-row provenance: each mapped object row also carries its
+    /// source mapping and source row id (AIKOQL-002, P1-3).
+    pub per_row_provenance: bool,
 }
 
 /// A query's rows and what its author should know.
@@ -357,6 +360,26 @@ fn object_row(
     if shape.extensions {
         row.insert("extensions".into(), props_json(&ko.extensions));
     }
+    if shape.per_row_provenance {
+        if let (Mode::Semantic, Some(m)) = (mode, mapping) {
+            row.insert(
+                "source_mapping".into(),
+                json!({"source": m.source, "physical_type": m.physical_type, "class": m.class}),
+            );
+            let id_parts: Vec<String> = m
+                .identity
+                .iter()
+                .filter_map(|c| ko.properties.get(c))
+                .map(|v| match value_to_json(v) {
+                    J::String(s) => s,
+                    j => j.to_string(),
+                })
+                .collect();
+            if !id_parts.is_empty() {
+                row.insert("source_row_id".into(), json!(id_parts.join("|")));
+            }
+        }
+    }
     (J::Object(row), canonical, hidden)
 }
 
@@ -520,6 +543,7 @@ mod provenance_fuzz_tests {
             physical_type: format!("t{}", r.next() % 5),
             class: format!("c{}", r.next() % 4),
             physical_of: BTreeMap::new(),
+            identity: vec![],
         }
     }
 
