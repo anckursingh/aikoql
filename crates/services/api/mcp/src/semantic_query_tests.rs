@@ -1800,3 +1800,111 @@ fn a_mapping_storage_mode_is_named_in_row_set_provenance() {
         "{plain}"
     );
 }
+
+// ---- P1-3 / P1-1 red-team: adversarial tests that try to break the new surfaces. ----
+
+/// An unknown `provenance` value is refused, never silently treated as "no per-row
+/// provenance" (a typo like "rows" must not vanish without a trace).
+#[test]
+fn red_team_provenance_unknown_value_is_refused() {
+    let _serial = crate::http::ontology_serial();
+    let k = crate::tests::m2_kernel("rt-provenance-arg");
+    let err = crate::tools::query::tool_aikoql(
+        &k,
+        &json!({"query": "MATCH Customer RETURN *", "subject": "admin", "roles": ["admin"],
+                "provenance": "rows"}),
+    )
+    .unwrap_err();
+    assert!(err.contains("provenance"), "{err}");
+    let err = crate::tools::query::tool_aikoql(
+        &k,
+        &json!({"query": "MATCH Customer RETURN *", "subject": "admin", "roles": ["admin"],
+                "provenance": 7}),
+    )
+    .unwrap_err();
+    assert!(err.contains("provenance"), "{err}");
+}
+
+/// `provenance: "row"` never fabricates per-row fields on a raw query: the raw surface
+/// stays exactly as it always was.
+#[test]
+fn red_team_provenance_row_never_leaks_into_raw_mode() {
+    let _serial = crate::http::ontology_serial();
+    let k = crate::semantic_query_tests::two_source_store("rt-raw");
+    let raw = crate::tools::query::tool_aikoql(
+        &k,
+        &json!({"query": "MATCH crm_customers RETURN *", "mode": "raw", "provenance": "row",
+                "subject": "admin", "roles": ["admin"]}),
+    )
+    .unwrap();
+    for r in raw["results"].as_array().unwrap() {
+        assert!(
+            r.get("source_mapping").is_none(),
+            "raw row must stay bare: {r}"
+        );
+        assert!(
+            r.get("source_row_id").is_none(),
+            "raw row must stay bare: {r}"
+        );
+    }
+}
+
+/// A composite identity is emitted only when every declared column is present and non-null:
+/// a partial row id is not a row id (it can collide), so it is omitted, never guessed.
+#[test]
+fn red_team_per_row_composite_identity_omits_incomplete_rows() {
+    let _serial = crate::http::ontology_serial();
+    let k = crate::tests::m2_kernel("rt-composite-identity");
+    crate::tools::tool_save_ontology(
+        &k,
+        &json!({"subject": "admin", "roles": ["admin"], "definition": {
+            "namespace": "global", "version": "1",
+            "classes": [{"name": "Customer", "properties": ["key", "region"]}],
+            "property_defs": [
+                {"name": "key", "type": "Text"},
+                {"name": "region", "type": "Text"},
+            ],
+            "mappings": [
+                {"source": "kernel", "physical_type": "crm_customers", "class": "Customer",
+                 "property_map": {"cust_id": "key", "region": "region"},
+                 "identity": ["cust_id", "region"]},
+            ],
+        }}),
+    )
+    .expect("ontology");
+    crate::tools::tool_remember(
+        &k,
+        &json!({"subject": "admin", "roles": ["admin"], "type_name": "crm_customers",
+                "properties": {"cust_id": "c1", "region": "north"}}),
+    )
+    .expect("complete row");
+    crate::tools::tool_remember(
+        &k,
+        &json!({"subject": "admin", "roles": ["admin"], "type_name": "crm_customers",
+                "properties": {"cust_id": "c2"}}),
+    )
+    .expect("row missing a composite part");
+
+    let rowed = crate::tools::query::tool_aikoql(
+        &k,
+        &json!({"query": "MATCH Customer RETURN *", "subject": "admin", "roles": ["admin"],
+                "provenance": "row"}),
+    )
+    .unwrap();
+    let rows = rowed["results"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{rowed}");
+    let ids: Vec<Option<String>> = rows
+        .iter()
+        .map(|r| {
+            r.get("source_row_id")
+                .and_then(|v| v.as_str())
+                .map(String::from)
+        })
+        .collect();
+    // the complete row names both parts in key order; the incomplete row omits the id
+    assert!(ids.contains(&Some("c1|north".into())), "{ids:?}");
+    assert!(
+        ids.contains(&None),
+        "an incomplete identity must omit source_row_id: {ids:?}"
+    );
+}

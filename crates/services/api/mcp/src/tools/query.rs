@@ -70,7 +70,13 @@ pub(crate) fn tool_aikoql(k: &Kernel, args: &J) -> Result<J, String> {
         return Ok(json!({"query": source, "semantic": crate::semantic_query::explain(&compiled)}));
     }
     let explicit_semantic = args.get("mode").and_then(|m| m.as_str()) == Some("semantic");
-    let per_row = args.get("provenance").and_then(|p| p.as_str()) == Some("row");
+    // P1-3 red-team: an unknown `provenance` value must be refused, never silently
+    // treated as "no per-row provenance" (a typo like "rows" would otherwise vanish).
+    let per_row = match args.get("provenance") {
+        None => false,
+        Some(J::String(s)) if s == "row" => true,
+        Some(_) => return Err("provenance must be \"row\" when set".into()),
+    };
     Ok(semantic_answer(k, source, &caller, mode, true, explicit_semantic, per_row)?.to_json())
 }
 

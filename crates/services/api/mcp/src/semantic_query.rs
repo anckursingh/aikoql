@@ -366,16 +366,30 @@ fn object_row(
                 "source_mapping".into(),
                 json!({"source": m.source, "physical_type": m.physical_type, "class": m.class}),
             );
-            let id_parts: Vec<String> = m
-                .identity
-                .iter()
-                .filter_map(|c| ko.properties.get(c))
-                .map(|v| match value_to_json(v) {
-                    J::String(s) => s,
-                    j => j.to_string(),
-                })
-                .collect();
-            if !id_parts.is_empty() {
+            // Every declared identity column must be present and non-null: a partial
+            // row id is not a row id (it can collide), so a missing part omits the id.
+            let mut id_parts: Vec<String> = Vec::with_capacity(m.identity.len());
+            let mut complete = true;
+            for c in &m.identity {
+                match ko.properties.get(c) {
+                    Some(v) => {
+                        let j = value_to_json(v);
+                        if j.is_null() {
+                            complete = false;
+                            break;
+                        }
+                        id_parts.push(match j {
+                            J::String(s) => s,
+                            j => j.to_string(),
+                        });
+                    }
+                    None => {
+                        complete = false;
+                        break;
+                    }
+                }
+            }
+            if complete && !id_parts.is_empty() {
                 row.insert("source_row_id".into(), json!(id_parts.join("|")));
             }
         }
