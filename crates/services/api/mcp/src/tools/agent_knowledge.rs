@@ -1065,6 +1065,91 @@ pub(crate) fn tool_get_ontology(k: &Kernel, args: &J) -> Result<J, String> {
     }
 }
 
+/// GET /api/v1/ontology/context — the active ontology summarised for an agent:
+/// version/freshness, counts, class names, relationship edges and source names.
+/// Read-only; the summary is bounded and never carries raw row values or secrets.
+pub(crate) fn tool_ontology_context(k: &Kernel, args: &J) -> Result<J, String> {
+    let tenant = discovery_tenant(args)?;
+    match crate::http::active_ontology_for(k, tenant.as_deref()) {
+        None => Ok(json!({"active": null})),
+        Some((ko, source)) => {
+            let def = aikoql_kernel::OntologyDef::decode(&ko.properties)
+                .map_err(|e| format!("the active ontology cannot be read: {e}"))?;
+            Ok(ontology_context_json(
+                &ko.koid.to_hex(),
+                ko.version,
+                ko.commit_ts,
+                source,
+                &def,
+            ))
+        }
+    }
+}
+
+/// The JSON an agent reads for `ontology_context`, kept pure so a unit test can
+/// pin the counts and names without a live kernel.
+fn ontology_context_json(
+    koid_hex: &str,
+    version: u64,
+    commit_ts: u64,
+    source: &str,
+    def: &aikoql_kernel::OntologyDef,
+) -> J {
+    use std::collections::BTreeSet;
+    let mut classes: Vec<String> = def.classes.keys().cloned().collect();
+    classes.sort();
+    let mut relationships: Vec<J> = def
+        .relationships
+        .values()
+        .map(|r| {
+            json!({
+                "name": r.name,
+                "domain": r.domain,
+                "range": r.range,
+                "cardinality": r.cardinality.as_ref().map(|c| c.as_str().to_string()),
+            })
+        })
+        .collect();
+    relationships.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    let sources: Vec<String> = def
+        .mappings
+        .iter()
+        .map(|m| m.source.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let class_properties: usize = def
+        .classes
+        .values()
+        .map(|c| c.properties.len())
+        .sum();
+    json!({
+        "active": true,
+        "koid": koid_hex,
+        "version": version,
+        "as_of": commit_ts,
+        "namespace": def.namespace,
+        "label": def.version,
+        "source": source,
+        "counts": {
+            "classes": def.classes.len(),
+            "properties": def.property_defs.len(),
+            "class_properties": class_properties,
+            "relationships": def.relationships.len(),
+            "mappings": def.mappings.len(),
+            "terms": def.terms.len(),
+            "metrics": def.metrics.len(),
+            "dimensions": def.dimensions.len(),
+            "rules": def.rules.len(),
+            "constraints": def.constraints.len(),
+            "crosswalks": def.crosswalks.len(),
+        },
+        "classes": classes,
+        "relationships": relationships,
+        "sources": sources,
+    })
+}
+
 /// POST /api/v1/ontology — save the manual ontology. The definition is
 /// validated by the kernel decoder first (nothing invalid is stored); an
 /// existing manual ontology is updated in place under a CAS on its version,
@@ -1378,3 +1463,78 @@ mod keyed_cache_tests {
         assert!(err.is_err() && cache.lock().unwrap().iter().all(|((k, _), _)| k != "bad"));
     }
 }
+
+#[cfg(test)]
+mod ontology_context_tests {
+    use super::ontology_context_json;
+    use aikoql_kernel::knowledge::ontology::{ClassDef, CrosswalkDef, MappingEntry, PropertyDef};
+    use aikoql_kernel::OntologyDef;
+
+    #[test]
+    fn context_counts_classes_properties_mappings_sources_and_relationships() {
+        let mut def = OntologyDef::default();
+        def.namespace = "gov".into();
+        def.version = "v1".into();
+        def.classes.insert(
+            "RestaurantInspection".into(),
+            ClassDef {
+                name: "RestaurantInspection".into(),
+                parent: None,
+                description: Some("food-safety inspection".into()),
+                properties: vec!["row_id".into()],
+                extra: Default::default(),
+            },
+        );
+        def.property_defs.insert(
+            "row_id".into(),
+            PropertyDef {
+                name: "row_id".into(),
+                value_type: "Text".into(),
+                required: true,
+                nullable: false,
+                unit: None,
+                currency: None,
+                currency_property: None,
+                decimal: None,
+                extra: Default::default(),
+            },
+        );
+        def.mappings.push(MappingEntry {
+            source: "nyc_food".into(),
+            physical_type: "nyc_food:restaurant_inspections".into(),
+            class: "RestaurantInspection".into(),
+            property_map: Default::default(),
+            identity: vec!["row_id".into()],
+            links: vec![],
+            asserts: vec![],
+            extra: Default::default(),
+        });
+
+        let j = ontology_context_json("abc", 7, 42, "auto-discovered", &def);
+        assert_eq!(j["active"], true);
+        assert_eq!(j["koid"], "abc");
+        assert_eq!(j["version"], 7);
+        assert_eq!(j["as_of"], 42);
+        assert_eq!(j["namespace"], "gov");
+        assert_eq!(j["label"], "v1");
+        assert_eq!(j["source"], "auto-discovered");
+        assert_eq!(j["counts"]["classes"], 1);
+        assert_eq!(j["counts"]["properties"], 1);
+        assert_eq!(j["counts"]["class_properties"], 1);
+        assert_eq!(j["counts"]["mappings"], 1);
+        assert_eq!(j["counts"]["relationships"], 0);
+        assert_eq!(j["classes"], serde_json::json!(["RestaurantInspection"]));
+        assert_eq!(j["sources"], serde_json::json!(["nyc_food"]));
+    }
+
+    #[test]
+    fn context_reports_crosswalks_without_raw_values() {
+        let mut def = OntologyDef::default();
+        def.crosswalks.push(CrosswalkDef::default());
+        let j = ontology_context_json("k", 1, 2, "manual", &def);
+        assert_eq!(j["counts"]["crosswalks"], 1);
+        assert_eq!(j["classes"], serde_json::json!([]));
+        assert!(!j.to_string().contains("password"));
+    }
+}
+

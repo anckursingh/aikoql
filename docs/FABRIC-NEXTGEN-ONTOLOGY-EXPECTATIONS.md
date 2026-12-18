@@ -4,6 +4,7 @@
 > - **AIKOQL-016 / P0-1 keyless row collapse — fixed**: PostgreSQL now uses a content identity with per-occurrence suffixes for keyless rows (matching SQLite/ClickHouse, which also gain duplicate-row occurrence suffixes); the importer refuses duplicate row identities for unkeyed containers instead of silently dropping rows. Red-team report: `docs/FABRIC-TASK015-RED-TEAM.md`.
 > - **AIKOQL-017 / P0-2 joined projection — fixed**: `Project` now supports `RowSet::Joined`, filtering both sides while preserving the joined result shape; `RETURN *` and all existing join tests remain green.
 > - **Remaining roadmap (not claimed fixed):** full P0-2 multi-hop/traverse projection and governed path surfaces, P0-3 agent ontology context tools, P0-4 full canonical entity/contradiction agent contract, and all P1/P2 items (federation/freshness, authoring/versioning, connectors/CDC, HA, observability).
+> - **P0-3/P0-4 milestone (18 Dec 2026):** `ontology_context` (read-only summary) and `entity_resolve` (alias to `sources/resolve`) are added as MCP tools and `GET /api/v1/ontology/context` REST; see `docs/FABRIC-TASK015-P0-3-4.md` and `docs/evidence/p0-3-4-tests.log`. `describe_class`, `relationship_path`, `query_plan`, `ontology_search` and the full canonical-entity agent contract remain roadmap.
 
 # AIKOQL next-generation ontology expectations
 

@@ -42,7 +42,7 @@ pub(crate) const TOOL_GROUPS: &[(&str, &str, &[&str])] = &[
     ("ingestion", "documents, connectors, schema and ontology discovery, secret filtering", &[
         "document_ingest", "document_list", "document_status", "document_compile", "document_commit", "document_uncommit", "document_objects", "reconcile", "connector_bridge",
         "filter_secrets", "discover_schema", "discover_ontology", "validate_ontology", "metric_query", "metric_answerable", "record_discovery_run", "discover_source", "source_profiles",
-        "ontology_history", "ontology_export", "ontology_import", "ontology_adopt_import_batch", "certification_status", "certify_element", "review_proposal", "review_run", "adopt_term", "rollback_ontology",
+        "ontology_history", "ontology_export", "ontology_import", "ontology_adopt_import_batch", "certification_status", "certify_element", "review_proposal", "review_run", "adopt_term", "rollback_ontology", "ontology_context", "entity_resolve",
         "source_list", "source_register", "register_source", "source_update", "source_remove",
     ]),
     ("engineering", "the engineering knowledge compiler: components, decisions, requirements, change validation", &[
@@ -337,6 +337,8 @@ pub(crate) fn tools_list() -> J {
             {"name": "adopt_term", "description": "Adopt an approved term proposal into the scope's ontology: its next version adds the term, with its spellings, evidence and the meaning `refers_to` gives it ({\"kind\": \"class\", \"class\": \"Customer\"}, or kind property, relationship, metric or dimension).", "inputSchema": {"type": "object", "properties": {"proposal": {"type": "string"}, "refers_to": {"type": "object", "description": "What the term means"}, "description": {"type": "string"}, "rationale": {"type": "string"}, "tenant": {"type": "string"}}, "required": ["proposal", "refers_to"]}},
             {"name": "rollback_ontology", "description": "Publish the content of an earlier version of the scope's saved ontology as its next version. Checked and versioned like any save; no earlier version changes.", "inputSchema": {"type": "object", "properties": {"to_version": {"type": "integer", "minimum": 1, "description": "The version to reinstate"}, "expected_version": {"type": "integer", "description": "The current version you read"}, "rationale": {"type": "string"}, "tenant": {"type": "string"}}, "required": ["to_version", "expected_version"]}},
             {"name": "discover_ontology", "description": "Auto-discover an ontology from all stored Knowledge Objects: classes, properties, relationships, and source mappings (MRFC-0041). Saves the ontology as an Ontology KO.", "inputSchema": {"type": "object", "properties": {"preview": {"type": "boolean", "description": "Report what would be discovered without saving it"}}}},
+            {"name": "ontology_context", "description": "Read-only agent context for the scope's active ontology: version/freshness (koid, version, as_of), counts (classes, properties, relationships, mappings, terms, metrics, dimensions, rules, constraints, crosswalks), class names, relationship edges and source names. Never returns raw row values or secrets.", "inputSchema": {"type": "object", "properties": {"tenant": {"type": "string"}}}},
+            {"name": "entity_resolve", "description": "Reconcile several sources' rows about one canonical class: exact identity keys, source claims, authority-ranked contradictions and winner resolution, returning entities, claims and open/resolved contradiction counts. Writes canonical entities and contradiction objects; same as POST /api/v1/sources/resolve.", "inputSchema": {"type": "object", "properties": {"class": {"type": "string"}, "tenant": {"type": "string"}}, "required": ["class"]}},
             {"name": "health", "description": "Health check with readiness, journal seq, journal lag, object count, connection pool, uptime (MRFC-0040).", "inputSchema": {"type": "object", "properties": {}}},
             {"name": "agent_memory", "description": "Store or retrieve agent memories with TTL. Write: key + value. Read: no key. agent_id defaults to the caller; over TCP it is always the token's agent. (MRFC-0040)", "inputSchema": {"type": "object", "properties": {"agent_id": {"type": "string"}, "key": {"type": "string"}, "value": {}, "ttl": {"type": "integer"}}}},
             {"name": "batch", "description": "Atomic batch of remember/relate/forget operations. Use $N.koid to reference previous results. (MRFC-0040)", "inputSchema": {"type": "object", "properties": {"operations": {"type": "array"}}, "required": ["operations"]}},
@@ -765,6 +767,8 @@ pub(crate) fn call_tool(
         "propose_update" => tool_propose_update(k, args, db_path),
         "discover_schema" => tool_discover_schema(k, args),
         "discover_ontology" => tool_discover_ontology(k, args),
+        "ontology_context" => crate::tools::tool_ontology_context(k, args),
+        "entity_resolve" => crate::sources::resolve::tool_sources_resolve(k, args, db_path),
         "validate_ontology" => crate::tools::tool_validate_ontology(k, args),
         "metric_query" => crate::metric_query::tool_metric_query(k, args, db_path),
         "metric_answerable" => crate::metric_query::tool_metric_answerable(k, args, db_path),

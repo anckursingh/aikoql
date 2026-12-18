@@ -51,6 +51,7 @@ const READ_TOOLS: &[&str] = &[
     "ontology_history",
     "ontology_export",
     "ontology_import",
+    "ontology_context",
     "program_cache_stats",
     "provenance",
     "recall",

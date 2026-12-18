@@ -417,6 +417,10 @@ fn route_inner(
             need_auth()?;
             tool_get_ontology(k, &args())
         }
+        ("GET", "/api/v1/ontology/context") => {
+            need_auth()?;
+            crate::tools::tool_ontology_context(k, &args())
+        }
         ("POST", "/api/v1/ontology") => {
             need_auth()?;
             audited(db_path, "save_ontology", &args(), |a| {
