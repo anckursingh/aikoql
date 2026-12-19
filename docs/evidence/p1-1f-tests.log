@@ -1,0 +1,644 @@
+   Compiling aikoql-kernel v0.5.2 (E:\aikoql-pr90\crates\kernel)
+   Compiling aikoql-storage-v2 v0.5.2 (E:\aikoql-pr90\crates\storage\aikoql-v2)
+   Compiling aikoql-compiler v0.5.2 (E:\aikoql-pr90\crates\compiler)
+   Compiling aikoql-vector v0.5.2 (E:\aikoql-pr90\crates\engines\vector)
+   Compiling aikoql-graph v0.5.2 (E:\aikoql-pr90\crates\engines\graph)
+   Compiling aikoql-runtime v0.5.2 (E:\aikoql-pr90\crates\runtime)
+   Compiling aikoql-scheduler v0.5.2 (E:\aikoql-pr90\crates\engines\scheduler)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 14m 23s
+     Running unittests src\lib.rs (target\debug\deps\aikoql_kernel-106a88f4eca74fb3.exe)
+
+running 1 test
+test knowledge::ontology::tests::a_cached_ttl_and_watermark_round_trip_and_junk_is_refused ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 314 filtered out; finished in 0.01s
+
+     Running tests\ann_production.rs (target\debug\deps\ann_production-4629fa68a4bf41d5.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.00s
+
+     Running tests\audit_signing.rs (target\debug\deps\audit_signing-cf6e4136927627fc.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+
+     Running tests\aws_kms.rs (target\debug\deps\aws_kms-20b2810ea3170a4c.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+     Running tests\catalog.rs (target\debug\deps\catalog-732f3ea809f986aa.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s
+
+     Running tests\certification.rs (target\debug\deps\certification-5b22b6aaf97ad0db.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+     Running tests\conformance.rs (target\debug\deps\conformance-6d8b15fdc7a74d59.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 128 filtered out; finished in 0.00s
+
+     Running tests\constraint_modes.rs (target\debug\deps\constraint_modes-bb32a756ae3a8620.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
+
+     Running tests\coordination.rs (target\debug\deps\coordination-26971a0966d739b3.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s
+
+     Running tests\crash_kill.rs (target\debug\deps\crash_kill-281cd3ac6c9aa43b.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests\derivation.rs (target\debug\deps\derivation-934bdbdb2c2c9750.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s
+
+     Running tests\durability.rs (target\debug\deps\durability-bcb5cf847d7d4e31.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
+
+     Running tests\encryption.rs (target\debug\deps\encryption-40087dd0c84141bb.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.00s
+
+     Running tests\encryption_load.rs (target\debug\deps\encryption_load-960e6930587b0b65.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests\epistemic.rs (target\debug\deps\epistemic-680d7fcc0c38b5ed.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s
+
+     Running tests\evals.rs (target\debug\deps\evals-1c19b74ab507d74c.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+
+     Running tests\evidence_wiring.rs (target\debug\deps\evidence_wiring-2458cfe4d863cfc3.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s
+
+     Running tests\experiences.rs (target\debug\deps\experiences-48401bf64a5ae4cc.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 14 filtered out; finished in 0.00s
+
+     Running tests\filtered_ann.rs (target\debug\deps\filtered_ann-4b583105e289f46f.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+     Running tests\fuzz_codec.rs (target\debug\deps\fuzz_codec-fe9dbd967bdf9659.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s
+
+     Running tests\governance_policy_registry.rs (target\debug\deps\governance_policy_registry-aaec52bfc93f7942.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s
+
+     Running tests\governed_enrichment.rs (target\debug\deps\governed_enrichment-3b1dba56791fff18.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+     Running tests\index_lifecycle.rs (target\debug\deps\index_lifecycle-9573987ad3110165.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s
+
+     Running tests\index_subsystem.rs (target\debug\deps\index_subsystem-de37719e4df6fcd6.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s
+
+     Running tests\indexes.rs (target\debug\deps\indexes-e06e02ad4cfa5c9d.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out; finished in 0.00s
+
+     Running tests\jobs.rs (target\debug\deps\jobs-b0f3bc9b6b0351f2.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 0.00s
+
+     Running tests\memory_compression_bench.rs (target\debug\deps\memory_compression_bench-061e43b3abf3a6ea.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests\memory_rerank.rs (target\debug\deps\memory_rerank-8f5c359d39a95de5.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+     Running tests\metric_alloc.rs (target\debug\deps\metric_alloc-bbb5479c769df5f9.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests\metric_currency.rs (target\debug\deps\metric_currency-4ae7b3d0f7a52368.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s
+
+     Running tests\metric_currency_asof.rs (target\debug\deps\metric_currency_asof-49ed7f45d12f8349.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 16 filtered out; finished in 0.00s
+
+     Running tests\metric_currency_per_row.rs (target\debug\deps\metric_currency_per_row-8827c44bd5edc574.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 14 filtered out; finished in 0.00s
+
+     Running tests\metric_decimal.rs (target\debug\deps\metric_decimal-825b149ab718a64b.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out; finished in 0.00s
+
+     Running tests\metric_eval.rs (target\debug\deps\metric_eval-994d11913fb0cde1.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 23 filtered out; finished in 0.00s
+
+     Running tests\metric_exec.rs (target\debug\deps\metric_exec-4e73fa1ddce162fb.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 90 filtered out; finished in 0.00s
+
+     Running tests\metric_exec_fuzz.rs (target\debug\deps\metric_exec_fuzz-699dec84d28824cb.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+     Running tests\metric_plan.rs (target\debug\deps\metric_plan-7cdf71d2b1487741.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 36 filtered out; finished in 0.00s
+
+     Running tests\metric_soundness.rs (target\debug\deps\metric_soundness-304ee0aae2b9dba4.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests\metric_time.rs (target\debug\deps\metric_time-234c0beb3230d830.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.00s
+
+     Running tests\model_dims.rs (target\debug\deps\model_dims-4d71715f7b039469.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests\ontology_active_version.rs (target\debug\deps\ontology_active_version-693c4bcb05e41ce7.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 0.00s
+
+     Running tests\ontology_certification.rs (target\debug\deps\ontology_certification-7aaf454c0f7c3d53.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s
+
+     Running tests\ontology_codec_strict.rs (target\debug\deps\ontology_codec_strict-677f3b2d615810ed.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.00s
+
+     Running tests\ontology_definitions_codec.rs (target\debug\deps\ontology_definitions_codec-a5f2a5aebfd63933.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s
+
+     Running tests\ontology_diagnostics.rs (target\debug\deps\ontology_diagnostics-e0152572129abe38.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+
+     Running tests\ontology_evolution.rs (target\debug\deps\ontology_evolution-54bc2a03914b6119.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 16 filtered out; finished in 0.00s
+
+     Running tests\ontology_governance_leakage.rs (target\debug\deps\ontology_governance_leakage-0ed272ff20bba3df.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s
+
+     Running tests\ontology_governed_writes.rs (target\debug\deps\ontology_governed_writes-480c849bec51348f.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s
+
+     Running tests\ontology_identity_adoption.rs (target\debug\deps\ontology_identity_adoption-eacc83aa71f3e520.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s
+
+     Running tests\ontology_import_batch.rs (target\debug\deps\ontology_import_batch-727da29fcc0ac7a9.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s
+
+     Running tests\ontology_integration.rs (target\debug\deps\ontology_integration-c9db8f13b62fd243.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
+
+     Running tests\ontology_legacy_codec.rs (target\debug\deps\ontology_legacy_codec-032ea2c02abc2a5f.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s
+
+     Running tests\ontology_metric_fuzz.rs (target\debug\deps\ontology_metric_fuzz-c53427ef9be767ee.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+     Running tests\ontology_metric_grain.rs (target\debug\deps\ontology_metric_grain-413db5886e21e454.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s
+
+     Running tests\ontology_metric_graph.rs (target\debug\deps\ontology_metric_graph-2a4158464d3d5759.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.00s
+
+     Running tests\ontology_metric_types.rs (target\debug\deps\ontology_metric_types-2cb49aa49ed41a89.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.19s
+
+     Running tests\ontology_origin.rs (target\debug\deps\ontology_origin-e010bb7a7bd0a431.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+     Running tests\ontology_proposal_store.rs (target\debug\deps\ontology_proposal_store-f44935f4e1843843.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 0.00s
+
+     Running tests\ontology_proposals.rs (target\debug\deps\ontology_proposals-8bd81f2dbe8269b5.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 14 filtered out; finished in 0.00s
+
+     Running tests\ontology_published_fixture.rs (target\debug\deps\ontology_published_fixture-a17a6556617a0ac1.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+     Running tests\ontology_relationships.rs (target\debug\deps\ontology_relationships-0c5ae4140631b1f8.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
+
+     Running tests\ontology_resolution.rs (target\debug\deps\ontology_resolution-5617e6457f33ec96.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s
+
+     Running tests\ontology_review.rs (target\debug\deps\ontology_review-251098082f5e1441.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 0.00s
+
+     Running tests\ontology_schema_version.rs (target\debug\deps\ontology_schema_version-33ca3359b54a4bbf.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s
+
+     Running tests\ontology_size_budget.rs (target\debug\deps\ontology_size_budget-8e63babcee816ca4.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+     Running tests\ontology_term_adoption.rs (target\debug\deps\ontology_term_adoption-8e2f13f63ff2c1b8.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out; finished in 0.00s
+
+     Running tests\ontology_unknown_keys.rs (target\debug\deps\ontology_unknown_keys-f690ebe411a0f24b.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+
+     Running tests\ontology_validation.rs (target\debug\deps\ontology_validation-96858e3e816580ab.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 0.00s
+
+     Running tests\ontology_write_gate.rs (target\debug\deps\ontology_write_gate-2bc833d1f8c84270.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+
+     Running tests\property_auth.rs (target\debug\deps\property_auth-61cdc3cb8058556a.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 39 filtered out; finished in 0.00s
+
+     Running tests\property_auth_scale.rs (target\debug\deps\property_auth_scale-e8e1bb13440fa4a3.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+     Running tests\proptest_kom.rs (target\debug\deps\proptest_kom-fba0477e3cb98a86.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.00s
+
+     Running tests\prove_isolation.rs (target\debug\deps\prove_isolation-bd84438d21acd89b.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests\provenance_boundary.rs (target\debug\deps\provenance_boundary-56f6a52f4b848657.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s
+
+     Running tests\qa2_concurrency.rs (target\debug\deps\qa2_concurrency-2c73a1432dd30993.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s
+
+     Running tests\qa2_derived.rs (target\debug\deps\qa2_derived-912d90205ab97956.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests\qa2_knowledge.rs (target\debug\deps\qa2_knowledge-49aa8f5826c0942c.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+     Running tests\qa2_prop.rs (target\debug\deps\qa2_prop-8e20c3b1912db0a9.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+     Running tests\qa2_retrieval.rs (target\debug\deps\qa2_retrieval-69a5a872d35f9fbd.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests\qa2_schema.rs (target\debug\deps\qa2_schema-8ed7840b6ba3241a.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+     Running tests\qa2_security.rs (target\debug\deps\qa2_security-49b957d45a7d8539.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+     Running tests\redteam_grant_gate.rs (target\debug\deps\redteam_grant_gate-32d67c109f63179a.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+     Running tests\redteam_metric.rs (target\debug\deps\redteam_metric-83461d107008a4cf.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 27 filtered out; finished in 0.00s
+
+     Running tests\redteam_metric_depth.rs (target\debug\deps\redteam_metric_depth-8f7a8e52493d6508.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+     Running tests\redteam_provenance.rs (target\debug\deps\redteam_provenance-769abd7642a61265.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 19 filtered out; finished in 0.00s
+
+     Running tests\reopen_subscription.rs (target\debug\deps\reopen_subscription-7bf377a012f5e565.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests\repository_seek.rs (target\debug\deps\repository_seek-a7eddef4865f895d.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+     Running tests\source_registration_writes.rs (target\debug\deps\source_registration_writes-043914817ecbcead.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+     Running tests\standby.rs (target\debug\deps\standby-6e376a8550116ee1.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests\statistics.rs (target\debug\deps\statistics-59495dca67ec262a.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s
+
+     Running tests\summarization.rs (target\debug\deps\summarization-eec8026086a7bc81.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+     Running tests\temporal.rs (target\debug\deps\temporal-fe7a34f689bb4d99.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 14 filtered out; finished in 0.00s
+
+     Running tests\tenant_accounting.rs (target\debug\deps\tenant_accounting-d4c37664d8869f51.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s
+
+     Running tests\tenant_existence_oracle.rs (target\debug\deps\tenant_existence_oracle-f400037090d2ad83.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests\transact_epistemic.rs (target\debug\deps\transact_epistemic-052114026bfbcae1.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+     Running tests\transactions.rs (target\debug\deps\transactions-e22d77f9a351cd6a.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 34 filtered out; finished in 0.00s
+
+     Running tests\txn_contract.rs (target\debug\deps\txn_contract-647f1e810f9198f2.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out; finished in 0.00s
+
+     Running tests\version_leak.rs (target\debug\deps\version_leak-f716df9d64be0acc.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s
+
+     Running tests\vs_scan.rs (target\debug\deps\vs_scan-38c6eaa1dab4a699.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out; finished in 0.00s
+
+   Compiling aikoql-kernel v0.5.2 (E:\aikoql-pr90\crates\kernel)
+   Compiling aikoql-storage-v2 v0.5.2 (E:\aikoql-pr90\crates\storage\aikoql-v2)
+   Compiling aikoql-vector v0.5.2 (E:\aikoql-pr90\crates\engines\vector)
+   Compiling aikoql-compiler v0.5.2 (E:\aikoql-pr90\crates\compiler)
+   Compiling aikoql-postgres v0.5.2 (E:\aikoql-pr90\crates\providers\postgres)
+   Compiling aikoql-graph v0.5.2 (E:\aikoql-pr90\crates\engines\graph)
+   Compiling aikoql-sqlite v0.5.2 (E:\aikoql-pr90\crates\providers\sqlite)
+   Compiling aikoql-clickhouse v0.5.2 (E:\aikoql-pr90\crates\providers\clickhouse)
+   Compiling aikoql-mongodb v0.5.2 (E:\aikoql-pr90\crates\providers\mongodb)
+   Compiling aikoql-runtime v0.5.2 (E:\aikoql-pr90\crates\runtime)
+   Compiling aikoql-neo4j v0.5.2 (E:\aikoql-pr90\crates\providers\neo4j)
+   Compiling aikoql-ingestion v0.5.2 (E:\aikoql-pr90\crates\ingestion)
+   Compiling aikoql-scheduler v0.5.2 (E:\aikoql-pr90\crates\engines\scheduler)
+   Compiling aikoql-semantic v0.5.2 (E:\aikoql-pr90\crates\engines\semantic)
+   Compiling aikoql v0.5.2 (E:\aikoql-pr90\crates\services\api\mcp)
+warning: linker stdout: LINK : warning LNK4098: defaultlib 'LIBCMT' conflicts with use of other libs; use /NODEFAULTLIB:library
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `aikoql` (bin "aikoql" test) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 9m 19s
+     Running unittests src\main.rs (target\debug\deps\aikoql-1a714b53a3c6f896.exe)
+
+running 1 test
+test tools::agent_knowledge::ontology_context_tests::describe_class_surfaces_cached_ttl_and_reports_stale_when_expired ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1079 filtered out; finished in 0.14s
+
+warning: linker stdout: LINK : warning LNK4098: defaultlib 'LIBCMT' conflicts with use of other libs; use /NODEFAULTLIB:library
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `aikoql` (bin "aikoql" test) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.77s
+     Running unittests src\main.rs (target\debug\deps\aikoql-1a714b53a3c6f896.exe)
+
+running 1 test
+test semantic_query_tests::a_cached_mapping_past_its_ttl_is_stale_in_provenance ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1079 filtered out; finished in 0.04s
+

@@ -865,6 +865,26 @@ pub(crate) fn container_freshness(
     }))
 }
 
+/// Epoch milliseconds now, `0` when the clock is before the epoch (never in practice).
+pub(crate) fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// Whether a recorded freshness is older than `ttl_secs` — a cached snapshot past
+/// its TTL (AIKOQL P1-1). `None`/`0` TTL means "never expires", so this is `false`.
+pub(crate) fn freshness_is_stale(freshness: &J, ttl_secs: Option<u64>, now: i64) -> bool {
+    let Some(ttl) = ttl_secs.filter(|t| *t > 0) else {
+        return false;
+    };
+    let Some(as_of) = freshness.get("as_of_ms").and_then(|v| v.as_i64()) else {
+        return false;
+    };
+    now.saturating_sub(as_of) > (ttl as i64).saturating_mul(1000)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

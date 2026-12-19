@@ -27,6 +27,10 @@ pub struct MappingUsed {
     /// The container's storage/execution mode (AIKOQL P1-1): `materialized`,
     /// `federated` or `cached`.
     pub storage: String,
+    /// For a `cached` mapping: the cache TTL in seconds (`None`/`0` = never expires).
+    pub ttl_secs: Option<u64>,
+    /// For a `cached` mapping: the physical column whose value marks recency.
+    pub watermark: Option<String>,
 }
 
 /// A source row in canonical names, and the physical columns whose names those took.
@@ -287,6 +291,8 @@ fn used(me: &MappingEntry) -> MappingUsed {
         physical_of: me.physical_columns(),
         identity: me.identity.clone(),
         storage: me.storage().to_string(),
+        ttl_secs: me.ttl_secs,
+        watermark: me.watermark.clone(),
     }
 }
 

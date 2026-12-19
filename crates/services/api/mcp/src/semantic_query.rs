@@ -493,13 +493,20 @@ fn row_set_provenance(c: &SemanticCompile, mode: Mode) -> Option<J> {
 }
 
 fn mapping_json(m: &MappingUsed) -> J {
-    json!({
+    let mut j = json!({
         "source": m.source,
         "physical_type": m.physical_type,
         "class": m.class,
         "names": m.physical_of,
         "storage": m.storage,
-    })
+    });
+    if let Some(ttl) = m.ttl_secs {
+        j["ttl_secs"] = json!(ttl);
+    }
+    if let Some(w) = &m.watermark {
+        j["watermark"] = json!(w);
+    }
+    j
 }
 
 /// P1-1: enrich a provenance block's `mappings` (and each join's `joined` mappings) with their
@@ -511,38 +518,40 @@ fn enrich_provenance_freshness(k: &Kernel, tenant: Option<&str>, block: &mut J) 
         .into_iter()
         .flatten()
     {
-        if let (Some(source), Some(pt)) = (
-            m.get("source").and_then(|s| s.as_str()),
-            m.get("physical_type").and_then(|p| p.as_str()),
-        ) {
-            if let Some(fresh) =
-                crate::sources::import::container_freshness(k, &read_subject(tenant), source, pt)
-            {
-                m["freshness"] = fresh;
-            }
-        }
+        attach_freshness(k, tenant, m);
     }
     if let Some(joins) = block.get_mut("joins").and_then(|j| j.as_array_mut()) {
         for join in joins {
             if let Some(joined) = join.get_mut("joined").and_then(|j| j.as_array_mut()) {
                 for m in joined {
-                    if let (Some(source), Some(pt)) = (
-                        m.get("source").and_then(|s| s.as_str()),
-                        m.get("physical_type").and_then(|p| p.as_str()),
-                    ) {
-                        if let Some(fresh) = crate::sources::import::container_freshness(
-                            k,
-                            &read_subject(tenant),
-                            source,
-                            pt,
-                        ) {
-                            m["freshness"] = fresh;
-                        }
-                    }
+                    attach_freshness(k, tenant, m);
                 }
             }
         }
     }
+}
+
+/// Attach a mapping's recorded freshness (and a `stale` flag when it is `cached` and past its
+/// TTL) to one provenance mapping entry.
+fn attach_freshness(k: &Kernel, tenant: Option<&str>, m: &mut J) {
+    let (Some(source), Some(pt)) = (
+        m.get("source").and_then(|s| s.as_str()),
+        m.get("physical_type").and_then(|p| p.as_str()),
+    ) else {
+        return;
+    };
+    let Some(mut fresh) =
+        crate::sources::import::container_freshness(k, &read_subject(tenant), source, pt)
+    else {
+        return;
+    };
+    let ttl = m.get("ttl_secs").and_then(|v| v.as_u64());
+    if m.get("storage").and_then(|s| s.as_str()) == Some("cached")
+        && crate::sources::import::freshness_is_stale(&fresh, ttl, crate::sources::import::now_ms())
+    {
+        fresh["stale"] = json!(true);
+    }
+    m["freshness"] = fresh;
 }
 
 /// The internal reader subject `enrich_provenance_freshness` uses to read a freshness record.
@@ -618,6 +627,8 @@ mod provenance_fuzz_tests {
             physical_of: BTreeMap::new(),
             identity: vec![],
             storage: "materialized".into(),
+            ttl_secs: None,
+            watermark: None,
         }
     }
 

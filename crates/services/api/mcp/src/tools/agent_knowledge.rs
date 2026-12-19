@@ -1261,9 +1261,20 @@ pub(crate) fn tool_describe_class(k: &Kernel, args: &J) -> Result<J, String> {
                         m.get("source").and_then(|s| s.as_str()),
                         m.get("physical_type").and_then(|p| p.as_str()),
                     ) {
-                        if let Some(fresh) =
+                        if let Some(mut fresh) =
                             crate::sources::import::container_freshness(k, &subject, source, pt)
                         {
+                            // P1-1: a `cached` mapping past its TTL is reported stale.
+                            let ttl = m.get("ttl_secs").and_then(|v| v.as_u64());
+                            if m.get("storage").and_then(|s| s.as_str()) == Some("cached")
+                                && crate::sources::import::freshness_is_stale(
+                                    &fresh,
+                                    ttl,
+                                    crate::sources::import::now_ms(),
+                                )
+                            {
+                                fresh["stale"] = json!(true);
+                            }
                             m["freshness"] = fresh;
                         }
                     }
@@ -1299,7 +1310,7 @@ fn describe_class_json(def: &aikoql_kernel::OntologyDef, class: &str) -> J {
         .iter()
         .filter(|m| m.class == class)
         .map(|m| {
-            json!({
+            let mut j = json!({
                 "source": m.source,
                 "physical_type": m.physical_type,
                 "property_map": m.property_map,
@@ -1309,7 +1320,14 @@ fn describe_class_json(def: &aikoql_kernel::OntologyDef, class: &str) -> J {
                     "name": l.name, "column": l.column, "target_source": l.target_source,
                     "target_type": l.target_type, "target_column": l.target_column,
                 })).collect::<Vec<_>>(),
-            })
+            });
+            if let Some(ttl) = m.ttl_secs {
+                j["ttl_secs"] = json!(ttl);
+            }
+            if let Some(w) = &m.watermark {
+                j["watermark"] = json!(w);
+            }
+            j
         })
         .collect();
     mappings.sort_by(|a, b| {
@@ -1789,6 +1807,8 @@ mod ontology_context_tests {
             },
         );
         def.mappings.push(MappingEntry {
+            ttl_secs: None,
+            watermark: None,
             source: "nyc_food".into(),
             physical_type: "nyc_food:restaurant_inspections".into(),
             class: "RestaurantInspection".into(),
@@ -1881,6 +1901,8 @@ mod ontology_context_tests {
         use aikoql_kernel::knowledge::ontology::{Cardinality, RelDef};
         let mut def = two_class_def();
         def.mappings.push(MappingEntry {
+            ttl_secs: None,
+            watermark: None,
             source: "nyc_food".into(),
             physical_type: "nyc_food:restaurant_inspections".into(),
             class: "RestaurantInspection".into(),
@@ -1964,6 +1986,64 @@ mod ontology_context_tests {
         );
         assert!(
             out["mappings"][0]["freshness"]["as_of_ms"].is_number(),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn describe_class_surfaces_cached_ttl_and_reports_stale_when_expired() {
+        use aikoql_kernel::Value;
+        use std::collections::BTreeMap;
+        let k = crate::tests::m2_kernel("describe-stale");
+        super::tool_save_ontology(
+            &k,
+            &serde_json::json!({"subject": "admin", "roles": ["admin"], "definition": {
+                "namespace": "global", "version": "1",
+                "classes": [{"name": "Inspection", "properties": ["id"]}],
+                "property_defs": [{"name": "id", "type": "Text"}],
+                "mappings": [
+                    {"source": "crm", "physical_type": "crm:inspections", "class": "Inspection",
+                     "property_map": {}, "storage": "cached", "ttl_secs": 1, "watermark": "inspection_date"},
+                ],
+            }}),
+        )
+        .expect("ontology");
+        let subject = crate::Subject::with_roles("admin", &["admin"]).internal();
+        let mut props = BTreeMap::new();
+        props.insert("source".into(), Value::Text("crm".into()));
+        props.insert(
+            "physical_type".into(),
+            Value::Text("crm:inspections".into()),
+        );
+        props.insert("run_id".into(), Value::Text("r1".into()));
+        props.insert("truncated".into(), Value::Bool(false));
+        props.insert("imported".into(), Value::Int(9));
+        // 10 seconds ago, far past the 1-second TTL
+        props.insert(
+            "as_of_ms".into(),
+            Value::Int(crate::sources::import::now_ms() - 10_000),
+        );
+        k.write_source_freshness(&subject, "crm", "crm:inspections", props)
+            .unwrap();
+
+        let out = super::tool_describe_class(
+            &k,
+            &serde_json::json!({"class": "Inspection", "subject": "admin", "roles": ["admin"]}),
+        )
+        .unwrap();
+        assert_eq!(
+            out["mappings"][0]["ttl_secs"],
+            serde_json::json!(1),
+            "{out}"
+        );
+        assert_eq!(
+            out["mappings"][0]["watermark"],
+            serde_json::json!("inspection_date"),
+            "{out}"
+        );
+        assert_eq!(
+            out["mappings"][0]["freshness"]["stale"],
+            serde_json::json!(true),
             "{out}"
         );
     }
