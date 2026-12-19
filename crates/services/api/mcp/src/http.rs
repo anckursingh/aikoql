@@ -166,6 +166,18 @@ pub(crate) fn registry_for(tenant: Option<&str>) -> Option<Arc<OntologyRegistry>
     current_ontology()
 }
 
+/// Strict tenant-scoped registry lookup (P1-5): returns `None` when `tenant`
+/// is `Some(t)` and `t` has no ontology of its own — never falls back to the
+/// global/untenanted ontology.
+pub(crate) fn registry_for_strict(tenant: Option<&str>) -> Option<Arc<OntologyRegistry>> {
+    match tenant {
+        Some(t) => TENANT_ONTOLOGIES
+            .get()
+            .and_then(|slot| slot.read().unwrap().get(t).cloned()), // justified: poison is unrecoverable
+        None => current_ontology(),
+    }
+}
+
 /// How many per-tenant registries are held (bounded by tenants that have an
 /// ontology — never by the tenant strings callers supply).
 #[cfg(test)]

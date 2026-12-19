@@ -135,6 +135,12 @@ pub struct ClassDef {
     /// subclass also carries its ancestors'). Empty for every class in a
     /// legacy ontology — see [`OntologyRegistry::class_properties`].
     pub properties: Vec<String>,
+    /// Optional vocabulary-neutral policy domain identifier (P1-5 / ADR-0009).
+    pub domain: Option<String>,
+    /// Optional vocabulary-neutral classification hint (e.g. `"public"`, `"restricted"`).
+    pub classification: Option<String>,
+    /// Optional vocabulary-neutral sensitivity marker (e.g. `"pii"`, `"confidential"`).
+    pub sensitivity: Option<String>,
     /// Keys this server does not know, kept as stored so a save never drops them.
     pub extra: Extra,
 }
@@ -174,6 +180,10 @@ pub struct PropertyDef {
     pub currency_property: Option<String>,
     /// `(precision, scale)` when the value is a decimal of that exact shape.
     pub decimal: Option<(u32, u32)>,
+    /// Optional vocabulary-neutral classification hint (P1-5 / ADR-0009).
+    pub classification: Option<String>,
+    /// Optional vocabulary-neutral sensitivity marker (e.g. `"pii"`, `"confidential"`).
+    pub sensitivity: Option<String>,
     /// Keys this server does not know, kept as stored so a save never drops them.
     pub extra: Extra,
 }
@@ -209,10 +219,11 @@ pub struct MappingEntry {
     /// recency (a high-water mark), e.g. an `inspection_date`. Surfaced so an
     /// agent knows what drives recency; the value itself is computed at import.
     pub watermark: Option<String>,
-    /// AIKOQL P1-4: when true, the container holds events, so two rows with the
-    /// same keyed identity (or, keyless, the same content) are distinct occurrences
-    /// and are imported as separate objects, not refused. Default false: duplicate
-    /// identities are refused loudly, never silently collapsed.
+    /// AIKOQL P1-4: when true, the container holds keyless events, so two rows
+    /// with identical content are distinct occurrences and import as separate
+    /// objects, not refused. Default false: duplicate keyless content is refused
+    /// loudly, never silently collapsed. Cannot be combined with a declared
+    /// `identity` key.
     pub allow_duplicates: bool,
     /// Relationships this container's rows have to rows of another container,
     /// declared by column values rather than by a source foreign key.
@@ -220,6 +231,14 @@ pub struct MappingEntry {
     /// Properties of a canonical entity that this container's rows assert, so
     /// rows of different sources about one thing can be reconciled.
     pub asserts: Vec<AssertDef>,
+    /// Optional vocabulary-neutral policy domain identifier (P1-5 / ADR-0009).
+    pub domain: Option<String>,
+    /// Optional vocabulary-neutral classification hint (overrides class hint on import/plan).
+    pub classification: Option<String>,
+    /// Optional vocabulary-neutral sensitivity marker (P1-5 / ADR-0009).
+    pub sensitivity: Option<String>,
+    /// Optional vocabulary-neutral authority/trust label (independent of `asserts[].rank`).
+    pub authority: Option<String>,
     /// Keys this server does not know, kept as stored so a save never drops them.
     pub extra: Extra,
 }
@@ -404,7 +423,15 @@ pub(crate) const TOP_KEYS: &[&str] = &[
     "constraints",
     "crosswalks",
 ];
-const CLASS_KEYS: &[&str] = &["name", "parent", "description", "properties"];
+const CLASS_KEYS: &[&str] = &[
+    "name",
+    "parent",
+    "description",
+    "properties",
+    "domain",
+    "classification",
+    "sensitivity",
+];
 const REL_KEYS: &[&str] = &["name", "domain", "range", "cardinality", "max_count"];
 const PROP_KEYS: &[&str] = &[
     "name",
@@ -416,6 +443,8 @@ const PROP_KEYS: &[&str] = &[
     "currency_property",
     "precision",
     "scale",
+    "classification",
+    "sensitivity",
 ];
 const CROSSWALK_KEYS: &[&str] = &["a", "b"];
 const CROSSWALK_ENDPOINT_KEYS: &[&str] = &["class", "source", "container", "field"];
@@ -452,6 +481,10 @@ const MAPPING_KEYS: &[&str] = &[
     "allow_duplicates",
     "links",
     "asserts",
+    "domain",
+    "classification",
+    "sensitivity",
+    "authority",
 ];
 const LINK_KEYS: &[&str] = &[
     "name",
@@ -494,6 +527,25 @@ pub(crate) fn opt_text(
         None | Some(Value::Null) => Ok(None),
         Some(Value::Text(s)) => Ok(Some(s.clone())),
         Some(v) => Err(wrong(what, key, "text", v)),
+    }
+}
+
+pub(crate) fn opt_nonempty_text(
+    m: &BTreeMap<String, Value>,
+    key: &str,
+    what: &str,
+) -> KResult<Option<String>> {
+    match opt_text(m, key, what)? {
+        Some(s) if s.trim().is_empty() => Err(KError::InvalidObject(format!(
+            "{what} {key} must not be empty"
+        ))),
+        Some(s) if s.chars().count() > 128 => Err(KError::InvalidObject(format!(
+            "{what} {key} must be at most 128 characters"
+        ))),
+        Some(s) if s.chars().any(char::is_control) => Err(KError::InvalidObject(format!(
+            "{what} {key} must not contain control characters"
+        ))),
+        other => Ok(other),
     }
 }
 
@@ -751,6 +803,15 @@ impl OntologyDef {
                     Value::List(cd.properties.iter().cloned().map(Value::Text).collect()),
                 );
             }
+            if let Some(d) = &cd.domain {
+                cm.insert("domain".into(), Value::Text(d.clone()));
+            }
+            if let Some(c) = &cd.classification {
+                cm.insert("classification".into(), Value::Text(c.clone()));
+            }
+            if let Some(s) = &cd.sensitivity {
+                cm.insert("sensitivity".into(), Value::Text(s.clone()));
+            }
             classes_list.push(Value::Map(cm));
         }
         m.insert("classes".into(), Value::List(classes_list));
@@ -800,6 +861,12 @@ impl OntologyDef {
                 pm.insert("precision".into(), Value::Int(i64::from(p)));
                 pm.insert("scale".into(), Value::Int(i64::from(sc)));
             }
+            if let Some(c) = &pd.classification {
+                pm.insert("classification".into(), Value::Text(c.clone()));
+            }
+            if let Some(s) = &pd.sensitivity {
+                pm.insert("sensitivity".into(), Value::Text(s.clone()));
+            }
             props_list.push(Value::Map(pm));
         }
         m.insert("property_defs".into(), Value::List(props_list));
@@ -836,6 +903,18 @@ impl OntologyDef {
             }
             if me.allow_duplicates {
                 mm.insert("allow_duplicates".into(), Value::Bool(true));
+            }
+            if let Some(d) = &me.domain {
+                mm.insert("domain".into(), Value::Text(d.clone()));
+            }
+            if let Some(c) = &me.classification {
+                mm.insert("classification".into(), Value::Text(c.clone()));
+            }
+            if let Some(s) = &me.sensitivity {
+                mm.insert("sensitivity".into(), Value::Text(s.clone()));
+            }
+            if let Some(a) = &me.authority {
+                mm.insert("authority".into(), Value::Text(a.clone()));
             }
             if !me.links.is_empty() {
                 let list = me
@@ -986,6 +1065,9 @@ impl OntologyDef {
             let parent = opt_text(cm, "parent", &what)?;
             let description = opt_text(cm, "description", &what)?;
             let properties = text_list(cm, "properties", &what)?;
+            let domain = opt_nonempty_text(cm, "domain", &what)?;
+            let classification = opt_nonempty_text(cm, "classification", &what)?;
+            let sensitivity = opt_nonempty_text(cm, "sensitivity", &what)?;
             classes.insert(
                 name.clone(),
                 ClassDef {
@@ -993,6 +1075,9 @@ impl OntologyDef {
                     parent,
                     description,
                     properties,
+                    domain,
+                    classification,
+                    sensitivity,
                     extra: Extra::unknown(cm, CLASS_KEYS),
                 },
             );
@@ -1078,6 +1163,8 @@ impl OntologyDef {
                     )))
                 }
             };
+            let classification = opt_nonempty_text(pm, "classification", &what)?;
+            let sensitivity = opt_nonempty_text(pm, "sensitivity", &what)?;
             property_defs.insert(
                 name.clone(),
                 PropertyDef {
@@ -1089,6 +1176,8 @@ impl OntologyDef {
                     currency,
                     currency_property,
                     decimal,
+                    classification,
+                    sensitivity,
                     extra: Extra::unknown(pm, PROP_KEYS),
                 },
             );
@@ -1178,6 +1267,10 @@ impl OntologyDef {
                     });
                 }
             }
+            let domain = opt_nonempty_text(mm, "domain", &what)?;
+            let classification = opt_nonempty_text(mm, "classification", &what)?;
+            let sensitivity = opt_nonempty_text(mm, "sensitivity", &what)?;
+            let authority = opt_nonempty_text(mm, "authority", &what)?;
             mappings.push(MappingEntry {
                 source,
                 physical_type,
@@ -1190,6 +1283,10 @@ impl OntologyDef {
                 allow_duplicates,
                 links,
                 asserts,
+                domain,
+                classification,
+                sensitivity,
+                authority,
                 extra: Extra::unknown(mm, MAPPING_KEYS),
             });
         }
@@ -1382,6 +1479,12 @@ impl OntologyDef {
                 return Err(KError::InvalidObject(format!(
                     "ontology mapping for '{}' references unknown class '{}'",
                     me.physical_type, me.class
+                )));
+            }
+            if me.allow_duplicates && !me.identity.is_empty() {
+                return Err(KError::InvalidObject(format!(
+                    "ontology mapping for '{}' cannot set allow_duplicates with a declared identity key",
+                    me.physical_type
                 )));
             }
         }
@@ -3238,6 +3341,117 @@ mod tests {
         }
         let err = OntologyDef::from_property_map(&junk).unwrap_err();
         assert!(format!("{err:?}").contains("allow_duplicates"), "{err:?}");
+    }
+
+    #[test]
+    fn allow_duplicates_with_identity_is_rejected_by_validate() {
+        let mut def = sample_ontology();
+        def.mappings[0].allow_duplicates = true;
+        def.mappings[0].identity = vec!["id".into()];
+        let err = def.validate().expect_err("identity + allow_duplicates");
+        assert!(err.to_string().contains("allow_duplicates"), "{err}");
+        def.mappings[0].identity.clear();
+        assert!(def.validate().is_ok(), "keyless allow_duplicates is valid");
+    }
+
+    #[test]
+    fn policy_metadata_round_trips_and_omits_when_absent() {
+        let mut def = sample_ontology();
+        // absent fields are not encoded (byte-compat)
+        let plain = def.to_property_map();
+        if let Some(Value::List(cs)) = plain.get("classes") {
+            if let Value::Map(cm) = &cs[0] {
+                assert!(!cm.contains_key("domain"));
+                assert!(!cm.contains_key("classification"));
+                assert!(!cm.contains_key("sensitivity"));
+            }
+        }
+        // set fields round-trip cleanly
+        let cname = def.classes.keys().next().unwrap().clone();
+        let cd = def.classes.get_mut(&cname).unwrap();
+        cd.domain = Some("finance".into());
+        cd.classification = Some("restricted".into());
+        cd.sensitivity = Some("pii".into());
+        let pname = def.property_defs.keys().next().unwrap().clone();
+        let pd = def.property_defs.get_mut(&pname).unwrap();
+        pd.classification = Some("internal".into());
+        pd.sensitivity = Some("confidential".into());
+        def.mappings[0].domain = Some("ledger".into());
+        def.mappings[0].classification = Some("restricted".into());
+        def.mappings[0].sensitivity = Some("pii".into());
+        def.mappings[0].authority = Some("system_of_record".into());
+
+        let encoded = def.to_property_map();
+        let back = OntologyDef::from_property_map(&encoded).unwrap();
+        assert_eq!(back.classes[&cname].domain.as_deref(), Some("finance"));
+        assert_eq!(
+            back.classes[&cname].classification.as_deref(),
+            Some("restricted")
+        );
+        assert_eq!(back.classes[&cname].sensitivity.as_deref(), Some("pii"));
+        assert_eq!(
+            back.property_defs[&pname].classification.as_deref(),
+            Some("internal")
+        );
+        assert_eq!(
+            back.property_defs[&pname].sensitivity.as_deref(),
+            Some("confidential")
+        );
+        assert_eq!(back.mappings[0].domain.as_deref(), Some("ledger"));
+        assert_eq!(
+            back.mappings[0].classification.as_deref(),
+            Some("restricted")
+        );
+        assert_eq!(back.mappings[0].sensitivity.as_deref(), Some("pii"));
+        assert_eq!(
+            back.mappings[0].authority.as_deref(),
+            Some("system_of_record")
+        );
+
+        // blank and non-string values are refused strictly
+        let mut bad_empty = encoded.clone();
+        if let Some(Value::List(ms)) = bad_empty.get_mut("mappings") {
+            if let Value::Map(mm) = &mut ms[0] {
+                mm.insert("classification".into(), Value::Text("  ".into()));
+            }
+        }
+        assert!(OntologyDef::from_property_map(&bad_empty)
+            .unwrap_err()
+            .to_string()
+            .contains("classification"));
+
+        let mut bad_type = encoded;
+        if let Some(Value::List(ms)) = bad_type.get_mut("mappings") {
+            if let Value::Map(mm) = &mut ms[0] {
+                mm.insert("sensitivity".into(), Value::Int(1));
+            }
+        }
+        assert!(OntologyDef::from_property_map(&bad_type)
+            .unwrap_err()
+            .to_string()
+            .contains("sensitivity"));
+
+        let mut bad_ctrl = def.to_property_map();
+        if let Some(Value::List(ms)) = bad_ctrl.get_mut("mappings") {
+            if let Value::Map(mm) = &mut ms[0] {
+                mm.insert("domain".into(), Value::Text("bad\ndomain".into()));
+            }
+        }
+        assert!(OntologyDef::from_property_map(&bad_ctrl)
+            .unwrap_err()
+            .to_string()
+            .contains("control"));
+
+        let mut bad_len = def.to_property_map();
+        if let Some(Value::List(ms)) = bad_len.get_mut("mappings") {
+            if let Value::Map(mm) = &mut ms[0] {
+                mm.insert("authority".into(), Value::Text("a".repeat(129)));
+            }
+        }
+        assert!(OntologyDef::from_property_map(&bad_len)
+            .unwrap_err()
+            .to_string()
+            .contains("128"));
     }
 
     #[test]

@@ -142,6 +142,16 @@ pub(crate) fn compile(
     fallback: &OntologyRegistry,
 ) -> Result<SemanticCompile, String> {
     let hot = crate::http::registry_for(subject.tenant.as_deref().or(tenant));
+    compile_with_registry(query, subject, tenant, hot, fallback)
+}
+
+pub(crate) fn compile_with_registry(
+    query: &str,
+    subject: &Subject,
+    _tenant: Option<&str>,
+    hot: Option<std::sync::Arc<OntologyRegistry>>,
+    fallback: &OntologyRegistry,
+) -> Result<SemanticCompile, String> {
     let ont = hot.as_deref().unwrap_or(fallback);
     match aikoql_compiler::resolve::compile_semantic(
         query,
@@ -174,6 +184,8 @@ pub(crate) fn compile(
                     mapping: None,
                     joined: vec![],
                     join: None,
+                    traverses: vec![],
+                    properties: vec![],
                 }],
                 class: None,
                 warnings: vec![],
@@ -506,6 +518,18 @@ fn mapping_json(m: &MappingUsed) -> J {
     if let Some(w) = &m.watermark {
         j["watermark"] = json!(w);
     }
+    if let Some(d) = &m.domain {
+        j["domain"] = json!(d);
+    }
+    if let Some(c) = &m.classification {
+        j["classification"] = json!(c);
+    }
+    if let Some(s) = &m.sensitivity {
+        j["sensitivity"] = json!(s);
+    }
+    if let Some(a) = &m.authority {
+        j["authority"] = json!(a);
+    }
     j
 }
 
@@ -564,14 +588,50 @@ fn read_subject(tenant: Option<&str>) -> Subject {
 }
 
 /// What a compile resolved, for explain: the ontology version, the class, each plan's source
-/// and operators, the sources a JOIN reads, the merge and the warnings.
+/// and operators, the sources a JOIN or TRAVERSE reads, referenced properties, aggregated scope
+/// metadata for composed PDPs, the merge and the warnings.
 pub(crate) fn explain(c: &SemanticCompile) -> J {
+    let mut scope_sources = std::collections::BTreeSet::new();
+    let mut scope_physical = std::collections::BTreeSet::new();
+    let mut scope_classes = std::collections::BTreeSet::new();
+    let mut scope_props = std::collections::BTreeSet::new();
+    let mut scope_domains = std::collections::BTreeSet::new();
+    let mut scope_classifications = std::collections::BTreeSet::new();
+    let mut scope_sensitivities = std::collections::BTreeSet::new();
+    let mut record = |m: &MappingUsed| {
+        scope_sources.insert(m.source.clone());
+        scope_physical.insert(m.physical_type.clone());
+        scope_classes.insert(m.class.clone());
+        if let Some(d) = &m.domain {
+            scope_domains.insert(d.clone());
+        }
+        if let Some(cl) = &m.classification {
+            scope_classifications.insert(cl.clone());
+        }
+        if let Some(s) = &m.sensitivity {
+            scope_sensitivities.insert(s.clone());
+        }
+    };
     let plans: Vec<J> = c
         .plans
         .iter()
         .map(|p| {
             let optimized = aikoql_compiler::planner::Planner::optimize(&p.plan);
             let mut j = p.mapping.as_ref().map_or_else(|| json!({}), mapping_json);
+            if let Some(m) = &p.mapping {
+                record(m);
+            }
+            for jm in &p.joined {
+                record(jm);
+            }
+            for t in &p.traverses {
+                for tm in &t.targets {
+                    record(tm);
+                }
+            }
+            for prop in &p.properties {
+                scope_props.insert(prop.clone());
+            }
             j["description"] = json!(p.plan.description);
             j["operators"] = json!(aikoql_compiler::planner::Planner::physicalize(&optimized)
                 .operators
@@ -579,6 +639,26 @@ pub(crate) fn explain(c: &SemanticCompile) -> J {
                 .map(|po| format!("{:?}", po.op))
                 .collect::<Vec<_>>());
             j["joined"] = p.joined.iter().map(mapping_json).collect();
+            j["properties"] = json!(p.properties);
+            if let Some(join) = &p.join {
+                j["join"] = json!({
+                    "kind": format!("{:?}", join.kind),
+                    "on_left": join.on_left,
+                    "on_right": join.on_right,
+                });
+            }
+            if !p.traverses.is_empty() {
+                j["traverses"] = json!(p
+                    .traverses
+                    .iter()
+                    .map(|t| json!({
+                        "rel_type": t.rel_type,
+                        "depth": t.depth,
+                        "target_class": t.target_class,
+                        "targets": t.targets.iter().map(mapping_json).collect::<Vec<_>>(),
+                    }))
+                    .collect::<Vec<_>>());
+            }
             j
         })
         .collect();
@@ -590,6 +670,15 @@ pub(crate) fn explain(c: &SemanticCompile) -> J {
         })),
         "class": c.class,
         "plans": plans,
+        "scope": {
+            "sources": scope_sources.into_iter().collect::<Vec<_>>(),
+            "physical_types": scope_physical.into_iter().collect::<Vec<_>>(),
+            "classes": scope_classes.into_iter().collect::<Vec<_>>(),
+            "properties": scope_props.into_iter().collect::<Vec<_>>(),
+            "domains": scope_domains.into_iter().collect::<Vec<_>>(),
+            "classifications": scope_classifications.into_iter().collect::<Vec<_>>(),
+            "sensitivities": scope_sensitivities.into_iter().collect::<Vec<_>>(),
+        },
         "merge": c.merge.as_ref().map(|m| json!({
             "order": m.order.iter().map(|k| json!({"field": k.field, "desc": k.desc})).collect::<Vec<_>>(),
             "offset": m.offset,
@@ -629,6 +718,10 @@ mod provenance_fuzz_tests {
             storage: "materialized".into(),
             ttl_secs: None,
             watermark: None,
+            domain: None,
+            classification: None,
+            sensitivity: None,
+            authority: None,
         }
     }
 
@@ -658,6 +751,8 @@ mod provenance_fuzz_tests {
                     }),
                     // the resolver's invariant: a joined list rides a join clause only
                     joined: Vec::new(),
+                    traverses: Vec::new(),
+                    properties: Vec::new(),
                 })
                 .collect::<Vec<_>>();
             let plans = plans

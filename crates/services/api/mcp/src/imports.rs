@@ -124,9 +124,13 @@ impl<'k> ImportSink<'k> {
             return hold(ko.koid);
         }
         if let Some(h) = &head {
-            // ponytail: compares properties+relationships only — connector
-            // metadata derives from the source schema and is stable per type.
-            if h.properties == ko.properties && h.relationships == ko.relationships {
+            // compares properties, relationships, and policy-relevant security fields
+            // (acl, classification) so classification/ACL changes land on re-import.
+            if h.properties == ko.properties
+                && h.relationships == ko.relationships
+                && h.security.acl == ko.security.acl
+                && h.security.classification == ko.security.classification
+            {
                 return Ok(false);
             }
         }

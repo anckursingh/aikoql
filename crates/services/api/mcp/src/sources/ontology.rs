@@ -164,21 +164,29 @@ fn merge(existing: Option<&J>, draft: &J) -> Merged {
                     && e["class"] == m["class"]
             }) {
                 if maps[i]["identity"] != want {
-                    let had = maps[i]["identity"]
-                        .as_array()
-                        .is_some_and(|a| !a.is_empty());
-                    let ours = classes
-                        .iter()
-                        .find(|c| c["name"] == maps[i]["class"])
-                        .is_some_and(|c| written_by_discovery(c, &maps));
-                    if !had || ours {
-                        maps[i]["identity"] = want;
-                    } else {
+                    if maps[i]["allow_duplicates"] == J::Bool(true) {
                         warnings.push(format!(
-                            "{} {} already has an identity key written by hand; kept as is",
+                            "{} {} has allow_duplicates enabled; skipped attaching identity key",
                             m["source"].as_str().unwrap_or(""),
                             m["physical_type"].as_str().unwrap_or("")
                         ));
+                    } else {
+                        let had = maps[i]["identity"]
+                            .as_array()
+                            .is_some_and(|a| !a.is_empty());
+                        let ours = classes
+                            .iter()
+                            .find(|c| c["name"] == maps[i]["class"])
+                            .is_some_and(|c| written_by_discovery(c, &maps));
+                        if !had || ours {
+                            maps[i]["identity"] = want;
+                        } else {
+                            warnings.push(format!(
+                                "{} {} already has an identity key written by hand; kept as is",
+                                m["source"].as_str().unwrap_or(""),
+                                m["physical_type"].as_str().unwrap_or("")
+                            ));
+                        }
                     }
                 }
             }

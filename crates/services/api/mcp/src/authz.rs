@@ -7,6 +7,11 @@ use crate::session::TrustMode;
 /// AG-34 — the role a read-scoped OAuth token (`mcp:read`) carries.
 pub(crate) const READ_SCOPE_ROLE: &str = "scope:read";
 
+/// P1-5: `viewer` and `reader` are both read-only least-privilege roles.
+fn is_read_only_role(role: &str) -> bool {
+    role == "viewer" || role == "reader"
+}
+
 /// AG-34 — what an `mcp:read` token may call: an allowlist, so a tool is a
 /// write until classified here (fail-closed). `aikoql` is checked further:
 /// only a MATCH statement reads.
@@ -78,10 +83,9 @@ pub(crate) fn check_scope(
     args: &serde_json::Value,
 ) -> Result<(), (i64, String)> {
     let read_scoped = roles.iter().any(|r| r == READ_SCOPE_ROLE);
-    // Task 6 / MEM-VIEWER: the viewer role is read-only through `aikoql`
-    // too (only a MATCH reads) — in every mode: a read-only memory token
-    // handed to an agent must not write, licence or not.
-    let viewer = roles.iter().any(|r| r == "viewer");
+    // Task 6 / MEM-VIEWER / P1-5: viewer and reader roles are read-only through
+    // `aikoql` too (only a MATCH reads) — in every mode.
+    let viewer = roles.iter().any(|r| is_read_only_role(r));
     if !read_scoped && !viewer {
         return Ok(());
     }
@@ -172,6 +176,8 @@ pub(crate) fn check_capability(
         ("register_source", &["admin"]),
         ("source_update", &["admin"]),
         ("source_remove", &["admin"]),
+        // P1-5: entity_resolve mutates canonical/claim/contradiction records (matches REST)
+        ("entity_resolve", &["admin"]),
     ];
 
     for (restricted_tool, allowed_roles) in restricted {
@@ -189,13 +195,12 @@ pub(crate) fn check_capability(
         }
     }
 
-    // Task 6 / MEM-VIEWER: the viewer role reaches read tools only — the
-    // same READ_TOOLS allowlist an mcp:read token carries (fail-closed), in
-    // every mode (community mode used to leave the role uninterpreted).
-    if roles.iter().any(|r| r == "viewer") && !READ_TOOLS.contains(&tool) {
+    // Task 6 / MEM-VIEWER / P1-5: viewer and reader roles reach read tools only —
+    // the same READ_TOOLS allowlist an mcp:read token carries (fail-closed).
+    if roles.iter().any(|r| is_read_only_role(r)) && !READ_TOOLS.contains(&tool) {
         return Err((
             -32001,
-            format!("capability denied: viewer role is read-only — tool '{tool}' writes"),
+            format!("capability denied: read-only role is read-only — tool '{tool}' writes"),
         ));
     }
     Ok(())
@@ -267,7 +272,7 @@ pub(crate) fn check_rest(roles: &[String], admin_only: bool) -> Result<(), ApiEr
         return Ok(());
     }
     if crate::session::users().is_none() {
-        return if roles.iter().any(|r| r == "viewer") {
+        return if roles.iter().any(|r| is_read_only_role(r)) {
             Err(ApiError::Forbidden("viewer role is read-only"))
         } else {
             Ok(())
@@ -276,7 +281,7 @@ pub(crate) fn check_rest(roles: &[String], admin_only: bool) -> Result<(), ApiEr
     if admin_only {
         return Err(ApiError::Forbidden("admin role required"));
     }
-    if roles.iter().any(|r| r == "viewer") {
+    if roles.iter().any(|r| is_read_only_role(r)) {
         return Err(ApiError::Forbidden("viewer role is read-only"));
     }
     Ok(())
@@ -409,5 +414,37 @@ mod tests {
         // Non-epistemic tools are unaffected.
         assert!(check_capability(TrustMode::Stdio, &analyst, "aikoql").is_ok());
         assert!(check_capability(TrustMode::Stdio, &analyst, "remember").is_ok());
+    }
+
+    #[test]
+    fn p15_reader_role_is_read_only_and_entity_resolve_is_admin_only() {
+        for role in ["reader", "viewer"] {
+            let r = roles(&[role]);
+            assert!(check_capability(TrustMode::Tcp, &r, "aikoql").is_ok());
+            assert!(check_capability(TrustMode::Tcp, &r, "entity_claims").is_ok());
+            assert!(check_capability(TrustMode::Tcp, &r, "query_plan").is_ok());
+            assert!(check_capability(TrustMode::Tcp, &r, "remember").is_err());
+            assert!(check_capability(TrustMode::Tcp, &r, "entity_resolve").is_err());
+            assert!(
+                check_scope(
+                    &r,
+                    "aikoql",
+                    &serde_json::json!({"query": "MATCH Item RETURN *"})
+                )
+                .is_ok(),
+                "{role}"
+            );
+            assert!(
+                check_scope(
+                    &r,
+                    "aikoql",
+                    &serde_json::json!({"query": "CREATE Item name == \"x\""})
+                )
+                .is_err(),
+                "{role}"
+            );
+        }
+        assert!(check_capability(TrustMode::Tcp, &roles(&["analyst"]), "entity_resolve").is_err());
+        assert!(check_capability(TrustMode::Tcp, &roles(&["admin"]), "entity_resolve").is_ok());
     }
 }

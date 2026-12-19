@@ -1118,6 +1118,39 @@ fn ontology_context_json(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
+    let mut domains = BTreeSet::new();
+    let mut classifications = BTreeSet::new();
+    let mut sensitivities = BTreeSet::new();
+    for c in def.classes.values() {
+        if let Some(d) = &c.domain {
+            domains.insert(d.clone());
+        }
+        if let Some(cl) = &c.classification {
+            classifications.insert(cl.clone());
+        }
+        if let Some(s) = &c.sensitivity {
+            sensitivities.insert(s.clone());
+        }
+    }
+    for p in def.property_defs.values() {
+        if let Some(cl) = &p.classification {
+            classifications.insert(cl.clone());
+        }
+        if let Some(s) = &p.sensitivity {
+            sensitivities.insert(s.clone());
+        }
+    }
+    for m in &def.mappings {
+        if let Some(d) = &m.domain {
+            domains.insert(d.clone());
+        }
+        if let Some(cl) = &m.classification {
+            classifications.insert(cl.clone());
+        }
+        if let Some(s) = &m.sensitivity {
+            sensitivities.insert(s.clone());
+        }
+    }
     let class_properties: usize = def.classes.values().map(|c| c.properties.len()).sum();
     json!({
         "active": true,
@@ -1143,6 +1176,11 @@ fn ontology_context_json(
         "classes": classes,
         "relationships": relationships,
         "sources": sources,
+        "policy_metadata": {
+            "domains": domains.into_iter().collect::<Vec<_>>(),
+            "classifications": classifications.into_iter().collect::<Vec<_>>(),
+            "sensitivities": sensitivities.into_iter().collect::<Vec<_>>(),
+        },
     })
 }
 
@@ -1294,14 +1332,21 @@ fn describe_class_json(def: &aikoql_kernel::OntologyDef, class: &str) -> J {
         .iter()
         .filter_map(|p| def.property_defs.get(p))
         .map(|p| {
-            json!({
+            let mut j = json!({
                 "name": p.name,
                 "value_type": p.value_type,
                 "required": p.required,
                 "nullable": p.nullable,
                 "unit": p.unit,
                 "currency": p.currency,
-            })
+            });
+            if let Some(cl) = &p.classification {
+                j["classification"] = json!(cl);
+            }
+            if let Some(s) = &p.sensitivity {
+                j["sensitivity"] = json!(s);
+            }
+            j
         })
         .collect();
     properties.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
@@ -1316,6 +1361,7 @@ fn describe_class_json(def: &aikoql_kernel::OntologyDef, class: &str) -> J {
                 "property_map": m.property_map,
                 "identity": m.identity,
                 "storage": m.storage(),
+                "allow_duplicates": m.allow_duplicates,
                 "links": m.links.iter().map(|l| json!({
                     "name": l.name, "column": l.column, "target_source": l.target_source,
                     "target_type": l.target_type, "target_column": l.target_column,
@@ -1326,6 +1372,30 @@ fn describe_class_json(def: &aikoql_kernel::OntologyDef, class: &str) -> J {
             }
             if let Some(w) = &m.watermark {
                 j["watermark"] = json!(w);
+            }
+            if let Some(d) = &m.domain {
+                j["domain"] = json!(d);
+            }
+            if let Some(cl) = &m.classification {
+                j["classification"] = json!(cl);
+            }
+            if let Some(s) = &m.sensitivity {
+                j["sensitivity"] = json!(s);
+            }
+            if let Some(a) = &m.authority {
+                j["authority"] = json!(a);
+            }
+            if !m.asserts.is_empty() {
+                j["asserts"] = json!(m
+                    .asserts
+                    .iter()
+                    .map(|a| json!({
+                        "class": a.class,
+                        "key_column": a.key_column,
+                        "properties": a.properties,
+                        "rank": a.rank,
+                    }))
+                    .collect::<Vec<_>>());
             }
             j
         })
@@ -1354,7 +1424,7 @@ fn describe_class_json(def: &aikoql_kernel::OntologyDef, class: &str) -> J {
         .map(|r| json!({"name": r.name, "domain": r.domain, "cardinality": r.cardinality.as_ref().map(|c| c.as_str().to_string())}))
         .collect();
     inbound.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
-    json!({
+    let mut out = json!({
         "class": class,
         "found": true,
         "parent": c.parent,
@@ -1363,7 +1433,17 @@ fn describe_class_json(def: &aikoql_kernel::OntologyDef, class: &str) -> J {
         "mappings": mappings,
         "outbound_relationships": outbound,
         "inbound_relationships": inbound,
-    })
+    });
+    if let Some(d) = &c.domain {
+        out["domain"] = json!(d);
+    }
+    if let Some(cl) = &c.classification {
+        out["classification"] = json!(cl);
+    }
+    if let Some(s) = &c.sensitivity {
+        out["sensitivity"] = json!(s);
+    }
+    out
 }
 
 /// POST /api/v1/ontology/path — declared relationship edges and common-key join
@@ -1442,9 +1522,35 @@ pub(crate) fn tool_query_plan(k: &Kernel, args: &J) -> Result<J, String> {
         .and_then(|q| q.as_str())
         .ok_or("missing argument: query")?;
     let tenant = discovery_tenant(args)?;
-    let subject = discovery_subject(&tenant);
+    // P1-5: compile with the caller's actual subject/roles instead of hardcoded admin.
+    let who = args
+        .get("subject")
+        .and_then(|s| s.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("query-user");
+    let roles: Vec<String> = args
+        .get("roles")
+        .and_then(|r| r.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    let role_refs: Vec<&str> = roles.iter().map(String::as_str).collect();
+    let subject = crate::Subject::with_roles(who, &role_refs);
+    let subject = match &tenant {
+        Some(t) => subject.in_tenant(t),
+        None => subject,
+    };
     let fallback = aikoql_kernel::OntologyRegistry::empty();
-    let compiled = crate::semantic_query::compile(query, &subject, tenant.as_deref(), &fallback)?;
+    let compiled = crate::semantic_query::compile_with_registry(
+        query,
+        &subject,
+        tenant.as_deref(),
+        crate::http::registry_for_strict(subject.tenant.as_deref().or(tenant.as_deref())),
+        &fallback,
+    )?;
     Ok(json!({"query": query, "plan": crate::semantic_query::explain(&compiled)}))
 }
 
@@ -1789,6 +1895,9 @@ mod ontology_context_tests {
                 parent: None,
                 description: Some("food-safety inspection".into()),
                 properties: vec!["row_id".into()],
+                domain: None,
+                classification: None,
+                sensitivity: None,
                 extra: Default::default(),
             },
         );
@@ -1803,6 +1912,8 @@ mod ontology_context_tests {
                 currency: None,
                 currency_property: None,
                 decimal: None,
+                classification: None,
+                sensitivity: None,
                 extra: Default::default(),
             },
         );
@@ -1819,6 +1930,10 @@ mod ontology_context_tests {
 
             links: vec![],
             asserts: vec![],
+            domain: None,
+            classification: None,
+            sensitivity: None,
+            authority: None,
             extra: Default::default(),
         });
 
@@ -1862,6 +1977,9 @@ mod ontology_context_tests {
                     parent: None,
                     description: Some(format!("class {name}")),
                     properties: vec![prop.into()],
+                    domain: None,
+                    classification: None,
+                    sensitivity: None,
                     extra: Default::default(),
                 },
             );
@@ -1876,6 +1994,8 @@ mod ontology_context_tests {
                     currency: None,
                     currency_property: None,
                     decimal: None,
+                    classification: None,
+                    sensitivity: None,
                     extra: Default::default(),
                 },
             );
@@ -1914,6 +2034,10 @@ mod ontology_context_tests {
 
             links: vec![],
             asserts: vec![],
+            domain: None,
+            classification: None,
+            sensitivity: None,
+            authority: None,
             extra: Default::default(),
         });
         def.relationships.insert(
@@ -1934,6 +2058,7 @@ mod ontology_context_tests {
         assert_eq!(j["found"], true);
         assert_eq!(j["mappings"][0]["identity"], serde_json::json!(["row_id"]));
         assert_eq!(j["mappings"][0]["storage"], "cached");
+        assert_eq!(j["mappings"][0]["allow_duplicates"], false);
         assert_eq!(j["outbound_relationships"][0]["range"], "PostalArea");
         assert_eq!(super::describe_class_json(&def, "Ghost")["found"], false);
     }

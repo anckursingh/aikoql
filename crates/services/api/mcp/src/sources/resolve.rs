@@ -95,7 +95,24 @@ pub(crate) fn tool_entity_claims(k: &Kernel, args: &J) -> Result<J, String> {
     };
     let tenant = tenant_arg(o)?;
     let key = o.get("key").and_then(|k| k.as_str()).map(String::from);
-    let subject = Subject::with_roles("system", &["admin"]).internal();
+    // P1-5: run entity_claims as the caller's actual subject so deployed Deny and
+    // PropertyMask policies are respected rather than bypassed by internal admin.
+    let who = o
+        .get("subject")
+        .and_then(|s| s.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("mcp-agent");
+    let roles: Vec<String> = o
+        .get("roles")
+        .and_then(|r| r.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    let role_refs: Vec<&str> = roles.iter().map(String::as_str).collect();
+    let subject = Subject::with_roles(who, &role_refs);
     let subject = match &tenant {
         Some(t) => subject.in_tenant(t),
         None => subject,
@@ -311,7 +328,13 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
         event_refs: vec![],
         security: SecurityDescriptor {
             owner: "resolver".into(),
-            acl: vec![],
+            // P1-5: readable by least-privilege roles within the same tenant;
+            // tenant confinement and deployed Deny/PropertyMask policies still apply.
+            acl: vec![aikoql_kernel::AclEntry {
+                principal: "*".into(),
+                action: aikoql_kernel::Action::Read,
+                effect: aikoql_kernel::Effect::Allow,
+            }],
             classification: None,
         },
         lifecycle: Lifecycle {

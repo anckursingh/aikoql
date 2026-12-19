@@ -70,6 +70,9 @@ fn fetch(
 /// cap) are left out: nothing may point at an object that was not imported.
 /// Properties of a relationship ride on its start node as `rel:<TYPE>` lists
 /// (RelationshipRef has no properties), each map tagged with the target KOID.
+/// Rows of one Neo4j label, capped, plus how many multi-label nodes were owned by an earlier label.
+type FetchedNeo4j = (Vec<KnowledgeObject>, bool, u64);
+
 fn fetch_neo4j(
     conn: &str,
     ms: u64,
@@ -77,23 +80,25 @@ fn fetch_neo4j(
     rel_types: &[String],
     tenant: Option<&str>,
     cap: u64,
-) -> Result<BTreeMap<String, Fetched>, String> {
+) -> Result<BTreeMap<String, FetchedNeo4j>, String> {
     let c = neo4j_connector(conn, ms)?;
     let mut sorted: Vec<&String> = labels.iter().collect();
     sorted.sort();
     let (mut ids, mut seen) = (HashMap::new(), HashSet::new());
-    let mut by_label: BTreeMap<String, Fetched> = BTreeMap::new();
+    let mut by_label: BTreeMap<String, FetchedNeo4j> = BTreeMap::new();
     for label in sorted {
         let (objects, id_map, cut) = c.import_nodes_limited(label, tenant, cap)?;
         for (elem, koid) in id_map {
             ids.entry(elem).or_insert(koid);
         }
         // a node under two labels is one object: the first sorted label owns it
-        let kept = objects
+        let before_len = objects.len();
+        let kept: Vec<KnowledgeObject> = objects
             .into_iter()
             .filter(|o| seen.insert(o.koid))
             .collect();
-        by_label.insert(label.clone(), (kept, cut));
+        let dropped = (before_len - kept.len()) as u64;
+        by_label.insert(label.clone(), (kept, cut, dropped));
     }
     let mut refs: HashMap<KOID, Vec<RelationshipRef>> = HashMap::new();
     let mut props: HashMap<KOID, BTreeMap<String, Vec<Value>>> = HashMap::new();
@@ -113,7 +118,7 @@ fn fetch_neo4j(
                 .push(Value::Map(m));
         }
     }
-    for (objects, _) in by_label.values_mut() {
+    for (objects, _, _) in by_label.values_mut() {
         for ko in objects.iter_mut() {
             ko.relationships = refs.remove(&ko.koid).unwrap_or_default();
             for (key, list) in props.remove(&ko.koid).unwrap_or_default() {
@@ -139,13 +144,20 @@ fn identity_keys(
         .filter(|m| !m.identity.is_empty())
         .map(|m| (m.physical_type.clone(), m.identity.clone()))
         .collect();
+    let allow_dup_types: HashSet<&str> = mappings
+        .iter()
+        .filter(|m| m.allow_duplicates)
+        .map(|m| m.physical_type.as_str())
+        .collect();
     snapshot
         .containers
         .iter()
         .filter_map(|c| {
-            let cols = match published.get(&physical_type(&src.name, &c.name)) {
+            let phys = physical_type(&src.name, &c.name);
+            let cols = match published.get(&phys) {
                 Some(cols) => cols.clone(),
                 None if src.kind == SourceKind::Neo4j => return None,
+                None if allow_dup_types.contains(phys.as_str()) => return None,
                 None => aikoql_ingestion::declared_identity(c),
             };
             (!cols.is_empty()).then(|| (c.name.clone(), cols))
@@ -305,7 +317,8 @@ fn sort_edges(ko: &mut KnowledgeObject) {
 /// and a row whose edges come out the same is not written.
 fn relink(
     k: &Kernel,
-    sink: &ImportSink,
+    run_id: &str,
+    secrets: &[String],
     tenant: Option<&str>,
     written: &HashSet<String>,
 ) -> BTreeMap<String, BTreeMap<String, J>> {
@@ -320,13 +333,25 @@ fn relink(
         Some(t) => reader.in_tenant(t),
         None => reader,
     };
+    // Relinking updates dependent rows across engines (e.g. a SQLite target import
+    // relinking Postgres rows), so it runs with the tenant-scoped internal admin subject
+    // while keeping each row's owner and tags intact.
+    let sink = ImportSink::importer(k, run_id.to_string(), reader.clone(), secrets.to_vec());
     for m in &def.mappings {
-        for d in m.links.iter().filter(|d| written.contains(&d.target_type)) {
+        for (idx, d) in m
+            .links
+            .iter()
+            .filter(|d| written.contains(&d.target_type))
+            .enumerate()
+        {
             let entry = report.entry(m.physical_type.clone()).or_default();
             let mut rows: Vec<KnowledgeObject> = match k.scan_by_type(&reader, &m.physical_type) {
                 Ok(rows) => rows
                     .into_iter()
-                    .filter(|ko| ko.metadata.tenant.as_deref() == tenant)
+                    .filter(|ko| {
+                        ko.metadata.tenant.as_deref() == tenant
+                            && ko.metadata.tags.iter().any(|t| t == "imported")
+                    })
                     .collect(),
                 Err(e) => {
                     entry.insert(d.name.clone(), json!({"error": e.to_string()}));
@@ -346,13 +371,14 @@ fn relink(
             }
             let mut stats = link_objects(&mut rows, d, &index);
             let mut changed = 0u64;
+            let linker_tag = format!("linker:{idx}:{}", d.name);
             for mut ko in rows {
                 sort_edges(&mut ko);
                 // written as an import writes it: what the kernel manages is the kernel's
                 for key in Kernel::KERNEL_MANAGED_EXTENSIONS {
                     ko.extensions.remove(*key);
                 }
-                match sink.put(ko, "linker", "links re-resolved") {
+                match sink.put(ko, &linker_tag, "links re-resolved") {
                     Ok(true) => changed += 1,
                     Ok(false) => {}
                     Err(e) => {
@@ -511,20 +537,32 @@ fn require_unique_row_ids(objects: &[KnowledgeObject], container: &str) -> Resul
     Ok(())
 }
 
+/// Assign every keyless row a collision-free content identity derived from its
+/// sorted `(column, typed_value)` pairs via length-prefixed SHA-256. Distinct rows
+/// never collide on delimiters (`|`), types (`1` vs `"1"`), NULL vs `"NULL"`, or
+/// occurrence-suffix injection (`\u{1f}2`).
+fn content_key_objects(objects: &mut [KnowledgeObject], source: &str, container: &str) {
+    for ko in objects.iter_mut() {
+        let mut parts = Vec::with_capacity(ko.properties.len() * 2);
+        for (col, val) in &ko.properties {
+            parts.push(col.clone());
+            parts.push(crate::derived_ids::identity_part(val));
+        }
+        ko.koid = identity_koid(source, container, &parts);
+    }
+}
+
 /// AIKOQL P1-4: an event container (`allow_duplicates`) treats rows with the same
 /// content identity as distinct occurrences. The first keeps its content-hash id;
 /// each duplicate gets a surrogate id derived from that id and its occurrence
-/// index, so a stable source order re-imports to the same set of events.
+/// index as separate length-prefixed fields, so a stable source order re-imports
+/// to the same set of events without suffix-injection collisions.
 fn occurrence_ids(objects: &mut [KnowledgeObject], source: &str, container: &str) {
     let mut seen: HashMap<KOID, usize> = HashMap::with_capacity(objects.len());
     for ko in objects.iter_mut() {
         let n = seen.entry(ko.koid).or_insert(0);
         if *n > 0 {
-            ko.koid = crate::derived_ids::identity_koid(
-                source,
-                container,
-                &[format!("{}{}", ko.koid.to_hex(), *n)],
-            );
+            ko.koid = identity_koid(source, container, &[ko.koid.to_hex(), (*n).to_string()]);
         }
         *n += 1;
     }
@@ -578,6 +616,13 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
             ))
         }
     };
+    let mut seen_containers: HashSet<&str> = HashSet::with_capacity(containers.len());
+    for c in &containers {
+        if !seen_containers.insert(c.as_str()) {
+            let shown: String = c.chars().take(40).flat_map(char::escape_debug).collect();
+            return Err(format!("{INVALID}duplicate container '{shown}'"));
+        }
+    }
     let src = find_source(k, &name, tenant.as_deref())?;
     let importer = match src.kind {
         SourceKind::Sqlite => "sqlite-importer",
@@ -603,6 +648,27 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
     }
     let mappings = active_mappings(k, &src)?;
     let keys = identity_keys(&src, &snapshot, &mappings);
+    // P1-5: effective classification hint per container (mapping overrides class).
+    let class_classifications: BTreeMap<String, String> = crate::http::active_ontology_for(k, src.tenant.as_deref())
+        .and_then(|(ko, _)| aikoql_kernel::OntologyDef::from_property_map(&ko.properties).ok())
+        .map(|def| {
+            def.classes
+                .into_iter()
+                .filter_map(|(n, c)| c.classification.map(|cl| (n, cl)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let classifications: BTreeMap<String, String> = mappings
+        .iter()
+        .filter_map(|m| {
+            let c = m.physical_type.strip_prefix(&format!("{}:", src.name))?;
+            let cl = m
+                .classification
+                .clone()
+                .or_else(|| class_classifications.get(&m.class).cloned())?;
+            Some((c.to_string(), cl))
+        })
+        .collect();
     // P1-4: a container declared `allow_duplicates` holds events, so duplicate
     // content imports as distinct occurrences rather than being refused.
     let allow_duplicates: BTreeMap<String, bool> = mappings
@@ -632,16 +698,27 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
     let sink = ImportSink::importer(k, run_id.clone(), subject.clone(), vec![conn.clone()]);
     let tag = format!("src:{}", src.name);
     let (mut imported, mut unchanged) = (BTreeMap::new(), BTreeMap::new());
+    let (mut deduplicated, mut rejected): (BTreeMap<String, u64>, BTreeMap<String, u64>) =
+        (BTreeMap::new(), BTreeMap::new());
     let (mut truncated, mut skipped) = (Vec::new(), Vec::new());
     let mut pruned: BTreeMap<String, usize> = BTreeMap::new();
     let mut refused: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let skip = |c: &str, why: String| json!({"container": c, "reason": why});
 
     // Objects are keyed by (container, primary key): never overwrite another source's.
+    // Scan as the tenant-scoped internal admin so objects owned by other principals
+    // or other engine importers are still caught by the foreign-object guard.
+    let guard_reader = {
+        let s = Subject::with_roles("system", &["admin"]).internal();
+        match &src.tenant {
+            Some(t) => s.in_tenant(t.clone()),
+            None => s,
+        }
+    };
     let mut active: Vec<&String> = Vec::new();
     for c in &containers {
         let foreign = k
-            .scan_by_type(&subject, &physical_type(&src.name, c))
+            .scan_by_type(&guard_reader, &physical_type(&src.name, c))
             .map_err(|e| e.to_string())?
             .iter()
             .any(|ko| {
@@ -665,7 +742,7 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
     // an import may legitimately run long, but not forever: a generous deadline
     let deadline = std::time::Duration::from_millis(ms.saturating_mul(20).clamp(60_000, 600_000));
     // a graph is read as a whole: relationships need every selected label's nodes
-    let mut graph: Option<Result<BTreeMap<String, Fetched>, String>> = None;
+    let mut graph: Option<Result<BTreeMap<String, FetchedNeo4j>, String>> = None;
     if src.kind == SourceKind::Neo4j && !active.is_empty() {
         let labels: Vec<String> = active.iter().map(|c| (*c).clone()).collect();
         let selected: HashSet<&str> = labels.iter().map(String::as_str).collect();
@@ -685,7 +762,7 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
     }
     // a graph's rows are written once every label has its final ids: an edge to another label
     // follows its target to the id the import gave it (key, tenant, returning generation)
-    let mut ready: Vec<(&String, Vec<KnowledgeObject>, bool, bool)> = Vec::new();
+    let mut ready: Vec<(&String, Vec<KnowledgeObject>, bool, bool, u64)> = Vec::new();
     let mut moved: HashMap<KOID, KOID> = HashMap::new();
     let store = |objects: Vec<KnowledgeObject>, c: &str, prune: bool| -> Result<_, String> {
         let present: HashSet<KOID> = objects.iter().map(|o| o.koid).collect();
@@ -693,6 +770,23 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
         let held_before = sink.held().len();
         for mut ko in objects {
             ko.metadata.tags.push(tag.clone());
+            // P1-5: allow least-privilege reads (reader/viewer) within the object's tenant;
+            // tenant confinement and deployed Deny/PropertyMask policies still apply first.
+            let has_read_all = ko.security.acl.iter().any(|e| {
+                e.principal == "*"
+                    && e.action == aikoql_kernel::Action::Read
+                    && e.effect == aikoql_kernel::Effect::Allow
+            });
+            if !has_read_all {
+                ko.security.acl.push(aikoql_kernel::AclEntry {
+                    principal: "*".into(),
+                    action: aikoql_kernel::Action::Read,
+                    effect: aikoql_kernel::Effect::Allow,
+                });
+            }
+            if let Some(cl) = classifications.get(c) {
+                ko.security.classification = Some(cl.clone());
+            }
             sort_edges(&mut ko);
             match sink.put(ko, importer, "imported by source discovery") {
                 Ok(true) => wrote += 1,
@@ -746,10 +840,11 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
                         // stop on our own just before the gate gives up, so the thread returns
                         deadline.saturating_sub(std::time::Duration::from_secs(1)),
                     )
+                    .map(|(objs, cut)| (objs, cut, 0u64))
                 })
             }
         };
-        let (mut objects, cut) = match fetched {
+        let (mut objects, cut, deduped) = match fetched {
             Ok(v) => v,
             Err(e) => {
                 skipped.push(skip(c, scrub(&e, &conn)));
@@ -758,23 +853,55 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
         };
         own(&mut objects, &src.name, c);
         let before: Vec<KOID> = objects.iter().map(|o| o.koid).collect();
+        let allow_dups = allow_duplicates.get(c.as_str()).copied().unwrap_or(false);
         // an identity key the owner declared decides what "the same row" means
         let keyed = keys.get(c.as_str());
         if let Some(cols) = keyed {
             if let Err(why) = rekey(&mut objects, &src.name, c, cols) {
+                deduplicated.insert(c.clone(), deduped);
+                rejected.insert(c.clone(), objects.len() as u64);
                 skipped.push(skip(c, why));
                 continue;
             }
-        } else if let Err(why) = require_unique_row_ids(&objects, c) {
-            if allow_duplicates.get(c.as_str()).copied().unwrap_or(false) {
-                // P1-4: an event container — identical content is distinct occurrences.
-                occurrence_ids(&mut objects, &src.name, c);
-            } else {
-                skipped.push(skip(c, why));
-                continue;
+        } else {
+            if src.kind != SourceKind::Neo4j {
+                content_key_objects(&mut objects, &src.name, c);
+            }
+            if let Err(why) = require_unique_row_ids(&objects, c) {
+                if allow_dups {
+                    // P1-4: an event container — identical content is distinct occurrences.
+                    occurrence_ids(&mut objects, &src.name, c);
+                } else {
+                    deduplicated.insert(c.clone(), deduped);
+                    rejected.insert(c.clone(), objects.len() as u64);
+                    skipped.push(skip(c, why));
+                    continue;
+                }
             }
         }
-        // relationships the ontology declares by column values
+        scope_koids(k, src.tenant.as_deref(), &mut objects);
+        let prune = (keyed.is_some() || allow_dups) && !cut;
+        if graph.is_some() {
+            moved.extend(before.into_iter().zip(objects.iter().map(|o| o.koid)));
+            ready.push((c, objects, cut, prune, deduped));
+        } else {
+            // relationships the ontology declares by column values
+            if let Some(defs) = links.get(c.as_str()) {
+                for d in defs {
+                    let index = target_index(k, src.tenant.as_deref(), d);
+                    link_report
+                        .entry(c.clone())
+                        .or_default()
+                        .insert(d.name.clone(), link_objects(&mut objects, d, &index));
+                }
+            }
+            done.push((c, store(objects, c, prune), cut, deduped));
+        }
+    }
+    for (c, mut objects, cut, prune, deduped) in ready {
+        retarget(&mut objects, &moved);
+        // Attach declared ontology links after retarget() so cross-source targets
+        // are not stripped by retarget's current-batch `moved` filter.
         if let Some(defs) = links.get(c.as_str()) {
             for d in defs {
                 let index = target_index(k, src.tenant.as_deref(), d);
@@ -784,23 +911,13 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
                     .insert(d.name.clone(), link_objects(&mut objects, d, &index));
             }
         }
-        scope_koids(k, src.tenant.as_deref(), &mut objects);
-        let prune = keyed.is_some() && !cut;
-        if graph.is_some() {
-            moved.extend(before.into_iter().zip(objects.iter().map(|o| o.koid)));
-            ready.push((c, objects, cut, prune));
-        } else {
-            done.push((c, store(objects, c, prune), cut));
-        }
+        done.push((c, store(objects, c, prune), cut, deduped));
     }
-    for (c, mut objects, cut, prune) in ready {
-        retarget(&mut objects, &moved);
-        done.push((c, store(objects, c, prune), cut));
-    }
-    for (c, outcome, cut) in done {
+    for (c, outcome, cut, deduped) in done {
         match outcome {
             Err(why) => skipped.push(skip(c, why)),
             Ok((wrote, same, gone, held)) => {
+                let held_count = held.len() as u64;
                 if let Some(n) = gone {
                     pruned.insert(c.clone(), n);
                 }
@@ -809,6 +926,8 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
                 }
                 imported.insert(c.clone(), wrote);
                 unchanged.insert(c.clone(), same);
+                deduplicated.insert(c.clone(), deduped);
+                rejected.insert(c.clone(), held_count);
                 if cut {
                     truncated.push(c.clone());
                 }
@@ -821,7 +940,7 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
         .keys()
         .map(|c| physical_type(&src.name, c))
         .collect();
-    let relinked = relink(k, &sink, src.tenant.as_deref(), &written);
+    let relinked = relink(k, &run_id, &[conn.clone()], src.tenant.as_deref(), &written);
     // P1-1: record per-container freshness so a later query or describe_class can name the
     // last import run, whether it was truncated, and when — never silently re-derived.
     let as_of_ms = std::time::SystemTime::now()
@@ -842,9 +961,17 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
         if !seen.insert(c) {
             continue;
         }
+        let physical = physical_type(&src.name, c);
+        let was_truncated = container_freshness(k, &freshness_subject, &src.name, &physical)
+            .and_then(|f| f.get("truncated").and_then(J::as_bool))
+            .unwrap_or(false);
         // an identical re-import changes nothing, so it must not move the journal: freshness
-        // records the last change (or truncation), not every no-op re-check.
-        if imported.get(c).copied().unwrap_or(0) == 0 && !truncated.contains(c) {
+        // records the last change (writes, prunes, truncation, or clearing truncation).
+        if imported.get(c).copied().unwrap_or(0) == 0
+            && pruned.get(c).copied().unwrap_or(0) == 0
+            && !truncated.contains(c)
+            && !was_truncated
+        {
             continue;
         }
         let physical = physical_type(&src.name, c);
@@ -868,6 +995,7 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
     }
     Ok(json!({
         "run_id": run_id, "imported": imported, "unchanged": unchanged,
+        "deduplicated": deduplicated, "rejected": rejected,
         "pruned": pruned, "links": link_report, "relinked": relinked,
         "truncated": truncated, "skipped": skipped, "held": refused,
         "freshness_recorded": recorded,
@@ -1181,6 +1309,625 @@ mod tests {
         assert_ne!(objects[1].koid, shared, "duplicate gets a surrogate id");
         assert_ne!(objects[1].koid, objects[0].koid);
         assert_eq!(objects[2].koid, KOID([9u8; 16]));
+    }
+
+    #[test]
+    fn import_reports_deduplicated_and_rejected_counts_honestly() {
+        let (k, db) = (kernel(), items_db("p14b-counts", 3));
+        run(sqlite_source("crm", None), &db, || {
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            let r = import(&k, &["items"]).unwrap();
+            assert_eq!(r["imported"]["items"], 3, "{r}");
+            assert_eq!(r["unchanged"]["items"], 0, "{r}");
+            assert_eq!(r["deduplicated"]["items"], 0, "{r}");
+            assert_eq!(r["rejected"]["items"], 0, "{r}");
+            let total = r["imported"]["items"].as_u64().unwrap()
+                + r["unchanged"]["items"].as_u64().unwrap()
+                + r["deduplicated"]["items"].as_u64().unwrap()
+                + r["rejected"]["items"].as_u64().unwrap();
+            assert_eq!(total, 3);
+
+            // an unchanged re-import keeps deduplicated=0 and rejected=0
+            let again = import(&k, &["items"]).unwrap();
+            assert_eq!(again["imported"]["items"], 0, "{again}");
+            assert_eq!(again["unchanged"]["items"], 3, "{again}");
+            assert_eq!(again["deduplicated"]["items"], 0, "{again}");
+            assert_eq!(again["rejected"]["items"], 0, "{again}");
+        });
+
+        // per-row rejection (held KOID): a non-imported object of another type holds item 1's id
+        let (k2, db2) = (kernel(), items_db("p14b-held", 3));
+        let blocker_id = identity_koid(
+            "crm",
+            "items",
+            &[crate::derived_ids::identity_part(&Value::Int(1))],
+        );
+        let mut req = aikoql_kernel::RememberRequest::create(
+            crate::Subject::with_roles("human", &["admin"]),
+            aikoql_kernel::Metadata {
+                type_name: "ManualNote".into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec![],
+            },
+        );
+        req.koid = Some(blocker_id);
+        req.properties
+            .insert("note".into(), Value::Text("keep me".into()));
+        k2.remember(req).unwrap();
+        run(sqlite_source("crm", None), &db2, || {
+            tool_sources_discover(&k2, &json!({"source": "crm"}), "x").unwrap();
+            let r = import(&k2, &["items"]).unwrap();
+            assert_eq!(r["imported"]["items"], 2, "{r}");
+            assert_eq!(r["unchanged"]["items"], 0, "{r}");
+            assert_eq!(r["deduplicated"]["items"], 0, "{r}");
+            assert_eq!(r["rejected"]["items"], 1, "{r}");
+            assert_eq!(r["held"]["items"].as_array().map(Vec::len), Some(1), "{r}");
+
+            let r2 = import(&k2, &["items"]).unwrap();
+            assert_eq!(r2["imported"]["items"], 0, "{r2}");
+            assert_eq!(r2["unchanged"]["items"], 2, "{r2}");
+            assert_eq!(r2["deduplicated"]["items"], 0, "{r2}");
+            assert_eq!(r2["rejected"]["items"], 1, "{r2}");
+        });
+
+        // container-level rejection: duplicate key and NULL key under a declared identity
+        let (k3, db3) = (kernel(), tmp_db("p14b-rekey-reject"));
+        make(
+            &db3,
+            "CREATE TABLE activity (visitor TEXT, visits INTEGER);
+             INSERT INTO activity VALUES ('a', 1), ('a', 2);",
+        );
+        run(sqlite_source("crm", None), &db3, || {
+            tool_sources_discover(&k3, &json!({"source": "crm"}), "x").unwrap();
+            publish_with_identity(&k3, "crm.activity", &["visitor"]);
+            let before = head(&k3);
+            let r = import(&k3, &["activity"]).unwrap();
+            assert_eq!(r["skipped"][0]["container"], "activity", "{r}");
+            assert_eq!(r["rejected"]["activity"], 2, "{r}");
+            assert_eq!(r["deduplicated"]["activity"], 0, "{r}");
+            assert!(r["imported"].get("activity").is_none(), "{r}");
+            assert_eq!(head(&k3), before, "a refused container writes nothing");
+
+            make(
+                &db3,
+                "DELETE FROM activity; INSERT INTO activity VALUES (NULL, 3);",
+            );
+            let before2 = head(&k3);
+            let r2 = import(&k3, &["activity"]).unwrap();
+            assert_eq!(r2["skipped"][0]["container"], "activity", "{r2}");
+            assert_eq!(r2["rejected"]["activity"], 1, "{r2}");
+            assert_eq!(r2["deduplicated"]["activity"], 0, "{r2}");
+            assert!(r2["imported"].get("activity").is_none(), "{r2}");
+            assert_eq!(head(&k3), before2, "a refused container writes nothing");
+        });
+    }
+
+    #[test]
+    fn event_container_reimport_is_idempotent_and_prunes_deleted_occurrences() {
+        let (k, db) = (kernel(), events_db("p14b-ev-prune"));
+        run(sqlite_source("crm", None), &db, || {
+            save_event_ontology(&k, true);
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            let r1 = import(&k, &["events"]).unwrap();
+            assert_eq!(r1["imported"]["events"], 3, "{r1}");
+            assert_eq!(r1["unchanged"]["events"], 0, "{r1}");
+            assert_eq!(r1["deduplicated"]["events"], 0, "{r1}");
+            assert_eq!(r1["rejected"]["events"], 0, "{r1}");
+            assert_eq!(r1["pruned"]["events"], 0, "{r1}");
+            assert_eq!(live(&k, "crm:events", None).len(), 3);
+
+            // unchanged re-import moves nothing
+            let before = head(&k);
+            let r2 = import(&k, &["events"]).unwrap();
+            assert_eq!(r2["imported"]["events"], 0, "{r2}");
+            assert_eq!(r2["unchanged"]["events"], 3, "{r2}");
+            assert_eq!(r2["deduplicated"]["events"], 0, "{r2}");
+            assert_eq!(r2["rejected"]["events"], 0, "{r2}");
+            assert_eq!(r2["pruned"]["events"], 0, "{r2}");
+            assert_eq!(head(&k), before);
+
+            // delete one duplicate occurrence: complete import prunes it
+            make(
+                &db,
+                "DELETE FROM events WHERE rowid = (SELECT MIN(rowid) FROM events WHERE value = 'dup');",
+            );
+            let r3 = import(&k, &["events"]).unwrap();
+            assert_eq!(r3["imported"]["events"], 0, "{r3}");
+            assert_eq!(r3["unchanged"]["events"], 2, "{r3}");
+            assert_eq!(r3["pruned"]["events"], 1, "{r3}");
+            assert_eq!(r3["deduplicated"]["events"], 0, "{r3}");
+            assert_eq!(r3["rejected"]["events"], 0, "{r3}");
+            assert_eq!(live(&k, "crm:events", None).len(), 2);
+
+            // re-insert the duplicate occurrence: imported as a new event, then idempotent
+            make(&db, "INSERT INTO events VALUES ('dup');");
+            let r4 = import(&k, &["events"]).unwrap();
+            assert_eq!(r4["imported"]["events"], 1, "{r4}");
+            assert_eq!(r4["unchanged"]["events"], 2, "{r4}");
+            assert_eq!(r4["pruned"]["events"], 0, "{r4}");
+            assert_eq!(live(&k, "crm:events", None).len(), 3);
+
+            let before2 = head(&k);
+            let r5 = import(&k, &["events"]).unwrap();
+            assert_eq!(r5["imported"]["events"], 0, "{r5}");
+            assert_eq!(r5["unchanged"]["events"], 3, "{r5}");
+            assert_eq!(r5["pruned"]["events"], 0, "{r5}");
+            assert_eq!(head(&k), before2);
+        });
+
+        // truncated event import must never prune
+        let mut capped = sqlite_source("crm", None);
+        capped.import_max_rows = 2;
+        run(capped, &db, || {
+            let r6 = import(&k, &["events"]).unwrap();
+            assert_eq!(r6["truncated"], json!(["events"]), "{r6}");
+            assert!(r6["pruned"].get("events").is_none(), "{r6}");
+            assert_eq!(live(&k, "crm:events", None).len(), 3);
+        });
+    }
+
+    #[test]
+    fn relink_is_idempotent_with_relinked_zero_and_reports_all_failure_kinds() {
+        let (k, db) = (kernel(), tmp_db("p14b-relink"));
+        make(
+            &db,
+            "CREATE TABLE customers (id INTEGER PRIMARY KEY, code);
+             CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_ref);
+             INSERT INTO customers VALUES (1, 10), (2, 'X'), (3, 'X');
+             INSERT INTO orders VALUES (1, 10), (2, '10'), (3, 'X'), (4, 'nobody'), (5, NULL);",
+        );
+        run(sqlite_source("crm", None), &db, || {
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            let args = json!({"sources": ["crm"], "preview": true, "relationships":
+                [{"name": "placed_by", "from": "crm.orders.customer_ref", "to": "crm.customers.code"}]});
+            let p = crate::sources::ontology::tool_sources_ontology(&k, &args, "x").unwrap();
+            let mut apply = args.clone();
+            apply["preview"] = json!(false);
+            apply["fingerprints"] = p["fingerprints"].clone();
+            let saved = crate::sources::ontology::tool_sources_ontology(&k, &apply, "x").unwrap();
+            assert_eq!(saved["saved"], true, "{saved}");
+
+            import(&k, &["customers"]).unwrap();
+            let r = import(&k, &["orders"]).unwrap();
+            let stats = &r["links"]["orders"]["placed_by"];
+            assert_eq!(stats["linked"], 1, "{r}");
+            assert_eq!(stats["type_mismatch"], 1, "{r}");
+            assert_eq!(stats["ambiguous"], 1, "{r}");
+            assert_eq!(stats["dangling"], 1, "{r}");
+            assert_eq!(stats["no_value"], 1, "{r}");
+            assert_eq!(stats["unresolved"].as_array().map(Vec::len), Some(4), "{r}");
+
+            // idempotent re-import of customers: relinked=0, same failure breakdown, journal unchanged
+            let before = head(&k);
+            let re = import(&k, &["customers"]).unwrap();
+            assert_eq!(re["imported"]["customers"], 0, "{re}");
+            assert_eq!(re["deduplicated"]["customers"], 0, "{re}");
+            assert_eq!(re["rejected"]["customers"], 0, "{re}");
+            let rs = &re["relinked"]["crm:orders"]["placed_by"];
+            assert_eq!(rs["relinked"], 0, "{re}");
+            assert_eq!(rs["linked"], 1, "{re}");
+            assert_eq!(rs["type_mismatch"], 1, "{re}");
+            assert_eq!(rs["ambiguous"], 1, "{re}");
+            assert_eq!(rs["dangling"], 1, "{re}");
+            assert_eq!(rs["no_value"], 1, "{re}");
+            assert_eq!(rs["unresolved"].as_array().map(Vec::len), Some(4), "{re}");
+            assert_eq!(head(&k), before, "an idempotent relink must not move the journal");
+
+            // add the missing target: exactly one order relinks
+            make(&db, "INSERT INTO customers VALUES (4, 'nobody');");
+            let r_add = import(&k, &["customers"]).unwrap();
+            let rs_add = &r_add["relinked"]["crm:orders"]["placed_by"];
+            assert_eq!(rs_add["relinked"], 1, "{r_add}");
+            assert_eq!(rs_add["linked"], 2, "{r_add}");
+            assert_eq!(rs_add["dangling"], 0, "{r_add}");
+
+            // immediate re-import: relinked=0 again and journal unchanged
+            let before2 = head(&k);
+            let re2 = import(&k, &["customers"]).unwrap();
+            let rs2 = &re2["relinked"]["crm:orders"]["placed_by"];
+            assert_eq!(rs2["relinked"], 0, "{re2}");
+            assert_eq!(rs2["linked"], 2, "{re2}");
+            assert_eq!(rs2["dangling"], 0, "{re2}");
+            assert_eq!(head(&k), before2);
+        });
+    }
+
+    #[test]
+    fn unresolved_link_sample_reports_tenant_scoped_live_koids() {
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = (kernel(), tmp_db("p14b-tenant-unresolved"));
+        make(
+            &db,
+            "CREATE TABLE customers (id TEXT PRIMARY KEY, name TEXT);
+             CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_ref TEXT);
+             INSERT INTO customers VALUES ('c1', 'Ann');
+             INSERT INTO orders VALUES (1, 'nobody');",
+        );
+        with_test_sources(
+            vec![sqlite_source("crm", Some("acme"))],
+            vec![("crm".into(), conn(&db))],
+            || {
+                tool_sources_discover(&k, &json!({"source": "crm", "tenant": "acme"}), "x")
+                    .unwrap();
+                publish_with_link_in(&k, Some("acme"));
+                tool_sources_import(
+                    &k,
+                    &json!({"source": "crm", "tenant": "acme", "containers": ["customers"]}),
+                    "x",
+                )
+                .unwrap();
+                let r_orders = tool_sources_import(
+                    &k,
+                    &json!({"source": "crm", "tenant": "acme", "containers": ["orders"]}),
+                    "x",
+                )
+                .unwrap();
+                let live_orders = live(&k, "crm:orders", Some("acme"));
+                assert_eq!(live_orders.len(), 1);
+                let live_hex = live_orders[0].koid.to_hex();
+                assert_eq!(
+                    r_orders["links"]["orders"]["placed_by"]["unresolved"][0]["object"],
+                    json!(live_hex),
+                    "{r_orders}"
+                );
+                let r_re = tool_sources_import(
+                    &k,
+                    &json!({"source": "crm", "tenant": "acme", "containers": ["customers"]}),
+                    "x",
+                )
+                .unwrap();
+                let rs = &r_re["relinked"]["crm:orders"]["placed_by"];
+                assert_eq!(rs["relinked"], 0, "{r_re}");
+                assert_eq!(rs["unresolved"][0]["object"], json!(live_hex), "{r_re}");
+            },
+        );
+    }
+
+    #[test]
+    fn red_team_keyless_duplicates_refused_by_default_and_collision_free() {
+        // RT-P14-01: allow_duplicates=false (and no ontology) must refuse identical keyless rows.
+        let (k, db) = (kernel(), events_db("rt-p14-refuse"));
+        run(sqlite_source("crm", None), &db, || {
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            let r_no_ont = import(&k, &["events"]).unwrap();
+            assert_eq!(r_no_ont["skipped"][0]["container"], "events", "{r_no_ont}");
+            assert_eq!(r_no_ont["rejected"]["events"], 3, "{r_no_ont}");
+            assert_eq!(r_no_ont["deduplicated"]["events"], 0, "{r_no_ont}");
+            assert!(live(&k, "crm:events", None).is_empty());
+
+            save_event_ontology(&k, false);
+            let r_false = import(&k, &["events"]).unwrap();
+            assert_eq!(r_false["skipped"][0]["container"], "events", "{r_false}");
+            assert_eq!(r_false["rejected"]["events"], 3, "{r_false}");
+            assert_eq!(r_false["deduplicated"]["events"], 0, "{r_false}");
+            assert!(live(&k, "crm:events", None).is_empty());
+        });
+
+        // RT-P14-08: delimiter, type, NULL, and occurrence-suffix injection traps must stay distinct
+        // and deleting one row must never overwrite another row's KOID.
+        let (k2, db2) = (kernel(), tmp_db("rt-p14-collisions"));
+        make(
+            &db2,
+            "CREATE TABLE trap (a, b);
+             INSERT INTO trap VALUES ('x|y', 'z'), ('x', 'y|z'), (1, 'a'), ('1', 'a'),
+               (NULL, 'a'), ('NULL', 'a'), ('dup', 'dup'), ('dup', 'dup'),
+               ('dup', 'dup' || char(31) || '2');",
+        );
+        run(sqlite_source("crm", None), &db2, || {
+            crate::tools::tool_save_ontology(
+                &k2,
+                &json!({"subject": "admin", "roles": ["admin"], "definition": {
+                    "namespace": "global", "version": "1",
+                    "classes": [{"name": "Trap", "properties": ["a", "b"]}],
+                    "property_defs": [
+                        {"name": "a", "type": "Text"},
+                        {"name": "b", "type": "Text"}
+                    ],
+                    "mappings": [
+                        {"source": "crm", "physical_type": "crm:trap", "class": "Trap",
+                         "property_map": {}, "allow_duplicates": true},
+                    ],
+                }}),
+            )
+            .expect("ontology");
+            tool_sources_discover(&k2, &json!({"source": "crm"}), "x").unwrap();
+            let r1 = import(&k2, &["trap"]).unwrap();
+            assert_eq!(r1["imported"]["trap"], 9, "{r1}");
+            assert_eq!(r1["rejected"]["trap"], 0, "{r1}");
+            assert_eq!(live(&k2, "crm:trap", None).len(), 9);
+            let koid_of = |a: &str, b: &str| {
+                live(&k2, "crm:trap", None)
+                    .into_iter()
+                    .find(|ko| {
+                        ko.properties.get("a") == Some(&Value::Text(a.into()))
+                            && ko.properties.get("b") == Some(&Value::Text(b.into()))
+                    })
+                    .map(|ko| ko.koid)
+                    .unwrap()
+            };
+            let xy_z_before = koid_of("x", "y|z");
+            make(&db2, "DELETE FROM trap WHERE a = 'x|y' AND b = 'z';");
+            let r2 = import(&k2, &["trap"]).unwrap();
+            assert_eq!(r2["imported"]["trap"], 0, "{r2}");
+            assert_eq!(r2["unchanged"]["trap"], 8, "{r2}");
+            assert_eq!(r2["pruned"]["trap"], 1, "{r2}");
+            assert_eq!(
+                koid_of("x", "y|z"),
+                xy_z_before,
+                "deleting ('x|y', 'z') must not shift ('x', 'y|z')"
+            );
+        });
+    }
+
+    #[test]
+    fn red_team_duplicate_container_names_are_refused() {
+        let (k, db) = (kernel(), items_db("rt-p14-dup-containers", 3));
+        run(sqlite_source("crm", None), &db, || {
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            let before = head(&k);
+            let err = import(&k, &["items", "items"]).unwrap_err();
+            assert_eq!(crate::sources::status_for(&err), Some(400), "{err}");
+            assert!(err.contains("duplicate container"), "{err}");
+            assert_eq!(head(&k), before);
+            assert!(live(&k, "crm:items", None).is_empty());
+        });
+    }
+
+    #[test]
+    fn red_team_cross_engine_relink_and_manual_objects_do_not_fail_or_abort() {
+        let (k, db) = (kernel(), tmp_db("rt-p14-cross-engine"));
+        make(
+            &db,
+            "CREATE TABLE customers (id TEXT PRIMARY KEY, name TEXT);
+             INSERT INTO customers VALUES ('c1', 'Ann');",
+        );
+        run(sqlite_source("crm", None), &db, || {
+            // Ontology maps pg:orders (owned by pg-importer) -> crm:customers (SQLite)
+            crate::tools::tool_save_ontology(
+                &k,
+                &json!({"subject": "admin", "roles": ["admin"], "definition": {
+                    "namespace": "global", "version": "1",
+                    "classes": [
+                        {"name": "Customer", "properties": ["id", "name"]},
+                        {"name": "Order", "properties": ["id", "customer_ref"]}
+                    ],
+                    "property_defs": [
+                        {"name": "id", "type": "Text"},
+                        {"name": "name", "type": "Text"},
+                        {"name": "customer_ref", "type": "Text"}
+                    ],
+                    "relationships": [
+                        {"name": "placed_by", "domain": "Order", "range": "Customer"}
+                    ],
+                    "mappings": [
+                        {"source": "crm", "physical_type": "crm:customers", "class": "Customer",
+                         "identity": ["id"], "property_map": {}},
+                        {"source": "pg", "physical_type": "pg:orders", "class": "Order",
+                         "identity": ["id"], "property_map": {},
+                         "links": [{"name": "placed_by", "column": "customer_ref",
+                                    "target_source": "crm", "target_type": "crm:customers",
+                                    "target_column": "id"}]}
+                    ]
+                }}),
+            )
+            .expect("ontology");
+
+            // Seed an imported pg:orders object owned by pg-importer
+            let pg_sink = ImportSink::importer(
+                &k,
+                "seed-pg".into(),
+                Subject::new("pg-importer").internal(),
+                vec![],
+            );
+            let mut order = KnowledgeObject::new(
+                identity_koid("pg", "orders", &[crate::derived_ids::identity_part(&Value::Int(1))]),
+                aikoql_kernel::Metadata {
+                    type_name: "pg:orders".into(),
+                    tenant: None,
+                    schema_version: 1,
+                    tags: vec!["imported".into(), "source:postgres".into(), "src:pg".into()],
+                },
+                aikoql_kernel::SecurityDescriptor {
+                    owner: "pg-importer".into(),
+                    acl: vec![],
+                    classification: None,
+                },
+            );
+            order.properties.insert("id".into(), Value::Int(1));
+            order
+                .properties
+                .insert("customer_ref".into(), Value::Text("c1".into()));
+            pg_sink.put(order, "pg-import", "seed").unwrap();
+
+            // Seed a manual (non-imported) object of type pg:orders owned by alice
+            let mut manual = aikoql_kernel::RememberRequest::create(
+                Subject::new("alice"),
+                aikoql_kernel::Metadata {
+                    type_name: "pg:orders".into(),
+                    tenant: None,
+                    schema_version: 1,
+                    tags: vec![],
+                },
+            );
+            manual.properties.insert("id".into(), Value::Int(999));
+            manual
+                .properties
+                .insert("customer_ref".into(), Value::Text("c1".into()));
+            let manual_koid = k.remember(manual).unwrap().koid;
+
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            let r = import(&k, &["customers"]).unwrap();
+            let rs = &r["relinked"]["pg:orders"]["placed_by"];
+            assert!(rs.get("error").is_none(), "{r}");
+            assert_eq!(rs["relinked"], 1, "{r}");
+            assert_eq!(rs["linked"], 1, "{r}");
+
+            let orders = live(&k, "pg:orders", None);
+            let pg_order = orders
+                .iter()
+                .find(|o| o.properties.get("id") == Some(&Value::Int(1)))
+                .unwrap();
+            assert_eq!(pg_order.security.owner, "pg-importer");
+            assert_eq!(pg_order.relationships.len(), 1);
+            assert_eq!(pg_order.relationships[0].rel_type, "placed_by");
+
+            let alice_obj = orders.iter().find(|o| o.koid == manual_koid).unwrap();
+            assert!(alice_obj.relationships.is_empty(), "manual object untouched");
+
+            let before = head(&k);
+            let re = import(&k, &["customers"]).unwrap();
+            assert_eq!(re["relinked"]["pg:orders"]["placed_by"]["relinked"], 0, "{re}");
+            assert_eq!(head(&k), before);
+        });
+    }
+
+    #[test]
+    fn red_team_multi_link_relink_in_single_import_does_not_conflict() {
+        let (k, db) = (kernel(), tmp_db("rt-p14-multi-link"));
+        make(
+            &db,
+            "CREATE TABLE users (id TEXT PRIMARY KEY, name TEXT);
+             CREATE TABLE orders (id INTEGER PRIMARY KEY, buyer TEXT, seller TEXT);
+             INSERT INTO users VALUES ('u1', 'Ann'), ('u2', 'Bob');
+             INSERT INTO orders VALUES (1, 'u1', 'u2');",
+        );
+        run(sqlite_source("crm", None), &db, || {
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            let args = json!({"sources": ["crm"], "preview": true, "relationships": [
+                {"name": "buyer", "from": "crm.orders.buyer", "to": "crm.users.id"},
+                {"name": "seller", "from": "crm.orders.seller", "to": "crm.users.id"}
+            ]});
+            let p = crate::sources::ontology::tool_sources_ontology(&k, &args, "x").unwrap();
+            let mut apply = args.clone();
+            apply["preview"] = json!(false);
+            apply["fingerprints"] = p["fingerprints"].clone();
+            crate::sources::ontology::tool_sources_ontology(&k, &apply, "x").unwrap();
+
+            import(&k, &["orders"]).unwrap();
+            let r = import(&k, &["users"]).unwrap();
+            for rel in ["buyer", "seller"] {
+                let rs = &r["relinked"]["crm:orders"][rel];
+                assert!(rs.get("error").is_none(), "{rel}: {r}");
+                assert_eq!(rs["relinked"], 1, "{rel}: {r}");
+                assert_eq!(rs["linked"], 1, "{rel}: {r}");
+            }
+            let orders = live(&k, "crm:orders", None);
+            assert_eq!(orders[0].relationships.len(), 2, "{orders:?}");
+
+            let before = head(&k);
+            let re = import(&k, &["users"]).unwrap();
+            for rel in ["buyer", "seller"] {
+                assert_eq!(re["relinked"]["crm:orders"][rel]["relinked"], 0, "{rel}: {re}");
+            }
+            assert_eq!(head(&k), before);
+        });
+    }
+
+    #[test]
+    fn red_team_freshness_updates_on_prune_and_truncation_clear() {
+        let (k, db) = (kernel(), items_db("rt-p14-freshness", 3));
+        let admin = Subject::with_roles("admin", &["admin"]).internal();
+        let mut capped = sqlite_source("crm", None);
+        capped.import_max_rows = 2;
+        run(capped, &db, || {
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            let r1 = import(&k, &["items"]).unwrap();
+            assert_eq!(r1["truncated"], json!(["items"]), "{r1}");
+            let f1 = container_freshness(&k, &admin, "crm", "crm:items").unwrap();
+            assert_eq!(f1["truncated"], json!(true), "{f1}");
+        });
+
+        // Delete 1 row so 2 remain; re-import is complete with imported=0, unchanged=2.
+        // Freshness MUST clear truncated=false even though imported=0.
+        make(&db, "DELETE FROM items WHERE id = 3;");
+        run(sqlite_source("crm", None), &db, || {
+            let r2 = import(&k, &["items"]).unwrap();
+            assert_eq!(r2["imported"]["items"], 0, "{r2}");
+            assert_eq!(r2["truncated"], json!([]), "{r2}");
+            assert_eq!(r2["freshness_recorded"], json!(["crm:items"]), "{r2}");
+            let f2 = container_freshness(&k, &admin, "crm", "crm:items").unwrap();
+            assert_eq!(f2["truncated"], json!(false), "{f2}");
+            let run2 = f2["run_id"].clone();
+
+            // Delete 1 more row (imported=0, pruned=1): freshness MUST update run_id.
+            make(&db, "DELETE FROM items WHERE id = 2;");
+            let r3 = import(&k, &["items"]).unwrap();
+            assert_eq!(r3["imported"]["items"], 0, "{r3}");
+            assert_eq!(r3["pruned"]["items"], 1, "{r3}");
+            assert_eq!(r3["freshness_recorded"], json!(["crm:items"]), "{r3}");
+            let f3 = container_freshness(&k, &admin, "crm", "crm:items").unwrap();
+            assert_ne!(f3["run_id"], run2, "{f3}");
+        });
+    }
+
+    #[test]
+    fn red_team_foreign_guard_catches_other_principals_objects() {
+        let (k, db) = (kernel(), crm_db("rt-p14-foreign-guard"));
+        let mut req = aikoql_kernel::RememberRequest::create(
+            Subject::new("alice"),
+            aikoql_kernel::Metadata {
+                type_name: "crm:customers".into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec![],
+            },
+        );
+        req.properties
+            .insert("note".into(), Value::Text("alice owns this".into()));
+        k.remember(req).unwrap();
+
+        run(sqlite_source("crm", None), &db, || {
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            let before = head(&k);
+            let r = import(&k, &["customers"]).unwrap();
+            assert_eq!(r["skipped"][0]["container"], "customers", "{r}");
+            assert!(r["imported"].get("customers").is_none(), "{r}");
+            assert_eq!(head(&k), before);
+        });
+    }
+
+    #[test]
+    fn p15_reader_reads_imported_rows_and_classification_updates_on_reimport() {
+        let (k, db) = (kernel(), items_db("p15-reader-acl", 2));
+        run(sqlite_source("crm", None), &db, || {
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            let r1 = import(&k, &["items"]).unwrap();
+            assert_eq!(r1["imported"]["items"], 2, "{r1}");
+
+            // Least-privilege reader sees all imported rows (no admin required)
+            let reader = Subject::with_roles("bob", &["reader"]);
+            let rows = k.scan_by_type(&reader, "crm:items").unwrap();
+            assert_eq!(rows.len(), 2, "reader must read imported rows");
+            assert!(rows[0].security.classification.is_none());
+
+            // Publish ontology adding classification="restricted"; re-import unchanged rows
+            // MUST update security.classification in place (RT-P15-04).
+            crate::tools::tool_save_ontology(
+                &k,
+                &json!({"subject": "admin", "roles": ["admin"], "definition": {
+                    "namespace": "global", "version": "1",
+                    "classes": [{"name": "Item", "properties": ["id", "label"], "domain": "ops", "classification": "restricted", "sensitivity": "internal"}],
+                    "property_defs": [
+                        {"name": "id", "type": "Int"},
+                        {"name": "label", "type": "Text"}
+                    ],
+                    "mappings": [
+                        {"source": "crm", "physical_type": "crm:items", "class": "Item",
+                         "identity": ["id"], "property_map": {}, "authority": "system_of_record"}
+                    ]
+                }}),
+            )
+            .expect("ontology");
+            let r2 = import(&k, &["items"]).unwrap();
+            assert_eq!(r2["imported"]["items"], 2, "classification update lands: {r2}");
+            let rows2 = k.scan_by_type(&reader, "crm:items").unwrap();
+            assert_eq!(rows2.len(), 2);
+            assert_eq!(
+                rows2[0].security.classification.as_deref(),
+                Some("restricted")
+            );
+        });
     }
 
     #[test]

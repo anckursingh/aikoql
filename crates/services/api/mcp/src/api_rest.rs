@@ -1075,10 +1075,10 @@ fn roles_of_json(j: &J) -> Option<Vec<String>> {
 /// boundary refuses it with a 400.
 fn validate_roles(roles: &[String]) -> Result<(), (String, String, String)> {
     for r in roles {
-        if r != "admin" && r != "viewer" {
+        if r != "admin" && r != "viewer" && r != "reader" {
             return Err(json_response(
                 400,
-                &json!({"error": format!("invalid role '{r}' (admin or viewer)")}),
+                &json!({"error": format!("invalid role '{r}' (admin, viewer, or reader)")}),
             ));
         }
     }
@@ -1480,7 +1480,23 @@ pub(crate) fn tenant_gate(
 ) -> Result<Option<String>, (u16, J)> {
     let body: J = serde_json::from_str(body).unwrap_or(J::Null);
     let tenant = requested_tenant(method, path, &body).map_err(|e| (400, json!({ "error": e })))?;
-    if let (Some(t), Some(access)) = (&tenant, tenant_access(token, sessions)) {
+    let access = tenant_access(token, sessions);
+    let route = path.split('?').next().unwrap_or(path);
+    if let (None, Some(TenantAccess::Only(ts))) = (&tenant, &access) {
+        if !ts.is_empty()
+            && !matches!(
+                route,
+                "/api/v1/tenants" | "/api/v1/openapi.json" | "/api/v1/abi-version"
+            )
+        {
+            let user = token
+                .and_then(|t| sessions.lock().unwrap().get(t).map(|s| s.username.clone()))
+                .unwrap_or_default();
+            crate::audit::audit_log(db_path, &user, "rest", "denied:tenant", "403: tenant required");
+            return Err((403, json!({"error": "tenant required"})));
+        }
+    }
+    if let (Some(t), Some(access)) = (&tenant, access) {
         let allowed = match access {
             TenantAccess::Any => true,
             TenantAccess::Only(ts) => ts.contains(t),
