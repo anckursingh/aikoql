@@ -249,9 +249,43 @@ pub(crate) fn run(
     let mut rows: Vec<(J, PropertyMap)> = vec![];
     let mut shadowed: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
         Default::default();
-    for p in &c.plans {
+    for (plan_idx, p) in c.plans.iter().enumerate() {
         let plan = aikoql_compiler::planner::Planner::optimize(&p.plan);
-        let result = {
+        let is_external_federated = p.mapping.as_ref().is_some_and(|m| {
+            m.storage == "federated" && m.source != "kernel" && m.source != "native"
+        });
+        let result = if is_external_federated {
+            let m = p.mapping.as_ref().unwrap();
+            if p.join.is_some() {
+                crate::observability::record_semantic_query(true, started.elapsed(), 0);
+                return Err(format!(
+                    "federated pushdown does not support joins yet (source '{}')",
+                    m.source
+                ));
+            }
+            let outcome = {
+                let _span = tracing::info_span!("aikoql.federated").entered();
+                match crate::sources::federated::execute_plan(k, m, &plan, tenant) {
+                    Ok(o) => o,
+                    Err(e) => {
+                        crate::observability::record_semantic_query(has_join, started.elapsed(), 0);
+                        return Err(e);
+                    }
+                }
+            };
+            if let Some(block) = answer.provenance.as_mut() {
+                if let Some(arr) = block.get_mut("mappings").and_then(J::as_array_mut) {
+                    if let Some(entry) = arr.get_mut(plan_idx) {
+                        entry["execution"] = json!("federated");
+                        entry["dialect"] = json!(outcome.dialect);
+                        entry["table"] = json!(outcome.table);
+                        entry["truncated"] = json!(outcome.truncated);
+                        entry["row_count"] = json!(outcome.objects.len());
+                    }
+                }
+            }
+            aikoql_runtime::RowSet::Objects(outcome.objects)
+        } else {
             let _span = tracing::info_span!("aikoql.execute").entered();
             match aikoql_runtime::Interpreter::execute(k, &plan) {
                 Ok(r) => r,
@@ -656,6 +690,25 @@ pub(crate) fn explain(c: &SemanticCompile) -> J {
                 .collect::<Vec<_>>());
             j["joined"] = p.joined.iter().map(mapping_json).collect();
             j["properties"] = json!(p.properties);
+            if p.mapping.as_ref().is_some_and(|m| {
+                m.storage == "federated" && m.source != "kernel" && m.source != "native"
+            }) {
+                j["execution"] = json!("federated");
+                if p.join.is_some() {
+                    j["pushdown_eligible"] = json!(false);
+                    j["pushdown_error"] = json!("federated pushdown does not support joins yet");
+                } else {
+                    match crate::sources::federated::extract_pushdown(&optimized) {
+                        Ok(_) => {
+                            j["pushdown_eligible"] = json!(true);
+                        }
+                        Err(e) => {
+                            j["pushdown_eligible"] = json!(false);
+                            j["pushdown_error"] = json!(e);
+                        }
+                    }
+                }
+            }
             if let Some(join) = &p.join {
                 j["join"] = json!({
                     "kind": format!("{:?}", join.kind),

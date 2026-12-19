@@ -868,6 +868,252 @@ impl PostgresConnector {
         Ok((objects, truncated))
     }
 
+    /// Execute a parameterized, read-only federated query against `schema` without
+    /// importing rows into the kernel (P1-1). Validates every identifier against
+    /// `schema.columns`, binds every literal parameter, and caps rows at `max_rows`.
+    pub fn query_table_federated(
+        &mut self,
+        schema: &TableSchema,
+        physical_type: &str,
+        columns: Option<&[String]>,
+        predicates: &[aikoql_kernel::ir::Predicate],
+        sort: &[aikoql_kernel::ir::SortKey],
+        limit: u64,
+        offset: u64,
+        tenant: Option<&str>,
+    ) -> Result<(Vec<KnowledgeObject>, bool), String> {
+        use aikoql_kernel::ir::{PredOp, Predicate};
+        let col_map: HashMap<&str, &ColumnInfo> = schema
+            .columns
+            .iter()
+            .map(|c| (c.name.as_str(), c))
+            .collect();
+        let requested_names: Option<std::collections::BTreeSet<&str>> = columns
+            .filter(|l| !l.is_empty())
+            .map(|l| l.iter().map(String::as_str).collect());
+        let selected: Vec<&ColumnInfo> = match columns {
+            None => schema.columns.iter().collect(),
+            Some(list) if list.is_empty() => schema.columns.iter().collect(),
+            Some(list) => {
+                let mut seen = std::collections::BTreeSet::new();
+                let mut out = Vec::new();
+                for name in list {
+                    let c = col_map.get(name.as_str()).ok_or_else(|| {
+                        format!(
+                            "federated pushdown: column '{}' not found in table '{}'",
+                            name, schema.name
+                        )
+                    })?;
+                    if seen.insert(c.name.as_str()) {
+                        out.push(*c);
+                    }
+                }
+                // Always fetch full primary key so KOID stays stable and collision-free.
+                for c in &schema.columns {
+                    if c.is_primary_key && seen.insert(c.name.as_str()) {
+                        out.push(c);
+                    }
+                }
+                out
+            }
+        };
+        let mut params: Vec<Box<dyn postgres::types::ToSql + Sync + Send>> = Vec::new();
+        fn compile_pred(
+            p: &Predicate,
+            col_map: &HashMap<&str, &ColumnInfo>,
+            params: &mut Vec<Box<dyn postgres::types::ToSql + Sync + Send>>,
+        ) -> Result<String, String> {
+            match p {
+                Predicate::And(a, b) => Ok(format!(
+                    "({} AND {})",
+                    compile_pred(a, col_map, params)?,
+                    compile_pred(b, col_map, params)?
+                )),
+                Predicate::Or(a, b) => Ok(format!(
+                    "({} OR {})",
+                    compile_pred(a, col_map, params)?,
+                    compile_pred(b, col_map, params)?
+                )),
+                Predicate::Cmp {
+                    property,
+                    op,
+                    value,
+                } => {
+                    let col_schema = col_map.get(property.as_str()).ok_or_else(|| {
+                        format!(
+                            "federated pushdown: filter column '{}' not found in table",
+                            property
+                        )
+                    })?;
+                    let col = quote_ident(property);
+                    if matches!(value, Value::Null) {
+                        return match op {
+                            PredOp::Eq => Ok(format!("{col} IS NULL")),
+                            PredOp::Neq => Ok(format!("{col} IS NOT NULL")),
+                            _ => Err(
+                                "federated pushdown: unsupported ordering comparison on NULL"
+                                    .into(),
+                            ),
+                        };
+                    }
+                    let sql_op = match op {
+                        PredOp::Eq => "=",
+                        PredOp::Neq => "!=",
+                        PredOp::Gt => ">",
+                        PredOp::Lt => "<",
+                        PredOp::Gte => ">=",
+                        PredOp::Lte => "<=",
+                    };
+                    let expr = match value {
+                        Value::Bool(b) => {
+                            params.push(Box::new(*b));
+                            format!("{col} {sql_op} ${}", params.len())
+                        }
+                        Value::Int(i) => {
+                            params.push(Box::new(*i));
+                            format!("{col} {sql_op} ${}", params.len())
+                        }
+                        Value::Float(f) if f.is_finite() => {
+                            params.push(Box::new(*f));
+                            format!("{col} {sql_op} ${}", params.len())
+                        }
+                        Value::Text(s) => {
+                            if is_native(&col_schema.pg_type) {
+                                params.push(Box::new(s.clone()));
+                                format!("{col} {sql_op} ${}", params.len())
+                            } else if matches!(op, PredOp::Eq | PredOp::Neq) {
+                                params.push(Box::new(s.clone()));
+                                format!("{col}::text {sql_op} ${}", params.len())
+                            } else {
+                                return Err(format!(
+                                    "federated pushdown: ordering comparison on non-native postgres column '{}' of type '{}' with text literal is unsupported",
+                                    property, col_schema.pg_type
+                                ));
+                            }
+                        }
+                        other => {
+                            return Err(format!(
+                                "federated pushdown: unsupported literal value kind ({})",
+                                std::any::type_name_of_val(other)
+                            ))
+                        }
+                    };
+                    Ok(expr)
+                }
+            }
+        }
+        let mut where_parts = Vec::new();
+        for p in predicates {
+            where_parts.push(compile_pred(p, &col_map, &mut params)?);
+        }
+        let mut order_parts = Vec::new();
+        for sk in sort {
+            if !col_map.contains_key(sk.field.as_str()) {
+                return Err(format!(
+                    "federated pushdown: sort column '{}' not found in table '{}'",
+                    sk.field, schema.name
+                ));
+            }
+            let dir = if sk.desc { "DESC" } else { "ASC" };
+            order_parts.push(format!("{} {dir}", quote_ident(&sk.field)));
+        }
+        self.client
+            .batch_execute(
+                "SET TimeZone = 'UTC'; SET DateStyle = 'ISO, YMD'; SET IntervalStyle = 'postgres'",
+            )
+            .map_err(|e| format!("federated {}: session settings: {}", schema.name, e))?;
+        let col_list: Vec<String> = selected
+            .iter()
+            .map(|c| {
+                let q = quote_ident(&c.name);
+                if is_native(&c.pg_type) {
+                    q
+                } else {
+                    format!("{q}::text")
+                }
+            })
+            .collect();
+        let mut sql = format!(
+            "SELECT {} FROM {}",
+            col_list.join(", "),
+            qualified(&schema.schema, &schema.name)
+        );
+        if !where_parts.is_empty() {
+            sql.push_str(" WHERE ");
+            sql.push_str(&where_parts.join(" AND "));
+        }
+        if !order_parts.is_empty() {
+            sql.push_str(" ORDER BY ");
+            sql.push_str(&order_parts.join(", "));
+        }
+        let fetch_limit = limit.saturating_add(1).min(i64::MAX as u64);
+        sql.push_str(&format!(" LIMIT {fetch_limit}"));
+        if offset > 0 {
+            sql.push_str(&format!(" OFFSET {}", offset.min(i64::MAX as u64)));
+        }
+        let param_refs: Vec<&(dyn postgres::types::ToSql + Sync)> =
+            params.iter().map(|p| p.as_ref() as &(dyn postgres::types::ToSql + Sync)).collect();
+        let rows = self
+            .client
+            .query(&sql, &param_refs)
+            .map_err(|e| format!("federated {}: {}", schema.name, e))?;
+
+        let mut objects = Vec::with_capacity(rows.len());
+        let mut content_seen: HashMap<String, usize> = HashMap::new();
+        for row in &rows {
+            let mut props = PropertyMap::new();
+            let mut pk_parts = Vec::new();
+            for (i, col) in selected.iter().enumerate() {
+                let val = pg_cell_to_value(row, i, &col.pg_type);
+                props.insert(col.name.clone(), val.clone());
+                if col.is_primary_key {
+                    pk_parts.push(value_to_string(&val));
+                }
+            }
+            let identity_parts = if pk_parts.is_empty() {
+                content_identity(&props, &mut content_seen)
+            } else {
+                pk_parts
+            };
+            let mut props = props;
+            if let Some(req) = &requested_names {
+                props.retain(|k, _| req.contains(k.as_str()));
+            }
+            let mut props = props;
+            if let Some(req) = &requested_names {
+                props.retain(|k, _| req.contains(k.as_str()));
+            }
+            objects.push(KnowledgeObject {
+                koid: deterministic_koid(physical_type, &identity_parts),
+                version: 0,
+                commit_ts: 0,
+                metadata: Metadata {
+                    type_name: physical_type.to_string(),
+                    tenant: tenant.map(String::from),
+                    schema_version: 1,
+                    tags: vec!["federated".into(), "source:postgres".into()],
+                },
+                properties: props,
+                semantic: None,
+                relationships: vec![],
+                event_refs: vec![],
+                security: SecurityDescriptor {
+                    owner: "pg-federated".into(),
+                    acl: vec![],
+                    classification: None,
+                },
+                lifecycle: Lifecycle {
+                    state: LifecycleState::Active,
+                    origin: Origin::Human,
+                },
+                extensions: ExtensionMap::new(),
+            });
+        }
+        let truncated = objects.len() as u64 > limit;
+        objects.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+        Ok((objects, truncated))
+    }
+
     /// Every foreign key with ALL its column pairs, in key order.
     pub fn introspect_foreign_keys(&mut self) -> Result<Vec<ForeignKeyInfo>, String> {
         let rows = self

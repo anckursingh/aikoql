@@ -2,6 +2,7 @@
 //! knowledge, and the ontology drafted from it.
 
 pub(crate) mod checks;
+pub(crate) mod federated;
 pub(crate) mod import;
 pub(crate) mod introspect;
 pub(crate) mod ontology;
