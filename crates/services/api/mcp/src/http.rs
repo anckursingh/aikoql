@@ -200,10 +200,10 @@ pub(crate) fn active_ontology(k: &Kernel) -> Option<(KnowledgeObject, &'static s
 /// the exact version the kernel's active record names, never a later one written around it.
 /// A lookup that fails reads as no ontology here; a metric question uses
 /// [`active_ontology_bounded`], which reports it.
-pub(crate) fn active_ontology_for(
+pub(crate) fn active_ontology_result(
     k: &Kernel,
     tenant: Option<&str>,
-) -> Option<(KnowledgeObject, &'static str)> {
+) -> Result<Option<(KnowledgeObject, &'static str)>, String> {
     let subj = Subject::with_roles("system", &["admin"]).internal();
     let mut scan = |ty: &str| {
         Ok(k.scan_by_type(&subj, ty)
@@ -212,7 +212,14 @@ pub(crate) fn active_ontology_for(
             .filter(|ko| ko.metadata.tenant.as_deref() == tenant)
             .collect())
     };
-    select_in_scope(k, tenant, None, &mut scan).ok().flatten()
+    select_in_scope(k, tenant, None, &mut scan).map_err(|e| format!("{e:?}"))
+}
+
+pub(crate) fn active_ontology_for(
+    k: &Kernel,
+    tenant: Option<&str>,
+) -> Option<(KnowledgeObject, &'static str)> {
+    active_ontology_result(k, tenant).ok().flatten()
 }
 
 /// The scope's active ontology as of snapshot `snap` (now when none), with no limit on the
@@ -2509,6 +2516,21 @@ pub(crate) fn prometheus_metrics(
     }
     // PROD-5: the node's role and term, and the lease and archive it runs
     storage_metrics.push_str(&crate::node::DEPS.metrics(crate::node::state()));
+    // P1-6: active global ontology version gauge (0 when none is published; flags metrics_error on lookup failure)
+    let active_ont_version = match crate::http::active_ontology_result(k, None) {
+        Ok(Some((ko, _))) => ko.version,
+        Ok(None) => 0,
+        Err(e) => {
+            eprintln!("metrics: active_ontology: {}", e);
+            metrics_error = 1;
+            0
+        }
+    };
+    storage_metrics.push_str(&format!(
+        "# HELP aikoql_ontology_active_version Active global ontology version (0 if none).\n\
+         # TYPE aikoql_ontology_active_version gauge\n\
+         aikoql_ontology_active_version {active_ont_version}\n"
+    ));
 
     format!(
         "# HELP aikoql_journal_seq Monotonically increasing journal sequence number.\n\
@@ -2539,6 +2561,8 @@ pub(crate) fn prometheus_metrics(
         + &crate::observability::prometheus_ontology_metrics()
         + &crate::observability::prometheus_metric_query_metrics()
         + &crate::observability::prometheus_governance_metrics()
+        + &crate::observability::prometheus_import_metrics()
+        + &crate::observability::prometheus_semantic_query_metrics()
 }
 
 // ---------------------------------------------------------------------------

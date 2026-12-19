@@ -619,6 +619,7 @@ pub(crate) fn tool_sources_import(k: &Kernel, args: &J, db_path: &str) -> Result
 }
 
 fn run(k: &Kernel, args: &J) -> Result<J, String> {
+    let import_started = std::time::Instant::now();
     let o = args_obj(args)?;
     let name = name_arg(o.get("source"), "source")?;
     let tenant = tenant_arg(o)?;
@@ -820,7 +821,13 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
     // follows its target to the id the import gave it (key, tenant, returning generation)
     let mut ready: Vec<(&String, Vec<KnowledgeObject>, bool, bool, u64)> = Vec::new();
     let mut moved: HashMap<KOID, KOID> = HashMap::new();
-    let store = |objects: Vec<KnowledgeObject>, c: &str, prune: bool| -> Result<_, String> {
+    struct StoreErr {
+        reason: String,
+        wrote: u64,
+        same: u64,
+        held: u64,
+    }
+    let store = |objects: Vec<KnowledgeObject>, c: &str, prune: bool| -> Result<_, StoreErr> {
         let present: HashSet<KOID> = objects.iter().map(|o| o.koid).collect();
         let (mut wrote, mut same) = (0u64, 0u64);
         let held_before = sink.held().len();
@@ -849,7 +856,14 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
                 Ok(false) => same += 1,
                 Err(e) => {
                     let e = scrub(&e.to_string(), &conn);
-                    return Err(format!("failed after {} rows: {e}", wrote + same));
+                    let held = (sink.held().len() - held_before) as u64;
+                    let reason = format!("failed after {} rows: {e}", wrote + same);
+                    return Err(StoreErr {
+                        reason,
+                        wrote,
+                        same: same.saturating_sub(held),
+                        held,
+                    });
                 }
             }
         }
@@ -860,10 +874,16 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
             let n = sink
                 .prune_missing(&physical_type(&src.name, c), &present)
                 .map_err(|e| {
-                    format!(
-                        "could not retire vanished rows: {}",
-                        scrub(&e.to_string(), &conn)
-                    )
+                    let held = (sink.held().len() - held_before) as u64;
+                    StoreErr {
+                        reason: format!(
+                            "could not retire vanished rows: {}",
+                            scrub(&e.to_string(), &conn)
+                        ),
+                        wrote,
+                        same: same.saturating_sub(held),
+                        held,
+                    }
                 })?;
             Some(n)
         } else {
@@ -1007,9 +1027,36 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
         }
         done.push((c, store(objects, c, prune), cut, deduped));
     }
+    let mut partial_failures: Vec<J> = Vec::new();
     for (c, outcome, cut, deduped) in done {
         match outcome {
-            Err(why) => skipped.push(skip(c, why)),
+            Err(StoreErr {
+                reason,
+                wrote,
+                same,
+                held,
+            }) => {
+                // P1-6 / RT-P14-12 / CON-005: never lose counts committed before a mid-container failure.
+                if wrote > 0 || same > 0 {
+                    imported.insert(c.clone(), wrote);
+                    unchanged.insert(c.clone(), same);
+                }
+                if held > 0 {
+                    rejected.insert(c.clone(), held);
+                }
+                if cut {
+                    truncated.push(c.clone());
+                }
+                deduplicated.insert(c.clone(), deduped);
+                partial_failures.push(json!({
+                    "container": c,
+                    "reason": reason,
+                    "committed_before_failure": wrote,
+                    "unchanged_before_failure": same,
+                    "held_before_failure": held,
+                }));
+                skipped.push(skip(c, reason));
+            }
             Ok((wrote, same, gone, held)) => {
                 let held_count = held.len() as u64;
                 if let Some(n) = gone {
@@ -1087,12 +1134,133 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
             .map_err(|e| e.to_string())?;
         recorded.push(physical);
     }
+    // P1-6: emit bounded Prometheus metrics for this import run.
+    let total_imported: u64 = imported.values().sum();
+    let total_unchanged: u64 = unchanged.values().sum();
+    let total_pruned: u64 = pruned.values().map(|n| *n as u64).sum();
+    let total_skipped: u64 = skipped.len() as u64;
+    let total_deduped: u64 = deduplicated.values().sum();
+    let total_rejected: u64 = rejected.values().sum();
+    crate::observability::record_import_rows(
+        total_imported,
+        total_unchanged,
+        total_pruned,
+        total_skipped,
+        total_deduped,
+        total_rejected,
+    );
+    for (container, links_map) in &link_report {
+        for stats in links_map.values() {
+            crate::observability::record_import_links(
+                stats.get("linked").and_then(J::as_u64).unwrap_or(0),
+                stats.get("dangling").and_then(J::as_u64).unwrap_or(0),
+                stats.get("ambiguous").and_then(J::as_u64).unwrap_or(0),
+                stats.get("type_mismatch").and_then(J::as_u64).unwrap_or(0),
+                stats.get("no_value").and_then(J::as_u64).unwrap_or(0),
+            );
+        }
+        let _ = container;
+    }
+    let mut relink_had_issue = false;
+    for (phys, links_map) in &relinked {
+        let local_container = phys.strip_prefix(&format!("{}:", src.name));
+        let already_counted =
+            local_container.is_some_and(|c| link_report.contains_key(c));
+        for stats in links_map.values() {
+            if stats.get("error").is_some()
+                || stats.get("rejected_by_policy") == Some(&json!(true))
+                || stats.get("relink_truncated") == Some(&json!(true))
+            {
+                relink_had_issue = true;
+            }
+            if !already_counted {
+                crate::observability::record_import_links(
+                    stats.get("linked").and_then(J::as_u64).unwrap_or(0),
+                    stats.get("dangling").and_then(J::as_u64).unwrap_or(0),
+                    stats.get("ambiguous").and_then(J::as_u64).unwrap_or(0),
+                    stats.get("type_mismatch").and_then(J::as_u64).unwrap_or(0),
+                    stats.get("no_value").and_then(J::as_u64).unwrap_or(0),
+                );
+            }
+        }
+    }
+    let elapsed = import_started.elapsed();
+    let run_outcome = if skipped.is_empty() && !relink_had_issue {
+        "ok"
+    } else if total_imported > 0 || total_unchanged > 0 {
+        "partial"
+    } else {
+        "failed"
+    };
+    crate::observability::record_import_run(run_outcome, elapsed);
+    // P1-6: record a tenant-scoped incomplete connector_run marker on mid-container or relink issues.
+    if !partial_failures.is_empty() || relink_had_issue {
+        let summary = partial_failures
+            .iter()
+            .filter_map(|p| p["container"].as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let marker_koid = {
+            use sha2::Digest;
+            let mut h = sha2::Sha256::new();
+            for part in [
+                "connector_run",
+                src.tenant.as_deref().unwrap_or(""),
+                src.name.as_str(),
+                run_id.as_str(),
+            ] {
+                h.update((part.len() as u64).to_be_bytes());
+                h.update(part.as_bytes());
+            }
+            let digest = h.finalize();
+            let mut id = [0u8; 16];
+            id.copy_from_slice(&digest[..16]);
+            KOID(id)
+        };
+        let mut props = BTreeMap::new();
+        props.insert("source".to_string(), Value::Text(src.name.clone()));
+        props.insert("run_id".to_string(), Value::Text(run_id.clone()));
+        props.insert("status".to_string(), Value::Text("incomplete".to_string()));
+        props.insert("failed_containers".to_string(), Value::Text(summary));
+        props.insert("relink_issue".to_string(), Value::Bool(relink_had_issue));
+        let marker = KnowledgeObject {
+            koid: marker_koid,
+            version: 0,
+            commit_ts: 0,
+            metadata: aikoql_kernel::Metadata {
+                type_name: "aikoql:connector_run".to_string(),
+                tenant: src.tenant.clone(),
+                schema_version: 1,
+                tags: vec!["connector".to_string(), "incomplete".to_string()],
+            },
+            properties: props,
+            semantic: None,
+            relationships: vec![],
+            event_refs: vec![],
+            security: aikoql_kernel::SecurityDescriptor {
+                owner: importer.to_string(),
+                acl: vec![],
+                classification: None,
+            },
+            lifecycle: aikoql_kernel::Lifecycle {
+                state: aikoql_kernel::LifecycleState::Draft,
+                origin: aikoql_kernel::Origin::Human,
+            },
+            extensions: aikoql_kernel::ExtensionMap::new(),
+        };
+        if let Err(e) = sink.put(marker, "connector-run-marker", "incomplete source import") {
+            tracing::warn!(source = %src.name, run_id = %run_id, error = %e, "failed to write incomplete connector_run marker");
+        }
+    }
+    let duration_ms = elapsed.as_millis() as u64;
     Ok(json!({
         "run_id": run_id, "imported": imported, "unchanged": unchanged,
         "deduplicated": deduplicated, "rejected": rejected,
         "pruned": pruned, "links": link_report, "relinked": relinked,
         "truncated": truncated, "skipped": skipped, "held": refused,
         "freshness_recorded": recorded,
+        "partial_failures": partial_failures,
+        "duration_ms": duration_ms,
     }))
 }
 
@@ -4037,5 +4205,224 @@ pub(crate) mod metric_over_imported_rows {
             assert_eq!(relink_stat["rejected_by_policy"], json!(true), "{p2}");
             assert_eq!(relink_stat["relinked"], json!(0), "{p2}");
         });
+    }
+
+    #[test]
+    fn p16_import_and_query_emit_bounded_prometheus_metrics() {
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        let db = std::env::temp_dir().join("p16-metrics-src.sqlite");
+        let _ = std::fs::remove_file(&db);
+        {
+            let c = rusqlite::Connection::open(&db).unwrap();
+            c.execute_batch(
+                "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT);
+                 INSERT INTO items VALUES (1, 'a'), (2, 'b');",
+            )
+            .unwrap();
+        }
+        let s = sqlite_source("p16src", None);
+        with_test_sources(vec![s], vec![("p16src".into(), conn(&db))], || {
+            tool_sources_discover(&k, &json!({"source": "p16src"}), "x").unwrap();
+            let out = tool_sources_import(
+                &k,
+                &json!({"source": "p16src", "containers": ["items"]}),
+                "x",
+            )
+            .unwrap();
+            assert_eq!(out["imported"]["items"], json!(2));
+            assert!(out["duration_ms"].as_u64().is_some());
+            assert_eq!(out["partial_failures"], json!([]));
+        });
+        let prom = crate::http::prometheus_metrics(&k, None);
+        for metric in [
+            "aikoql_source_import_rows_total{outcome=\"imported\"}",
+            "aikoql_source_import_rows_total{outcome=\"unchanged\"}",
+            "aikoql_source_import_rows_total{outcome=\"pruned\"}",
+            "aikoql_source_import_rows_total{outcome=\"skipped\"}",
+            "aikoql_source_import_links_total{status=\"linked\"}",
+            "aikoql_source_import_links_total{status=\"dangling\"}",
+            "aikoql_source_import_runs_total{outcome=\"ok\"}",
+            "aikoql_source_import_seconds_total",
+            "aikoql_ontology_active_version",
+            "aikoql_semantic_queries_total{kind=\"scan\"}",
+            "aikoql_semantic_queries_total{kind=\"join\"}",
+            "aikoql_semantic_query_duration_seconds_total{kind=\"join\"}",
+            "aikoql_semantic_query_rows_total{kind=\"join\"}",
+        ] {
+            assert!(prom.contains(metric), "missing {metric} in:\n{prom}");
+        }
+        let _ = std::fs::remove_file(&db);
+    }
+
+    #[test]
+    fn p16_backup_restore_preserves_ontology_identities_links_objects_and_canonical_state() {
+        use aikoql_kernel::knowledge::ontology::{
+            Cardinality, ClassDef, LinkDef, MappingEntry, OntologyDef, PropertyDef, RelDef,
+        };
+        let _serial = crate::http::ontology_serial();
+        let base = std::env::temp_dir().join(format!("aikoql-p16-br-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let src_dir = base.join("live");
+        let backup_dir = base.join("backup");
+        let restored_dir = base.join("restored");
+        let db_file = base.join("src.sqlite");
+        {
+            let c = rusqlite::Connection::open(&db_file).unwrap();
+            c.execute_batch(
+                "CREATE TABLE parents (id INTEGER PRIMARY KEY, label TEXT);
+                 INSERT INTO parents VALUES (1, 'Alpha');
+                 CREATE TABLE children (id INTEGER PRIMARY KEY, parent_id INTEGER, title TEXT);
+                 INSERT INTO children VALUES (10, 1, 'ChildTen');",
+            )
+            .unwrap();
+        }
+        let (k, admin) = crate::engine::open_kernel_auto(src_dir.to_str().unwrap()).unwrap();
+        let admin = admin.expect("v2 storage admin");
+        let mut def = OntologyDef {
+            namespace: "p16_br".into(),
+            version: "1".into(),
+            ..Default::default()
+        };
+        for cls in ["Parent", "Child"] {
+            def.classes.insert(
+                cls.into(),
+                ClassDef {
+                    name: cls.into(),
+                    properties: vec!["id".into()],
+                    ..Default::default()
+                },
+            );
+        }
+        def.property_defs.insert(
+            "id".into(),
+            PropertyDef {
+                name: "id".into(),
+                value_type: "Int".into(),
+                ..Default::default()
+            },
+        );
+        def.insert_relationship(RelDef {
+            name: "of_parent".into(),
+            domain: Some("Child".into()),
+            range: Some("Parent".into()),
+            cardinality: Some(Cardinality::ManyToOne),
+            max_count: Some(1),
+            dangling_policy: None,
+            extra: Default::default(),
+        });
+        def.mappings.push(MappingEntry {
+            source: "brsrc".into(),
+            physical_type: "brsrc:parents".into(),
+            class: "Parent".into(),
+            identity: vec!["id".into()],
+            ..Default::default()
+        });
+        def.mappings.push(MappingEntry {
+            source: "brsrc".into(),
+            physical_type: "brsrc:children".into(),
+            class: "Child".into(),
+            identity: vec!["id".into()],
+            links: vec![LinkDef {
+                name: "of_parent".into(),
+                column: "parent_id".into(),
+                target_source: "brsrc".into(),
+                target_type: "brsrc:parents".into(),
+                target_column: "id".into(),
+                dangling_policy: None,
+                extra: Default::default(),
+            }],
+            ..Default::default()
+        });
+        let admin_subj = Subject::with_roles("admin", &["admin"]);
+        let pub_res = k
+            .publish_ontology(aikoql_kernel::knowledge::governance::Publication::direct(
+                admin_subj.clone(),
+                None,
+                0,
+                aikoql_kernel::Metadata {
+                    type_name: "aikoql:ontology".into(),
+                    tenant: None,
+                    schema_version: 1,
+                    tags: vec!["manual".into()],
+                },
+                def.to_property_map(),
+            ))
+            .unwrap();
+        let s = sqlite_source("brsrc", None);
+        with_test_sources(vec![s], vec![("brsrc".into(), conn(&db_file))], || {
+            tool_sources_discover(&k, &json!({"source": "brsrc"}), "x").unwrap();
+            tool_sources_import(
+                &k,
+                &json!({"source": "brsrc", "containers": ["parents", "children"]}),
+                "x",
+            )
+            .unwrap();
+        });
+        // Create a canonical entity object representing resolved state.
+        let mut canon = KnowledgeObject {
+            koid: KOID([0x91; 16]),
+            version: 0,
+            commit_ts: 0,
+            metadata: aikoql_kernel::Metadata {
+                type_name: "aikoql:entity".into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec!["canonical".into()],
+            },
+            properties: BTreeMap::from([
+                ("class".into(), Value::Text("Parent".into())),
+                ("identity_key".into(), Value::Text("1".into())),
+            ]),
+            semantic: None,
+            relationships: vec![],
+            event_refs: vec![],
+            security: aikoql_kernel::SecurityDescriptor {
+                owner: "admin".into(),
+                acl: vec![],
+                classification: None,
+            },
+            lifecycle: aikoql_kernel::Lifecycle {
+                state: aikoql_kernel::LifecycleState::Active,
+                origin: aikoql_kernel::Origin::Human,
+            },
+            extensions: aikoql_kernel::ExtensionMap::new(),
+        };
+        let mut req = aikoql_kernel::RememberRequest::create(
+            admin_subj.clone(),
+            canon.metadata.clone(),
+        );
+        req.koid = Some(canon.koid);
+        req.properties = canon.properties.clone();
+        k.remember(req).unwrap();
+        canon.koid = KOID([0x91; 16]);
+
+        let seq_before = k.journal_head().unwrap().0;
+        let children_before = k.scan_by_type(&admin_subj, "brsrc:children").unwrap();
+        assert_eq!(children_before.len(), 1);
+        assert_eq!(children_before[0].relationships.len(), 1);
+        let child_edge_target = children_before[0].relationships[0].target;
+
+        std::fs::create_dir_all(&backup_dir).unwrap();
+        admin.snapshot_to(&backup_dir).unwrap();
+        drop(admin);
+        drop(k);
+
+        crate::admin::run_restore(backup_dir.to_str().unwrap(), restored_dir.to_str().unwrap());
+        let (kr, _) = crate::engine::open_kernel_auto(restored_dir.to_str().unwrap()).unwrap();
+        assert_eq!(kr.journal_head().unwrap().0, seq_before);
+        let (ont_after, _) = crate::http::active_ontology_for(&kr, None).unwrap();
+        assert_eq!(ont_after.koid, pub_res.koid);
+        assert_eq!(ont_after.version, pub_res.version);
+        let def_after = OntologyDef::from_ko(&ont_after).unwrap();
+        assert_eq!(def_after.mappings[0].identity, vec!["id"]);
+        let children_after = kr.scan_by_type(&admin_subj, "brsrc:children").unwrap();
+        assert_eq!(children_after.len(), 1);
+        assert_eq!(children_after[0].relationships.len(), 1);
+        assert_eq!(children_after[0].relationships[0].target, child_edge_target);
+        assert!(kr.get(admin_subj, &canon.koid).is_ok());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -938,11 +938,14 @@ fn checked_ledger(
     timelines: &BTreeMap<u64, Timeline>,
 ) -> Result<Vec<String>, String> {
     let keys = ledger(store)?;
-    let mut snaps: Vec<&Snap> = timelines.values().flat_map(|tl| tl.snaps.iter()).collect();
-    snaps.sort_by_key(|s| std::cmp::Reverse((s.seq, s.ms)));
+    let mut snaps: Vec<(u64, &Snap)> = timelines
+        .iter()
+        .flat_map(|(term, tl)| tl.snaps.iter().map(move |s| (*term, s)))
+        .collect();
+    snaps.sort_by_key(|(term, s)| std::cmp::Reverse((*term, s.seq, s.ms)));
     if let Some(recorded) = snaps
         .iter()
-        .find_map(|s| store.get(&format!("{}/LEDGER", s.key)).ok())
+        .find_map(|(_, s)| store.get(&format!("{}/LEDGER", s.key)).ok())
     {
         let recorded = String::from_utf8_lossy(&recorded).into_owned();
         let n: usize = recorded
@@ -995,7 +998,7 @@ fn restore_inner(
         let _ = std::fs::remove_dir_all(&staged);
         for key in store.list(&format!("{}/", snap.key))? {
             let rel = &key[snap.key.len() + 1..];
-            if rel == "COMPLETE" {
+            if rel == "COMPLETE" || rel == "LEDGER" {
                 continue;
             }
             let path = staged.join(rel);

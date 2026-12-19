@@ -233,6 +233,8 @@ pub(crate) fn run(
     shape: Shape,
     tenant: Option<&str>,
 ) -> Result<Answer, String> {
+    let started = std::time::Instant::now();
+    let mut has_join = c.plans.iter().any(|p| p.join.is_some());
     let mut answer = Answer {
         rows: vec![],
         warnings: c.warnings.clone(),
@@ -251,8 +253,17 @@ pub(crate) fn run(
         let plan = aikoql_compiler::planner::Planner::optimize(&p.plan);
         let result = {
             let _span = tracing::info_span!("aikoql.execute").entered();
-            aikoql_runtime::Interpreter::execute(k, &plan).map_err(|e| e.to_string())?
+            match aikoql_runtime::Interpreter::execute(k, &plan) {
+                Ok(r) => r,
+                Err(e) => {
+                    crate::observability::record_semantic_query(has_join, started.elapsed(), 0);
+                    return Err(e.to_string());
+                }
+            }
         };
+        if matches!(result, aikoql_runtime::RowSet::Joined(_)) {
+            has_join = true;
+        }
         let mut object = |ko: &KnowledgeObject, mapping: Option<&MappingUsed>, tenant: bool| {
             let (row, key, hidden) = object_row(ko, mapping, mode, shape, tenant);
             if let (Some(m), false) = (mapping, hidden.is_empty()) {
@@ -330,6 +341,11 @@ pub(crate) fn run(
         });
     }
     answer.rows = rows.into_iter().map(|(row, _)| row).collect();
+    crate::observability::record_semantic_query(
+        has_join,
+        started.elapsed(),
+        answer.rows.len() as u64,
+    );
     Ok(answer)
 }
 
