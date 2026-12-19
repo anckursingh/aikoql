@@ -43,7 +43,7 @@ pub fn compare_by_keys(keys: &[SortKey], x: &PropertyMap, y: &PropertyMap) -> Or
     Ordering::Equal
 }
 
-fn compare_values(a: Option<&Value>, b: Option<&Value>) -> Option<Ordering> {
+pub fn compare_values(a: Option<&Value>, b: Option<&Value>) -> Option<Ordering> {
     let (a, b) = match (a, b) {
         (Some(a), Some(b)) => (a, b),
         _ => return None,

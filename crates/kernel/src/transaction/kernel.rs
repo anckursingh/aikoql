@@ -2251,6 +2251,29 @@ impl Kernel {
             .property_mask(subject, tenant, type_name))
     }
 
+    /// Strict property mask matching `refuse_hidden_plan`: when `tenant` is `None`,
+    /// unions rules across every tenant so an unscoped caller never bypasses tenant rules.
+    pub fn property_mask_strict(
+        &self,
+        subject: &Subject,
+        tenant: Option<&str>,
+        type_name: &str,
+    ) -> KResult<PropertyMask> {
+        let mut masker = self.masker(subject);
+        Ok(match tenant {
+            Some(tn) => masker.mask_of(Some(tn), type_name).clone(),
+            None => masker.mask_in_any_tenant(type_name),
+        })
+    }
+
+    /// Enforce kernel ACL and `Deny` policies for `Action::Read` on a single object.
+    pub fn authorize_read_object(&self, subject: &Subject, ko: &KnowledgeObject) -> KResult<()> {
+        self.auth
+            .read()
+            .unwrap()
+            .authorize(subject, ko, Action::Read)
+    }
+
     /// A query may not name a property a rule hides from its subject — to
     /// filter, sort, group, aggregate, join or return it. Masking rows is not
     /// enough: an index narrows the scan before a row is masked, and a filter

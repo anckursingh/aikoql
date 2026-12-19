@@ -249,42 +249,96 @@ pub(crate) fn run(
     let mut rows: Vec<(J, PropertyMap)> = vec![];
     let mut shadowed: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
         Default::default();
-    for (plan_idx, p) in c.plans.iter().enumerate() {
+    let mut mapping_idx: usize = 0;
+    for p in c.plans.iter() {
         let plan = aikoql_compiler::planner::Planner::optimize(&p.plan);
-        let is_external_federated = p.mapping.as_ref().is_some_and(|m| {
-            m.storage == "federated" && m.source != "kernel" && m.source != "native"
+        let cur_mapping_idx = p.mapping.as_ref().map(|_| {
+            let i = mapping_idx;
+            mapping_idx += 1;
+            i
         });
+        let is_ext_fed = |m: &MappingUsed| {
+            m.storage == "federated" && m.source != "kernel" && m.source != "native"
+        };
+        let is_external_federated = p.mapping.as_ref().is_some_and(is_ext_fed);
+        let has_federated_right = p.joined.iter().any(is_ext_fed);
+        if !is_external_federated && has_federated_right {
+            crate::observability::record_semantic_query(true, started.elapsed(), 0);
+            return Err(
+                "federated right-hand join with materialized left source is not yet supported"
+                    .into(),
+            );
+        }
         let result = if is_external_federated {
             let m = p.mapping.as_ref().unwrap();
-            if p.join.is_some() {
-                crate::observability::record_semantic_query(true, started.elapsed(), 0);
-                return Err(format!(
-                    "federated pushdown does not support joins yet (source '{}')",
-                    m.source
-                ));
-            }
             let outcome = {
                 let _span = tracing::info_span!("aikoql.federated").entered();
-                match crate::sources::federated::execute_plan(k, m, &plan, tenant) {
+                match crate::sources::federated::execute_pipeline(
+                    k,
+                    m,
+                    &p.joined,
+                    &plan,
+                    tenant,
+                ) {
                     Ok(o) => o,
                     Err(e) => {
-                        crate::observability::record_semantic_query(has_join, started.elapsed(), 0);
+                        crate::observability::record_semantic_query(
+                            has_join || p.join.is_some(),
+                            started.elapsed(),
+                            0,
+                        );
                         return Err(e);
                     }
                 }
             };
             if let Some(block) = answer.provenance.as_mut() {
-                if let Some(arr) = block.get_mut("mappings").and_then(J::as_array_mut) {
-                    if let Some(entry) = arr.get_mut(plan_idx) {
-                        entry["execution"] = json!("federated");
-                        entry["dialect"] = json!(outcome.dialect);
-                        entry["table"] = json!(outcome.table);
-                        entry["truncated"] = json!(outcome.truncated);
-                        entry["row_count"] = json!(outcome.objects.len());
+                if let Some(mi) = cur_mapping_idx {
+                    if let Some(arr) = block.get_mut("mappings").and_then(J::as_array_mut) {
+                        if let Some(entry) = arr.get_mut(mi) {
+                            entry["execution"] = json!("federated");
+                            entry["dialect"] = json!(outcome.left_dialect);
+                            entry["table"] = json!(outcome.left_table);
+                            entry["truncated"] = json!(outcome.left_truncated);
+                            entry["row_count"] = json!(outcome.left_rows);
+                            if let Some(je) = outcome.join_execution {
+                                entry["join_execution"] = json!(je);
+                            }
+                            if let Some(ae) = outcome.aggregate_execution {
+                                entry["aggregate_execution"] = json!(ae);
+                            }
+                        }
+                    }
+                }
+                if !outcome.right_executions.is_empty() {
+                    if let Some(joins) = block.get_mut("joins").and_then(J::as_array_mut) {
+                        for join_entry in joins {
+                            if let Some(joined_arr) =
+                                join_entry.get_mut("joined").and_then(J::as_array_mut)
+                            {
+                                for jm in joined_arr {
+                                    if let Some((_, dialect, _, table, rows)) = outcome
+                                        .right_executions
+                                        .iter()
+                                        .find(|(src, _, pt, _, _)| {
+                                            jm.get("source").and_then(J::as_str)
+                                                == Some(src.as_str())
+                                                && jm.get("physical_type").and_then(J::as_str)
+                                                    == Some(pt.as_str())
+                                        })
+                                    {
+                                        jm["execution"] = json!("federated");
+                                        jm["dialect"] = json!(dialect);
+                                        jm["table"] = json!(table);
+                                        jm["row_count"] = json!(rows);
+                                        jm["truncated"] = json!(false);
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
-            aikoql_runtime::RowSet::Objects(outcome.objects)
+            outcome.row_set
         } else {
             let _span = tracing::info_span!("aikoql.execute").entered();
             match aikoql_runtime::Interpreter::execute(k, &plan) {
@@ -690,24 +744,26 @@ pub(crate) fn explain(c: &SemanticCompile) -> J {
                 .collect::<Vec<_>>());
             j["joined"] = p.joined.iter().map(mapping_json).collect();
             j["properties"] = json!(p.properties);
-            if p.mapping.as_ref().is_some_and(|m| {
+            let is_ext_fed = |m: &MappingUsed| {
                 m.storage == "federated" && m.source != "kernel" && m.source != "native"
-            }) {
+            };
+            if p.mapping.as_ref().is_some_and(is_ext_fed) {
                 j["execution"] = json!("federated");
-                if p.join.is_some() {
-                    j["pushdown_eligible"] = json!(false);
-                    j["pushdown_error"] = json!("federated pushdown does not support joins yet");
-                } else {
-                    match crate::sources::federated::extract_pushdown(&optimized) {
-                        Ok(_) => {
-                            j["pushdown_eligible"] = json!(true);
-                        }
-                        Err(e) => {
-                            j["pushdown_eligible"] = json!(false);
-                            j["pushdown_error"] = json!(e);
-                        }
+                match crate::sources::federated::is_pipeline_eligible(&optimized) {
+                    Ok(mode) => {
+                        j["pushdown_eligible"] = json!(true);
+                        j["federated_mode"] = json!(mode);
+                    }
+                    Err(e) => {
+                        j["pushdown_eligible"] = json!(false);
+                        j["pushdown_error"] = json!(e);
                     }
                 }
+            } else if p.joined.iter().any(is_ext_fed) {
+                j["pushdown_eligible"] = json!(false);
+                j["pushdown_error"] = json!(
+                    "federated right-hand join with materialized left source is not yet supported"
+                );
             }
             if let Some(join) = &p.join {
                 j["join"] = json!({
