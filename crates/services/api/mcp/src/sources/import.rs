@@ -803,7 +803,12 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
         }
     };
     let mut recorded: Vec<String> = Vec::new();
+    let mut seen: HashSet<&String> = HashSet::new();
     for c in imported.keys().chain(unchanged.keys()) {
+        // a container is keyed in both `imported` and `unchanged`; record its freshness once.
+        if !seen.insert(c) {
+            continue;
+        }
         // an identical re-import changes nothing, so it must not move the journal: freshness
         // records the last change (or truncation), not every no-op re-check.
         if imported.get(c).copied().unwrap_or(0) == 0 && !truncated.contains(c) {
@@ -1192,6 +1197,9 @@ mod tests {
             assert_eq!(ko.properties.get("truncated"), Some(&Value::Bool(false)));
             assert_eq!(ko.properties.get("imported"), Some(&Value::Int(3)));
             assert!(ko.properties.contains_key("as_of_ms"), "{ko:?}");
+            // one import records one freshness entry per container, not one per
+            // imported+unchanged key (a container is in both maps).
+            assert_eq!(r["freshness_recorded"], json!(["crm:items"]), "{r}");
 
             // a changed row rewrites the same record (idempotent identity) and grows its history
             make(&db, "UPDATE items SET label = 'renamed' WHERE id = 1;");

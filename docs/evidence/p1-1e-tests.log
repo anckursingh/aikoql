@@ -1,0 +1,50 @@
+warning: linker stdout: LINK : warning LNK4098: defaultlib 'LIBCMT' conflicts with use of other libs; use /NODEFAULTLIB:library
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `aikoql` (bin "aikoql" test) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.20s
+     Running unittests src\main.rs (target\debug\deps\aikoql-1a714b53a3c6f896.exe)
+
+running 38 tests
+test sources::import::tests::a_deleted_row_is_retired_and_returns_as_a_new_generation ... ok
+test sources::import::tests::a_declared_identity_key_makes_a_re_import_update_in_place_and_prunes_what_vanished ... ok
+test sources::import::tests::a_rerun_under_a_rule_hiding_the_link_columns_writes_nothing_and_keeps_the_edges ... ok
+test sources::import::tests::a_reference_matches_only_a_key_of_its_own_kind ... ok
+test sources::import::tests::an_edge_follows_a_moved_target_and_one_to_an_unwritten_node_goes ... ok
+test sources::import::tests::a_hung_source_call_ends_and_frees_its_gate_slot ... ok
+test sources::import::tests::a_declared_link_becomes_a_relationship_to_the_row_it_names ... ok
+test sources::import::tests::a_malformed_rule_hiding_everything_does_not_stop_the_sources_own_work ... ok
+test sources::import::tests::a_retired_target_drops_its_edges_and_a_returning_one_gets_them_back ... ok
+test sources::import::tests::a_row_deleted_at_the_source_and_later_inserted_again_is_visible_again ... ok
+test sources::import::tests::duplicate_row_identities_are_refused_not_collapsed ... ok
+test sources::import::tests::a_tenant_sources_objects_land_in_that_tenant_only ... ok
+test sources::import::tests::an_ambiguous_target_is_never_guessed ... ok
+test sources::import::tests::an_import_under_an_ontology_it_cannot_read_is_refused_and_writes_nothing ... ok
+test sources::import::tests::an_import_whose_activated_ontology_version_is_lost_is_refused_and_writes_nothing ... ok
+test sources::import::tests::composite_keys_with_separators_unicode_and_empty_parts_stay_distinct ... ok
+test sources::import::tests::customers_arriving_in_one_tenant_never_link_another_tenants_orders ... ok
+test sources::import::tests::declaring_a_key_after_the_first_publish_retires_the_twins_an_earlier_import_left ... ok
+test sources::import::tests::hostile_container_names_import_as_exact_types ... ok
+test sources::import::tests::live_neo4j_edges_across_labels_point_at_the_imported_node ... ok
+test sources::import::tests::live_neo4j_hostile_labels_types_and_properties_import_as_names ... ok
+test sources::import::tests::live_postgres_an_import_past_the_timeout_is_cancelled_by_the_server ... ok
+test sources::import::tests::import_creates_objects_typed_by_the_physical_container_with_the_source_tag ... ok
+test sources::import::tests::import_never_writes_to_the_source_file ... ok
+test sources::import::tests::red_team_freshness_refuses_forgery_and_mismatch ... ok
+test sources::import::tests::import_records_per_container_freshness ... ok
+test sources::import::tests::importing_twice_changes_nothing_and_a_changed_row_updates_in_place ... ok
+test sources::import::tests::keys_that_print_alike_are_different_rows ... ok
+test sources::import::tests::the_row_cap_is_reported_never_silent ... ok
+test sources::import::tests::the_audit_line_names_ids_only ... ok
+test sources::import::tests::one_link_name_on_two_domains_traverses_to_each_ones_own_target ... ok
+test sources::import::tests::the_deadline_counts_from_the_start_of_the_call_not_from_the_open ... ok
+test sources::import::tests::no_reply_or_audit_line_carries_the_connection_secret ... ok
+test sources::import::tests::two_sources_with_one_table_name_import_into_their_own_types ... ok
+test sources::import::tests::unknown_undiscovered_and_malformed_containers_are_client_errors ... ok
+test sources::import::tests::the_import_order_does_not_change_the_graph ... ok
+test sources::import::tests::links_follow_the_source_whatever_the_order_fuzz ... ok
+test sources::import::tests::fuzzed_rows_import_exactly_and_reimport_is_a_no_op ... ok
+
+test result: ok. 38 passed; 0 failed; 0 ignored; 0 measured; 1040 filtered out; finished in 10.12s
+
