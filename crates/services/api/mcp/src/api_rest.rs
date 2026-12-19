@@ -288,6 +288,11 @@ const REST_TOOLS: &[(&str, &str, &str)] = &[
     ("POST", "/api/v1/agent/memory-store", "memory_store"),
     ("POST", "/api/v1/agent/memory-update", "memory_update"),
     ("POST", "/api/v1/agent/memory-delete", "memory_delete"),
+    (
+        "POST",
+        "/api/v1/sources/entity-related-docs",
+        "entity_related_docs",
+    ),
 ];
 
 fn rest_tool(method: &str, path: &str) -> Option<&'static str> {
@@ -389,6 +394,10 @@ fn route_inner(
         ("GET", "/api/v1/sources/entity-claims") => {
             need_auth()?;
             crate::sources::resolve::tool_entity_claims(k, &args())
+        }
+        ("POST", "/api/v1/sources/entity-related-docs") => {
+            need_auth()?;
+            crate::sources::resolve::tool_entity_related_docs(k, &args())
         }
         ("POST", "/api/v1/sources/proposals") => {
             need_auth()?;

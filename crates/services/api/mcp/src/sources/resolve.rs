@@ -187,6 +187,306 @@ pub(crate) fn tool_entity_claims(k: &Kernel, args: &J) -> Result<J, String> {
     }))
 }
 
+const MAX_ENTITY_QUERY_FIELDS: usize = 8;
+const MAX_ENTITY_TERM_CHARS: usize = 128;
+const MAX_ENTITY_QUERY_CHARS: usize = 512;
+const MAX_RELATED_DOCS_K: usize = 50;
+const MAX_RELATED_DOCS_VECTOR_DIM: usize = 4096;
+const MAX_RELATED_DOCS_WAIT_MS: u64 = 5_000;
+
+/// `POST /api/v1/sources/entity-related-docs` — P2 hybrid KG retrieval bridging
+/// a structured entity KO to unstructured/document KOs (BM25 text search plus
+/// optional vector ANN + RRF fusion), strictly respecting caller ACLs, tenant
+/// isolation, and `property_mask_strict`. Never returns raw entity values.
+pub(crate) fn tool_entity_related_docs(k: &Kernel, args: &J) -> Result<J, String> {
+    let o = args_obj(args)?;
+    let koid_hex = match o.get("entity_koid") {
+        Some(J::String(s)) if !s.trim().is_empty() && s == s.trim() && s.len() <= 128 => s.as_str(),
+        _ => return Err(format!("{INVALID}entity_koid must be a valid KOID hex string")),
+    };
+    let entity_koid = crate::KOID::from_hex(koid_hex)
+        .map_err(|_| format!("{INVALID}entity_koid is not a valid KOID"))?;
+    let doc_type = match o.get("document_type") {
+        Some(J::String(s))
+            if !s.trim().is_empty()
+                && s == s.trim()
+                && s.chars().count() <= 128
+                && !s.starts_with("aikoql:")
+                && !s.chars().any(char::is_control) =>
+        {
+            s.as_str()
+        }
+        _ => {
+            return Err(format!(
+                "{INVALID}document_type must be a non-reserved string of 1-128 printable characters"
+            ))
+        }
+    };
+    let k_req = match o.get("k") {
+        None => 5usize,
+        Some(v) => {
+            let n = v
+                .as_u64()
+                .ok_or_else(|| format!("{INVALID}k must be a positive integer"))?;
+            if n == 0 || (n as usize) > MAX_RELATED_DOCS_K {
+                return Err(format!(
+                    "{INVALID}k must be between 1 and {MAX_RELATED_DOCS_K}"
+                ));
+            }
+            n as usize
+        }
+    };
+    let requested_fields: Option<Vec<String>> = match o.get("fields") {
+        None => None,
+        Some(J::Array(arr)) => {
+            if arr.is_empty() || arr.len() > MAX_ENTITY_QUERY_FIELDS {
+                return Err(format!(
+                    "{INVALID}fields must contain 1-{MAX_ENTITY_QUERY_FIELDS} field names"
+                ));
+            }
+            let mut out = Vec::with_capacity(arr.len());
+            for item in arr {
+                let s = item
+                    .as_str()
+                    .filter(|s| {
+                        !s.trim().is_empty()
+                            && *s == s.trim()
+                            && s.chars().count() <= 128
+                            && !s.chars().any(char::is_control)
+                    })
+                    .ok_or_else(|| {
+                        format!(
+                            "{INVALID}each entry in fields must be a non-empty trimmed printable string"
+                        )
+                    })?;
+                if out.iter().any(|x| x == s) {
+                    return Err(format!("{INVALID}fields must not contain duplicates"));
+                }
+                out.push(s.to_owned());
+            }
+            Some(out)
+        }
+        Some(_) => return Err(format!("{INVALID}fields must be an array of strings")),
+    };
+    let vector: Option<Vec<f32>> = match o.get("vector") {
+        None | Some(J::Null) => None,
+        Some(J::Array(arr)) if !arr.is_empty() && arr.len() <= MAX_RELATED_DOCS_VECTOR_DIM => {
+            let mut vec = Vec::with_capacity(arr.len());
+            for v in arr {
+                let f = v
+                    .as_f64()
+                    .filter(|n| n.is_finite())
+                    .ok_or_else(|| format!("{INVALID}vector entries must be finite numbers"))?;
+                vec.push(f as f32);
+            }
+            Some(vec)
+        }
+        Some(_) => {
+            return Err(format!(
+                "{INVALID}vector must be an array of 1-{MAX_RELATED_DOCS_VECTOR_DIM} finite numbers"
+            ))
+        }
+    };
+    let embedding_model = match o.get("embedding_model") {
+        None | Some(J::Null) => None,
+        Some(J::String(s))
+            if !s.trim().is_empty()
+                && s == s.trim()
+                && s.chars().count() <= 128
+                && !s.chars().any(char::is_control) =>
+        {
+            Some(s.to_owned())
+        }
+        Some(_) => {
+            return Err(format!(
+                "{INVALID}embedding_model must be a non-empty trimmed string of 1-128 characters"
+            ))
+        }
+    };
+    if let Some(raw_ms) = o.get("wait_for_freshness_ms") {
+        let ms = raw_ms.as_u64().ok_or_else(|| {
+            format!("{INVALID}wait_for_freshness_ms must be an integer 0..={MAX_RELATED_DOCS_WAIT_MS}")
+        })?;
+        if ms > MAX_RELATED_DOCS_WAIT_MS {
+            return Err(format!(
+                "{INVALID}wait_for_freshness_ms must be between 0 and {MAX_RELATED_DOCS_WAIT_MS}"
+            ));
+        }
+        crate::tools::wait_fresh(k, ms);
+    }
+
+    let tenant = tenant_arg(o)?;
+    let who = o
+        .get("subject")
+        .and_then(|s| s.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("mcp-agent");
+    let roles: Vec<String> = o
+        .get("roles")
+        .and_then(|r| r.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    let role_refs: Vec<&str> = roles.iter().map(String::as_str).collect();
+    let subject = Subject::with_roles(who, &role_refs);
+    let subject = match &tenant {
+        Some(t) => subject.in_tenant(t),
+        None => subject,
+    };
+
+    // Read entity as caller's subject and enforce tenant isolation with an opaque error
+    // so callers cannot probe nonexistent vs ACL-denied vs cross-tenant KOIDs.
+    let entity = k
+        .get(&subject, &entity_koid)
+        .map_err(|_| "ACCESS_DENIED: entity is not accessible".to_string())?;
+    if entity.metadata.tenant.as_deref() != tenant.as_deref() {
+        return Err("ACCESS_DENIED: entity is not accessible".into());
+    }
+    // Fail closed if caller cannot inspect property masks on the target document type.
+    let _doc_mask = k
+        .property_mask_strict(&subject, tenant.as_deref(), doc_type)
+        .map_err(|_| "ACCESS_DENIED: document type is not accessible".to_string())?;
+
+    // Never include masked property names or values in the search query.
+    let masked = k
+        .property_mask_strict(&subject, tenant.as_deref(), &entity.metadata.type_name)
+        .map_err(|e| format!("ACCESS_DENIED: {e}"))?;
+    let candidate_keys: Vec<String> = match requested_fields {
+        Some(fields) => fields,
+        None => entity
+            .properties
+            .keys()
+            .filter(|key| !key.starts_with('_'))
+            .cloned()
+            .collect(),
+    };
+
+    let mut matched_via_fields = Vec::new();
+    let mut query_terms = Vec::new();
+    let mut total_chars = 0usize;
+    for field in candidate_keys {
+        if matched_via_fields.len() >= MAX_ENTITY_QUERY_FIELDS || total_chars >= MAX_ENTITY_QUERY_CHARS {
+            break;
+        }
+        if masked.hides(&field) {
+            continue;
+        }
+        let raw_term = match entity.properties.get(&field) {
+            Some(Value::Text(s)) => s.trim().to_owned(),
+            Some(Value::Int(i)) => i.to_string(),
+            _ => continue,
+        };
+        if raw_term.is_empty() {
+            continue;
+        }
+        let term: String = raw_term.chars().take(MAX_ENTITY_TERM_CHARS).collect();
+        let remaining = MAX_ENTITY_QUERY_CHARS.saturating_sub(total_chars);
+        let clipped: String = term.chars().take(remaining).collect();
+        if clipped.is_empty() {
+            break;
+        }
+        total_chars += clipped.chars().count().saturating_add(1);
+        query_terms.push(clipped);
+        matched_via_fields.push(field);
+    }
+
+    if query_terms.is_empty() {
+        return Err(format!(
+            "{INVALID}NO_SEARCHABLE_FIELDS: entity has no accessible non-masked scalar fields to query"
+        ));
+    }
+
+    let query_text = query_terms.join(" ");
+    let mut ops = vec![crate::IrOp::Scan {
+        type_name: doc_type.to_owned(),
+        subject: who.to_owned(),
+        roles: roles.clone(),
+        tenant: tenant.clone(),
+    }];
+    let mode = if let Some(ref v) = vector {
+        ops.push(crate::IrOp::AnnSearch {
+            vector: v.clone(),
+            query_text: None,
+            embedding_model,
+            k: k_req,
+        });
+        ops.push(crate::IrOp::TextSearch {
+            query: query_text,
+            k: k_req,
+            scoring: Some("bm25".to_owned()),
+        });
+        ops.push(crate::IrOp::Fuse {
+            mode: crate::FuseMode::Rrf { k0: 60 },
+        });
+        "hybrid_rrf"
+    } else {
+        ops.push(crate::IrOp::TextSearch {
+            query: query_text,
+            k: k_req,
+            scoring: Some("bm25".to_owned()),
+        });
+        "bm25"
+    };
+
+    let raw = crate::IrPlan::new(ops)
+        .with_description(format!("entity_related_docs type={doc_type}"));
+    let plan = aikoql_compiler::planner::Planner::optimize(&raw);
+    let result = aikoql_runtime::Interpreter::execute(k, &plan).map_err(|e| e.to_string())?;
+    let lag_ms: Option<u64> = k.index_maintainer().and_then(|m| m.lag(k).ok());
+
+    let scored = match result {
+        aikoql_runtime::RowSet::Scored(scored) => scored,
+        _ => {
+            return Err(
+                "INTERNAL: entity_related_docs expected scored similarity results".into(),
+            );
+        }
+    };
+    let mut results = Vec::new();
+    for (doc_koid, score, tn, version) in scored {
+        // Defense-in-depth: verify caller can read each document inside the caller tenant.
+        let Ok(doc) = k.get(&subject, &doc_koid) else {
+            continue;
+        };
+        if doc.metadata.tenant.as_deref() != tenant.as_deref()
+            || doc.metadata.type_name != doc_type
+        {
+            continue;
+        }
+        results.push(json!({
+            "koid": doc_koid.to_hex(),
+            "type_name": tn,
+            "version": version,
+            "score": score,
+            "index_lag_ms": lag_ms,
+            "provenance": {
+                "entity_koid": entity_koid.to_hex(),
+                "matched_via_fields": matched_via_fields,
+                "retrieval_mode": mode,
+            }
+        }));
+    }
+
+    Ok(json!({
+        "entity": {
+            "koid": entity_koid.to_hex(),
+            "type_name": entity.metadata.type_name,
+            "version": entity.version,
+            "tenant": entity.metadata.tenant,
+            "matched_via_fields": matched_via_fields,
+        },
+        "document_type": doc_type,
+        "mode": mode,
+        "index_lag_ms": lag_ms,
+        "count": results.len(),
+        "results": results,
+        "provenance_boundary": "entity_to_document_similarity",
+    }))
+}
+
 fn mappings_with(k: &Kernel, tenant: Option<&str>, class: &str) -> Vec<(MappingEntry, AssertDef)> {
     let Some((ko, _)) = crate::http::active_ontology_for(k, tenant) else {
         return Vec::new();
@@ -1237,5 +1537,109 @@ mod tests {
                 tool_entity_claims(&k, &json!({"class": "Account", "key": "acct_77"})).unwrap();
             assert_eq!(one["count"].as_u64().unwrap_or(0), 1, "{one}");
         });
+    }
+
+    #[test]
+    fn entity_related_docs_retrieves_matching_documents_with_provenance_and_tenant_isolation() {
+        let (k, _db) = setup("related_docs", None);
+        let put = |who: &str, tenant: &str, type_name: &str, props: aikoql_kernel::PropertyMap| {
+            let subject = Subject::with_roles(who, &["admin"]).in_tenant(tenant);
+            let mut req = aikoql_kernel::RememberRequest::create(
+                subject,
+                aikoql_kernel::Metadata {
+                    type_name: type_name.into(),
+                    tenant: Some(tenant.into()),
+                    schema_version: 1,
+                    tags: vec![],
+                },
+            );
+            req.properties = props;
+            k.remember(req).unwrap().koid
+        };
+        let mut eprops = aikoql_kernel::PropertyMap::new();
+        eprops.insert("dba".into(), Value::Text("Happy Cake Bakery".into()));
+        eprops.insert("bbl".into(), Value::Text("2031170001".into()));
+        let entity_a = put("alice", "tenant-a", "restaurant_inspection", eprops);
+
+        let mut dprops_a = aikoql_kernel::PropertyMap::new();
+        dprops_a.insert(
+            "body".into(),
+            Value::Text("Audit note for Happy Cake Bakery at parcel 2031170001".into()),
+        );
+        let doc_a = put("alice", "tenant-a", "audit_doc", dprops_a);
+
+        let mut dprops_b = aikoql_kernel::PropertyMap::new();
+        dprops_b.insert(
+            "body".into(),
+            Value::Text("Tenant B confidential note mentioning Happy Cake Bakery".into()),
+        );
+        let _doc_b = put("bob", "tenant-b", "audit_doc", dprops_b);
+
+        // Wait briefly for text index maintenance.
+        crate::tools::wait_fresh(&k, 2_000);
+
+        let res = tool_entity_related_docs(
+            &k,
+            &json!({
+                "entity_koid": entity_a.to_hex(),
+                "document_type": "audit_doc",
+                "fields": ["dba", "bbl"],
+                "subject": "alice",
+                "roles": ["admin"],
+                "tenant": "tenant-a",
+                "k": 5,
+            }),
+        )
+        .unwrap();
+        assert_eq!(res["mode"], "bm25");
+        assert_eq!(res["provenance_boundary"], "entity_to_document_similarity");
+        assert_eq!(res["entity"]["matched_via_fields"], json!(["dba", "bbl"]));
+        let hits = res["results"].as_array().unwrap();
+        assert!(!hits.is_empty(), "{res}");
+        assert!(
+            hits.iter().all(|h| h["koid"] == doc_a.to_hex()),
+            "{res}"
+        );
+
+        // Cross-tenant and nonexistent KOID return the same opaque error (no existence oracle).
+        let denied = tool_entity_related_docs(
+            &k,
+            &json!({
+                "entity_koid": entity_a.to_hex(),
+                "document_type": "audit_doc",
+                "subject": "bob",
+                "roles": ["admin"],
+                "tenant": "tenant-b",
+            }),
+        )
+        .unwrap_err();
+        let mut fake_koid = entity_a.to_hex();
+        let last = fake_koid.pop().unwrap();
+        fake_koid.push(if last == '0' { '1' } else { '0' });
+        let missing = tool_entity_related_docs(
+            &k,
+            &json!({
+                "entity_koid": fake_koid,
+                "document_type": "audit_doc",
+                "subject": "bob",
+                "roles": ["admin"],
+                "tenant": "tenant-b",
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(denied, "ACCESS_DENIED: entity is not accessible");
+        assert_eq!(missing, denied);
+
+        // Reserved types, unbounded wait_for_freshness_ms, duplicates, bad KOID, and bad k fail closed.
+        for bad in [
+            json!({"entity_koid": entity_a.to_hex(), "document_type": "aikoql:canonical"}),
+            json!({"entity_koid": entity_a.to_hex(), "document_type": "audit_doc", "wait_for_freshness_ms": 60_000}),
+            json!({"entity_koid": entity_a.to_hex(), "document_type": "audit_doc", "fields": ["dba", "dba"]}),
+            json!({"entity_koid": entity_a.to_hex(), "document_type": "audit_doc", "fields": [" dba "]}),
+            json!({"entity_koid": "not-a-koid", "document_type": "audit_doc"}),
+            json!({"entity_koid": entity_a.to_hex(), "document_type": "audit_doc", "k": 999}),
+        ] {
+            assert!(tool_entity_related_docs(&k, &bad).is_err(), "{bad}");
+        }
     }
 }

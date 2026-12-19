@@ -60,6 +60,7 @@ const READ_TOOLS: &[&str] = &[
     "ontology_import",
     "ontology_context",
     "entity_claims",
+    "entity_related_docs",
     "ontology_search",
     "describe_class",
     "relationship_path",
