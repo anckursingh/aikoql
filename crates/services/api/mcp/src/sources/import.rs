@@ -511,6 +511,25 @@ fn require_unique_row_ids(objects: &[KnowledgeObject], container: &str) -> Resul
     Ok(())
 }
 
+/// AIKOQL P1-4: an event container (`allow_duplicates`) treats rows with the same
+/// content identity as distinct occurrences. The first keeps its content-hash id;
+/// each duplicate gets a surrogate id derived from that id and its occurrence
+/// index, so a stable source order re-imports to the same set of events.
+fn occurrence_ids(objects: &mut [KnowledgeObject], source: &str, container: &str) {
+    let mut seen: HashMap<KOID, usize> = HashMap::with_capacity(objects.len());
+    for ko in objects.iter_mut() {
+        let n = seen.entry(ko.koid).or_insert(0);
+        if *n > 0 {
+            ko.koid = crate::derived_ids::identity_koid(
+                source,
+                container,
+                &[format!("{}{}", ko.koid.to_hex(), *n)],
+            );
+        }
+        *n += 1;
+    }
+}
+
 /// `POST /api/v1/sources/import {source, containers, tenant?}`.
 pub(crate) fn tool_sources_import(k: &Kernel, args: &J, db_path: &str) -> Result<J, String> {
     let result = run(k, args);
@@ -584,6 +603,15 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
     }
     let mappings = active_mappings(k, &src)?;
     let keys = identity_keys(&src, &snapshot, &mappings);
+    // P1-4: a container declared `allow_duplicates` holds events, so duplicate
+    // content imports as distinct occurrences rather than being refused.
+    let allow_duplicates: BTreeMap<String, bool> = mappings
+        .iter()
+        .filter_map(|m| {
+            let c = m.physical_type.strip_prefix(&format!("{}:", src.name))?;
+            Some((c.to_string(), m.allow_duplicates))
+        })
+        .collect();
     let mut links: BTreeMap<String, Vec<LinkDef>> = BTreeMap::new();
     for m in mappings {
         let container = m
@@ -738,8 +766,13 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
                 continue;
             }
         } else if let Err(why) = require_unique_row_ids(&objects, c) {
-            skipped.push(skip(c, why));
-            continue;
+            if allow_duplicates.get(c.as_str()).copied().unwrap_or(false) {
+                // P1-4: an event container — identical content is distinct occurrences.
+                occurrence_ids(&mut objects, &src.name, c);
+            } else {
+                skipped.push(skip(c, why));
+                continue;
+            }
         }
         // relationships the ontology declares by column values
         if let Some(defs) = links.get(c.as_str()) {
@@ -1035,6 +1068,18 @@ mod tests {
         p
     }
 
+    /// A keyless container (no primary key) with two identical rows and one distinct: an event
+    /// table where the same inspection can recur with identical values.
+    fn events_db(tag: &str) -> std::path::PathBuf {
+        let p = tmp_db(tag);
+        make(
+            &p,
+            "CREATE TABLE events (value TEXT);
+             INSERT INTO events VALUES ('dup'), ('dup'), ('uniq');",
+        );
+        p
+    }
+
     fn import(k: &Kernel, names: &[&str]) -> Result<J, String> {
         tool_sources_import(k, &json!({"source": "crm", "containers": names}), "x")
     }
@@ -1059,6 +1104,83 @@ mod tests {
                 kos[0].metadata.tags
             );
         });
+    }
+
+    /// Save and activate an ontology whose `crm:events` mapping holds events.
+    fn save_event_ontology(k: &Kernel, allow_duplicates: bool) {
+        crate::tools::tool_save_ontology(
+            k,
+            &json!({"subject": "admin", "roles": ["admin"], "definition": {
+                "namespace": "global", "version": "1",
+                "classes": [{"name": "Event", "properties": ["value"]}],
+                "property_defs": [{"name": "value", "type": "Text"}],
+                "mappings": [
+                    {"source": "crm", "physical_type": "crm:events", "class": "Event",
+                     "property_map": {}, "allow_duplicates": allow_duplicates},
+                ],
+            }}),
+        )
+        .expect("ontology");
+    }
+
+    #[test]
+    fn identical_keyless_rows_import_as_distinct_events() {
+        // P1-4: an event table (no primary key) whose two rows are identical still
+        // imports three distinct objects — the SQLite provider assigns an occurrence
+        // suffix to identical content, and the import never collapses them.
+        let (k, db) = (kernel(), events_db("ev-dup"));
+        run(sqlite_source("crm", None), &db, || {
+            save_event_ontology(&k, true);
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            let r = import(&k, &["events"]).unwrap();
+            assert_eq!(r["imported"]["events"], 3, "{r}");
+            assert_eq!(r["truncated"], json!([]), "{r}");
+            let kos = live(&k, "crm:events", None);
+            assert_eq!(kos.len(), 3, "two identical + one distinct event");
+        });
+    }
+
+    #[test]
+    fn occurrence_ids_assigns_distinct_surrogate_ids() {
+        use aikoql_kernel::knowledge::kom::*;
+        fn ko(koid: KOID) -> KnowledgeObject {
+            KnowledgeObject {
+                koid,
+                version: 0,
+                commit_ts: 0,
+                metadata: Metadata {
+                    type_name: "events".into(),
+                    tenant: None,
+                    schema_version: 1,
+                    tags: vec![],
+                },
+                properties: PropertyMap::new(),
+                semantic: None,
+                relationships: vec![],
+                event_refs: vec![],
+                security: SecurityDescriptor {
+                    owner: "importer".into(),
+                    acl: vec![],
+                    classification: None,
+                },
+                lifecycle: Lifecycle {
+                    state: LifecycleState::Draft,
+                    origin: Origin::Human,
+                },
+                extensions: ExtensionMap::new(),
+            }
+        }
+        let shared = KOID([7u8; 16]);
+        let mut objects = vec![ko(shared), ko(shared), ko(KOID([9u8; 16]))];
+        occurrence_ids(&mut objects, "crm", "events");
+        // the two identical rows get distinct ids; the distinct row keeps its own
+        assert_eq!(
+            objects[0].koid, shared,
+            "first occurrence keeps the content id"
+        );
+        assert_ne!(objects[1].koid, shared, "duplicate gets a surrogate id");
+        assert_ne!(objects[1].koid, objects[0].koid);
+        assert_eq!(objects[2].koid, KOID([9u8; 16]));
     }
 
     #[test]

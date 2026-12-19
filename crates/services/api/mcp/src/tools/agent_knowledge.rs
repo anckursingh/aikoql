@@ -1809,6 +1809,7 @@ mod ontology_context_tests {
         def.mappings.push(MappingEntry {
             ttl_secs: None,
             watermark: None,
+            allow_duplicates: false,
             source: "nyc_food".into(),
             physical_type: "nyc_food:restaurant_inspections".into(),
             class: "RestaurantInspection".into(),
@@ -1903,6 +1904,7 @@ mod ontology_context_tests {
         def.mappings.push(MappingEntry {
             ttl_secs: None,
             watermark: None,
+            allow_duplicates: false,
             source: "nyc_food".into(),
             physical_type: "nyc_food:restaurant_inspections".into(),
             class: "RestaurantInspection".into(),

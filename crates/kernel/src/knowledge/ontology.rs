@@ -209,6 +209,11 @@ pub struct MappingEntry {
     /// recency (a high-water mark), e.g. an `inspection_date`. Surfaced so an
     /// agent knows what drives recency; the value itself is computed at import.
     pub watermark: Option<String>,
+    /// AIKOQL P1-4: when true, the container holds events, so two rows with the
+    /// same keyed identity (or, keyless, the same content) are distinct occurrences
+    /// and are imported as separate objects, not refused. Default false: duplicate
+    /// identities are refused loudly, never silently collapsed.
+    pub allow_duplicates: bool,
     /// Relationships this container's rows have to rows of another container,
     /// declared by column values rather than by a source foreign key.
     pub links: Vec<LinkDef>,
@@ -444,6 +449,7 @@ const MAPPING_KEYS: &[&str] = &[
     "storage",
     "ttl_secs",
     "watermark",
+    "allow_duplicates",
     "links",
     "asserts",
 ];
@@ -828,6 +834,9 @@ impl OntologyDef {
             if let Some(w) = &me.watermark {
                 mm.insert("watermark".into(), Value::Text(w.clone()));
             }
+            if me.allow_duplicates {
+                mm.insert("allow_duplicates".into(), Value::Bool(true));
+            }
             if !me.links.is_empty() {
                 let list = me
                     .links
@@ -1116,6 +1125,7 @@ impl OntologyDef {
                 }
                 other => other,
             };
+            let allow_duplicates = opt_bool(mm, "allow_duplicates", &what)?.unwrap_or(false);
             let mut links = Vec::new();
             for (j, it) in opt_list(mm, "links", &what)?.iter().enumerate() {
                 let lm = item_map(it, "links", j)?;
@@ -1177,6 +1187,7 @@ impl OntologyDef {
                 storage,
                 ttl_secs,
                 watermark,
+                allow_duplicates,
                 links,
                 asserts,
                 extra: Extra::unknown(mm, MAPPING_KEYS),
@@ -3195,6 +3206,38 @@ mod tests {
             let err = OntologyDef::from_property_map(&junk).unwrap_err();
             assert!(format!("{err:?}").contains(key), "{err:?}");
         }
+    }
+
+    #[test]
+    fn allow_duplicates_round_trips_and_defaults_false() {
+        let mut def = sample_ontology();
+        assert!(!def.mappings.is_empty());
+        assert!(!def.mappings[0].allow_duplicates, "default is false");
+        // absent is not written
+        let plain = def.to_property_map();
+        if let Some(Value::List(ml)) = plain.get("mappings") {
+            if let Value::Map(mm) = &ml[0] {
+                assert!(!mm.contains_key("allow_duplicates"));
+            }
+        }
+        def.mappings[0].allow_duplicates = true;
+        let props = def.to_property_map();
+        if let Some(Value::List(ml)) = props.get("mappings") {
+            if let Value::Map(mm) = &ml[0] {
+                assert_eq!(mm.get("allow_duplicates"), Some(&Value::Bool(true)));
+            }
+        }
+        let back = OntologyDef::from_property_map(&props).unwrap();
+        assert!(back.mappings[0].allow_duplicates);
+        // a non-boolean is refused by name
+        let mut junk = def.to_property_map();
+        if let Some(Value::List(ml)) = junk.get_mut("mappings") {
+            if let Value::Map(mm) = &mut ml[0] {
+                mm.insert("allow_duplicates".into(), Value::Text("yes".into()));
+            }
+        }
+        let err = OntologyDef::from_property_map(&junk).unwrap_err();
+        assert!(format!("{err:?}").contains("allow_duplicates"), "{err:?}");
     }
 
     #[test]
