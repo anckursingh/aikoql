@@ -1,7 +1,7 @@
 //! Authenticated REST boundary for ontology interchange.
 //! The ingestion adapters remain proposal-only; no import can save an ontology.
 
-use aikoql_ingestion::interchange::{self, dbt, graph, ossie, Error, ErrorKind, Format};
+use aikoql_ingestion::interchange::{self, dbt, graph, odcs, ossie, Error, ErrorKind, Format};
 use aikoql_ingestion::proposal_adapters::Proposed;
 use aikoql_kernel::knowledge::definitions::SemanticRef;
 use aikoql_kernel::knowledge::kom::Value as KernelValue;
@@ -717,14 +717,16 @@ pub(crate) fn route(
         None => "json",
         Some(Value::String(value)) if value == "json" && path.ends_with("/export") => "json",
         Some(Value::String(value))
-            if value == "yaml" && format == Format::Ossie03 && path.ends_with("/export") =>
+            if value == "yaml"
+                && matches!(format, Format::Ossie03 | Format::Odcs31 | Format::Odcs30)
+                && path.ends_with("/export") =>
         {
             "yaml"
         }
         _ => {
             return invalid(
                 "INTERCHANGE_ARGUMENT_INVALID",
-                "syntax must be json, or yaml for Ossie export",
+                "syntax must be json, or yaml for Ossie/ODCS export",
             )
         }
     };
@@ -738,7 +740,12 @@ pub(crate) fn route(
         "/api/v1/ontology/interchange/export" => {
             if !matches!(
                 format,
-                Format::Ossie03 | Format::JsonLd | Format::RdfTurtle | Format::Dbt112
+                Format::Ossie03
+                    | Format::JsonLd
+                    | Format::RdfTurtle
+                    | Format::Dbt112
+                    | Format::Odcs31
+                    | Format::Odcs30
             ) {
                 return failure(
                     &Error {
@@ -866,6 +873,25 @@ pub(crate) fn route(
                         Err(failed) => failure(&failed.error, Some(&failed.report)),
                     }
                 }
+                Format::Odcs31 | Format::Odcs30 => {
+                    let converted = if syntax == "yaml" {
+                        odcs::export_yaml(
+                            &readable.properties,
+                            format,
+                            allow_approximation,
+                            allow_drop,
+                        )
+                    } else {
+                        odcs::export(&readable.properties, format, allow_approximation, allow_drop)
+                    };
+                    match converted {
+                        Ok(output) => (
+                            200,
+                            json!({"data": {"document": output.document, "report": output.report}}),
+                        ),
+                        Err(failed) => failure(&failed.error, Some(&failed.report)),
+                    }
+                }
                 Format::JsonLd | Format::RdfTurtle => match graph::export(
                     &readable.properties,
                     format,
@@ -908,6 +934,7 @@ pub(crate) fn route(
             let candidates = match format {
                 Format::Ossie03 => parsed.document()["datasets"].as_array(),
                 Format::Dbt112 => parsed.document()["models"].as_array(),
+                Format::Odcs31 | Format::Odcs30 => parsed.document()["schema"].as_array(),
                 _ => None,
             };
             if let Some(candidates) = candidates {
@@ -927,7 +954,10 @@ pub(crate) fn route(
                     return (403, json!({"error": {"code": "ACCESS_DENIED"}}));
                 }
             }
-            if !matches!(format, Format::Ossie03 | Format::Dbt112) {
+            if !matches!(
+                format,
+                Format::Ossie03 | Format::Dbt112 | Format::Odcs31 | Format::Odcs30
+            ) {
                 return failure(
                     &Error {
                         kind: ErrorKind::UnsupportedFormat,
@@ -956,6 +986,11 @@ pub(crate) fn route(
                 Format::Dbt112 => dbt::import(&parsed, &bindings, allow_approximation, allow_drop)
                     .map(|output| (output.definition, output.report))
                     .map_err(|failed| (failed.error, failed.report)),
+                Format::Odcs31 | Format::Odcs30 => {
+                    odcs::import(&parsed, &bindings, allow_approximation, allow_drop)
+                        .map(|output| (output.definition, output.report))
+                        .map_err(|failed| (failed.error, failed.report))
+                }
                 _ => unreachable!("format checked above"),
             };
             match converted {
