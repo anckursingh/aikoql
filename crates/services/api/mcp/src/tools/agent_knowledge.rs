@@ -1558,9 +1558,53 @@ pub(crate) fn tool_query_plan(k: &Kernel, args: &J) -> Result<J, String> {
 /// schema list and group catalogue, so an agent can discover what it may call.
 pub(crate) fn tool_capability_manifest(k: &Kernel, args: &J) -> Result<J, String> {
     let _ = k;
-    let _ = args;
     let tools = crate::tool_registry::tools_list();
-    Ok(json!({"tools": tools["tools"], "groups": tools["groups"]}))
+    let subject = subject_of(args);
+    let is_admin = subject.roles.iter().any(|r| r == "admin");
+    let mut limitations = vec![
+        "ontology_import is proposal-only and never publishes an ontology without explicit adoption",
+        "federated query pushdown is strictly read-only",
+        "lossy interchange export/import refuses implicit drops and approximations",
+    ];
+    if !is_admin {
+        limitations.push(
+            "caller lacks admin role: import, adopt, publish, and administrative tools are denied",
+        );
+    }
+    Ok(json!({
+        "tools": tools["tools"],
+        "groups": tools["groups"],
+        "caller": {
+            "tenant": subject.tenant,
+            "roles": subject.roles,
+            "is_admin": is_admin,
+        },
+        "interchange": {
+            "export_formats": ["ossie_0_3", "dbt_1_12", "odcs_3_1", "odcs_3_0", "jsonld", "rdf_turtle"],
+            "import_formats": ["ossie_0_3", "dbt_1_12", "odcs_3_1", "odcs_3_0"],
+            "odcs_import_versions": ["v3.1.x", "v3.0.x", "v2.2.x"],
+            "export_yaml_formats": ["ossie_0_3", "odcs_3_1", "odcs_3_0"],
+            "duplicate_key_guard": true,
+        },
+        "federation": {
+            "supported_source_kinds": ["sqlite", "postgres", "clickhouse", "mongodb", "neo4j"],
+            "join_strategies": ["federated_hash", "materialized_left_federated_right"],
+            "aggregate_strategy": "federated_exact",
+        },
+        "budgets": {
+            "max_document_bytes": aikoql_ingestion::interchange::MAX_DOCUMENT_BYTES,
+            "max_output_bytes": aikoql_ingestion::interchange::MAX_OUTPUT_BYTES,
+            "max_constructs": aikoql_ingestion::interchange::MAX_CONSTRUCTS,
+            "max_depth": aikoql_ingestion::interchange::MAX_DEPTH,
+        },
+        "guarantees": {
+            "proposal_only_import": true,
+            "no_silent_loss": true,
+            "strict_json_unique_keys": true,
+            "read_only_federation": true,
+        },
+        "limitations": limitations,
+    }))
 }
 
 /// POST /api/v1/ontology — save the manual ontology. The definition is

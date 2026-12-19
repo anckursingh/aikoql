@@ -215,7 +215,7 @@ pub(crate) fn handle_tcp_client(
         if line.trim().is_empty() {
             continue;
         }
-        let msg: J = match serde_json::from_str(line.trim()) {
+        let msg: J = match crate::protocol::parse_json_unique_keys(line.trim()) {
             Ok(v) => v,
             Err(e) => {
                 let mut out = writer.lock().unwrap(); // justified: Mutex poison is unrecoverable
@@ -442,7 +442,7 @@ pub(crate) fn run_stdio(
             if line.trim().is_empty() {
                 continue;
             }
-            let msg: J = match serde_json::from_str(line.trim()) {
+            let msg: J = match crate::protocol::parse_json_unique_keys(line.trim()) {
                 Ok(v) => v,
                 Err(e) => {
                     let mut out = read_stdout.lock().unwrap(); // justified: Mutex poison is unrecoverable
