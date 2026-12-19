@@ -168,3 +168,26 @@ def test_list_tools_and_preflight_on_a_real_server(mcp_server):
         assert ident["identity_source"] == "token" and ident["roles"] == ["admin"]
     finally:
         c.close()
+
+
+def test_source_calls_reach_the_source_tools_on_a_real_server(mcp_server):
+    """AIKOQL-001: the typed source_* calls reach the server's tools. The test server has no
+    [source_registration] allow-list, so a registration is refused there by design; a literal
+    connection never leaves the client."""
+    host_port, _, token = mcp_server
+    host, _, port = host_port.partition(":")
+    c = McpClient(host, int(port), token).connect()
+    try:
+        c.initialize()
+        assert isinstance(c.source_list(), list)
+        with pytest.raises(McpError) as e:
+            c.source_register("crm", "sqlite", "env:SDK_SOURCE_CRM")
+        assert e.value.code == "VALIDATION_ERROR", e.value
+        with pytest.raises(McpError) as e:
+            c.source_remove("no_such_source")
+        assert e.value.code == "NOT_FOUND", e.value
+        with pytest.raises(McpError) as e:
+            c.source_register("crm", "postgres", "postgres://u:pw@h/x")
+        assert e.value.code == "INVALID_ARGUMENT" and "pw@h" not in str(e.value)
+    finally:
+        c.close()

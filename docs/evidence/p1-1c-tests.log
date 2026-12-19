@@ -1,0 +1,18 @@
+P1-1c freshness surfaced in describe_class — test evidence
+==========================================================
+
+RED-first test:
+  tools::agent_knowledge::ontology_context_tests::describe_class_attaches_recorded_import_freshness
+
+GREEN:
+
+$ cargo test -p aikoql --bin aikoql describe_class_attaches_recorded_import_freshness
+  ... ok
+
+$ cargo test -p aikoql --bin aikoql ontology_context_tests
+  describe_class_attaches_recorded_import_freshness ... ok
+  describe_class_reports_properties_identity_and_relationships ... ok
+  (all 6) ... ok
+  test result: ok. 6 passed; 0 failed
+
+$ cargo fmt --check   (green)

@@ -1,0 +1,19 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.68s
+     Running unittests src/main.rs (target/debug/deps/aikoql-a85d67e7b87cb075)
+
+running 1 test
+
+thread 'sources::registry_tests::duplicate_update_and_remove_follow_the_documented_semantics' (59697047) panicked at crates/services/api/mcp/src/sources/registry_tests.rs:220:78:
+called `Result::unwrap()` on an `Err` value: "unknown tool; tools/list names the tools this server offers"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test sources::registry_tests::duplicate_update_and_remove_follow_the_documented_semantics ... FAILED
+
+failures:
+
+failures:
+    sources::registry_tests::duplicate_update_and_remove_follow_the_documented_semantics
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1043 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

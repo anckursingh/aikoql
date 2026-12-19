@@ -1,0 +1,9 @@
+{
+  "id": "pr16-active-cas",
+  "pre_fix_commit": "1d4effb033d47840c28ff1c051bf285924ebd994",
+  "command": "cargo test -p aikoql --bin aikoql first_manual_edit_rejects_a_stale_discovered_head",
+  "captured_at": "2026-12-16T20:22:54Z",
+  "captured_head": "1d4effb033d47840c28ff1c051bf285924ebd994",
+  "exit_code": 101,
+  "note": "The new test was run before the active-head CAS implementation."
+}

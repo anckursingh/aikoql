@@ -117,7 +117,7 @@ impl Schemas {
     fn load(k: &Kernel, tenant: Option<&str>) -> Result<Self, String> {
         let mut by_kind: BTreeMap<&'static str, Kind> = BTreeMap::new();
         let mut by_source: BTreeMap<String, Kind> = BTreeMap::new();
-        for src in super::configured()
+        for src in super::configured(k, tenant)?
             .iter()
             .filter(|s| s.tenant.as_deref() == tenant)
         {

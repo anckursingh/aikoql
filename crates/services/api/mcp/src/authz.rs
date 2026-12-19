@@ -51,6 +51,13 @@ const READ_TOOLS: &[&str] = &[
     "ontology_history",
     "ontology_export",
     "ontology_import",
+    "ontology_context",
+    "entity_claims",
+    "ontology_search",
+    "describe_class",
+    "relationship_path",
+    "query_plan",
+    "capability_manifest",
     "program_cache_stats",
     "provenance",
     "recall",
@@ -159,6 +166,12 @@ pub(crate) fn check_capability(
         // and of the admin-only routes that discover a source and read its stored profiles
         ("discover_source", &["admin"]),
         ("source_profiles", &["admin"]),
+        // AIKOQL-001: runtime source registration, and the list it is checked against
+        ("source_list", &["admin"]),
+        ("source_register", &["admin"]),
+        ("register_source", &["admin"]),
+        ("source_update", &["admin"]),
+        ("source_remove", &["admin"]),
     ];
 
     for (restricted_tool, allowed_roles) in restricted {

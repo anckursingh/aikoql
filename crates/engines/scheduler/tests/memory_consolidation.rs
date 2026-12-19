@@ -427,6 +427,49 @@ fn decay_leaves_governed_records_alone() {
     );
 }
 
+#[test]
+fn background_memory_jobs_leave_source_schema_versions_alone() {
+    let k = open("source-schema-jobs");
+    let admin = subject();
+    let service = Subject::with_roles("source-discovery", &["admin"]).internal();
+    let grant = SourceSchemaGrant::for_connector();
+    let mut ids = Vec::new();
+    for name in ["one", "two"] {
+        let mut req = RememberRequest::create(
+            service.clone(),
+            Metadata {
+                type_name: "aikoql:source-table".into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec![],
+            },
+        );
+        req.properties
+            .insert("source".into(), Value::Text("crm".into()));
+        req.properties
+            .insert("name".into(), Value::Text(name.into()));
+        req.properties
+            .insert("body".into(), Value::Text("same schema".into()));
+        req.security = Some(SecurityDescriptor {
+            owner: "system".into(),
+            acl: vec![],
+            classification: None,
+        });
+        ids.push(k.remember_source_schema(req, &grant).unwrap().koid);
+    }
+    let ordinary = memory(&k, "shared", Origin::Agent("ag13".into()));
+    k.record_access(&ids);
+    k.record_access(std::slice::from_ref(&ordinary));
+    decay(&k, &admin, SESSION_TTL_MS, DEMOTE_BELOW).unwrap();
+    note(&k, "duplicate", "x");
+    note(&k, "duplicate", "x");
+    assert_eq!(consolidate(&k, &admin, THRESHOLD).unwrap().len(), 1);
+    for id in ids {
+        assert_eq!(k.get(&admin, &id).unwrap().version, 1);
+    }
+    assert_eq!(k.get(&admin, &ordinary).unwrap().version, 2);
+}
+
 /// Two publications store near-identical decisions and impact reports (they differ in the
 /// ontology they name). Consolidation must not try to merge governed records: the kernel
 /// refuses it, and that refusal would end the run for every other type.
@@ -637,7 +680,15 @@ fn decay_reads_no_encrypted_field() {
     let stale = memory(&k, "session", Origin::Agent("ag13".into()));
     clock.tick(SESSION_TTL_MS + SESSION_TTL_MS / 2);
     k.record_access(&[damaged, ordinary]);
-    let damaged_v = k.history(subject(), &damaged).unwrap().len();
+    let head_version = || {
+        k.scan_heads()
+            .unwrap()
+            .into_iter()
+            .find(|head| head.0 == damaged)
+            .unwrap()
+            .1
+    };
+    let damaged_v = head_version();
     let decayed = decay(&k, &subject(), SESSION_TTL_MS, DEMOTE_BELOW)
         .expect("a field that does not decrypt does not end the pass");
     assert_eq!(
@@ -647,11 +698,7 @@ fn decay_reads_no_encrypted_field() {
             skipped: 0
         }
     );
-    assert_eq!(
-        k.history(subject(), &damaged).unwrap().len(),
-        damaged_v + 1,
-        "its salience was refreshed"
-    );
+    assert_eq!(head_version(), damaged_v + 1, "its salience was refreshed");
     assert_eq!(
         k.get(KnowledgeContext::new(subject()), &stale)
             .unwrap()

@@ -21,6 +21,16 @@ pub struct MappingUsed {
     /// Canonical property → this source's physical column. When several columns claim one
     /// canonical name, the lexicographically first is the one the plan reads.
     pub physical_of: BTreeMap<String, String>,
+    /// The physical columns that identify one source row, in key order; empty when the
+    /// source has no declared identity.
+    pub identity: Vec<String>,
+    /// The container's storage/execution mode (AIKOQL P1-1): `materialized`,
+    /// `federated` or `cached`.
+    pub storage: String,
+    /// For a `cached` mapping: the cache TTL in seconds (`None`/`0` = never expires).
+    pub ttl_secs: Option<u64>,
+    /// For a `cached` mapping: the physical column whose value marks recency.
+    pub watermark: Option<String>,
 }
 
 /// A source row in canonical names, and the physical columns whose names those took.
@@ -279,6 +289,10 @@ fn used(me: &MappingEntry) -> MappingUsed {
         physical_type: me.physical_type.clone(),
         class: me.class.clone(),
         physical_of: me.physical_columns(),
+        identity: me.identity.clone(),
+        storage: me.storage().to_string(),
+        ttl_secs: me.ttl_secs,
+        watermark: me.watermark.clone(),
     }
 }
 

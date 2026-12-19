@@ -1,0 +1,19 @@
+running 1 test
+test engine::predecessor_tests::predecessor_seeks_one_end_block_instead_of_decoding_history ... FAILED
+
+failures:
+
+---- engine::predecessor_tests::predecessor_seeks_one_end_block_instead_of_decoding_history stdout ----
+
+thread 'engine::predecessor_tests::predecessor_seeks_one_end_block_instead_of_decoding_history' (56849285) panicked at crates/storage/aikoql-v2/src/engine.rs:345:9:
+predecessor decoded 4096 history rows
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    engine::predecessor_tests::predecessor_seeks_one_end_block_instead_of_decoding_history
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 26 filtered out; finished in 0.27s
+
+error: test failed, to rerun pass `-p aikoql-storage-v2 --lib`
+EXIT=101

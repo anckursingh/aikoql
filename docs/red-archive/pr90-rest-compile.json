@@ -1,0 +1,9 @@
+{
+  "id": "pr90-rest-compile",
+  "pre_fix_commit": "b446400bfb7bba37d50cec4f3107550ed5d1ff9d",
+  "command": "CARGO_INCREMENTAL=0 cargo test -p aikoql --bin aikoql malformed_create_is_a_client_error_on_the_rest_entry_point -- --nocapture",
+  "captured_at": "2026-12-17T12:08:39Z",
+  "captured_head": "b446400bfb7bba37d50cec4f3107550ed5d1ff9d",
+  "exit_code": 101,
+  "note": "RED through REST route_v1: malformed CREATE returns HTTP 500 even after MCP error classification is corrected; it is a client compile error and should be HTTP 400."
+}

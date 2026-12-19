@@ -31,8 +31,41 @@ pub const GOVERNANCE_POLICY_TYPE: &str = "aikoql:governance-policy";
 /// ontology), moved only by publication. Its history is the ontology's activation log.
 pub const ACTIVE_ONTOLOGY_TYPE: &str = "aikoql:active-ontology";
 
+/// A runtime source registration (AIKOQL-001): one record per (tenant, source name), written only
+/// by [`crate::Kernel::write_source_registration`]. It names its connection by reference, never by
+/// value; removal is a new version, so its history is the registration's audit trail.
+pub const SOURCE_REGISTRATION_TYPE: &str = "aikoql:source-registration";
+
+/// A per-container import-freshness record (AIKOQL P1-1): one record per (tenant, source,
+/// physical_type), written by the import path after a successful run, recording the run id,
+/// whether the container was truncated, the row count and the wall-clock time. The record is
+/// rewritten in place on each import, so its history is the container's freshness log.
+pub const SOURCE_FRESHNESS_TYPE: &str = "aikoql:source-freshness";
+
+/// The id of the freshness record for `source.physical_type` in `tenant`: deterministic, so the
+/// next import meets the previous record at the kernel's version check and rewrites it.
+pub fn source_freshness_koid(tenant: Option<&str>, source: &str, physical_type: &str) -> KOID {
+    super::proposal::content_koid(
+        "aikoql:source-freshness/1",
+        &[
+            &super::proposal::tenant_bytes(tenant),
+            source.as_bytes(),
+            physical_type.as_bytes(),
+        ],
+    )
+}
+
+/// The id of the registration of source `name` in `tenant`: one per name and scope, so a second
+/// registration of a name meets the first at the kernel's version check.
+pub fn source_registration_koid(tenant: Option<&str>, name: &str) -> KOID {
+    super::proposal::content_koid(
+        "aikoql:source-registration/1",
+        &[&super::proposal::tenant_bytes(tenant), name.as_bytes()],
+    )
+}
+
 /// Whether objects of `ty` are written only by publication (or, for governance policies, only by
-/// the kernel's policy operations).
+/// the kernel's policy operations, and for source registrations only by the source registry).
 pub fn is_governed_type(ty: &str) -> bool {
     matches!(
         ty,
@@ -42,6 +75,8 @@ pub fn is_governed_type(ty: &str) -> bool {
             | CERTIFICATION_TYPE
             | GOVERNANCE_POLICY_TYPE
             | ACTIVE_ONTOLOGY_TYPE
+            | SOURCE_REGISTRATION_TYPE
+            | SOURCE_FRESHNESS_TYPE
     )
 }
 
@@ -854,6 +889,48 @@ fn evidence_ids(props: &PropertyMap, koid: &KOID) -> KResult<Vec<String>> {
     Ok(ids)
 }
 
+/// Entries for the review-state index. Only decisions that the existing review-state reader
+/// recognizes are indexed; unrelated `DECIDES` edges cannot displace a valid decision.
+pub(crate) fn review_decision_index_entries(ko: &KnowledgeObject) -> Option<(i64, Vec<KOID>)> {
+    if ko.metadata.type_name != DECISION_TYPE {
+        return None;
+    }
+    let at = match ko.properties.get("decided_at") {
+        Some(Value::Int(at)) => *at,
+        _ => return None,
+    };
+    let kind = text(&ko.properties, "kind");
+    let batch_evidence: Option<std::collections::HashSet<&str>> =
+        (kind.as_deref() == Some("import_batch")).then(|| match ko.properties.get("evidence") {
+            Some(Value::List(ids)) => ids
+                .iter()
+                .filter_map(|id| match id {
+                    Value::Text(id) => Some(id.as_str()),
+                    _ => None,
+                })
+                .collect(),
+            _ => std::collections::HashSet::new(),
+        });
+    let mut targets = Vec::new();
+    for rel in &ko.relationships {
+        if rel.rel_type != DECIDES || rel.direction != crate::Direction::Outbound {
+            continue;
+        }
+        let hex = rel.target.to_hex();
+        let valid = (kind.as_deref() == Some(ADOPT)
+            && text(&ko.properties, "proposal").as_deref() == Some(hex.as_str()))
+            || batch_evidence
+                .as_ref()
+                .is_some_and(|ids| ids.contains(hex.as_str()))
+            || (text(&ko.properties, "policy").as_deref() == Some(REVIEW_POLICY)
+                && text(&ko.properties, "target").as_deref() == Some(hex.as_str()));
+        if valid {
+            targets.push(rel.target);
+        }
+    }
+    (!targets.is_empty()).then_some((at, targets))
+}
+
 /// A proposal's review state and, while a review is pending, who asked for it: from its newest
 /// review decision.
 pub(crate) fn review_state(reads: &dyn SealReads, target: &KOID) -> KResult<ReviewState> {
@@ -1565,6 +1642,11 @@ fn seal_review(d: &mut Sealing<'_>, now_millis: u64, reads: &dyn SealReads) -> K
         .head(&target)?
         .filter(|h| h.metadata.type_name == super::proposal::PROPOSAL_TYPE)
         .ok_or_else(|| gov("ONT-GOV-008"))?;
+    match d.props.get("expected_target_version") {
+        None => {}
+        Some(Value::Int(expected)) if *expected >= 0 && proposal.version == *expected as u64 => {}
+        _ => return Err(gov("ONT-GOV-010")),
+    }
     let kind = text(d.props, "kind")
         .and_then(|k| ReviewKind::from_text(&k))
         .ok_or_else(|| gov("ONT-GOV-008"))?;
@@ -1948,6 +2030,39 @@ mod tests {
         );
         ko.properties = props;
         ko
+    }
+
+    #[test]
+    fn import_batch_index_handles_maximum_evidence_without_rescanning_each_target() {
+        const N: u32 = 10_000;
+        let decision_id = KOID::from_bytes([0x55; 16]);
+        let mut props = PropertyMap::new();
+        props.insert("kind".into(), Value::Text("import_batch".into()));
+        props.insert("decided_at".into(), Value::Int(123));
+        let mut decision = ko(decision_id, DECISION_TYPE, props);
+        let mut evidence = Vec::with_capacity(N as usize);
+        for i in 0..N {
+            let mut bytes = [0; 16];
+            bytes[12..].copy_from_slice(&i.to_be_bytes());
+            let target = KOID::from_bytes(bytes);
+            evidence.push(Value::Text(target.to_hex()));
+            decision.relationships.push(crate::RelationshipRef {
+                rel_type: DECIDES.into(),
+                target,
+                direction: crate::Direction::Outbound,
+            });
+        }
+        decision
+            .properties
+            .insert("evidence".into(), Value::List(evidence));
+        let (at, targets) = review_decision_index_entries(&decision).unwrap();
+        assert_eq!(at, 123);
+        assert_eq!(targets.len(), N as usize);
+        assert_eq!(targets[0], decision.relationships[0].target);
+        assert_eq!(
+            targets[N as usize - 1],
+            decision.relationships[N as usize - 1].target
+        );
     }
 
     /// Listing every certification of an ontology reads each record once, however many

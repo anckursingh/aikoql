@@ -547,6 +547,9 @@ fn adopt_import_batch(kernel: &Kernel, args: &Value, subject: Subject) -> (u16, 
         proposals: ids,
         rationale,
     };
+    let _ontology_write = crate::tools::ONTOLOGY_WRITE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     match kernel.adopt_import_batch(adoption) {
         Ok(published) => {
             crate::http::refresh_ontologies(kernel);
@@ -905,7 +908,7 @@ pub(crate) fn route(
                 }
             }
             for source in bindings.values() {
-                if crate::sources::find_source(source, tenant).is_err() {
+                if crate::sources::find_source(kernel, source, tenant).is_err() {
                     return (403, json!({"error": {"code": "ACCESS_DENIED"}}));
                 }
             }

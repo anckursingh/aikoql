@@ -128,6 +128,7 @@ pub fn route_v1(
                 503
             } else if msg.starts_with("question must be")
                 || msg.starts_with(crate::tool_registry::INVALID_ARGUMENT)
+                || (clean_path == "/api/v1/aikoql" && msg.starts_with("AIKOQL1"))
             {
                 400
             } else if msg.starts_with(crate::error_codes::UNKNOWN_CONCEPT) {
@@ -196,8 +197,15 @@ fn ontology_refusal_status(msg: &str) -> Option<u16> {
 /// Interchange routes dispatch before `route_inner` through their own strict
 /// validator; they are not entries in this table.
 const REST_TOOLS: &[(&str, &str, &str)] = &[
+    ("POST", "/api/v1/sources/register", "source_register"),
+    ("POST", "/api/v1/sources/update", "source_update"),
+    ("POST", "/api/v1/sources/remove", "source_remove"),
     ("POST", "/api/v1/discover-ontology", "discover_ontology"),
     ("POST", "/api/v1/ontology/validate", "validate_ontology"),
+    ("POST", "/api/v1/ontology/search", "ontology_search"),
+    ("POST", "/api/v1/ontology/describe", "describe_class"),
+    ("POST", "/api/v1/ontology/path", "relationship_path"),
+    ("POST", "/api/v1/ontology/plan", "query_plan"),
     ("POST", "/api/v1/ontology/history", "ontology_history"),
     ("POST", "/api/v1/metrics/query", "metric_query"),
     ("POST", "/api/v1/metrics/answerable", "metric_answerable"),
@@ -208,6 +216,7 @@ const REST_TOOLS: &[(&str, &str, &str)] = &[
     ),
     ("POST", "/api/v1/ontology/certify", "certify_element"),
     ("POST", "/api/v1/ontology/review", "review_proposal"),
+    ("POST", "/api/v1/ontology/review-run", "review_run"),
     ("POST", "/api/v1/ontology/adopt", "adopt_term"),
     ("POST", "/api/v1/ontology/rollback", "rollback_ontology"),
     ("POST", "/api/v1/remember", "remember"),
@@ -350,6 +359,14 @@ fn route_inner(
             need_auth()?;
             crate::sources::service::tool_sources_discover(k, &args(), db_path)
         }
+        ("POST", "/api/v1/sources/schema-history") => {
+            need_auth()?;
+            crate::sources::service::tool_source_schema_history(k, &args())
+        }
+        ("POST", "/api/v1/sources/schema-tables") => {
+            need_auth()?;
+            crate::sources::service::tool_source_schema_tables(k, &args())
+        }
         ("POST", "/api/v1/sources/profiles") => {
             need_auth()?;
             crate::sources::service::tool_sources_profiles(k, &args(), db_path)
@@ -362,6 +379,10 @@ fn route_inner(
             need_auth()?;
             crate::sources::resolve::tool_sources_resolve(k, &args(), db_path)
         }
+        ("GET", "/api/v1/sources/entity-claims") => {
+            need_auth()?;
+            crate::sources::resolve::tool_entity_claims(k, &args())
+        }
         ("POST", "/api/v1/sources/proposals") => {
             need_auth()?;
             crate::sources::proposals::tool_sources_proposals(k, &args(), db_path)
@@ -369,6 +390,18 @@ fn route_inner(
         ("POST", "/api/v1/sources/ontology") => {
             need_auth()?;
             crate::sources::ontology::tool_sources_ontology(k, &args(), db_path)
+        }
+        ("POST", "/api/v1/sources/register") => {
+            need_auth()?;
+            crate::sources::registry::tool_source_register(k, &args(), db_path)
+        }
+        ("POST", "/api/v1/sources/update") => {
+            need_auth()?;
+            crate::sources::registry::tool_source_update(k, &args(), db_path)
+        }
+        ("POST", "/api/v1/sources/remove") => {
+            need_auth()?;
+            crate::sources::registry::tool_source_remove(k, &args(), db_path)
         }
         ("POST", "/api/v1/chat") => {
             need_auth()?;
@@ -391,6 +424,30 @@ fn route_inner(
         ("GET", "/api/v1/ontology") => {
             need_auth()?;
             tool_get_ontology(k, &args())
+        }
+        ("GET", "/api/v1/ontology/context") => {
+            need_auth()?;
+            crate::tools::tool_ontology_context(k, &args())
+        }
+        ("POST", "/api/v1/ontology/search") => {
+            need_auth()?;
+            crate::tools::tool_ontology_search(k, &args())
+        }
+        ("POST", "/api/v1/ontology/describe") => {
+            need_auth()?;
+            crate::tools::tool_describe_class(k, &args())
+        }
+        ("POST", "/api/v1/ontology/path") => {
+            need_auth()?;
+            crate::tools::tool_relationship_path(k, &args())
+        }
+        ("POST", "/api/v1/ontology/plan") => {
+            need_auth()?;
+            crate::tools::tool_query_plan(k, &args())
+        }
+        ("GET", "/api/v1/capability-manifest") => {
+            need_auth()?;
+            crate::tools::tool_capability_manifest(k, &args())
         }
         ("POST", "/api/v1/ontology") => {
             need_auth()?;
@@ -435,6 +492,10 @@ fn route_inner(
             audited(db_path, "review_proposal", &args(), |a| {
                 crate::tools::governance::tool_review_proposal(k, a)
             })
+        }
+        ("POST", "/api/v1/ontology/review-run") => {
+            need_auth()?;
+            crate::tools::governance::tool_review_run(k, &args())
         }
         ("POST", "/api/v1/ontology/adopt") => {
             need_auth()?;
@@ -1242,6 +1303,8 @@ fn is_admin_route(path: &str) -> bool {
             | "/api/v1/verify-backup"
             | "/api/v1/sources"
             | "/api/v1/sources/discover"
+            | "/api/v1/sources/schema-history"
+            | "/api/v1/sources/schema-tables"
             | "/api/v1/sources/profiles"
             | "/api/v1/sources/ontology"
             | "/api/v1/sources/resolve"
@@ -1249,6 +1312,9 @@ fn is_admin_route(path: &str) -> bool {
             | "/api/v1/sources/proposals"
             | "/api/v1/ontology/interchange/import"
             | "/api/v1/ontology/interchange/adopt"
+            | "/api/v1/sources/register"
+            | "/api/v1/sources/update"
+            | "/api/v1/sources/remove"
     )
 }
 
@@ -1451,7 +1517,7 @@ fn openapi_spec() -> Result<J, String> {
             "/infer": {"post": {"summary": "Class B: infer"}},
             "/predict": {"post": {"summary": "Class B: predict"}},
             "/backup": {"post": {"summary": "Create backup"}},
-            "/restore": {"post": {"summary": "PITR restore"}},
+            "/restore": {"post": {"summary": "Live restore is unavailable; stop the server and use the offline CLI"}},
             "/schema": {"get": {"summary": "Schema discovery"}},
             "/tenants": {"get": {"summary": "Tenants the caller may name"}},
             "/graph": {"get": {"summary": "Graph data"}},
@@ -1467,11 +1533,34 @@ fn openapi_spec() -> Result<J, String> {
             "/ontology/certification": {"post": {"summary": "Certification status of the ontology's elements"}},
             "/ontology/certify": {"post": {"summary": "Certify, renew or revoke an element (reviewer)"}},
             "/ontology/review": {"post": {"summary": "Request review of, approve or reject a proposal"}},
+            "/ontology/review-run": {"post": {"summary": "Page through an authorized run's proposals or one proposal's evidence"}},
+            "/sources/schema-history": {"post": {"summary": "Page through one source table's schema revisions or read an exact revision; legacy: true reads unverified pre-provenance history"}},
+            "/sources/schema-tables": {"post": {"summary": "Page through recorded source tables, including dropped tables; legacy: true lists unverified pre-provenance records"}},
             "/ontology/adopt": {"post": {"summary": "Adopt an approved term proposal"}},
             "/ontology/rollback": {"post": {"summary": "Reinstate an earlier version as the next one"}},
             "/openapi.json": {"get": {"summary": "This spec"}},
         }
     }))
+}
+
+#[cfg(test)]
+mod restore_contract_tests {
+    #[test]
+    fn public_restore_descriptions_match_the_offline_only_contract() {
+        let openapi = super::openapi_spec().unwrap();
+        let summary = openapi["paths"]["/restore"]["post"]["summary"]
+            .as_str()
+            .unwrap();
+        let tools = crate::tool_registry::tools_list();
+        let restore = tools["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "restore")
+            .unwrap();
+        let description = restore["description"].as_str().unwrap();
+        assert!(summary.contains("offline") && description.contains("offline"));
+    }
 }
 
 #[cfg(test)]
@@ -4445,6 +4534,19 @@ models:
         m3_call_as(k, db, &["admin"], method, path, body)
     }
 
+    #[test]
+    fn malformed_create_is_a_client_error_on_the_rest_entry_point() {
+        let (k, db) = m3_kernel("fabric-compile-error");
+        let (status, body) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/aikoql",
+            serde_json::json!({"query": "CREATE District { district_code: 33 }"}),
+        );
+        assert_eq!(status, "400 Bad Request", "{body}");
+    }
+
     fn m3_call_as(
         k: &crate::Kernel,
         db: &std::path::Path,
@@ -6459,14 +6561,198 @@ models:
         for p in [
             "/api/v1/sources",
             "/api/v1/sources/discover",
+            "/api/v1/sources/schema-history",
+            "/api/v1/sources/schema-tables",
             "/api/v1/sources/profiles",
             "/api/v1/sources/ontology",
             "/api/v1/sources/resolve",
             "/api/v1/sources/import",
             "/api/v1/sources/proposals",
+            "/api/v1/sources/register",
+            "/api/v1/sources/update",
+            "/api/v1/sources/remove",
         ] {
             assert!(is_admin_route(p), "{p}");
         }
+    }
+
+    #[test]
+    fn legacy_schema_history_is_read_only_through_rest_after_restart() {
+        use crate::sources::testkit::sqlite_source;
+        use aikoql_ingestion::{ConnectorMetadata, ContainerInfo};
+        use aikoql_kernel::storage::store::{StorageEngine, WriteBatch};
+
+        let _serial = crate::http::ontology_serial();
+        let db = std::env::temp_dir().join(format!("pr16-legacy-rest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&db);
+        let source = sqlite_source("crm", Some("t1"));
+        let trusted_source = sqlite_source("trusted", Some("t1"));
+        crate::sources::with_test_sources(
+            vec![
+                source.clone(),
+                trusted_source.clone(),
+                sqlite_source("empty", Some("t1")),
+            ],
+            vec![],
+            || {
+                let engine = std::sync::Arc::new(
+                    aikoql_storage_v2::AikoqlStorageEngineV2::open(&db).unwrap(),
+                );
+                let k = crate::Kernel::open(
+                    engine.clone(),
+                    std::sync::Arc::new(crate::SystemClock),
+                    42,
+                )
+                .unwrap();
+                let metadata = ConnectorMetadata {
+                    connector_type: "sqlite".into(),
+                    label: "crm".into(),
+                    containers: vec![
+                        ContainerInfo {
+                            name: "customers".into(),
+                            ..Default::default()
+                        },
+                        ContainerInfo {
+                            name: "orders".into(),
+                            ..Default::default()
+                        },
+                    ],
+                    ..Default::default()
+                };
+                crate::sources::store::record_snapshot(&k, &source, &metadata).unwrap();
+                let admin = crate::Subject::with_roles("admin", &["admin"]).in_tenant("t1");
+                let mut strip = WriteBatch::new();
+                let mut table_id = None;
+                for ty in [
+                    crate::sources::store::T_SOURCE,
+                    crate::sources::store::T_TABLE,
+                    crate::sources::store::T_RUN,
+                ] {
+                    for ko in k.scan_by_type(&admin, ty).unwrap() {
+                        if ty == crate::sources::store::T_TABLE && table_id.is_none() {
+                            table_id = Some(ko.koid);
+                        }
+                        strip.del([b"ssauth/".as_slice(), ko.koid.as_bytes()].concat());
+                    }
+                }
+                strip.del(b"meta/source_table_trusted_index".to_vec());
+                engine.write_batch(&strip).unwrap();
+                drop(k);
+                drop(engine);
+
+                let reopened = std::sync::Arc::new(
+                    aikoql_storage_v2::AikoqlStorageEngineV2::open(&db).unwrap(),
+                );
+                let k = crate::Kernel::open(reopened, std::sync::Arc::new(crate::SystemClock), 43)
+                    .unwrap();
+                crate::sources::store::record_snapshot(&k, &trusted_source, &metadata).unwrap();
+                let head = k.journal_head().unwrap().0;
+                let id = table_id.unwrap().to_hex();
+                let (status, list) = m3_call(
+                    &k,
+                    &db,
+                    "POST",
+                    "/api/v1/sources/schema-tables",
+                    serde_json::json!({"source":"crm", "tenant":"t1", "legacy":true}),
+                );
+                assert_eq!(status, "200 OK", "{list}");
+                assert_eq!(list["data"]["tables"][0]["koid"], id);
+                assert_eq!(list["data"]["tables"][0]["provenance"], "legacy_unverified");
+                let (status, trusted) = m3_call(
+                    &k,
+                    &db,
+                    "POST",
+                    "/api/v1/sources/schema-tables",
+                    serde_json::json!({"source":"crm", "tenant":"t1"}),
+                );
+                assert_eq!(status, "200 OK", "{trusted}");
+                assert!(trusted["data"]["tables"].as_array().unwrap().is_empty());
+                let (status, history) = m3_call(
+                    &k,
+                    &db,
+                    "POST",
+                    "/api/v1/sources/schema-history",
+                    serde_json::json!({"koid":id, "tenant":"t1", "legacy":true}),
+                );
+                assert_eq!(status, "200 OK", "{history}");
+                assert_eq!(history["data"]["versions"][0]["version"], 1);
+                assert_eq!(history["data"]["provenance"], "legacy_unverified");
+                assert_eq!(
+                    k.journal_head().unwrap().0,
+                    head,
+                    "legacy reads must not write"
+                );
+                let (status, _) = m3_call(
+                    &k,
+                    &db,
+                    "POST",
+                    "/api/v1/sources/schema-history",
+                    serde_json::json!({"koid":id, "tenant":"t2", "legacy":true}),
+                );
+                assert!(
+                    !status.starts_with("200"),
+                    "another tenant read old history"
+                );
+                k.deploy_policy(
+                    "HideSourceTables",
+                    "deny",
+                    "admin",
+                    "read",
+                    crate::sources::store::T_TABLE,
+                    None,
+                    &crate::Subject::with_roles("operator", &["admin"]),
+                )
+                .unwrap();
+                let (status, denied) = m3_call(
+                    &k,
+                    &db,
+                    "POST",
+                    "/api/v1/sources/schema-tables",
+                    serde_json::json!({"source":"crm", "tenant":"t1", "legacy":true, "limit":1}),
+                );
+                assert!(
+                    !status.starts_with("200"),
+                    "a denied table leaked a page: {denied}"
+                );
+                assert!(
+                    !denied.to_string().contains(&id),
+                    "a denied ID leaked: {denied}"
+                );
+                let (empty_status, empty_denied) = m3_call(
+                    &k,
+                    &db,
+                    "POST",
+                    "/api/v1/sources/schema-tables",
+                    serde_json::json!({"source":"empty", "tenant":"t1", "legacy":true, "limit":1}),
+                );
+                assert_eq!(empty_status, status, "a Deny revealed whether tables exist");
+                assert_eq!(empty_denied["error"], denied["error"]);
+                let (trusted_status, trusted_denied) = m3_call(
+                    &k,
+                    &db,
+                    "POST",
+                    "/api/v1/sources/schema-tables",
+                    serde_json::json!({"source":"trusted", "tenant":"t1", "limit":1}),
+                );
+                let (empty_trusted_status, empty_trusted_denied) = m3_call(
+                    &k,
+                    &db,
+                    "POST",
+                    "/api/v1/sources/schema-tables",
+                    serde_json::json!({"source":"empty", "tenant":"t1", "limit":1}),
+                );
+                assert!(
+                    !trusted_status.starts_with("200"),
+                    "a trusted table leaked under Deny: {trusted_denied}"
+                );
+                assert_eq!(
+                    empty_trusted_status, trusted_status,
+                    "a trusted empty source revealed existence"
+                );
+                assert_eq!(empty_trusted_denied["error"], trusted_denied["error"]);
+            },
+        );
+        let _ = std::fs::remove_dir_all(&db);
     }
 
     /// Through the router, not only the route list: a viewer is refused every sources route,
@@ -6486,6 +6772,16 @@ models:
                         "POST",
                         "/api/v1/sources/discover",
                         serde_json::json!({"source": "crm"}),
+                    ),
+                    (
+                        "POST",
+                        "/api/v1/sources/schema-history",
+                        serde_json::json!({"koid": "00000000000000000000000000000000", "legacy": true}),
+                    ),
+                    (
+                        "POST",
+                        "/api/v1/sources/schema-tables",
+                        serde_json::json!({"source": "crm", "legacy": true}),
                     ),
                     (
                         "POST",
@@ -6511,6 +6807,21 @@ models:
                         "POST",
                         "/api/v1/sources/proposals",
                         serde_json::json!({"sources": ["crm"]}),
+                    ),
+                    (
+                        "POST",
+                        "/api/v1/sources/register",
+                        serde_json::json!({"name": "crm2", "kind": "sqlite", "connection": "env:X"}),
+                    ),
+                    (
+                        "POST",
+                        "/api/v1/sources/update",
+                        serde_json::json!({"name": "crm", "sample_limit": 3}),
+                    ),
+                    (
+                        "POST",
+                        "/api/v1/sources/remove",
+                        serde_json::json!({"name": "crm"}),
                     ),
                 ] {
                     let (st, out) = m3_call_as(&k, &db, &["viewer"], m, p, body);

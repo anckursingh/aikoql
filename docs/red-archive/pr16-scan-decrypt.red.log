@@ -1,0 +1,25 @@
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/feature+enterprise-tiers/crates/kernel)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.50s
+     Running tests/encryption.rs (target/debug/deps/encryption-79fcf9d54916360c)
+
+running 1 test
+test e05_field_level_encrypt_remember_decrypt_get ... FAILED
+
+failures:
+
+---- e05_field_level_encrypt_remember_decrypt_get stdout ----
+
+thread 'e05_field_level_encrypt_remember_decrypt_get' (57565957) panicked at crates/kernel/tests/encryption.rs:272:9:
+assertion `left == right` failed
+  left: Some(Bytes([1, 200, 178, 52, 95, 55, 210, 106, 122, 154, 41, 249, 113, 245, 13, 222, 220, 204, 174, 187, 46, 10, 23, 220, 14, 6, 18, 93, 242, 140, 98, 38, 0, 131, 134, 157, 85, 245]))
+ right: Some(Int(150000))
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    e05_field_level_encrypt_remember_decrypt_get
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test encryption`
+EXIT=101

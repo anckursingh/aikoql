@@ -1,0 +1,9 @@
+{
+  "id": "pr90-fabric-panel",
+  "pre_fix_commit": "42ffcf01976a02230c93c168bd4b5eb9c86bc75e",
+  "command": "CARGO_INCREMENTAL=0 cargo test -p aikoql --bin aikoql served_studio_exposes_the_fabric_application -- --nocapture",
+  "captured_at": "2026-12-17T12:11:37Z",
+  "captured_head": "42ffcf01976a02230c93c168bd4b5eb9c86bc75e",
+  "exit_code": 101,
+  "note": "RED through the full served Studio page: the Fabric navigation, panel, and same-origin script are absent before reconciling PR #80."
+}

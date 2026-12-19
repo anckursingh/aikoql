@@ -1,0 +1,8 @@
+{
+  "id": "pr16-structured-editor",
+  "pre_fix_commit": "ec1f7b23",
+  "command": "node tests/e2e/studio/run.js",
+  "captured_at": "2026-12-16T20:06:27Z",
+  "captured_head": "ec1f7b23e6eb6078ca3adc9c411a027b75f42bfd",
+  "exit_code": 1
+}

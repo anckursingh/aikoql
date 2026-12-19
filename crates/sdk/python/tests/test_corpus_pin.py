@@ -39,6 +39,7 @@ _query_mode = _mcp.QueryMode
 _build_query_args = _mcp.build_query_args
 _missing_tools = _mcp.missing_tools
 _parse_frame = _mcp.parse_frame
+_source_args = _mcp.source_args
 
 CORPUS = ROOT / "sdk-fuzz-corpus" / "corpus.json"
 
@@ -70,10 +71,14 @@ CASE_IDS = [
     "corp-v01", "corp-v02", "corp-v03", "corp-v04", "corp-v05", "corp-w01",
     "corp-w02", "corp-w03", "corp-w04", "corp-w05", "corp-w06", "corp-w07",
     "corp-w08", "corp-w09", "corp-w10", "corp-w11", "corp-w12",
+    "corp-g01", "corp-g02", "corp-g03", "corp-g04", "corp-g05", "corp-g06",
+    "corp-g07", "corp-g08", "corp-g09", "corp-g10", "corp-g11", "corp-g12",
+    "corp-g13", "corp-g14", "corp-g15", "corp-g16", "corp-g17", "corp-g18",
+    "corp-g19",
 ]
 SURFACES = ["version", "rpc_error", "response_id", "nonfinite", "notify", "correlation",
             "tool_envelope", "rpc_codes", "identity",
-            "tools_page", "preflight", "schema_profile", "query_args", "stream_rows"]
+            "tools_page", "preflight", "schema_profile", "query_args", "stream_rows", "source_args"]
 
 
 def _load():
@@ -101,6 +106,13 @@ def _classify(surface, inp):
             return "malformed"
         return {"names": [t["name"] for t in tools], "next": nxt,
                 "schemas": [t["inputSchema"] for t in tools]}
+    if surface == "source_args":
+        # source_args (mcp_client.py) — what the typed source_* methods send
+        try:
+            tool, args = _source_args(inp["op"], inp["fields"])
+        except McpError as e:
+            return {"error": e.code}
+        return {"tool": tool, "arguments": args}
     if surface == "preflight":
         return _missing_tools([{"name": n} for n in inp["listed"]], inp["required"])
     if surface == "identity":
@@ -212,3 +224,28 @@ def test_corpus_pin():
             f"case {c['id']} ({c['surface']}): python column drift — "
             f"got {got!r}, want {want!r}"
         )
+
+
+def test_source_args_seeded_fuzz():
+    """AIKOQL-001: source_args either refuses INVALID_ARGUMENT without repeating the connection,
+    or sends source_<op> with a reference connection and no typed key from options."""
+    import random
+    r = random.Random(1)
+    ops = ["register", "update", "remove", "list", "drop", ""]
+    conns = ["", "env:X", "file:/s/x", "postgres://u:SECRETCANARY@h/x", "password=SECRETCANARY",
+             " env:X", "ENV:X", "env:", "SECRETCANARY", None, 7]
+    for _ in range(5000):
+        op = r.choice(ops)
+        fields = {"name": r.choice(["", "crm", None]), "kind": r.choice(["", "sqlite"]),
+                  "connection": r.choice(conns), "tenant": r.choice([None, "acme"])}
+        if r.random() < 0.3:
+            fields["options"] = {r.choice(["sample_limit", "connection", "name", "x"]): r.randrange(9)}
+        try:
+            tool, args = _source_args(op, fields)
+        except McpError as e:
+            assert e.code == "INVALID_ARGUMENT" and "SECRETCANARY" not in str(e) + e.message, (op, fields)
+            continue
+        assert tool == f"source_{op}"
+        c = args.get("connection")
+        assert c is None or c.startswith(("env:", "file:")), (op, c)
+        assert not set(fields.get("options") or {}) & set(_mcp._SOURCE_TYPED)

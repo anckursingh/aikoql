@@ -22,7 +22,8 @@ public class FuzzSmokeTest {
                 b("{\"code\":-32601,\"message\":\"method not found\"}"),
                 b("{\"code\":\"-32601\",\"message\":\"string-encoded\"}"),
                 b("{\"code\":\"FRAME_TOO_LARGE\",\"message\":\"over cap\"}"),
-                b("{\"message\":\"no code\"}")));
+                b("{\"message\":\"no code\"}"),
+                b("{\"message\":0}")));
         run(FuzzDecodeToolEnvelope::fuzzerTestOneInput, List.of(
                 b("{\"content\":[{\"text\":\"{\\\"ok\\\":true,\\\"data\\\":{\\\"koid\\\":\\\"x\\\"}}\"}]}"),
                 b("{\"content\":[{\"text\":\"{\\\"ok\\\":false,\\\"error\\\":"

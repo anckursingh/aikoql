@@ -80,6 +80,96 @@ pub(crate) fn tool_sources_resolve(k: &Kernel, args: &J, db_path: &str) -> Resul
     result
 }
 
+/// `GET /api/v1/sources/entity-claims {class, key?}` — read the canonical
+/// entities, source-identity claims and contradictions the last resolve wrote,
+/// without writing. Agent-facing completion of the P0-4 contract.
+pub(crate) fn tool_entity_claims(k: &Kernel, args: &J) -> Result<J, String> {
+    let o = args_obj(args)?;
+    let class = match o.get("class") {
+        Some(J::String(c)) if !c.trim().is_empty() && c.chars().count() <= 128 => c.clone(),
+        _ => {
+            return Err(format!(
+                "{INVALID}class must be a string of 1-128 characters"
+            ))
+        }
+    };
+    let tenant = tenant_arg(o)?;
+    let key = o.get("key").and_then(|k| k.as_str()).map(String::from);
+    let subject = Subject::with_roles("system", &["admin"]).internal();
+    let subject = match &tenant {
+        Some(t) => subject.in_tenant(t),
+        None => subject,
+    };
+    let in_scope = |ko: &KnowledgeObject| {
+        ko.metadata.tenant.as_deref() == tenant.as_deref()
+            && matches!(ko.properties.get("class"), Some(Value::Text(c)) if c.as_str() == class.as_str())
+            && key
+                .as_deref()
+                .map(
+                    |k| matches!(ko.properties.get("key"), Some(Value::Text(v)) if v.as_str() == k),
+                )
+                .unwrap_or(true)
+    };
+    let claim_json = |ko: &KnowledgeObject| {
+        json!({
+            "koid": ko.koid.to_hex(),
+            "key": ko.properties.get("key").cloned().unwrap_or(Value::Null),
+            "source": ko.properties.get("source").cloned().unwrap_or(Value::Null),
+            "container": ko.properties.get("container").cloned().unwrap_or(Value::Null),
+            "source_object": ko.properties.get("source_object").cloned().unwrap_or(Value::Null),
+            "rank": ko.properties.get("rank").cloned().unwrap_or(Value::Null),
+            "canonical": ko.properties.get("canonical").cloned().unwrap_or(Value::Null),
+        })
+    };
+    let contradiction_json = |ko: &KnowledgeObject| {
+        json!({
+            "koid": ko.koid.to_hex(),
+            "key": ko.properties.get("key").cloned().unwrap_or(Value::Null),
+            "property": ko.properties.get("property").cloned().unwrap_or(Value::Null),
+            "status": ko.properties.get("status").cloned().unwrap_or(Value::Null),
+            "rule": ko.properties.get("rule").cloned().unwrap_or(Value::Null),
+            "winner": ko.properties.get("winner").cloned().unwrap_or(Value::Null),
+        })
+    };
+    let claims: Vec<J> = k
+        .scan_by_type(&subject, T_CLAIM)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(&in_scope)
+        .map(|ko| claim_json(&ko))
+        .collect();
+    let contradictions: Vec<J> = k
+        .scan_by_type(&subject, T_CONTRADICTION)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(&in_scope)
+        .map(|ko| contradiction_json(&ko))
+        .collect();
+    let entities: Vec<J> = k
+        .scan_by_type(&subject, T_CANONICAL)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(&in_scope)
+        .map(|ko| {
+            json!({
+                "koid": ko.koid.to_hex(),
+                "key": ko.properties.get("key").cloned().unwrap_or(Value::Null),
+                "values": ko.properties.get("values").cloned().unwrap_or(Value::Null),
+                "chosen": ko.properties.get("chosen").cloned().unwrap_or(Value::Null),
+                "sources": ko.properties.get("sources").cloned().unwrap_or(Value::Null),
+            })
+        })
+        .collect();
+    Ok(json!({
+        "class": class,
+        "key": key,
+        "count": entities.len(),
+        "entities": entities,
+        "claims": claims,
+        "contradictions": contradictions,
+    }))
+}
+
 fn mappings_with(k: &Kernel, tenant: Option<&str>, class: &str) -> Vec<(MappingEntry, AssertDef)> {
     let Some((ko, _)) = crate::http::active_ontology_for(k, tenant) else {
         return Vec::new();
@@ -1101,6 +1191,28 @@ mod tests {
             );
             let e = tool_sources_resolve(&k, &json!({}), "x").unwrap_err();
             assert!(e.starts_with(crate::sources::INVALID), "{e}");
+        });
+    }
+
+    #[test]
+    fn entity_claims_reads_entities_claims_and_contradictions_without_writing() {
+        let (k, db) = setup("claims", None);
+        run(sqlite_source("crm", None), &db, || {
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            publish(&k, None, assertions(20, 5));
+            import(&k, &["accounts", "account_risk"], None);
+            let before = resolve(&k, None);
+            assert!(before["entities"].as_u64().unwrap_or(0) > 0, "{before}");
+            let out = tool_entity_claims(&k, &json!({"class": "Account"})).unwrap();
+            assert!(out["count"].as_u64().unwrap_or(0) > 0, "{out}");
+            assert!(!out["claims"].as_array().unwrap().is_empty(), "{out}");
+            assert!(
+                !out["contradictions"].as_array().unwrap().is_empty(),
+                "{out}"
+            );
+            let one =
+                tool_entity_claims(&k, &json!({"class": "Account", "key": "acct_77"})).unwrap();
+            assert_eq!(one["count"].as_u64().unwrap_or(0), 1, "{one}");
         });
     }
 }

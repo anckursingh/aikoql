@@ -903,6 +903,11 @@ impl Kernel {
             .read()
             .unwrap()
             .authorize(&ctx.subject, &claim, Action::Read)?;
+        if is_recorded_source_type(&claim.metadata.type_name) {
+            return Err(KError::InvalidObject(
+                "recorded source schemas cannot be contradiction claims".into(),
+            ));
+        }
         if claim.properties == req.counter_props {
             return Err(KError::InvalidObject(
                 "counter-claim must differ from the contradicted claim".into(),
@@ -1144,6 +1149,13 @@ impl Kernel {
             .read()
             .unwrap()
             .authorize(&ctx.subject, &old, Action::Write)?;
+        // The successor is committed before the old head transitions. Refuse protected
+        // source records here so a rejected transition cannot leave a new claim behind.
+        if is_recorded_source_type(&old.metadata.type_name) {
+            return Err(KError::InvalidObject(
+                "recorded source schemas require the connector writer".into(),
+            ));
+        }
         // before the transition: a refusal after it would leave the supersession half applied
         crate::knowledge::ontology::refuse_newer_ontology(&old, self.known_ontology_schema())?;
         // T-57 (P3-008): an idempotent replay converges instead of tripping
@@ -1759,6 +1771,14 @@ impl Kernel {
             return Err(KError::InvalidObject("conflict already resolved".into()));
         }
         let (claim_a, claim_b) = conflict_claims(&conflict)?;
+        for id in [claim_a, claim_b] {
+            let claim = self.head_object(&id)?.ok_or(KError::NotFound(id))?;
+            if is_recorded_source_type(&claim.metadata.type_name) {
+                return Err(KError::InvalidObject(
+                    "recorded source schemas cannot be contradiction claims".into(),
+                ));
+            }
+        }
         let mut effects = Vec::new();
         let mut invalidated_dependents: Vec<KOID> = Vec::new();
         let mut sweep_completed = true;

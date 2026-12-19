@@ -290,6 +290,11 @@ fn select_in_scope(
             None => lost = true,
         }
     }
+    if lost && kos.is_empty() {
+        return Err(ExecError::Kernel(aikoql_kernel::KError::Store(
+            "the active ontology version can't be read".into(),
+        )));
+    }
     // an activated version that is gone is never stood in for by an ontology no publication
     // activated; a readable activated one (a later save) still serves the scope
     if !lost {
@@ -560,19 +565,24 @@ pub(crate) fn graph_api(k: &Kernel, path: &str, subject: &Subject) -> Result<Str
     // P3-M1 (auth006): the caller's session subject — never a hardcoded
     // admin. The tenant claim confines every kernel read/write.
     let browser_ctx = KnowledgeContext::from(subject.clone());
-    if let Some(doc) = &document {
-        return crate::tools::doc_graph::document_graph(
-            k, subject, doc, &doc_kind, doc_offset, doc_limit,
-        );
-    }
-
-    // Parse tenant filter from query string.
+    // The filter applies to document views as well as ordinary graph walks.
     let tenant_filter: Option<String> = path.split_once('?').and_then(|(_, qs)| {
         qs.split('&')
             .filter_map(|p| p.split_once('='))
             .find(|(k, _)| *k == "tenant")
             .map(|(_, v)| url_decode(v))
     });
+    if let Some(doc) = &document {
+        return crate::tools::doc_graph::document_graph(
+            k,
+            subject,
+            doc,
+            tenant_filter.as_deref(),
+            &doc_kind,
+            doc_offset,
+            doc_limit,
+        );
+    }
 
     let heads = k.scan_heads().map_err(|e| format!("scan: {}", e))?;
     let mut nodes: Vec<J> = Vec::new();
@@ -901,12 +911,8 @@ pub(crate) fn color_for_type(type_name: &str) -> &str {
 
 pub(crate) fn extract_token(path: &str, req: &str) -> Option<String> {
     // From query param: ?token=abc123
-    if let Some(qs) = path.split_once('?').map(|(_, q)| q) {
-        for pair in qs.split('&') {
-            if let Some(("token", v)) = pair.split_once('=') {
-                return Some(v.to_string());
-            }
-        }
+    if let Some(token) = query_token(path) {
+        return Some(token);
     }
     // From Authorization header: Bearer abc123 (name and scheme are
     // case-insensitive, RFC 9110 — browsers and proxies vary the casing)
@@ -923,6 +929,16 @@ pub(crate) fn extract_token(path: &str, req: &str) -> Option<String> {
         }
     }
     session_cookie(req)
+}
+
+fn query_token(path: &str) -> Option<String> {
+    path.split_once('?')
+        .map(|(_, q)| q)?
+        .split('&')
+        .find_map(|pair| {
+            let (key, value) = pair.split_once('=')?;
+            (key == "token").then(|| value.to_string())
+        })
 }
 
 /// Largest `POST /api/v1/documents` body (base64 JSON, so ~48 MiB of file).
@@ -958,7 +974,7 @@ fn cookie_write_without_csrf(method: &str, path: &str, req: &str) -> bool {
         // login is credential-based and ignores any cookie: a stale one must
         // not lock the sign-in form out
         && path.split('?').next() != Some("/api/login")
-        && !path.contains("token=")
+        && query_token(path).is_none()
         && !has_header(req, "authorization")
         && session_cookie(req).is_some()
         && !has_header(req, "x-aikoql-csrf")
@@ -1342,6 +1358,60 @@ pub(crate) fn validate_token(
     Some(subject)
 }
 
+/// Fabric assertions carry live roles and a server-checked tenant. A deleted enterprise user or
+/// failed store read must never fall back to the roles minted into an old Studio cookie.
+fn fabric_subject(
+    token: Option<&str>,
+    req: &str,
+    sessions: &Mutex<HashMap<String, HttpSession>>,
+    auth: &AuthResolver,
+) -> Result<Subject, (&'static str, &'static str)> {
+    let mut subject =
+        validate_token(token, sessions).ok_or(("401 Unauthorized", "login required"))?;
+    let selections: Vec<&str> = req
+        .lines()
+        .filter_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("x-aikoql-tenant")
+                .then_some(value.trim())
+        })
+        .collect();
+    if selections.len() > 1 || selections.first().is_some_and(|s| s.is_empty()) {
+        return Err(("400 Bad Request", "select one valid tenant"));
+    }
+    let mut grants = Vec::new();
+    let mut community = true;
+    if let Some(store) = crate::session::users() {
+        let guard = store
+            .lock()
+            .map_err(|_| ("503 Service Unavailable", "user directory unavailable"))?;
+        match (
+            guard.roles_of(&subject.name),
+            guard.tenants_of(&subject.name),
+        ) {
+            (Ok(Some(roles)), Ok(Some(tenants))) => {
+                subject.roles = roles;
+                grants = tenants;
+                community = false;
+            }
+            (Ok(None), Ok(None)) => {
+                subject.roles = auth
+                    .roles_of(&subject.name)
+                    .ok_or(("401 Unauthorized", "login revoked"))?;
+            }
+            _ => return Err(("503 Service Unavailable", "user directory unavailable")),
+        }
+    }
+    let configured = std::env::var("AIKOQL_FABRIC_TENANT").ok();
+    let is_admin = subject.roles.iter().any(|r| r == "admin");
+    let default = (community || is_admin).then(|| configured.as_deref().unwrap_or("local"));
+    subject.tenant = Some(
+        crate::fabric::select_org(selections.first().copied(), is_admin, &grants, default)
+            .map_err(|_| ("403 Forbidden", "tenant is not assigned to this user"))?,
+    );
+    Ok(subject)
+}
+
 /// Task 6: the session's live roles for the REST gate — the user store is
 /// authoritative when open (a revocation takes effect on the next call),
 /// exactly as validate_token resolves them, but WITHOUT the TTL check: the
@@ -1423,7 +1493,11 @@ pub(crate) fn aikoql_endpoint(
         k,
         &compiled,
         mode,
-        crate::semantic_query::Shape { extensions: false },
+        crate::semantic_query::Shape {
+            extensions: false,
+            per_row_provenance: false,
+        },
+        tenant,
     )?;
     if answer.rows.is_empty() {
         crate::semantic_query::check_known(k, &compiled, subject)?;
@@ -1869,6 +1943,34 @@ pub(crate) fn handle_http(
         return;
     }
 
+    // ADR-0008: the same-origin fabric mount. Studio's CSP is `connect-src 'self'`, so the
+    // browser calls /fabric/* and this server relays an allowlisted set of paths. A Studio
+    // session is still required; the proxy forwards no Cookie and adds its own service token.
+    if route.starts_with("/fabric/") {
+        let subject = match fabric_subject(token.as_deref(), &req, sessions, auth) {
+            Ok(subject) => subject,
+            Err((status, error)) => {
+                crate::mcp_http::write_reply(
+                    stream,
+                    (
+                        status,
+                        Vec::new(),
+                        "application/json",
+                        json!({"error": error}).to_string(),
+                    ),
+                );
+                return;
+            }
+        };
+        // The session's user is asserted to the fabric per request, so the same Studio login is
+        // the fabric identity. No shared service credential speaks for everyone.
+        crate::mcp_http::write_reply(
+            stream,
+            crate::fabric::route(method, route, path, &body_str, &subject),
+        );
+        return;
+    }
+
     // Enterprise (Task 8): the admin API — /api/license for any
     // authenticated session; the user routes dispatch only when the
     // multi-user store is open (they are gated admin-only inside
@@ -1963,6 +2065,11 @@ pub(crate) fn handle_http(
             "200 OK",
             "application/javascript; charset=utf-8",
             studio::VIS_JS.to_string(),
+        ),
+        "/studio/assets/fabric.js" => (
+            "200 OK",
+            "application/javascript; charset=utf-8",
+            studio::FABRIC_JS.to_string(),
         ),
         // PROD-4: three questions, three answers. Liveness consults no
         // state (the process answered); readiness is by traffic class —
@@ -2071,6 +2178,11 @@ pub(crate) fn handle_http(
             match scoped(validate_token(token.as_deref(), sessions)) {
                 Some(s) => match graph_api(k, path, &s) {
                     Ok(b) => ("200 OK", "application/json", b),
+                    Err(e) if e == "document not found in selected tenant" => (
+                        "404 Not Found",
+                        "application/json",
+                        json!({"error": "document not found in selected tenant"}).to_string(),
+                    ),
                     Err(e) => ("500 Internal Server Error", "text/plain", e),
                 },
                 None => (

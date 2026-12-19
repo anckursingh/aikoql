@@ -7,7 +7,8 @@ use aikoql_kernel::security::kms::{KeyManager, LocalKms};
 use aikoql_kernel::storage::encrypted::EncryptedStore;
 use aikoql_kernel::storage::store::{MemoryEngine, StorageEngine, WriteBatch};
 use aikoql_kernel::{
-    Kernel, ManualClock, Metadata, Origin, ReferentialPolicy, RememberRequest, Subject, Value,
+    ForgetMode, Kernel, ManualClock, Metadata, Origin, ReferentialPolicy, RememberRequest,
+    SecurityDescriptor, SourceSchemaGrant, Subject, Value,
 };
 use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
@@ -233,6 +234,46 @@ fn e05_field_level_encrypt_remember_decrypt_get() {
         ko.properties.get("ssn"),
         Some(&Value::Text("123-45-6789".into()))
     );
+
+    // Historical public reads and schema history use the same readable-field
+    // contract as get(); raw_object_at below remains ciphertext on purpose.
+    for historical in [
+        k.get_at(&alice, &remembered.koid, remembered.commit_ts)
+            .unwrap(),
+        k.get_as_of(&alice, &remembered.koid, remembered.commit_ts >> 16)
+            .unwrap()
+            .unwrap(),
+        k.get_as_of_journal(&alice, &remembered.koid, remembered.journal_seq)
+            .unwrap()
+            .unwrap(),
+        k.history(&alice, &remembered.koid).unwrap().remove(0).1,
+    ] {
+        assert_eq!(
+            historical.properties.get("salary"),
+            Some(&Value::Int(150000))
+        );
+        assert_eq!(
+            historical.properties.get("ssn"),
+            Some(&Value::Text("123-45-6789".into()))
+        );
+    }
+
+    for scanned in [
+        k.scan_by_type_range(&alice, "employee", &[remembered.koid])
+            .unwrap(),
+        k.scan_by_type_range_at(&alice, "employee", &[remembered.koid], remembered.commit_ts)
+            .unwrap(),
+    ] {
+        assert_eq!(scanned.len(), 1);
+        assert_eq!(
+            scanned[0].properties.get("salary"),
+            Some(&Value::Int(150000))
+        );
+        assert_eq!(
+            scanned[0].properties.get("ssn"),
+            Some(&Value::Text("123-45-6789".into()))
+        );
+    }
 
     // Read via raw_object_at — storage still has encrypted ciphertext.
     let raw = k
@@ -487,6 +528,161 @@ fn e09_deks_persist_across_kernel_restart() {
         );
     }
     let _ = std::fs::remove_file(&key_path);
+}
+
+#[test]
+fn encrypted_source_identity_requires_rediscovery_after_index_upgrade() {
+    let kms = MemKms::new();
+    let crypto = Arc::new(Crypto::new(Box::new(Aes256Gcm::new())));
+    let store: Arc<dyn StorageEngine> = Arc::new(MemoryEngine::new());
+    let clock = Arc::new(ManualClock::new(31_000));
+    let service = Subject::with_roles("source-discovery", &["admin"]).internal();
+    let grant = SourceSchemaGrant::for_connector();
+    let id = {
+        let envelope = Arc::new(Envelope::init(&kms, "pw", crypto.clone()).unwrap());
+        let k = Kernel::open(store.clone(), clock.clone(), 42)
+            .unwrap()
+            .with_field_encryption(crypto.clone(), envelope)
+            .unwrap();
+        k.set_encryption_policy("aikoql:source-table", EncryptionPolicy::new(vec!["source"]))
+            .unwrap();
+        let make = |id, version, name: &str| RememberRequest {
+            context: (&service).into(),
+            koid: id,
+            expected_version: Some(version),
+            idempotency_key: None,
+            metadata: Metadata {
+                type_name: "aikoql:source-table".into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec![],
+            },
+            properties: BTreeMap::from([
+                ("source".into(), Value::Text("crm".into())),
+                ("name".into(), Value::Text("customers".into())),
+                ("hash".into(), Value::Text(name.into())),
+            ]),
+            semantic: None,
+            relationships: vec![],
+            security: Some(SecurityDescriptor {
+                owner: "system".into(),
+                acl: vec![],
+                classification: None,
+            }),
+            extensions: BTreeMap::new(),
+            origin: Origin::System,
+            note: None,
+            referential_policy: ReferentialPolicy::default(),
+        };
+        let first = k
+            .remember_source_schema(make(None, 0, "v1"), &grant)
+            .unwrap();
+        assert_eq!(
+            k.source_table_koids_page(None, "crm", None, 10)
+                .unwrap()
+                .koids,
+            vec![first.koid]
+        );
+        k.remember_source_schema(make(Some(first.koid), 1, "v2"), &grant)
+            .unwrap();
+        assert_eq!(k.roll_field_deks().unwrap(), 0);
+        assert_eq!(k.get(&service, &first.koid).unwrap().version, 2);
+        for (key, _) in store.scan(b"stable/").unwrap() {
+            assert!(
+                !key.windows(3).any(|w| w == b"crm"),
+                "source name leaked in index key"
+            );
+        }
+        first.koid
+    };
+    let mut wipe = WriteBatch::new();
+    wipe.del(b"meta/source_table_index_secret".to_vec());
+    wipe.del(b"meta/source_table_trusted_index".to_vec());
+    wipe.del([b"ssauth/".as_slice(), id.as_bytes()].concat());
+    for (key, _) in store.scan(b"stable/").unwrap() {
+        wipe.del(key);
+    }
+    for i in 0..300u16 {
+        wipe.put(format!("stable/old-layout/crm/{i:03}").into_bytes(), vec![]);
+    }
+    store.write_batch(&wipe).unwrap();
+    let envelope = Arc::new(Envelope::init(&kms, "pw", crypto.clone()).unwrap());
+    let k = Kernel::open(store.clone(), clock, 43)
+        .unwrap()
+        .with_field_encryption(crypto, envelope)
+        .unwrap();
+    assert!(store
+        .scan(b"stable/")
+        .unwrap()
+        .iter()
+        .all(|(key, _)| !key.windows(3).any(|w| w == b"crm")));
+    assert!(k
+        .source_table_koids_page(None, "crm", None, 10)
+        .unwrap()
+        .koids
+        .is_empty());
+    k.set_encryption_policy("aikoql:source-table", EncryptionPolicy::new(vec!["source"]))
+        .unwrap();
+    assert!(k
+        .source_table_koids_page(None, "crm", None, 10)
+        .unwrap()
+        .koids
+        .is_empty());
+    let update = RememberRequest {
+        context: (&service).into(),
+        koid: Some(id),
+        expected_version: Some(2),
+        idempotency_key: None,
+        metadata: Metadata {
+            type_name: "aikoql:source-table".into(),
+            tenant: None,
+            schema_version: 1,
+            tags: vec![],
+        },
+        properties: BTreeMap::from([
+            ("source".into(), Value::Text("crm".into())),
+            ("name".into(), Value::Text("customers".into())),
+            ("hash".into(), Value::Text("v3".into())),
+        ]),
+        semantic: None,
+        relationships: vec![],
+        security: Some(SecurityDescriptor {
+            owner: "system".into(),
+            acl: vec![],
+            classification: None,
+        }),
+        extensions: BTreeMap::new(),
+        origin: Origin::System,
+        note: None,
+        referential_policy: ReferentialPolicy::default(),
+    };
+    k.remember_source_schema(update, &grant).unwrap();
+    assert_eq!(
+        k.source_table_koids_page(None, "crm", None, 10)
+            .unwrap()
+            .koids,
+        vec![id]
+    );
+    assert_eq!(k.get(&service, &id).unwrap().version, 3);
+    assert_eq!(
+        k.source_schema_history_page(&service, &id, None, 10)
+            .unwrap()
+            .0
+            .len(),
+        1
+    );
+    assert!(store
+        .scan(b"stable/")
+        .unwrap()
+        .iter()
+        .all(|(key, _)| !key.windows(3).any(|w| w == b"crm")));
+    k.forget_source_schema(&service, &id, ForgetMode::Erase, Some(3), None, &grant)
+        .unwrap();
+    assert!(k
+        .source_table_koids_page(None, "crm", None, 10)
+        .unwrap()
+        .koids
+        .is_empty());
 }
 
 /// e10: A corrupt DEK record fails the open — silently continuing would mint

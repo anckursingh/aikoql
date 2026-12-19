@@ -1,0 +1,8 @@
+{
+  "id": "pr16-mcp-http-readiness",
+  "pre_fix_commit": "f464c939",
+  "command": "RUST_LOG=warn cargo test --workspace -- $(bash scripts/skip-list.sh)",
+  "captured_at": "2026-12-16T21:35:57Z",
+  "captured_head": "f464c939242d06c418b927d8ff9becd014caaccb",
+  "exit_code": 101
+}

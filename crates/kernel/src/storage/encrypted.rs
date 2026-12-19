@@ -71,6 +71,18 @@ impl StorageEngine for EncryptedStore {
         self.decrypt_rows(self.inner.scan_from(prefix, start)?)
     }
 
+    fn predecessor(&self, prefix: &[u8], at: &[u8]) -> KResult<Option<(Vec<u8>, Vec<u8>)>> {
+        self.inner
+            .predecessor(prefix, at)?
+            .map(|(key, encrypted)| {
+                self.crypto
+                    .decrypt(&self.key, &encrypted, &key)
+                    .map(|value| (key, value))
+                    .map_err(|e| crate::knowledge::kom::KError::Store(format!("decrypt: {e}")))
+            })
+            .transpose()
+    }
+
     /// Forward the page: only its rows are read and decrypted.
     fn scan_page(
         &self,
@@ -216,6 +228,9 @@ mod tests {
             self.whole.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.inner.scan_from(prefix, start)
         }
+        fn predecessor(&self, prefix: &[u8], at: &[u8]) -> KResult<Option<(Vec<u8>, Vec<u8>)>> {
+            self.inner.predecessor(prefix, at)
+        }
         fn scan_page(
             &self,
             prefix: &[u8],
@@ -260,5 +275,26 @@ mod tests {
             0,
             "a page read the whole prefix underneath"
         );
+    }
+
+    #[test]
+    fn encrypted_predecessor_forwards_one_seek_without_whole_scan() {
+        let inner = Arc::new(NoWholeScans {
+            inner: MemoryEngine::new(),
+            whole: Default::default(),
+        });
+        let crypto = Arc::new(Crypto::new(Box::new(Aes256Gcm::new())));
+        let key = crypto.generate_key();
+        let store = EncryptedStore::new(inner.clone(), crypto, key);
+        let mut batch = WriteBatch::new();
+        for i in 0..100u8 {
+            batch.put(vec![b'h', i], vec![i]);
+        }
+        store.write_batch(&batch).unwrap();
+        assert_eq!(
+            store.predecessor(b"h", &[b'h', 90]).unwrap(),
+            Some((vec![b'h', 90], vec![90]))
+        );
+        assert_eq!(inner.whole.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 }

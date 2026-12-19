@@ -1,0 +1,8 @@
+{
+  "id": "pr16-owner-review-kernel",
+  "pre_fix_commit": "b92560ffae28b08c639f9b4f0448af858a7ad722",
+  "command": "cargo test -p aikoql --test pr16_redteam_public -- --nocapture",
+  "captured_at": "2026-12-16T22:58:13.495789+00:00",
+  "captured_head": "b92560ffae28b08c639f9b4f0448af858a7ad722",
+  "exit_code": 101
+}

@@ -30,6 +30,7 @@ sha2 = "0.10"
 hmac = "0.12"
 # R5a-2: the S3 lease's HTTP client (already in the default build's tree)
 ureq = { version = "2", features = ["json"] }
+url = "2"
 # R5b-1: trust the cluster CA for the k8s lease (0.23 + ring are already in
 # the tree; no default features, so aws-lc-rs stays out)
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
@@ -72,6 +73,10 @@ embedding-openai = ["aikoql-semantic/embedding-openai"]
 # GPU builds, opt-in (see aikoql-semantic): `--features cuda` on NVIDIA, `--features metal` on a Mac.
 cuda = ["embedding-candle", "aikoql-semantic/cuda"]
 metal = ["embedding-candle", "aikoql-semantic/metal"]
+
+# O_NOFOLLOW / O_NONBLOCK for secret files (already in the tree through other crates)
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.189"
 
 [dev-dependencies]
 # Live-connector certification (MVP-QA-001 Suite D/E): tests seed/update rows

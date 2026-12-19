@@ -889,6 +889,29 @@ impl Interpreter {
                             .collect(),
                     ));
                 }
+                // Projection over joined rows filters the left and the joined
+                // object independently, keeping the RowSet::Joined shape so
+                // result serialization still exposes left fields + "joined".
+                if let RowSet::Joined(pairs) = input {
+                    if fields.contains(&"*".to_string()) {
+                        return Ok(RowSet::Joined(pairs));
+                    }
+                    let keep = |props: &mut PropertyMap| {
+                        props.retain(|k, _| fields.contains(k));
+                    };
+                    let out = pairs
+                        .into_iter()
+                        .map(|(mut left, right)| {
+                            keep(&mut left.properties);
+                            let right = right.map(|mut ro| {
+                                keep(&mut ro.properties);
+                                ro
+                            });
+                            (left, right)
+                        })
+                        .collect();
+                    return Ok(RowSet::Joined(out));
+                }
                 let mut kos = match input {
                     RowSet::Objects(kos) => kos,
                     // §63: Projection after Traverse — Traverse output is

@@ -1,5 +1,5 @@
 //! The `code` tool profile: what a coding agent that only wants to look code up should pay for.
-//! Every MCP tool definition is sent to the model on every turn, so 124 tools cost about 17,000
+//! Every MCP tool definition is sent to the model on every turn, so the full tool set can cost thousands of
 //! tokens a turn, more than the lookup saves. `--tool-profile code` lists only what a code lookup
 //! needs.
 

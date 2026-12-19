@@ -25,6 +25,7 @@ regex = "1"
 # P5-M3 (ND-03): plan serialization (qm003) — serde is std-only and
 # deterministic, so the "std-only, deterministic" kernel contract holds.
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [dev-dependencies]
 # Launch S-02: crash/durability suites open the v2 engine directly
@@ -38,8 +39,6 @@ aikoql-runtime = { path = "../runtime" }
 proptest = "1"
 # PR 10: the exact reference the metric decimal is checked against
 num-bigint = "0.4"
-# the legacy ontology fixtures are readable JSON property maps
-serde_json = "1"
 criterion = { version = "0.5", features = ["html_reports"] }
 
 [[bench]]

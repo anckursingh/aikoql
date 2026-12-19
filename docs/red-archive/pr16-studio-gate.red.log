@@ -1,0 +1,43 @@
+failures:
+
+---- studio::tests::every_element_id_on_the_page_is_unique stdout ----
+
+thread 'studio::tests::every_element_id_on_the_page_is_unique' (57021433) panicked at crates/services/api/mcp/src/studio.rs:1460:9:
+ids used more than once: ["'+id+'", "'+id+'"]
+
+---- studio::tests::ontology_panel_reads_the_active_ontology_and_saves_with_cas stdout ----
+
+thread 'studio::tests::ontology_panel_reads_the_active_ontology_and_saves_with_cas' (57021449) panicked at crates/services/api/mcp/src/studio.rs:1441:37:
+end byte index 184657 is not a char boundary; it is inside '═' (bytes 184655..184658 of string)
+
+---- studio::tests::studio_js_escapes_untrusted_values_before_markup stdout ----
+
+thread 'studio::tests::studio_js_escapes_untrusted_values_before_markup' (57021459) panicked at crates/services/api/mcp/src/studio.rs:1296:9:
+14 operands concatenated into markup without esc(): [
+    "((last.container_ids || {})[n] ? ' <button class=\"btn btn-sec btn-sm\" ",
+    "(bad ? 'role=\"alert\" class=\"error-text\"' : 'role=\"status\"')",
+    "(last.container_ids || {})[n] ? ' <button class=\"btn btn-sec btn-sm\" d",
+    "(p.current_run !== run ? ' <span class=\"badge badge-orange\">updated la",
+    "(p.score == null ? '' : ' · score '+esc(Number(p.score).toFixed(2)))",
+    "(r.evidence_total > reviewState.evidence.length ? ' disabled title=\"Lo",
+    "(r.valid ? '' : 'error-text')",
+    "(rows.length > 20 ? ' (first 20 shown)' : '')",
+    "(v === value ? ' selected' : '')",
+    "? '<textarea id=\"'",
+    "attr",
+    "body",
+    "id",
+    "width",
+]
+
+
+failures:
+    studio::tests::every_element_id_on_the_page_is_unique
+    studio::tests::ontology_panel_reads_the_active_ontology_and_saves_with_cas
+    studio::tests::studio_js_escapes_untrusted_values_before_markup
+
+test result: FAILED. 991 passed; 3 failed; 1 ignored; 0 measured; 5 filtered out; finished in 218.65s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+--- FAILED: cargo test
+EXIT=101

@@ -1,0 +1,9 @@
+{
+  "id": "pr90-source-register-alias",
+  "pre_fix_commit": "66ef3e8c49dc92b796ef67372d8ee6b474959cef",
+  "command": "CARGO_INCREMENTAL=0 cargo test -p aikoql --bin aikoql duplicate_update_and_remove_follow_the_documented_semantics -- --nocapture",
+  "captured_at": "2026-12-17T11:59:46Z",
+  "captured_head": "66ef3e8c49dc92b796ef67372d8ee6b474959cef",
+  "exit_code": 101,
+  "note": "RED: the Fabric probe's register_source tool name is absent from the source registry; the lifecycle test reaches the production dispatcher and fails before registration."
+}

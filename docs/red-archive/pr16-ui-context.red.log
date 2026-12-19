@@ -1,0 +1,10 @@
+FAIL - editing a run ID immediately clears prior decision controls
+FAIL - a delayed old-run page cannot appear under a newly typed run ID
+FAIL - editing a pending semantic query invalidates its old result
+FAIL - changing semantic mode invalidates its old result
+FAIL - editing a run ID immediately clears prior decision controls 
+FAIL - a delayed old-run page cannot appear under a newly typed run ID 
+FAIL - editing a pending semantic query invalidates its old result   [Semantic names · Global · ontology revision none
+FAIL - changing semantic mode invalidates its old result   [Semantic names · Global · ontology revision none
+256/260 passed
+EXIT=1

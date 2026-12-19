@@ -39,6 +39,8 @@ defer client.Close()
 
 **Retries and idempotency.** Only `Retryable` errors may be retried (with backoff); the one automatic retry the SDK performs is the NOT_LEADER redirect re-dial. Generic `CallTool` calls have no idempotency key — the server keys only `remember`, `supersede`, `split_entity`, batch per-op and transaction ids — so an unkeyed write must not be retried blindly (SDK-08 boundary).
 
+**Runtime sources.** `SourceRegister`, `SourceUpdate`, `SourceRemove` and `SourceList` call the admin-only `source_*` tools. A connection is a reference, `env:NAME` or `file:/path`: a literal connection string is refused `INVALID_ARGUMENT` before anything is sent, and the error does not repeat it. `SourceParams.ClearDatabase` (update only) clears the stored database. Removing a source the scope's active ontology still maps is `FAILED_PRECONDITION`. The same calls exist in every SDK (Python `source_register`, TypeScript `sourceRegister`, Java `sourceRegister`, Rust `source_register`), pinned by the corpus surface `source_args`.
+
 - Tests: `AIKOQL_MCP_BIN=$PWD/target/release/aikoql go test -v ./...`
 - Fuzz smokes (8 targets): `go test -fuzz '^Fuzz' -fuzztime 5s .` (one target at a time)
 - License: AGPL-3.0-only

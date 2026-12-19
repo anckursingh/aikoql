@@ -13,7 +13,7 @@
 //! ponytail: synchronous, single-threaded. Batch imports land when throughput
 //! matters (>100k rows).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use aikoql_kernel::knowledge::kom::*;
 use postgres::{Client, NoTls};
@@ -813,6 +813,7 @@ impl PostgresConnector {
             .map_err(|e| format!("import {}: {}", schema.name, e))?;
 
         let mut objects = Vec::with_capacity(rows.len());
+        let mut content_seen: HashMap<String, usize> = HashMap::new();
         for row in &rows {
             let mut props = PropertyMap::new();
             let mut pk_parts: Vec<String> = Vec::new();
@@ -826,8 +827,15 @@ impl PostgresConnector {
                 }
             }
 
-            // Deterministic KOID from table + PK.
-            let koid = deterministic_koid(&schema.name, &pk_parts);
+            // A table with no primary key has no provider identity; use its
+            // content (with an occurrence suffix for identical rows) so rows
+            // stay addressable instead of collapsing to one empty-key KOID.
+            let identity_parts = if pk_parts.is_empty() {
+                content_identity(&props, &mut content_seen)
+            } else {
+                pk_parts
+            };
+            let koid = deterministic_koid(&schema.name, &identity_parts);
 
             objects.push(KnowledgeObject {
                 koid,
@@ -1151,6 +1159,23 @@ fn qualified(schema: &str, table: &str) -> String {
     }
 }
 
+/// Identity parts for a keyless row: the row's content, made unique per
+/// occurrence within one import so identical rows stay addressable.
+fn content_identity(props: &PropertyMap, seen: &mut HashMap<String, usize>) -> Vec<String> {
+    let content = props
+        .values()
+        .map(value_to_string)
+        .collect::<Vec<_>>()
+        .join("|");
+    let n = seen.entry(content.clone()).or_insert(0);
+    *n += 1;
+    if *n == 1 {
+        vec![content]
+    } else {
+        vec![format!("{content}\u{1f}{}", *n)]
+    }
+}
+
 fn value_to_string(v: &Value) -> String {
     match v {
         Value::Text(s) => s.clone(),
@@ -1204,6 +1229,38 @@ mod tests {
         let k1 = deterministic_koid("users", &["1".into()]);
         let k2 = deterministic_koid("users", &["2".into()]);
         assert_ne!(k1, k2);
+    }
+
+    #[test]
+    fn keyless_content_identity_is_distinct_for_distinct_and_duplicate_rows() {
+        let mut seen = HashMap::new();
+        let mut row = PropertyMap::new();
+        row.insert("body".into(), Value::Text("same".into()));
+        row.insert("n".into(), Value::Int(1));
+        let first = content_identity(&row, &mut seen);
+        let second = content_identity(&row, &mut seen);
+        let other = content_identity(
+            &PropertyMap::from([
+                ("body".to_string(), Value::Text("different".into())),
+                ("n".to_string(), Value::Int(2)),
+            ]),
+            &mut seen,
+        );
+        assert_eq!(first.len(), 1);
+        assert_ne!(
+            deterministic_koid("notes", &first),
+            deterministic_koid("notes", &second),
+            "identical rows must remain individually addressable"
+        );
+        assert_ne!(
+            deterministic_koid("notes", &first),
+            deterministic_koid("notes", &other),
+            "distinct content must not collide"
+        );
+        assert!(
+            !second[0].ends_with('\u{1f}'),
+            "suffix carries an occurrence"
+        );
     }
 
     #[test]

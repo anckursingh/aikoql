@@ -6,7 +6,7 @@
 mod common;
 
 use serde_json::{json, Value as J};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc;
@@ -2240,6 +2240,778 @@ fn an_erased_record_is_not_found_by_search_nor_kept_in_the_index_checkpoint() {
 /// AK-7 step 5: the erasure ledger lives next to the archive, outside its snapshots. A restore to a point before an erase
 /// re-applies it (the record is erased again before the restored store serves, and purged), and a restore refuses when
 /// the ledger is shorter than the newest snapshot recorded or gone, leaving no directory that looks usable.
+#[test]
+fn offline_cli_restore_rejects_event_row_with_same_audit_hash() {
+    let db = tmp("cli-restore-event-wire-target");
+    let mut m = Mcp::start(&db, &[]);
+    let erased = m.remember(1);
+    drop(m);
+    let backup = Command::new(bin())
+        .args(["backup", db.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(backup.status.success(), "{backup:?}");
+    let output = String::from_utf8_lossy(&backup.stdout);
+    let backup_dir = output
+        .lines()
+        .find_map(|line| line.strip_prefix("Backup created: "))
+        .expect("backup path");
+    common::register_temp_path(Path::new(backup_dir));
+    let image_dir = tmp("cli-restore-event-wire-image");
+    let changed_backup = tmp("cli-restore-event-wire-snapshot");
+    let image =
+        aikoql_storage_v2::snapshot::restore_from(Path::new(backup_dir), image_dir).unwrap();
+    let mut max_key = b"ke/".to_vec();
+    max_key.extend_from_slice(&u64::MAX.to_be_bytes());
+    let (key, old_wire) = image.predecessor(b"ke/", &max_key).unwrap().unwrap();
+    let mut changed = aikoql_kernel::codec::decode_ke(&old_wire).unwrap();
+    changed.origin = aikoql_kernel::Origin::SemanticEnrichment;
+    let new_wire = aikoql_kernel::codec::encode_ke(&changed);
+    assert_ne!(new_wire, old_wire);
+    image
+        .write(&[aikoql_storage_v2::wal::Op::Put(key, new_wire)])
+        .unwrap();
+    image.snapshot_to(&changed_backup).unwrap();
+    drop(image);
+
+    let mut m = Mcp::start(&db, &[]);
+    m.tool(
+        "forget",
+        json!({"subject": "admin", "koid": erased, "mode": "erase"}),
+    );
+    drop(m);
+    let restored = Command::new(bin())
+        .args([
+            "restore",
+            changed_backup.to_str().unwrap(),
+            db.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!restored.status.success(), "{restored:?}");
+    assert!(
+        String::from_utf8_lossy(&restored.stderr).contains("different database timeline"),
+        "{restored:?}"
+    );
+}
+
+#[test]
+fn offline_cli_restore_keeps_target_locked_after_reading_erasures() {
+    let db = tmp("cli-restore-erasure-lock-target");
+    let mut m = Mcp::start(&db, &[]);
+    let erased = m.remember(1);
+    drop(m);
+    let backup = Command::new(bin())
+        .args(["backup", db.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(backup.status.success(), "{backup:?}");
+    let output = String::from_utf8_lossy(&backup.stdout);
+    let backup_dir = output
+        .lines()
+        .find_map(|line| line.strip_prefix("Backup created: "))
+        .expect("backup path");
+    common::register_temp_path(Path::new(backup_dir));
+    let mut m = Mcp::start(&db, &[]);
+    m.tool(
+        "forget",
+        json!({"subject": "admin", "koid": erased, "mode": "erase"}),
+    );
+    drop(m);
+
+    let park = tmp("cli-restore-erasure-lock-park");
+    let release = park.with_extension("release");
+    let mut restore = Command::new(bin())
+        .args(["restore", backup_dir, db.to_str().unwrap()])
+        .env("AIKOQL_TEST_RESTORE_PARK_AFTER_ERASURE_READ", &park)
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !park.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "restore did not reach erasure read"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let competing_open = Command::new(bin())
+        .args(["backup", db.to_str().unwrap()])
+        .output()
+        .unwrap();
+    std::fs::write(&release, b"resume").unwrap();
+    assert!(
+        !competing_open.status.success(),
+        "target unlocked before erasure intent was durable: {competing_open:?}"
+    );
+    assert!(restore.wait().unwrap().success());
+    let mut m = Mcp::start(&db, &[]);
+    let missing = m.request(
+        "tools/call",
+        json!({"name": "get", "arguments": {"subject": "admin", "koid": erased}}),
+    );
+    assert_eq!(missing["isError"], true, "{missing}");
+}
+
+#[test]
+fn offline_cli_restore_rejects_nonempty_snapshot_without_journal() {
+    let db = tmp("cli-restore-unattested-target");
+    let mut m = Mcp::start(&db, &[]);
+    let erased = m.remember(1);
+    m.tool(
+        "forget",
+        json!({"subject": "admin", "koid": erased, "mode": "erase"}),
+    );
+    drop(m);
+
+    let donor = tmp("cli-restore-unattested-donor");
+    let backup = tmp("cli-restore-unattested-snapshot");
+    let raw = aikoql_storage_v2::engine::AikoqlStorageEngineV2::open(&donor).unwrap();
+    raw.db()
+        .write(&[aikoql_storage_v2::wal::Op::Put(
+            b"head/foreign".to_vec(),
+            b"unattested".to_vec(),
+        )])
+        .unwrap();
+    raw.db().snapshot_to(&backup).unwrap();
+    drop(raw);
+
+    let restored = Command::new(bin())
+        .args(["restore", backup.to_str().unwrap(), db.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!restored.status.success(), "{restored:?}");
+    assert!(
+        String::from_utf8_lossy(&restored.stderr).contains("unattested"),
+        "{restored:?}"
+    );
+}
+
+#[test]
+fn offline_cli_restore_accepts_prewrite_backup_and_replays_erasures() {
+    let db = tmp("cli-restore-prewrite");
+    let backup_dir = tmp("cli-restore-prewrite-snapshot");
+    let raw = aikoql_storage_v2::engine::AikoqlStorageEngineV2::open(&db).unwrap();
+    raw.db().snapshot_to(&backup_dir).unwrap();
+    drop(raw);
+
+    let mut m = Mcp::start(&db, &[]);
+    let erased = m.remember(1);
+    assert_eq!(
+        m.tool(
+            "forget",
+            json!({"subject": "admin", "koid": erased, "mode": "erase"}),
+        )["koid"],
+        erased
+    );
+    drop(m);
+
+    let restored = Command::new(bin())
+        .args([
+            "restore",
+            backup_dir.to_str().unwrap(),
+            db.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(restored.status.success(), "{restored:?}");
+    let mut m = Mcp::start(&db, &[]);
+    let missing = m.request(
+        "tools/call",
+        json!({"name": "get", "arguments": {"subject": "admin", "koid": erased}}),
+    );
+    assert_eq!(missing["isError"], true, "{missing}");
+}
+
+#[test]
+fn offline_cli_restore_reopens_the_restored_journal_before_replaying_erasures() {
+    let db = tmp("cli-restore-erasure");
+    let mut m = Mcp::start(&db, &[]);
+    let keep = m.remember(1);
+    let erased = m.remember(2);
+    m.tool(
+        "deploy_policy",
+        json!({"subject": "admin", "name": "erasure-replay-may-delete-without-read",
+            "effect": "Deny", "principal": "aikoql:system", "action": "Read",
+            "resource_type": "note"}),
+    );
+    drop(m);
+
+    let backup = Command::new(bin())
+        .args(["backup", db.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        backup.status.success(),
+        "{}",
+        String::from_utf8_lossy(&backup.stderr)
+    );
+    let output = String::from_utf8_lossy(&backup.stdout);
+    let journal_seq = |out: &str| -> u64 {
+        out.lines()
+            .find_map(|line| line.trim().strip_prefix("Journal seq: "))
+            .expect("journal sequence")
+            .parse()
+            .expect("numeric journal sequence")
+    };
+    let backup_seq = journal_seq(&output);
+    let backup_dir = output
+        .lines()
+        .find_map(|line| line.strip_prefix("Backup created: "))
+        .expect("backup path");
+    common::register_temp_path(Path::new(backup_dir));
+    // A previous-release backup has the same audit history but predates the
+    // source-index secret. The restore proof must not depend on that marker.
+    let legacy_db = tmp("cli-restore-legacy-image");
+    let legacy_backup = tmp("cli-restore-legacy-snapshot");
+    let image = aikoql_storage_v2::snapshot::restore_from(Path::new(backup_dir), legacy_db.clone())
+        .unwrap();
+    image
+        .write(&[
+            aikoql_storage_v2::wal::Op::Delete(b"meta/source_table_index_secret".to_vec()),
+            aikoql_storage_v2::wal::Op::Delete(b"meta/source_table_trusted_index".to_vec()),
+        ])
+        .unwrap();
+    image.snapshot_to(&legacy_backup).unwrap();
+    drop(image);
+
+    let mut m = Mcp::start(&db, &[]);
+    let gone = m.tool(
+        "forget",
+        json!({"subject": "admin", "koid": erased, "mode": "erase"}),
+    );
+    assert_eq!(gone["koid"], erased);
+    m.remember(3); // the replaced journal is ahead of the backup
+    drop(m);
+
+    let restored = Command::new(bin())
+        .args([
+            "restore",
+            legacy_backup.to_str().unwrap(),
+            db.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        restored.status.success(),
+        "{}",
+        String::from_utf8_lossy(&restored.stderr)
+    );
+    let check = Command::new(bin())
+        .args(["backup", db.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    let check_output = String::from_utf8_lossy(&check.stdout);
+    if let Some(path) = check_output
+        .lines()
+        .find_map(|line| line.strip_prefix("Backup created: "))
+    {
+        assert_ne!(
+            path, backup_dir,
+            "each CLI backup must retain its own snapshot"
+        );
+        common::register_temp_path(Path::new(path));
+    }
+    assert_eq!(
+        journal_seq(&check_output),
+        backup_seq + 1,
+        "erasure replay must continue the restored journal"
+    );
+    let mut m = Mcp::start(&db, &[]);
+    assert_eq!(
+        m.tool("get", json!({"subject": "admin", "koid": keep}))["properties"]["n"],
+        json!(1)
+    );
+    let missing = m.request(
+        "tools/call",
+        json!({"name": "get", "arguments": {"subject": "admin", "koid": erased}}),
+    );
+    assert_eq!(
+        missing["isError"], true,
+        "erasure was not replayed: {missing}"
+    );
+}
+
+#[test]
+fn offline_cli_restore_keeps_pending_erasures_when_delete_is_denied() {
+    let db = tmp("cli-restore-delete-denied");
+    let mut m = Mcp::start(&db, &[]);
+    let erased = m.remember(2);
+    m.tool(
+        "deploy_policy",
+        json!({"subject": "admin", "name": "erasure-replay-delete-denied",
+            "effect": "Deny", "principal": "aikoql:system", "action": "Delete",
+            "resource_type": "note"}),
+    );
+    drop(m);
+    let backup = Command::new(bin())
+        .args(["backup", db.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(backup.status.success(), "{backup:?}");
+    let output = String::from_utf8_lossy(&backup.stdout);
+    let backup_dir = output
+        .lines()
+        .find_map(|line| line.strip_prefix("Backup created: "))
+        .expect("backup path");
+    common::register_temp_path(Path::new(backup_dir));
+
+    let mut m = Mcp::start(&db, &[]);
+    let gone = m.tool(
+        "forget",
+        json!({"subject": "admin", "koid": erased, "mode": "erase"}),
+    );
+    assert_eq!(gone["koid"], erased);
+    drop(m);
+
+    let restored = Command::new(bin())
+        .args(["restore", backup_dir, db.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        !restored.status.success()
+            && String::from_utf8_lossy(&restored.stderr).contains("ACCESS_DENIED"),
+        "Delete Deny did not stop replay: {restored:?}"
+    );
+    assert!(
+        db.join("ERASURES.pending").exists(),
+        "replay intent was lost"
+    );
+    refused_restore_start(&db, &[], "erasure ledger cannot be applied");
+}
+
+#[test]
+fn offline_cli_restore_recovers_erasures_after_interruption_between_swap_and_replay() {
+    let db = tmp("cli-restore-interrupted-erasure");
+    let mut m = Mcp::start(&db, &[]);
+    let erased = m.remember(2);
+    drop(m);
+    let backup = Command::new(bin())
+        .args(["backup", db.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        backup.status.success(),
+        "{}",
+        String::from_utf8_lossy(&backup.stderr)
+    );
+    let output = String::from_utf8_lossy(&backup.stdout);
+    let backup_dir = output
+        .lines()
+        .find_map(|line| line.strip_prefix("Backup created: "))
+        .expect("backup path");
+    common::register_temp_path(Path::new(backup_dir));
+
+    let mut m = Mcp::start(&db, &[]);
+    let gone = m.tool(
+        "forget",
+        json!({"subject": "admin", "koid": erased, "mode": "erase"}),
+    );
+    assert_eq!(gone["koid"], erased);
+    drop(m);
+
+    // The test build exits immediately after the row swap. A normal startup
+    // must finish erasure replay before it can answer requests.
+    let interrupted = Command::new(bin())
+        .args(["restore", backup_dir, db.to_str().unwrap()])
+        .env("AIKOQL_TEST_RESTORE_EXIT_AFTER_SWAP", "1")
+        .output()
+        .unwrap();
+    assert_eq!(
+        interrupted.status.code(),
+        Some(86),
+        "restore did not reach the crash window: {}",
+        String::from_utf8_lossy(&interrupted.stderr)
+    );
+    assert!(
+        db.join("ERASURES.pending").exists(),
+        "erasure intent was lost at the swap"
+    );
+    let mut resumed = Mcp::start(&db, &[]);
+    let missing = resumed.request(
+        "tools/call",
+        json!({"name": "get", "arguments": {"subject": "admin", "koid": erased}}),
+    );
+    assert_eq!(
+        missing["isError"], true,
+        "erased record was served: {missing}"
+    );
+    assert!(
+        !db.join("ERASURES.pending").exists(),
+        "startup did not finish replay"
+    );
+}
+
+#[test]
+fn offline_cli_restore_invalidates_old_purge_marker_before_completing_replay() {
+    const CANARY: &str = "restore-purge-marker-secret-521cc7";
+    let db = tmp("cli-restore-stale-purge-marker");
+    let env = [("AIKOQL_PURGE_MS".to_string(), "100".to_string())];
+    let mut m = Mcp::start_env(&db, &[], false, &env);
+    let erased = m.tool(
+        "remember",
+        json!({"subject": "admin", "type_name": "note", "properties": {"secret": CANARY}}),
+    )["koid"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    drop(m);
+    let backup = Command::new(bin())
+        .args(["backup", db.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        backup.status.success(),
+        "{}",
+        String::from_utf8_lossy(&backup.stderr)
+    );
+    let output = String::from_utf8_lossy(&backup.stdout);
+    let backup_dir = output
+        .lines()
+        .find_map(|line| line.strip_prefix("Backup created: "))
+        .expect("backup path");
+    common::register_temp_path(Path::new(backup_dir));
+
+    let mut m = Mcp::start_env(&db, &[], false, &env);
+    let gone = m.tool(
+        "forget",
+        json!({"subject": "admin", "koid": erased, "mode": "erase"}),
+    );
+    assert_eq!(gone["koid"], erased);
+    wait_purged(&mut m);
+    assert!(
+        db.join("PURGED").exists(),
+        "test needs a persisted old purge marker"
+    );
+    drop(m);
+
+    let interrupted = Command::new(bin())
+        .args(["restore", backup_dir, db.to_str().unwrap()])
+        .env("AIKOQL_TEST_RESTORE_EXIT_AFTER_REPLAY", "1")
+        .output()
+        .unwrap();
+    assert_eq!(
+        interrupted.status.code(),
+        Some(87),
+        "restore did not reach the post-replay crash window: {}",
+        String::from_utf8_lossy(&interrupted.stderr)
+    );
+    let mut resumed = Mcp::start_env(&db, &[], false, &env);
+    let missing = resumed.request(
+        "tools/call",
+        json!({"name": "get", "arguments": {"subject": "admin", "koid": erased}}),
+    );
+    assert_eq!(
+        missing["isError"], true,
+        "erased record was served: {missing}"
+    );
+    wait_purged(&mut resumed);
+    assert!(
+        files_containing(&db, CANARY.as_bytes()).is_empty(),
+        "the stale purge marker skipped physical removal"
+    );
+}
+
+fn refused_restore_start(db: &Path, extra: &[&str], expected: &str) {
+    let mut child = Command::new(bin())
+        .env("AIKOQL_REPLICATION_TOKEN", "restore-test-token")
+        .args(extra)
+        .arg(db)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            let mut stderr = String::new();
+            child
+                .stderr
+                .take()
+                .unwrap()
+                .read_to_string(&mut stderr)
+                .unwrap();
+            assert!(
+                !status.success() && stderr.contains(expected),
+                "{status}: {stderr}"
+            );
+            return;
+        }
+        if std::time::Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("server kept running with {expected}");
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[test]
+fn server_refuses_a_partially_restored_archive_until_its_external_lock_is_cleared() {
+    let db = tmp("archive-restore-interrupted");
+    let mut m = Mcp::start(&db, &[]);
+    m.remember(1);
+    drop(m);
+    let lock = PathBuf::from(format!("{}.restore-lock", db.display()));
+    common::register_temp_path(&lock);
+    std::fs::write(&lock, b"").unwrap();
+    refused_restore_start(&db, &[], "incomplete archive restore");
+}
+
+#[test]
+fn standby_refuses_a_restored_store_with_pending_erasures() {
+    let db = tmp("standby-pending-restore-erasures");
+    let mut m = Mcp::start(&db, &[]);
+    let erased = m.remember(2);
+    drop(m);
+    std::fs::write(db.join("ERASURES.pending"), erased).unwrap();
+    refused_restore_start(&db, &["--follow", "127.0.0.1:1"], "pending erasures");
+}
+
+#[test]
+fn backup_cli_refuses_an_incomplete_archive_target() {
+    let db = tmp("archive-restore-backup-bypass");
+    let mut m = Mcp::start(&db, &[]);
+    m.remember(1);
+    drop(m);
+    let lock = PathBuf::from(format!("{}.restore-lock", db.display()));
+    common::register_temp_path(&lock);
+    std::fs::write(&lock, b"").unwrap();
+    let backup = Command::new(bin())
+        .args(["backup", db.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        !backup.status.success()
+            && String::from_utf8_lossy(&backup.stderr).contains("incomplete archive restore"),
+        "backup read a partial restore: {backup:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn server_refuses_an_archive_lock_through_a_symlinked_target() {
+    let root = tmp("archive-restore-real-parent");
+    std::fs::create_dir_all(&root).unwrap();
+    let db = root.join("kb");
+    let mut m = Mcp::start(&db, &[]);
+    m.remember(1);
+    drop(m);
+    let lock = PathBuf::from(format!("{}.restore-lock", db.display()));
+    common::register_temp_path(&lock);
+    std::fs::write(&lock, b"").unwrap();
+    let alias_root = tmp("archive-restore-aliased-target");
+    std::fs::create_dir_all(&alias_root).unwrap();
+    let alias_db = alias_root.join("kb");
+    std::os::unix::fs::symlink(&db, &alias_db).unwrap();
+    refused_restore_start(&alias_db, &[], "incomplete archive restore");
+}
+
+#[test]
+fn offline_cli_restore_refuses_while_the_server_has_the_store_open() {
+    let db = tmp("cli-restore-live-store-lock");
+    let mut m = Mcp::start(&db, &[]);
+    m.remember(1);
+    let backup = m.tool("backup", json!({"subject": "admin"}));
+    let backup_dir = backup["backup"].as_str().expect("backup path");
+    common::register_temp_path(Path::new(backup_dir));
+    let second = m.tool("backup", json!({"subject": "admin"}));
+    let second_dir = second["backup"].as_str().expect("second backup path");
+    assert_ne!(
+        second_dir, backup_dir,
+        "each MCP backup needs its own snapshot"
+    );
+    common::register_temp_path(Path::new(second_dir));
+    for path in [backup_dir, second_dir] {
+        let verified = m.tool("verify_backup", json!({"subject": "admin", "backup": path}));
+        assert_eq!(
+            verified["verified"], true,
+            "backup marker must verify: {path}"
+        );
+    }
+    let restore = Command::new(bin())
+        .args(["restore", backup_dir, db.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        !restore.status.success()
+            && String::from_utf8_lossy(&restore.stderr).contains("locked: database directory"),
+        "CLI restored a live server's store: {restore:?}"
+    );
+}
+
+#[test]
+fn offline_cli_restore_refuses_foreign_backup_when_target_has_erasures() {
+    use aikoql_kernel::{Kernel, Metadata, RememberRequest, Subject, SystemClock, Value, KOID};
+    use aikoql_storage_v2::engine::AikoqlStorageEngineV2;
+    use std::sync::Arc;
+    let target = tmp("cli-restore-foreign-target");
+    let donor = tmp("cli-restore-foreign-donor");
+    let mut m = Mcp::start(&target, &[]);
+    let keep = m.remember(1);
+    let erased = m.remember(2);
+    drop(m);
+    // Independent store, same caller-selected KOID. The previous guard trusted
+    // the editable metadata path and erased this unrelated donor record.
+    let storage = Arc::new(AikoqlStorageEngineV2::open(&donor).unwrap());
+    let kernel = Kernel::open(storage, Arc::new(SystemClock), 7).unwrap();
+    let mut request = RememberRequest::create(
+        Subject::with_roles("admin", &["admin"]),
+        Metadata {
+            type_name: "note".into(),
+            tenant: None,
+            schema_version: 1,
+            tags: vec![],
+        },
+    );
+    request.koid = Some(KOID::from_hex(&erased).unwrap());
+    request.expected_version = Some(0);
+    request.properties.insert("n".into(), Value::Int(99));
+    assert_eq!(kernel.remember(request).unwrap().koid.to_hex(), erased);
+    drop(kernel);
+    let backup = Command::new(bin())
+        .args(["backup", donor.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        backup.status.success(),
+        "{}",
+        String::from_utf8_lossy(&backup.stderr)
+    );
+    let backup_output = String::from_utf8_lossy(&backup.stdout);
+    let backup_dir = backup_output
+        .lines()
+        .find_map(|line| line.strip_prefix("Backup created: "))
+        .expect("backup path");
+    common::register_temp_path(Path::new(backup_dir));
+    // The metadata file is outside the verified snapshot. Editing its source
+    // must not make a foreign store eligible for target erasure replay.
+    let meta_path = Path::new(backup_dir).join("meta.json");
+    let mut meta: J = serde_json::from_slice(&std::fs::read(&meta_path).unwrap()).unwrap();
+    meta["source"] = json!(target.to_str().unwrap());
+    std::fs::write(&meta_path, serde_json::to_vec(&meta).unwrap()).unwrap();
+
+    let mut m = Mcp::start(&target, &[]);
+    let gone = m.tool(
+        "forget",
+        json!({"subject": "admin", "koid": erased, "mode": "erase"}),
+    );
+    assert_eq!(gone["koid"], erased);
+    drop(m);
+
+    let restore = Command::new(bin())
+        .args(["restore", backup_dir, target.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        !restore.status.success(),
+        "a foreign KOID collision erased the donor object: {}",
+        String::from_utf8_lossy(&restore.stdout)
+    );
+    assert!(
+        String::from_utf8_lossy(&restore.stderr).contains("different database"),
+        "{}",
+        String::from_utf8_lossy(&restore.stderr)
+    );
+    let mut m = Mcp::start(&target, &[]);
+    assert_eq!(
+        m.tool("get", json!({"subject": "admin", "koid": keep}))["properties"]["n"],
+        1,
+        "a refused restore must not replace the target"
+    );
+}
+
+#[test]
+fn offline_cli_restore_refuses_diverged_fork_with_reused_koid() {
+    use aikoql_kernel::{Kernel, Metadata, RememberRequest, Subject, SystemClock, Value, KOID};
+    use aikoql_storage_v2::engine::AikoqlStorageEngineV2;
+    use std::sync::Arc;
+    let target = tmp("cli-restore-fork-target");
+    let fork = tmp("cli-restore-fork-donor");
+    let mut m = Mcp::start(&target, &[]);
+    let id = m.remember(2);
+    drop(m);
+    let parent_backup = Command::new(bin())
+        .args(["backup", target.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(parent_backup.status.success());
+    let parent_output = String::from_utf8_lossy(&parent_backup.stdout);
+    let parent_dir = parent_output
+        .lines()
+        .find_map(|line| line.strip_prefix("Backup created: "))
+        .unwrap();
+    common::register_temp_path(Path::new(parent_dir));
+    let cloned = Command::new(bin())
+        .args(["restore", parent_dir, fork.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        cloned.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cloned.stderr)
+    );
+    let mut fork_server = Mcp::start(&fork, &[]);
+    fork_server.tool(
+        "forget",
+        json!({"subject": "admin", "koid": id, "mode": "erase"}),
+    );
+    drop(fork_server);
+    let storage = Arc::new(AikoqlStorageEngineV2::open(&fork).unwrap());
+    let kernel = Kernel::open(storage, Arc::new(SystemClock), 7).unwrap();
+    let mut request = RememberRequest::create(
+        Subject::with_roles("admin", &["admin"]),
+        Metadata {
+            type_name: "note".into(),
+            tenant: None,
+            schema_version: 1,
+            tags: vec![],
+        },
+    );
+    request.koid = Some(KOID::from_hex(&id).unwrap());
+    request.expected_version = Some(0);
+    request.properties.insert("n".into(), Value::Int(99));
+    assert_eq!(kernel.remember(request).unwrap().koid.to_hex(), id);
+    drop(kernel);
+    let fork_backup = Command::new(bin())
+        .args(["backup", fork.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(fork_backup.status.success());
+    let fork_output = String::from_utf8_lossy(&fork_backup.stdout);
+    let fork_dir = fork_output
+        .lines()
+        .find_map(|line| line.strip_prefix("Backup created: "))
+        .unwrap();
+    common::register_temp_path(Path::new(fork_dir));
+
+    let mut m = Mcp::start(&target, &[]);
+    m.tool(
+        "forget",
+        json!({"subject": "admin", "koid": id, "mode": "erase"}),
+    );
+    drop(m);
+    let restore = Command::new(bin())
+        .args(["restore", fork_dir, target.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        !restore.status.success(),
+        "diverged fork was accepted: {}",
+        String::from_utf8_lossy(&restore.stdout)
+    );
+    assert!(
+        String::from_utf8_lossy(&restore.stderr).contains("different database timeline"),
+        "{}",
+        String::from_utf8_lossy(&restore.stderr)
+    );
+}
+
 #[test]
 fn a_restore_to_before_an_erase_erases_it_again_and_a_cut_ledger_is_refused() {
     const CANARY: &str = "CANARY-ledger-41c7b2";

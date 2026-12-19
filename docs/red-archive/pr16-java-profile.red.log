@@ -1,0 +1,2 @@
+ARCH: Central publishing extension loads during Java SDK tests
+EXIT=1

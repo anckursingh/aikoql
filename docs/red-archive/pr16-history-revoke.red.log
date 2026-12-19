@@ -1,0 +1,23 @@
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/feature+enterprise-tiers/crates/kernel)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.04s
+     Running tests/conformance.rs (target/debug/deps/conformance-c8d915651d697a26)
+
+running 1 test
+test history_refuses_versions_after_current_head_revokes_reader ... FAILED
+
+failures:
+
+---- history_refuses_versions_after_current_head_revokes_reader stdout ----
+
+thread 'history_refuses_versions_after_current_head_revokes_reader' (57564787) panicked at crates/kernel/tests/conformance.rs:1058:5:
+assertion failed: matches!(k.history(&bob, &id), Err(KError::AccessDenied { .. }))
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    history_refuses_versions_after_current_head_revokes_reader
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 127 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test conformance`
+EXIT=101

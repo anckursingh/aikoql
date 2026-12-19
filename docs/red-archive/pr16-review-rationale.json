@@ -1,0 +1,8 @@
+{
+  "id": "pr16-review-rationale",
+  "pre_fix_commit": "d31caf81",
+  "command": "E2E_TRACE=1 RUST_LOG=info node tests/e2e/studio/run.js",
+  "captured_at": "2026-12-16T23:14:54.845774+00:00",
+  "captured_head": "d31caf81",
+  "exit_code": 1
+}

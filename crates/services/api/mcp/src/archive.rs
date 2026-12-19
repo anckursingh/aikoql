@@ -239,6 +239,89 @@ const LEDGER: &str = "erasures/";
 /// The file a restore leaves in the restored store: koids the next start erases before it serves.
 pub(crate) const PENDING_ERASURES: &str = "ERASURES.pending";
 
+fn restore_lock_path(target: &Path) -> Result<PathBuf, String> {
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    // Resolve a symlinked final component as well as symlinked parents. The
+    // server and the restore must name the same lock for one physical store.
+    let canonical = if target.exists() {
+        target.canonicalize()
+    } else {
+        let name = target
+            .file_name()
+            .ok_or_else(|| format!("restore target {} has no basename", target.display()))?;
+        parent.canonicalize().map(|p| p.join(name))
+    }
+    .map_err(|e| format!("resolve restore target {}: {e}", target.display()))?;
+    let mut lock = canonical.into_os_string();
+    lock.push(".restore-lock");
+    Ok(PathBuf::from(lock))
+}
+
+/// A crashed archive restore may leave usable-looking rows before its erasure
+/// sidecar is written. Its external lock remains until the restore completes;
+/// neither a server nor another restore may open those rows for service.
+pub(crate) fn ensure_no_incomplete_restore(target: &Path) -> Result<(), String> {
+    let lock = restore_lock_path(target)?;
+    match std::fs::symlink_metadata(&lock) {
+        Ok(_) => Err(format!(
+            "incomplete archive restore: {} exists; inspect the target before clearing it",
+            lock.display()
+        )),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!(
+            "inspect archive restore lock {}: {e}",
+            lock.display()
+        )),
+    }
+}
+
+/// A standby is fenced from replay and cannot clear this marker itself.
+pub(crate) fn ensure_no_pending_erasures_on_standby(dir: &Path) -> Result<(), String> {
+    let pending = dir.join(PENDING_ERASURES);
+    match std::fs::symlink_metadata(&pending) {
+        Ok(_) => Err(format!(
+            "pending erasures in {}; start this store as a writable leader to replay them before standby service",
+            pending.display()
+        )),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("inspect pending erasures {}: {e}", pending.display())),
+    }
+}
+
+/// Persist erasure intent before replacing store rows. The sidecar is outside
+/// engine snapshots, so it survives a row swap and a process crash. A startup
+/// replays it before serving any request.
+pub(crate) fn stage_pending_erasures(dir: &Path, koids: &[String]) -> Result<(), String> {
+    if koids.is_empty() {
+        return Ok(());
+    }
+    let path = dir.join(PENDING_ERASURES);
+    let tmp = dir.join(format!(
+        ".{PENDING_ERASURES}.{}.{}.tmp",
+        std::process::id(),
+        now_ms()
+    ));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(|e| format!("{}: {e}", tmp.display()))?;
+    let body = koids.join("\n");
+    file.write_all(body.as_bytes())
+        .and_then(|_| file.sync_all())
+        .map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
+    #[cfg(unix)]
+    std::fs::File::open(dir)
+        .and_then(|d| d.sync_all())
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
+    Ok(())
+}
+
 /// Erase every koid a restore left in `{dir}/ERASURES.pending` (one hex koid per line), then drop the file; returns how
 /// many were erased (0 when there is no file). A koid the restored point never had, or already erased, is skipped; any
 /// other failure leaves the file, so the next start tries again and nothing is served meanwhile.
@@ -258,6 +341,7 @@ pub(crate) fn apply_pending_erasures(
         .filter(|l| !l.is_empty())
         .map(|hex| aikoql_kernel::KOID::from_hex(hex).map_err(|e| format!("{hex}: {e}")))
         .collect::<Result<Vec<_>, _>>()?;
+    crate::purge::invalidate_marker_at(dir)?;
     let erased = erase_again(kernel, &koids)?;
     std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(erased)
@@ -275,13 +359,30 @@ pub(crate) fn erase_again(
     ));
     let mut erased = 0;
     for koid in koids {
-        match kernel.forget(
-            ctx.clone(),
-            koid,
-            aikoql_kernel::ForgetMode::Erase,
-            None,
-            None,
-        ) {
+        let recorded_source = match kernel.is_recorded_source_for_delete(ctx.clone(), koid) {
+            Ok(recorded_source) => recorded_source,
+            Err(aikoql_kernel::KError::NotFound(_)) => continue,
+            Err(e) => return Err(format!("classify {} before erase: {e}", koid.to_hex())),
+        };
+        let result = if recorded_source {
+            kernel.forget_source_schema(
+                ctx.clone(),
+                koid,
+                aikoql_kernel::ForgetMode::Erase,
+                None,
+                None,
+                &aikoql_kernel::SourceSchemaGrant::for_connector(),
+            )
+        } else {
+            kernel.forget(
+                ctx.clone(),
+                koid,
+                aikoql_kernel::ForgetMode::Erase,
+                None,
+                None,
+            )
+        };
+        match result {
             Ok(_) => erased += 1,
             Err(aikoql_kernel::KError::NotFound(_)) => {}
             Err(e) => return Err(format!("erase {}: {e}", koid.to_hex())),
@@ -765,16 +866,22 @@ pub(crate) fn restore(
 ) -> Result<(u64, u64), String> {
     // one restore per target: a lock beside it (inside, it would make the target non-empty), so a second restore cannot
     // start into the same directory and its cleanup can never remove the first's files
-    let lock = PathBuf::from(format!("{}.restore-lock", target.display()));
+    if std::fs::read_dir(target).is_ok_and(|mut d| d.next().is_some()) {
+        return Err(format!(
+            "{} is not empty: a restore goes into a new or empty directory",
+            target.display()
+        ));
+    }
+    let lock = restore_lock_path(target)?;
     if let Some(parent) = lock.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
-    match std::fs::OpenOptions::new()
+    let lock_file = match std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&lock)
     {
-        Ok(_) => {}
+        Ok(file) => file,
         Err(e) if e.kind() == ErrorKind::AlreadyExists => {
             return Err(format!(
                 "another restore holds {} ({} exists; if no restore is running, it was left by one that stopped: delete it)",
@@ -783,9 +890,26 @@ pub(crate) fn restore(
             ))
         }
         Err(e) => return Err(format!("{}: {e}", lock.display())),
-    }
+    };
+    lock_file
+        .sync_all()
+        .map_err(|e| format!("sync archive restore lock {}: {e}", lock.display()))?;
+    #[cfg(unix)]
+    std::fs::File::open(lock.parent().expect("lock has a parent"))
+        .and_then(|d| d.sync_all())
+        .map_err(|e| format!("sync archive restore lock directory: {e}"))?;
     let r = restore_locked(store, target, until, scratch);
-    let _ = std::fs::remove_file(&lock);
+    // Keep the lock if error cleanup left any rows behind. A later server
+    // must not serve a partial image after this process exits.
+    let target_clean = !target.exists()
+        || std::fs::read_dir(target).is_ok_and(|mut entries| entries.next().is_none());
+    if r.is_ok() || target_clean {
+        std::fs::remove_file(&lock).map_err(|e| format!("remove restore lock: {e}"))?;
+        #[cfg(unix)]
+        std::fs::File::open(lock.parent().expect("lock has a parent"))
+            .and_then(|d| d.sync_all())
+            .map_err(|e| format!("sync restore lock removal: {e}"))?;
+    }
     r
 }
 
@@ -801,20 +925,10 @@ fn restore_locked(
             target.display()
         ));
     }
-    let created = !target.exists();
-    let r = restore_inner(store, target, until, scratch);
-    if r.is_err() {
-        // a refused or failed restore leaves no directory that looks usable; one the operator made stays, emptied
-        if created {
-            let _ = std::fs::remove_dir_all(target);
-        } else if let Ok(entries) = std::fs::read_dir(target) {
-            for e in entries.flatten() {
-                let _ =
-                    std::fs::remove_dir_all(e.path()).or_else(|_| std::fs::remove_file(e.path()));
-            }
-        }
-    }
-    r
+    // A concurrent server may have claimed this directory after the first
+    // emptiness check. Never clean up files we cannot prove this restore owns.
+    // An error with nonempty target retains the external lock and fails closed.
+    restore_inner(store, target, until, scratch)
 }
 
 /// AK-7: the ledger must be readable and at least what the newest snapshot recorded (a deleted or cut ledger must not
@@ -902,8 +1016,7 @@ fn restore_inner(
         }
         if !erased.is_empty() {
             // the next start erases these before it serves (and purges them)
-            std::fs::write(target.join(PENDING_ERASURES), erased.join("\n"))
-                .map_err(|e| format!("write the pending erasures: {e}"))?;
+            stage_pending_erasures(target, &erased)?;
         }
         return Ok((goal, *term));
     }
@@ -1477,6 +1590,41 @@ mod tests {
         let r = restore(&store, &target, Until::Latest, &tmp("race-scratch2"));
         assert!(r.is_err(), "an empty archive restores nothing");
         assert!(!lock.exists(), "a failed restore left its lock behind");
+    }
+
+    #[test]
+    fn a_failed_restore_does_not_delete_a_directory_claimed_during_the_attempt() {
+        struct ClaimedDuringList(PathBuf);
+        impl ObjectStore for ClaimedDuringList {
+            fn put(&self, _: &str, _: &[u8]) -> Result<(), String> {
+                unreachable!()
+            }
+            fn get(&self, _: &str) -> Result<Vec<u8>, String> {
+                unreachable!()
+            }
+            fn list(&self, _: &str) -> Result<Vec<String>, String> {
+                std::fs::create_dir_all(&self.0).unwrap();
+                std::fs::write(self.0.join("concurrent-owner"), b"keep me").unwrap();
+                Ok(vec![])
+            }
+            fn delete(&self, _: &str) -> Result<(), String> {
+                unreachable!()
+            }
+        }
+        let target = tmp("restore-concurrent-owner");
+        let store = ClaimedDuringList(target.clone());
+        let result = restore(
+            &store,
+            &target,
+            Until::Latest,
+            &tmp("restore-concurrent-scratch"),
+        );
+        assert!(result.is_err());
+        assert_eq!(
+            std::fs::read(target.join("concurrent-owner")).unwrap(),
+            b"keep me"
+        );
+        assert!(restore_lock_path(&target).unwrap().exists());
     }
 
     /// Time-based retention (`--archive-retention-days`): snapshots older than N days go, the newest always stays.

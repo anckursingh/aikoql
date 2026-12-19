@@ -75,6 +75,9 @@ fn serve(tag: &str, extra: &[&str]) -> Server {
         let (db, port) = (tmp(tag), free_port());
         let mut child = Command::new(bin())
             .arg("serve")
+            // Readiness below is an info! event. Do not inherit a developer's
+            // RUST_LOG=warn, which hides it and leaves timed-out children.
+            .env("RUST_LOG", "info")
             .args(["--metrics-addr", &format!("127.0.0.1:{port}")])
             .args([
                 "--tcp-token",
@@ -111,7 +114,12 @@ fn serve(tag: &str, extra: &[&str]) -> Server {
                 let _ = child.wait();
                 let _ = std::fs::remove_dir_all(&db);
             }
-            Err(_) => panic!("server never reported listening on {port}"),
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = std::fs::remove_dir_all(&db);
+                panic!("server never reported listening on {port}");
+            }
         }
     }
     panic!("no free port after 4 attempts");

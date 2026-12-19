@@ -1,0 +1,26 @@
+warning: linker stderr: ld: __eh_frame section too large (max 16MB) to encode dwarf unwind offsets in compact unwind table, performance of exception handling might be affected
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `aikoql` (bin "aikoql") generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.21s
+     Running tests/pr16_redteam_public.rs (target/debug/deps/pr16_redteam_public-68b870cce06187c6)
+
+running 1 test
+
+thread 'schema_history_refuses_unbounded_and_rounded_cursors_at_rest_boundary' (56773714) panicked at crates/services/api/mcp/tests/pr16_redteam_public.rs:250:5:
+assertion `left != right` failed: approved after omitting both evidence IDs and pins: {"data":{"decision":"01a28091c8200000000000000000a9c9","state":"approved"}}
+  left: 200
+ right: 200
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test schema_history_refuses_unbounded_and_rounded_cursors_at_rest_boundary ... FAILED
+
+failures:
+
+failures:
+    schema_history_refuses_unbounded_and_rounded_cursors_at_rest_boundary
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.95s
+
+error: test failed, to rerun pass `-p aikoql --test pr16_redteam_public`
+EXIT=101

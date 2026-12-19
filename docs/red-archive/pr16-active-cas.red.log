@@ -1,0 +1,23 @@
+   Compiling aikoql v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/feature+enterprise-tiers/crates/services/api/mcp)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.26s
+     Running unittests src/main.rs (target/debug/deps/aikoql-461e0098ad19d890)
+
+running 1 test
+test tools::governance::pr16_review_tests::first_manual_edit_rejects_a_stale_discovered_head ... FAILED
+
+failures:
+
+---- tools::governance::pr16_review_tests::first_manual_edit_rejects_a_stale_discovered_head stdout ----
+
+thread 'tools::governance::pr16_review_tests::first_manual_edit_rejects_a_stale_discovered_head' (56713291) panicked at crates/services/api/mcp/src/tools/governance.rs:734:9:
+a stale discovered head must not be overwritten: Ok(Object {"koid": String("0000000027100000000500000000beef"), "version": Number(1), "semantic_version": String("1.0.0"), "impact": String("0000000027100000000600000000beef"), "decision": String("0000000027100000000700000000beef"), "source": String("manual"), "origin": String("hybrid"), "namespace": String("ns"), "warnings": Array []})
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tools::governance::pr16_review_tests::first_manual_edit_rejects_a_stale_discovered_head
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 999 filtered out; finished in 0.02s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

@@ -1,0 +1,8 @@
+{
+  "id": "pr16-encrypted-history",
+  "pre_fix_commit": "3fdebb88",
+  "command": "cargo test -p aikoql-kernel --test encryption e05_field_level_encrypt_remember_decrypt_get -- --exact",
+  "captured_at": "2026-12-17T01:03:36Z",
+  "captured_head": "3fdebb88",
+  "exit_code": 101
+}

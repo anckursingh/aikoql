@@ -494,6 +494,42 @@ fn rekey(
     Ok(())
 }
 
+/// A provider must not return two rows with the same KOID unless the source
+/// itself declares them the same entity. Refuse the container loudly rather
+/// than letting the importer silently overwrite one row with another.
+fn require_unique_row_ids(objects: &[KnowledgeObject], container: &str) -> Result<(), String> {
+    let mut seen: HashSet<KOID> = HashSet::with_capacity(objects.len());
+    for ko in objects {
+        if !seen.insert(ko.koid) {
+            return Err(format!(
+                "container '{container}' has more than one row with the same identity ({}); \
+                 declare an identity key or use a source row id",
+                ko.koid.to_hex()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// AIKOQL P1-4: an event container (`allow_duplicates`) treats rows with the same
+/// content identity as distinct occurrences. The first keeps its content-hash id;
+/// each duplicate gets a surrogate id derived from that id and its occurrence
+/// index, so a stable source order re-imports to the same set of events.
+fn occurrence_ids(objects: &mut [KnowledgeObject], source: &str, container: &str) {
+    let mut seen: HashMap<KOID, usize> = HashMap::with_capacity(objects.len());
+    for ko in objects.iter_mut() {
+        let n = seen.entry(ko.koid).or_insert(0);
+        if *n > 0 {
+            ko.koid = crate::derived_ids::identity_koid(
+                source,
+                container,
+                &[format!("{}{}", ko.koid.to_hex(), *n)],
+            );
+        }
+        *n += 1;
+    }
+}
+
 /// `POST /api/v1/sources/import {source, containers, tenant?}`.
 pub(crate) fn tool_sources_import(k: &Kernel, args: &J, db_path: &str) -> Result<J, String> {
     let result = run(k, args);
@@ -542,7 +578,7 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
             ))
         }
     };
-    let src = find_source(&name, tenant.as_deref())?;
+    let src = find_source(k, &name, tenant.as_deref())?;
     let importer = match src.kind {
         SourceKind::Sqlite => "sqlite-importer",
         SourceKind::Postgres => "pg-importer",
@@ -567,6 +603,15 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
     }
     let mappings = active_mappings(k, &src)?;
     let keys = identity_keys(&src, &snapshot, &mappings);
+    // P1-4: a container declared `allow_duplicates` holds events, so duplicate
+    // content imports as distinct occurrences rather than being refused.
+    let allow_duplicates: BTreeMap<String, bool> = mappings
+        .iter()
+        .filter_map(|m| {
+            let c = m.physical_type.strip_prefix(&format!("{}:", src.name))?;
+            Some((c.to_string(), m.allow_duplicates))
+        })
+        .collect();
     let mut links: BTreeMap<String, Vec<LinkDef>> = BTreeMap::new();
     for m in mappings {
         let container = m
@@ -720,6 +765,14 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
                 skipped.push(skip(c, why));
                 continue;
             }
+        } else if let Err(why) = require_unique_row_ids(&objects, c) {
+            if allow_duplicates.get(c.as_str()).copied().unwrap_or(false) {
+                // P1-4: an event container — identical content is distinct occurrences.
+                occurrence_ids(&mut objects, &src.name, c);
+            } else {
+                skipped.push(skip(c, why));
+                continue;
+            }
         }
         // relationships the ontology declares by column values
         if let Some(defs) = links.get(c.as_str()) {
@@ -769,11 +822,100 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
         .map(|c| physical_type(&src.name, c))
         .collect();
     let relinked = relink(k, &sink, src.tenant.as_deref(), &written);
+    // P1-1: record per-container freshness so a later query or describe_class can name the
+    // last import run, whether it was truncated, and when — never silently re-derived.
+    let as_of_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let freshness_subject = {
+        let s = Subject::with_roles("source-import", &["admin"]).internal();
+        match &src.tenant {
+            Some(t) => s.in_tenant(t.clone()),
+            None => s,
+        }
+    };
+    let mut recorded: Vec<String> = Vec::new();
+    let mut seen: HashSet<&String> = HashSet::new();
+    for c in imported.keys().chain(unchanged.keys()) {
+        // a container is keyed in both `imported` and `unchanged`; record its freshness once.
+        if !seen.insert(c) {
+            continue;
+        }
+        // an identical re-import changes nothing, so it must not move the journal: freshness
+        // records the last change (or truncation), not every no-op re-check.
+        if imported.get(c).copied().unwrap_or(0) == 0 && !truncated.contains(c) {
+            continue;
+        }
+        let physical = physical_type(&src.name, c);
+        let mut props = BTreeMap::new();
+        props.insert("source".to_string(), Value::Text(src.name.clone()));
+        props.insert("physical_type".to_string(), Value::Text(physical.clone()));
+        props.insert("run_id".to_string(), Value::Text(run_id.clone()));
+        props.insert("truncated".to_string(), Value::Bool(truncated.contains(c)));
+        props.insert(
+            "imported".to_string(),
+            Value::Int(imported.get(c).copied().unwrap_or(0) as i64),
+        );
+        props.insert(
+            "unchanged".to_string(),
+            Value::Int(unchanged.get(c).copied().unwrap_or(0) as i64),
+        );
+        props.insert("as_of_ms".to_string(), Value::Int(as_of_ms));
+        k.write_source_freshness(&freshness_subject, &src.name, &physical, props)
+            .map_err(|e| e.to_string())?;
+        recorded.push(physical);
+    }
     Ok(json!({
         "run_id": run_id, "imported": imported, "unchanged": unchanged,
         "pruned": pruned, "links": link_report, "relinked": relinked,
         "truncated": truncated, "skipped": skipped, "held": refused,
+        "freshness_recorded": recorded,
     }))
+}
+
+/// The last recorded freshness of `source.physical_type` in `subject`'s tenant, or `None`
+/// (AIKOQL P1-1). Read by `describe_class` so an agent can see when a container was last
+/// refreshed and whether that import was truncated — never silently re-derived.
+pub(crate) fn container_freshness(
+    k: &Kernel,
+    subject: &Subject,
+    source: &str,
+    physical_type: &str,
+) -> Option<J> {
+    let koid = aikoql_kernel::knowledge::governance::source_freshness_koid(
+        subject.tenant.as_deref(),
+        source,
+        physical_type,
+    );
+    let ko = k.get(subject, &koid).ok()?;
+    Some(json!({
+        "run_id": ko.properties.get("run_id").map(crate::helpers::value_to_json).unwrap_or(J::Null),
+        "truncated": ko.properties.get("truncated").map(crate::helpers::value_to_json).unwrap_or(json!(false)),
+        "imported": ko.properties.get("imported").map(crate::helpers::value_to_json).unwrap_or(J::Null),
+        "unchanged": ko.properties.get("unchanged").map(crate::helpers::value_to_json).unwrap_or(J::Null),
+        "as_of_ms": ko.properties.get("as_of_ms").map(crate::helpers::value_to_json).unwrap_or(J::Null),
+    }))
+}
+
+/// Epoch milliseconds now, `0` when the clock is before the epoch (never in practice).
+pub(crate) fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// Whether a recorded freshness is older than `ttl_secs` — a cached snapshot past
+/// its TTL (AIKOQL P1-1). `None`/`0` TTL means "never expires", so this is `false`.
+pub(crate) fn freshness_is_stale(freshness: &J, ttl_secs: Option<u64>, now: i64) -> bool {
+    let Some(ttl) = ttl_secs.filter(|t| *t > 0) else {
+        return false;
+    };
+    let Some(as_of) = freshness.get("as_of_ms").and_then(|v| v.as_i64()) else {
+        return false;
+    };
+    now.saturating_sub(as_of) > (ttl as i64).saturating_mul(1000)
 }
 
 #[cfg(test)]
@@ -857,6 +999,45 @@ mod tests {
         with_test_sources(vec![src], vec![(name, conn(db))], f)
     }
 
+    #[test]
+    fn duplicate_row_identities_are_refused_not_collapsed() {
+        use aikoql_kernel::knowledge::kom::*;
+        fn ko(koid: KOID) -> KnowledgeObject {
+            KnowledgeObject {
+                koid,
+                version: 0,
+                commit_ts: 0,
+                metadata: Metadata {
+                    type_name: "notes".into(),
+                    tenant: None,
+                    schema_version: 1,
+                    tags: vec![],
+                },
+                properties: PropertyMap::new(),
+                semantic: None,
+                relationships: vec![],
+                event_refs: vec![],
+                security: SecurityDescriptor {
+                    owner: "importer".into(),
+                    acl: vec![],
+                    classification: None,
+                },
+                lifecycle: Lifecycle {
+                    state: LifecycleState::Draft,
+                    origin: Origin::Human,
+                },
+                extensions: ExtensionMap::new(),
+            }
+        }
+        let err = require_unique_row_ids(&[ko(KOID([1u8; 16])), ko(KOID([1u8; 16]))], "notes")
+            .unwrap_err();
+        assert!(
+            err.contains("more than one row") && err.contains("notes"),
+            "{err}"
+        );
+        assert!(require_unique_row_ids(&[ko(KOID([2u8; 16]))], "notes").is_ok());
+    }
+
     /// What the store holds, whatever a policy hides from callers.
     fn live(k: &Kernel, ty: &str, tenant: Option<&str>) -> Vec<aikoql_kernel::KnowledgeObject> {
         let s = crate::Subject::with_roles("test", &["admin"]).internal();
@@ -887,6 +1068,18 @@ mod tests {
         p
     }
 
+    /// A keyless container (no primary key) with two identical rows and one distinct: an event
+    /// table where the same inspection can recur with identical values.
+    fn events_db(tag: &str) -> std::path::PathBuf {
+        let p = tmp_db(tag);
+        make(
+            &p,
+            "CREATE TABLE events (value TEXT);
+             INSERT INTO events VALUES ('dup'), ('dup'), ('uniq');",
+        );
+        p
+    }
+
     fn import(k: &Kernel, names: &[&str]) -> Result<J, String> {
         tool_sources_import(k, &json!({"source": "crm", "containers": names}), "x")
     }
@@ -911,6 +1104,83 @@ mod tests {
                 kos[0].metadata.tags
             );
         });
+    }
+
+    /// Save and activate an ontology whose `crm:events` mapping holds events.
+    fn save_event_ontology(k: &Kernel, allow_duplicates: bool) {
+        crate::tools::tool_save_ontology(
+            k,
+            &json!({"subject": "admin", "roles": ["admin"], "definition": {
+                "namespace": "global", "version": "1",
+                "classes": [{"name": "Event", "properties": ["value"]}],
+                "property_defs": [{"name": "value", "type": "Text"}],
+                "mappings": [
+                    {"source": "crm", "physical_type": "crm:events", "class": "Event",
+                     "property_map": {}, "allow_duplicates": allow_duplicates},
+                ],
+            }}),
+        )
+        .expect("ontology");
+    }
+
+    #[test]
+    fn identical_keyless_rows_import_as_distinct_events() {
+        // P1-4: an event table (no primary key) whose two rows are identical still
+        // imports three distinct objects — the SQLite provider assigns an occurrence
+        // suffix to identical content, and the import never collapses them.
+        let (k, db) = (kernel(), events_db("ev-dup"));
+        run(sqlite_source("crm", None), &db, || {
+            save_event_ontology(&k, true);
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            let r = import(&k, &["events"]).unwrap();
+            assert_eq!(r["imported"]["events"], 3, "{r}");
+            assert_eq!(r["truncated"], json!([]), "{r}");
+            let kos = live(&k, "crm:events", None);
+            assert_eq!(kos.len(), 3, "two identical + one distinct event");
+        });
+    }
+
+    #[test]
+    fn occurrence_ids_assigns_distinct_surrogate_ids() {
+        use aikoql_kernel::knowledge::kom::*;
+        fn ko(koid: KOID) -> KnowledgeObject {
+            KnowledgeObject {
+                koid,
+                version: 0,
+                commit_ts: 0,
+                metadata: Metadata {
+                    type_name: "events".into(),
+                    tenant: None,
+                    schema_version: 1,
+                    tags: vec![],
+                },
+                properties: PropertyMap::new(),
+                semantic: None,
+                relationships: vec![],
+                event_refs: vec![],
+                security: SecurityDescriptor {
+                    owner: "importer".into(),
+                    acl: vec![],
+                    classification: None,
+                },
+                lifecycle: Lifecycle {
+                    state: LifecycleState::Draft,
+                    origin: Origin::Human,
+                },
+                extensions: ExtensionMap::new(),
+            }
+        }
+        let shared = KOID([7u8; 16]);
+        let mut objects = vec![ko(shared), ko(shared), ko(KOID([9u8; 16]))];
+        occurrence_ids(&mut objects, "crm", "events");
+        // the two identical rows get distinct ids; the distinct row keeps its own
+        assert_eq!(
+            objects[0].koid, shared,
+            "first occurrence keeps the content id"
+        );
+        assert_ne!(objects[1].koid, shared, "duplicate gets a surrogate id");
+        assert_ne!(objects[1].koid, objects[0].koid);
+        assert_eq!(objects[2].koid, KOID([9u8; 16]));
     }
 
     #[test]
@@ -1040,6 +1310,79 @@ mod tests {
             assert_eq!(r["truncated"], json!(["items"]));
             assert_eq!(live(&k, "crm:items", None).len(), 2);
         });
+    }
+
+    #[test]
+    fn import_records_per_container_freshness() {
+        use aikoql_kernel::knowledge::governance::{source_freshness_koid, SOURCE_FRESHNESS_TYPE};
+        let (k, db) = (kernel(), items_db("imp-fresh", 3));
+        run(sqlite_source("crm", None), &db, || {
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            let r = import(&k, &["items"]).unwrap();
+            let run_id = r["run_id"].as_str().unwrap().to_string();
+            let subject = crate::Subject::with_roles("test", &["admin"]).internal();
+            let koid = source_freshness_koid(None, "crm", "crm:items");
+            let ko = k.get(&subject, &koid).unwrap();
+            assert_eq!(ko.metadata.type_name, SOURCE_FRESHNESS_TYPE);
+            assert_eq!(
+                ko.properties.get("source"),
+                Some(&Value::Text("crm".into()))
+            );
+            assert_eq!(
+                ko.properties.get("physical_type"),
+                Some(&Value::Text("crm:items".into()))
+            );
+            assert_eq!(
+                ko.properties.get("run_id"),
+                Some(&Value::Text(run_id.clone()))
+            );
+            assert_eq!(ko.properties.get("truncated"), Some(&Value::Bool(false)));
+            assert_eq!(ko.properties.get("imported"), Some(&Value::Int(3)));
+            assert!(ko.properties.contains_key("as_of_ms"), "{ko:?}");
+            // one import records one freshness entry per container, not one per
+            // imported+unchanged key (a container is in both maps).
+            assert_eq!(r["freshness_recorded"], json!(["crm:items"]), "{r}");
+
+            // a changed row rewrites the same record (idempotent identity) and grows its history
+            make(&db, "UPDATE items SET label = 'renamed' WHERE id = 1;");
+            let r2 = import(&k, &["items"]).unwrap();
+            let run_id2 = r2["run_id"].as_str().unwrap().to_string();
+            assert_ne!(run_id2, run_id);
+            let ko2 = k.get(&subject, &koid).unwrap();
+            assert_eq!(ko2.properties.get("run_id"), Some(&Value::Text(run_id2)));
+            assert_eq!(ko2.properties.get("imported"), Some(&Value::Int(1)));
+            assert!(ko2.version > ko.version, "freshness history grows");
+        });
+    }
+
+    #[test]
+    fn red_team_freshness_refuses_forgery_and_mismatch() {
+        use aikoql_kernel::knowledge::governance::{source_freshness_koid, SOURCE_FRESHNESS_TYPE};
+        let k = kernel();
+        let admin = crate::Subject::with_roles("admin", &["admin"]).internal();
+        let user = crate::Subject::with_roles("user", &["viewer"]).internal();
+        let mut props = BTreeMap::new();
+        props.insert("source".to_string(), Value::Text("crm".into()));
+        props.insert("physical_type".to_string(), Value::Text("crm:items".into()));
+        props.insert("run_id".to_string(), Value::Text("r".into()));
+        // a non-admin write is refused
+        assert!(k
+            .write_source_freshness(&user, "crm", "crm:items", props.clone())
+            .is_err());
+        // a record that misnames its source is refused, never silently rewritten
+        let mut bad = props.clone();
+        bad.insert("source".to_string(), Value::Text("other".into()));
+        assert!(k
+            .write_source_freshness(&admin, "crm", "crm:items", bad)
+            .is_err());
+        // the honest record is accepted and readable at its deterministic id
+        k.write_source_freshness(&admin, "crm", "crm:items", props)
+            .unwrap();
+        let ko = k
+            .get(&admin, &source_freshness_koid(None, "crm", "crm:items"))
+            .unwrap();
+        assert_eq!(ko.metadata.type_name, SOURCE_FRESHNESS_TYPE);
+        assert_eq!(ko.properties.get("run_id"), Some(&Value::Text("r".into())));
     }
 
     #[test]
@@ -2192,7 +2535,11 @@ mod tests {
                     &k,
                     &c,
                     crate::semantic_query::Mode::Semantic,
-                    crate::semantic_query::Shape { extensions: false },
+                    crate::semantic_query::Shape {
+                        extensions: false,
+                        per_row_provenance: false,
+                    },
+                    None,
                 )
                 .unwrap();
                 let rows = a.to_json();

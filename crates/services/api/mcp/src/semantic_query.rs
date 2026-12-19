@@ -100,6 +100,9 @@ fn not_computed(ont: &OntologyRegistry, error: &str) -> Option<(&'static str, St
 pub(crate) struct Shape {
     /// The epistemic extensions of each object row (MCP and its stream).
     pub extensions: bool,
+    /// Opt-in per-row provenance: each mapped object row also carries its
+    /// source mapping and source row id (AIKOQL-002, P1-3).
+    pub per_row_provenance: bool,
 }
 
 /// A query's rows and what its author should know.
@@ -216,12 +219,18 @@ pub(crate) fn run(
     c: &SemanticCompile,
     mode: Mode,
     shape: Shape,
+    tenant: Option<&str>,
 ) -> Result<Answer, String> {
     let mut answer = Answer {
         rows: vec![],
         warnings: c.warnings.clone(),
         provenance: row_set_provenance(c, mode),
     };
+    // P1-1: attach each mapping's recorded import freshness to the row-set provenance block,
+    // when a source import recorded one — never invented.
+    if let Some(block) = answer.provenance.as_mut() {
+        enrich_provenance_freshness(k, tenant, block);
+    }
     // (row, its values in canonical names for the merge)
     let mut rows: Vec<(J, PropertyMap)> = vec![];
     let mut shadowed: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
@@ -357,6 +366,40 @@ fn object_row(
     if shape.extensions {
         row.insert("extensions".into(), props_json(&ko.extensions));
     }
+    if shape.per_row_provenance {
+        if let (Mode::Semantic, Some(m)) = (mode, mapping) {
+            row.insert(
+                "source_mapping".into(),
+                json!({"source": m.source, "physical_type": m.physical_type, "class": m.class}),
+            );
+            // Every declared identity column must be present and non-null: a partial
+            // row id is not a row id (it can collide), so a missing part omits the id.
+            let mut id_parts: Vec<String> = Vec::with_capacity(m.identity.len());
+            let mut complete = true;
+            for c in &m.identity {
+                match ko.properties.get(c) {
+                    Some(v) => {
+                        let j = value_to_json(v);
+                        if j.is_null() {
+                            complete = false;
+                            break;
+                        }
+                        id_parts.push(match j {
+                            J::String(s) => s,
+                            j => j.to_string(),
+                        });
+                    }
+                    None => {
+                        complete = false;
+                        break;
+                    }
+                }
+            }
+            if complete && !id_parts.is_empty() {
+                row.insert("source_row_id".into(), json!(id_parts.join("|")));
+            }
+        }
+    }
     (J::Object(row), canonical, hidden)
 }
 
@@ -450,12 +493,74 @@ fn row_set_provenance(c: &SemanticCompile, mode: Mode) -> Option<J> {
 }
 
 fn mapping_json(m: &MappingUsed) -> J {
-    json!({
+    let mut j = json!({
         "source": m.source,
         "physical_type": m.physical_type,
         "class": m.class,
         "names": m.physical_of,
-    })
+        "storage": m.storage,
+    });
+    if let Some(ttl) = m.ttl_secs {
+        j["ttl_secs"] = json!(ttl);
+    }
+    if let Some(w) = &m.watermark {
+        j["watermark"] = json!(w);
+    }
+    j
+}
+
+/// P1-1: enrich a provenance block's `mappings` (and each join's `joined` mappings) with their
+/// recorded import freshness, where a source import recorded one.
+fn enrich_provenance_freshness(k: &Kernel, tenant: Option<&str>, block: &mut J) {
+    for m in block
+        .get_mut("mappings")
+        .and_then(|m| m.as_array_mut())
+        .into_iter()
+        .flatten()
+    {
+        attach_freshness(k, tenant, m);
+    }
+    if let Some(joins) = block.get_mut("joins").and_then(|j| j.as_array_mut()) {
+        for join in joins {
+            if let Some(joined) = join.get_mut("joined").and_then(|j| j.as_array_mut()) {
+                for m in joined {
+                    attach_freshness(k, tenant, m);
+                }
+            }
+        }
+    }
+}
+
+/// Attach a mapping's recorded freshness (and a `stale` flag when it is `cached` and past its
+/// TTL) to one provenance mapping entry.
+fn attach_freshness(k: &Kernel, tenant: Option<&str>, m: &mut J) {
+    let (Some(source), Some(pt)) = (
+        m.get("source").and_then(|s| s.as_str()),
+        m.get("physical_type").and_then(|p| p.as_str()),
+    ) else {
+        return;
+    };
+    let Some(mut fresh) =
+        crate::sources::import::container_freshness(k, &read_subject(tenant), source, pt)
+    else {
+        return;
+    };
+    let ttl = m.get("ttl_secs").and_then(|v| v.as_u64());
+    if m.get("storage").and_then(|s| s.as_str()) == Some("cached")
+        && crate::sources::import::freshness_is_stale(&fresh, ttl, crate::sources::import::now_ms())
+    {
+        fresh["stale"] = json!(true);
+    }
+    m["freshness"] = fresh;
+}
+
+/// The internal reader subject `enrich_provenance_freshness` uses to read a freshness record.
+fn read_subject(tenant: Option<&str>) -> Subject {
+    let s = Subject::with_roles("provenance", &["admin"]).internal();
+    match tenant {
+        Some(t) => s.in_tenant(t),
+        None => s,
+    }
 }
 
 /// What a compile resolved, for explain: the ontology version, the class, each plan's source
@@ -520,6 +625,10 @@ mod provenance_fuzz_tests {
             physical_type: format!("t{}", r.next() % 5),
             class: format!("c{}", r.next() % 4),
             physical_of: BTreeMap::new(),
+            identity: vec![],
+            storage: "materialized".into(),
+            ttl_secs: None,
+            watermark: None,
         }
     }
 

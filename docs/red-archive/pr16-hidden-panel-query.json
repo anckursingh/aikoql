@@ -1,0 +1,8 @@
+{
+  "id": "pr16-hidden-panel-query",
+  "pre_fix_commit": "0ea25ff7",
+  "command": "node docs/red-archive/pr16-hidden-panel-query.red.js",
+  "captured_at": "2026-12-17T02:02:06Z",
+  "captured_head": "0ea25ff7",
+  "exit_code": 1
+}

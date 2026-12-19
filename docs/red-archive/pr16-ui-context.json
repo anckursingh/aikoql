@@ -1,0 +1,8 @@
+{
+  "id": "pr16-ui-context",
+  "pre_fix_commit": "aa98be02",
+  "command": "E2E_TRACE=1 RUST_LOG=info node tests/e2e/studio/run.js",
+  "captured_at": "2026-12-16T23:27:50.092290+00:00",
+  "captured_head": "aa98be02",
+  "exit_code": 1
+}

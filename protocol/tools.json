@@ -3,7 +3,7 @@
  "api_major": 1,
  "minimum_server_version": "0.5.2",
  "server_version": "0.5.2",
- "digest": "sha256:90b3201fbf28c3406cf0a826e2f5904f04cdea645a80a2323b8aaded0199e014",
+ "digest": "sha256:9a9c18830863719dfc35ca6ec33fb96cc89d7bdbe22776302443d19e0f67f661",
  "tools": [
   {
    "name": "abi_version",
@@ -2672,6 +2672,106 @@
    }
   },
   {
+   "name": "register_source",
+   "description": "Register a source at runtime in the caller's tenant, durable across restarts. The secret is named by reference only (env:NAME or file:/path inside the server's allow-list); a literal connection string or credential in any field is refused. The connection is tested (one schema read) before anything is stored; a failed test stores nothing. An exact retry returns the existing version; a changed descriptor or a name in the server's file is FAILED_PRECONDITION. Admin only. Same as POST /api/v1/sources/register.",
+   "inputSchema": {
+    "properties": {
+     "admit_reserved": {
+      "additionalProperties": {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      "description": "Exact system columns discovery may propose, by container",
+      "type": "object"
+     },
+     "connection": {
+      "description": "Where the connection string is, never the string itself: env:NAME (an environment variable) or file:/absolute/path, inside the server's [source_registration] allow-list for the caller's scope",
+      "type": "string"
+     },
+     "database": {
+      "description": "Database name (required for mongodb and clickhouse)",
+      "type": "string"
+     },
+     "exclude": {
+      "additionalProperties": {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      "description": "Columns profile mode never reads, by container",
+      "type": "object"
+     },
+     "import_max_rows": {
+      "description": "Rows one import reads at most (default 10000)",
+      "maximum": 100000000,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "kind": {
+      "enum": [
+       "postgres",
+       "mongodb",
+       "neo4j",
+       "sqlite",
+       "clickhouse"
+      ],
+      "type": "string"
+     },
+     "max_containers": {
+      "description": "Containers read at most (default 500)",
+      "maximum": 100000,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "name": {
+      "description": "Source name, 1-64 characters of [A-Za-z0-9_-]",
+      "type": "string"
+     },
+     "profile_max_bytes": {
+      "description": "Value bytes a profile reads from one container at most (default 1 MiB)",
+      "maximum": 67108864,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "reveal": {
+      "additionalProperties": {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      "description": "Columns whose raw values a profile may keep, by container",
+      "type": "object"
+     },
+     "sample_limit": {
+      "description": "Rows sampled per container (default 100)",
+      "maximum": 10000,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "tenant": {
+      "description": "Tenant of the source (stdio only); over the network the token's tenant applies, and naming another is refused",
+      "type": "string"
+     },
+     "timeout_secs": {
+      "description": "Time allowed for one source call (default 15)",
+      "maximum": 600,
+      "minimum": 1,
+      "type": "integer"
+     }
+    },
+    "required": [
+     "name",
+     "kind",
+     "connection"
+    ],
+    "type": "object"
+   }
+  },
+  {
    "name": "relate",
    "description": "Add a directed relationship edge from one KO to another.",
    "inputSchema": {
@@ -2934,11 +3034,11 @@
   },
   {
    "name": "restore",
-   "description": "Restore the database from a backup directory.",
+   "description": "Restore requires stopping the server and running the offline `aikoql restore` CLI. This tool returns that guidance without changing the database.",
    "inputSchema": {
     "properties": {
      "backup": {
-      "description": "Backup path (as returned by `backup`) or entry name from `list_backups`; over the network it must be next to the database file",
+      "description": "Backup path for the offline restore command",
       "type": "string"
      }
     },
@@ -2950,7 +3050,7 @@
   },
   {
    "name": "review_proposal",
-   "description": "Record a review decision on a discovery proposal: request_review, approve or reject. Approving or rejecting needs the admin or ontology-reviewer role, a person, and someone other than who asked for the review.",
+   "description": "Record a review decision on a discovery proposal: request_review, approve or reject. Approving or rejecting needs the admin or ontology-reviewer role, a person, and someone other than who asked for the review. Optional expected versions refuse decisions on changed material.",
    "inputSchema": {
     "properties": {
      "evidence": {
@@ -2958,6 +3058,13 @@
        "type": "string"
       },
       "type": "array"
+     },
+     "expected_evidence_versions": {
+      "type": "object"
+     },
+     "expected_target_version": {
+      "minimum": 1,
+      "type": "integer"
      },
      "kind": {
       "enum": [
@@ -2981,6 +3088,36 @@
     "required": [
      "proposal",
      "kind"
+    ],
+    "type": "object"
+   }
+  },
+  {
+   "name": "review_run",
+   "description": "Page through an authorized discovery run's proposal manifest, or inspect one member proposal and a page of its evidence. Returns versions for conditional review.",
+   "inputSchema": {
+    "properties": {
+     "limit": {
+      "maximum": 100,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "offset": {
+      "minimum": 0,
+      "type": "integer"
+     },
+     "proposal": {
+      "type": "string"
+     },
+     "run": {
+      "type": "string"
+     },
+     "tenant": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "run"
     ],
     "type": "object"
    }
@@ -3041,6 +3178,19 @@
    }
   },
   {
+   "name": "source_list",
+   "description": "The sources of the caller's tenant: those of the server's file (origin config) and those registered at runtime (origin registered, with their record version), each with its kind, limits, how its secret is referenced (env or file; never where or what it is) and its last discovery. Admin only. Same as GET /api/v1/sources.",
+   "inputSchema": {
+    "properties": {
+     "tenant": {
+      "description": "Tenant of the source (stdio only); over the network the token's tenant applies, and naming another is refused",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   }
+  },
+  {
    "name": "source_profiles",
    "description": "The value profiles the last profile run of a configured source stored, by container: what was read (method, rows, bytes, the budget that ran out) and each field's statistics. Admin only. Same as POST /api/v1/sources/profiles.",
    "inputSchema": {
@@ -3056,6 +3206,233 @@
     },
     "required": [
      "source"
+    ],
+    "type": "object"
+   }
+  },
+  {
+   "name": "source_register",
+   "description": "Register a source at runtime in the caller's tenant, durable across restarts. The secret is named by reference only (env:NAME or file:/path inside the server's allow-list); a literal connection string or credential in any field is refused. The connection is tested (one schema read) before anything is stored; a failed test stores nothing. An exact retry returns the existing version; a changed descriptor or a name in the server's file is FAILED_PRECONDITION. Admin only. Same as POST /api/v1/sources/register.",
+   "inputSchema": {
+    "properties": {
+     "admit_reserved": {
+      "additionalProperties": {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      "description": "Exact system columns discovery may propose, by container",
+      "type": "object"
+     },
+     "connection": {
+      "description": "Where the connection string is, never the string itself: env:NAME (an environment variable) or file:/absolute/path, inside the server's [source_registration] allow-list for the caller's scope",
+      "type": "string"
+     },
+     "database": {
+      "description": "Database name (required for mongodb and clickhouse)",
+      "type": "string"
+     },
+     "exclude": {
+      "additionalProperties": {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      "description": "Columns profile mode never reads, by container",
+      "type": "object"
+     },
+     "import_max_rows": {
+      "description": "Rows one import reads at most (default 10000)",
+      "maximum": 100000000,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "kind": {
+      "enum": [
+       "postgres",
+       "mongodb",
+       "neo4j",
+       "sqlite",
+       "clickhouse"
+      ],
+      "type": "string"
+     },
+     "max_containers": {
+      "description": "Containers read at most (default 500)",
+      "maximum": 100000,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "name": {
+      "description": "Source name, 1-64 characters of [A-Za-z0-9_-]",
+      "type": "string"
+     },
+     "profile_max_bytes": {
+      "description": "Value bytes a profile reads from one container at most (default 1 MiB)",
+      "maximum": 67108864,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "reveal": {
+      "additionalProperties": {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      "description": "Columns whose raw values a profile may keep, by container",
+      "type": "object"
+     },
+     "sample_limit": {
+      "description": "Rows sampled per container (default 100)",
+      "maximum": 10000,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "tenant": {
+      "description": "Tenant of the source (stdio only); over the network the token's tenant applies, and naming another is refused",
+      "type": "string"
+     },
+     "timeout_secs": {
+      "description": "Time allowed for one source call (default 15)",
+      "maximum": 600,
+      "minimum": 1,
+      "type": "integer"
+     }
+    },
+    "required": [
+     "name",
+     "kind",
+     "connection"
+    ],
+    "type": "object"
+   }
+  },
+  {
+   "name": "source_remove",
+   "description": "Remove a runtime-registered source of the caller's tenant. Refused with FAILED_PRECONDITION while an ontology of the scope maps it (the message names the classes). Its recorded schema, profiles and imported objects stay; registering the name again carries on from them. Admin only. Same as POST /api/v1/sources/remove.",
+   "inputSchema": {
+    "properties": {
+     "name": {
+      "description": "The registered source",
+      "type": "string"
+     },
+     "tenant": {
+      "description": "Tenant of the source (stdio only); over the network the token's tenant applies, and naming another is refused",
+      "type": "string"
+     }
+    },
+    "required": [
+     "name"
+    ],
+    "type": "object"
+   }
+  },
+  {
+   "name": "source_update",
+   "description": "Change a runtime-registered source of the caller's tenant: the fields given replace the stored ones (kind can't change), the result is checked and its connection tested again before it is stored. With expected_version, a registration changed since is a conflict. Sources of the server's file are FAILED_PRECONDITION. Admin only. Same as POST /api/v1/sources/update.",
+   "inputSchema": {
+    "properties": {
+     "admit_reserved": {
+      "additionalProperties": {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      "description": "Exact system columns discovery may propose, by container",
+      "type": "object"
+     },
+     "connection": {
+      "description": "Where the connection string is, never the string itself: env:NAME (an environment variable) or file:/absolute/path, inside the server's [source_registration] allow-list for the caller's scope",
+      "type": "string"
+     },
+     "database": {
+      "description": "Database name (required for mongodb and clickhouse); null clears it",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "exclude": {
+      "additionalProperties": {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      "description": "Columns profile mode never reads, by container",
+      "type": "object"
+     },
+     "expected_version": {
+      "description": "The registration's record version as last read",
+      "minimum": 1,
+      "type": "integer"
+     },
+     "import_max_rows": {
+      "description": "Rows one import reads at most (default 10000)",
+      "maximum": 100000000,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "kind": {
+      "description": "Must be the registered kind",
+      "enum": [
+       "postgres",
+       "mongodb",
+       "neo4j",
+       "sqlite",
+       "clickhouse"
+      ],
+      "type": "string"
+     },
+     "max_containers": {
+      "description": "Containers read at most (default 500)",
+      "maximum": 100000,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "name": {
+      "description": "The registered source",
+      "type": "string"
+     },
+     "profile_max_bytes": {
+      "description": "Value bytes a profile reads from one container at most (default 1 MiB)",
+      "maximum": 67108864,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "reveal": {
+      "additionalProperties": {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      "description": "Columns whose raw values a profile may keep, by container",
+      "type": "object"
+     },
+     "sample_limit": {
+      "description": "Rows sampled per container (default 100)",
+      "maximum": 10000,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "tenant": {
+      "description": "Tenant of the source (stdio only); over the network the token's tenant applies, and naming another is refused",
+      "type": "string"
+     },
+     "timeout_secs": {
+      "description": "Time allowed for one source call (default 15)",
+      "maximum": 600,
+      "minimum": 1,
+      "type": "integer"
+     }
+    },
+    "required": [
+     "name"
     ],
     "type": "object"
    }

@@ -1,6 +1,7 @@
 # Data sources — discover external schemas, publish a canonical ontology
 
-An operator names external databases in `aikoql.toml`. Studio's **Data Sources**
+An operator names external databases in `aikoql.toml`, or an admin registers one while
+the server runs (see [Registering a source at runtime](#registering-a-source-at-runtime)). Studio's **Data Sources**
 panel (or the REST routes below) then **discovers** each source's schema, records
 it as versioned knowledge, **previews** an ontology with one class per table,
 lets a person **merge** classes and **publish**, and optionally **imports**
@@ -9,6 +10,19 @@ chosen tables. After publishing, `MATCH Customer` reads every source mapped to
 
 Supported kinds: `postgres`, `mongodb`, `neo4j`, `sqlite`, `clickhouse`.
 
+In Studio, each configured source has a **Next action** selector. **Schema only**
+records table and field metadata without reading rows; **Sample/profile** reads a
+bounded sample and reports measurements; **Import rows** requires selecting
+containers and copies their rows under the source's import limits. These are
+separate server operations. Switching the Studio tenant clears its pending
+source preview and merge draft before another tenant's sources are loaded.
+
+Each discovered table has a **History** control. Its revision list reads at most
+20 versions at a time through bounded predecessor seeks; **View** reads one
+exact commit timestamp. Both reads require access to the current table and
+the selected historical version. Timestamp cursors are decimal strings so
+JavaScript does not round the kernel's 64-bit commit timestamps.
+
 ## Configure
 
 ```toml
@@ -16,6 +30,7 @@ Supported kinds: `postgres`, `mongodb`, `neo4j`, `sqlite`, `clickhouse`.
 name = "crm"                 # [A-Za-z0-9_-]{1,64}, unique
 kind = "postgres"            # postgres | mongodb | neo4j | sqlite | clickhouse
 url_env = "CRM_DSN"          # the NAME of an environment variable that holds the connection string
+# url_file = "/etc/aikoql/sources/crm.url"  # or: a file that holds it (canonical absolute path); set one of the two
 # database = "analytics"     # required for mongodb and clickhouse
 # tenant = "acme"            # the source belongs to one tenant; omit for the global scope
 # sample_limit = 100         # records sampled per container for schemaless kinds (1-10000)
@@ -45,17 +60,125 @@ Connection strings per kind (always read from the environment variable named by 
 Unknown keys are rejected. With no `[[sources]]`, nothing changes and Studio says
 "No sources configured".
 
+A `url_file` is read at each use, so rotating the secret needs no restart. It must be a regular file
+of at most 64 KiB, named by its canonical path. The checks apply to the file actually opened: the open
+does not follow a symlink in the file's place or wait on a FIFO, and after it the path must still be
+canonical and name the same file (device and inode) as the one opened, so a symlink put in its place,
+or in place of a directory above it, is refused. (On Windows only the canonical-path check applies.)
+A hard link is a file in its own right, so these checks can't tell one from the original: an operator
+who lets others create files inside an allow-listed directory lets them link any file they can read on
+that file system into it. Keep those directories writable by the operator only.
+A runtime registration's secret must also still be inside the `[source_registration]` allow-list its
+scope has each time it is read, a file and an `env:` variable alike: narrowing the allow-list stops
+existing registrations that point outside it, and so does a record restored from a backup or replicated
+from a node with a wider list (they stay listed and can be updated or removed).
+
+## Registering a source at runtime
+
+An admin can add, change and remove sources while the server runs, in the caller's own tenant. A
+registration is the same entry as a `[[sources]]` one, checked by the same rules, and it is durable: it
+is stored in the database, so it survives a restart, rides backups and replication, and discovery,
+import and every other sources call see it at once.
+
+| MCP tool | REST | |
+|---|---|---|
+| `register_source` (`source_register` alias for existing SDKs) | `POST /api/v1/sources/register` `{name, kind, connection, database?, sample_limit?, …, exclude?, reveal?, admit_reserved?, tenant?}` | add a source; an exact retry returns the existing version |
+| `source_update` | `POST /api/v1/sources/update` `{name, …fields to change, expected_version?, tenant?}` | change one |
+| `source_remove` | `POST /api/v1/sources/remove` `{name, tenant?}` | remove one |
+| `source_list` | `GET /api/v1/sources[?tenant=]` | list the scope's sources |
+
+An exact `register_source` retry returns the existing version and fingerprint without testing the
+connection again or writing another registry version. A different descriptor with the same name
+is refused; use `source_update` with `expected_version` to change it. The runtime registry accepts
+up to 256 active names per tenant; removal frees a slot while preserving history. Registration
+refuses the next active name before connection testing, and source listing stays bounded by that limit.
+An admin can reclaim a prior-release unverified registration name by registering it again; the
+server tests the connection and writes a new trusted version. The old row stays in history.
+The REST/MCP `source_register` path performs the connector schema check before storage. The
+embedded kernel registry writer requires an admin caller to supply that check callback and
+validates the full stored descriptor before recording writer provenance.
+
+**Secrets by reference only.** `connection` says where the connection string is, never what it is:
+
+- `env:NAME`: an environment variable of the server process;
+- `file:/absolute/path`: a file holding it (read at each use, at most 64 KiB, stored by its canonical
+  path).
+
+Both must be inside the operator's allow-list, which is off (empty) by default, so runtime registration
+is refused until the operator turns it on:
+
+```toml
+[source_registration]
+env_prefixes = ["AIKOQL_SRC_{tenant}_"]        # see below for what env:NAME each entry allows
+file_dirs = ["/etc/aikoql/sources/{tenant}"]   # file:PATH must be inside one of these
+```
+
+An entry holding `{tenant}` serves tenant registrations, with the caller's tenant put in its place
+(for `env_prefixes` only a tenant name of `[A-Za-z0-9_]` fits; for `file_dirs` one of `[A-Za-z0-9_.-]`).
+An entry without `{tenant}` serves only untenanted registrations (the operator's own token or stdio). So
+one tenant can never name another tenant's, or the operator's, secret:
+
+- An `env_prefixes` entry with `{tenant}` allows exactly the expanded prefix plus a suffix holding no `_`
+  (`AIKOQL_SRC_acme_PG`, not `AIKOQL_SRC_acme_eu_PG`), so tenant `acme` never names a variable of tenant
+  `acme_eu`. At most one entry may hold `{tenant}`, once, and it must end in `_` after it; the server
+  refuses to start on any other shape, because only then does each variable belong to one tenant.
+- An `env_prefixes` entry without `{tenant}` allows any longer name that starts with it.
+- A `file:` path is checked against the directories as written, and as their canonical paths, before
+  anything about it is looked up, and its canonical path is checked again after: a path outside the
+  allow-list gets the same answer whether or not it exists. Choose a prefix of its own:
+an entry like `AIKOQL_` would let a registration read the server's own settings.
+
+A literal connection string or credential is refused in **any** field (a URL with `://`, `password=`,
+`pwd=`, `token=`, `secret=`, `apikey=`, a `user:pass@` authority), and so is an unknown field
+such as `password`. No refusal echoes the value.
+
+**Tested before stored.** Registering or updating reads the source's schema once through the reference
+(`tested.containers` in the reply). If that fails, nothing is stored and the error is scrubbed of the
+connection string (`502 source <name>: connection test failed, nothing was stored: …`).
+
+**Semantics.**
+
+- A name is unique within its scope. Registering one already registered, or given in the server's
+  file, is `FAILED_PRECONDITION` (`409`); concurrent registrations of one name meet at the store's
+  version check, so exactly one wins.
+- `source_update` replaces the fields given and keeps the rest; `kind` can't change (remove and register
+  again). With `expected_version` (the `version` from the reply or the list), a registration changed since
+  is a `409` conflict. Sources of the server's file are changed only in the file (`FAILED_PRECONDITION`).
+- `source_remove` is `FAILED_PRECONDITION` while the scope's **active** ontology maps the source; the
+  message names the classes. A source is seen only in its own scope, so that is the ontology that can read
+  it; a tenant with no ontology of its own compiles against the global one, so until it saves one the
+  global active ontology holds its sources. An inactive ontology (an auto-discovered one beside a saved
+  one, say) does not block removal. An active ontology that can't be read refuses the removal. A mapping maps the source when it names the source, or names the source's kind
+  (`sqlite`, `postgres`, ...) and a container the source's recorded schema has; with no recorded schema, a
+  kind-named mapping blocks removal too. The recorded schema snapshots, profiles and imported objects stay: registering the
+  name again carries on from them (and is the next version of the same registration record).
+- A call resolves its source when it starts: an update or removal applies to calls that start after it.
+- If the server's file later gives a name that is also registered in the same scope, the file's entry is
+  used and the registered one is ignored (a warning is logged). Startup never fails over it.
+
+**Governed and audited.** A registration is an `aikoql:source-registration` record written only by the
+kernel's registry writer. No other write (`remember`, a transaction, `batch`, `observe`, `assert_knowledge`,
+`supersede`, `merge`, `forget`, `evolve`) can create, change or forget one, so a registration can't be forged
+past the admin check, the allow-list or the connection test. Its version history records each change with
+its actor, operation and a fingerprint of the non-secret configuration; each act also writes an audit line
+(`tool: sources`, `op=register|update|remove source=… tenant=… kind=… ref=env|file v=… fp=…`). A refused
+call's line names the source only when the name is a valid source name (else `?`), and shows `?` for a
+tenant or subject shaped like a secret. Over stdio, where the caller chooses its own tenant and subject,
+a literal secret in either is refused like one in any other field. The list shows
+`origin` (`config` or `registered`), the record `version`, the limits, and `secret` (`env` or `file`), never the
+variable name, path or value.
+
 ## Security model
 
 - **Operator-defined hosts.** Studio users pick a source *by name*; they can never choose a host,
   port or path, so the server cannot be steered at internal addresses (no SSRF).
-- **No secrets stored or shown.** The connection string lives only in the environment. It is never
+- **No secrets stored or shown.** The connection string lives only in the environment or a secret file. It is never
   written to a knowledge object, the audit log or the server log, and never appears in a response or
   an error message (`source <name>: <short reason>`; passwords and URLs are scrubbed).
 - **Read-only.** SQLite is opened `READ_ONLY` (the file is byte-identical afterwards), the Postgres session
   is set read-only, ClickHouse requests carry `readonly=1`. Use a read-only database account anyway:
   MongoDB and Neo4j cannot be forced read-only from the client.
-- **Admin only.** Every sources route, listing included, needs the `admin` role in multi-user mode. A tenant's sources are invisible to other tenants; a missing and a foreign source answer
+- **Admin only.** Every sources route and tool, listing and registration included, needs the `admin` role in multi-user mode. A tenant's sources are invisible to other tenants; a missing and a foreign source answer
   identically (`404 source not found`).
 - **Bounded.** Every call has a deadline. A source that accepts a connection and then goes silent fails
   at its timeout. The driver also stops its own work just inside that limit (a SQLite interrupt, a MongoDB
@@ -228,6 +351,11 @@ adds them to the metrics scrape (`aikoql_source_discoveries_total{mode}`, `aikoq
   rest of the pass goes on. A database whose ontology was saved before this fix may keep returning
   `409 VERSION_CONFLICT` on every save until it is recreated: its active-version record already carries an
   enrichment version.
+- **Field keys follow stored tenant identity.** An unscoped admin reading an ordinary encrypted
+  object's history uses that object's recorded tenant key. A reader's absent tenant scope must not
+  select the default key for a tenant object. New writes also use the recorded tenant, even when
+  an admin writes without a tenant scope. Reads still accept prior-release ciphertext that such an
+  admin wrote under the default key. The key-roll tests cover current and retired keys.
 - **Governed records carry no field encryption.** An `[encryption.policies]` entry naming a governed type is
   refused when the config loads. An ontology saved with such a policy before governed writes holds ciphertext.
   To upgrade such a database:
@@ -355,6 +483,20 @@ not at all. The response is
 Over MCP the same call is the `record_discovery_run` tool (same arguments), admin only. Over the network the token's tenant applies and `tenant` is ignored: a tenant's token records in
 its own tenant, and a token with no tenant records only untenanted sources.
 
+Studio's **Record proposals for review** returns an **Open review** action that opens the run in
+Ontology → **Review discovery evidence** and moves keyboard focus to its proposal list.
+`POST /api/v1/ontology/review-run` pages the run's manifest
+or one member's evidence (1–100 per page). The candidate and every displayed
+evidence record show their versions. Studio loads every evidence page before
+enabling **Approve** and sends `expected_target_version` plus
+`expected_evidence_versions` to `POST /api/v1/ontology/review`. The kernel
+refuses a decision when any of those versions changed, including a change
+between the initial read and the write lock. Review records a decision; source
+publication remains a separate explicit action. A review-run page reads at most
+100 proposals; each state is a bounded predecessor lookup in the persisted
+decision index. On upgrade, the kernel backfills that index in fixed pages before
+serving reviews, including proposals with long histories.
+
 - **What is recorded.** Only what discovery proposes from the sources' recorded schemas. The owner's merges,
   keys, links and assertions are decisions, made on publish, and are not proposals.
 - **Machine-derived.** Every record is stored as derived by discovery (`authority: agent_derived`,
@@ -457,17 +599,61 @@ the **physical** container name, tagged `src:<source>`.
 | `POST /api/v1/sources/profiles` `{source, tenant?}` | admin | the profiles the last profile run stored |
 | `POST /api/v1/sources/ontology` | admin | preview / publish |
 | `POST /api/v1/sources/proposals` `{sources, type_model?, type_model_budget_ms?, tenant?}` | admin | record what discovery proposes |
+| `POST /api/v1/sources/schema-history` `{koid, before?, at?, limit?, tenant?, legacy?}` | admin | bounded table revisions or an exact revision; timestamps are strings; `legacy: true` reads unverified pre-provenance history only |
+| `POST /api/v1/sources/schema-tables` `{source, after?, limit?, tenant?, legacy?}` | admin | bounded pages of recorded table names and IDs, including dropped tables; `after` is a table ID cursor; `legacy: true` lists unverified pre-provenance records only |
 | `POST /api/v1/sources/import` `{source, containers, tenant?}` | admin | copy tables |
+| `POST /api/v1/sources/register` / `update` / `remove` | admin | runtime registration (see above) |
 
-MCP twins, admin only and in the session's own tenant: `discover_source` (discover) and `source_profiles`
-(profiles), beside `record_discovery_run` (proposals).
+Recorded table pages use a tenant-and-source index of discovery-authored records. A database
+upgraded from a release that allowed generic admin edits to source metadata starts with an empty
+trusted source catalog. Run Discover for each configured source to re-record its current schema.
+Studio's **Legacy unverified history** button reads older table revisions separately, including
+dropped tables. The API requires `legacy: true` for that read-only view and labels its records
+`legacy_unverified`; neither the list nor its revisions establish connector origin or become
+discovery input. A trusted record is refused by the legacy history path, and an unverified record
+is refused by the trusted history path. Historical revision reads check the current head and every
+examined revision for tenant and read access. The legacy list scans at most `limit + 1` IDs in the
+tenant's type index per call, so sparse sources can have an empty page with a next cursor.
+Both catalogs check a deployed type-wide Read Deny before scanning, including when a source has no
+tables. If any candidate or lookahead row is unreadable, they refuse the page without returning a
+cursor or count.
+The upgrade removes old trusted-index keys in bounded pages. Subsequent discovery retains tombstoned table
+heads in the source catalog. Discovery metadata is
+excluded from background embedding so a schema revision changes only when discovery records it.
+Its source prefix is an HMAC under a database-local key, so an encrypted source name is not
+written into an index key. The key is persisted with the store and travels with replication.
+The generic remember, transaction and lifecycle paths reject recorded source-schema writes;
+generic deletion rejects trusted source rows but permits admin hard erasure of legacy unverified rows.
+The in-process connector writer carries the source grant. As with the importer grant, an
+embedder that opens the kernel and owns its storage is trusted, while REST and MCP callers
+cannot obtain the grant. Legal-erasure replay after a restore uses the grant to remove source
+records before serving the restored store. A restored store uses its own persisted index key; field-key rotation
+keeps prior keys for recorded source metadata and does not add schema revisions.
+
+The offline `aikoql restore` CLI reopens the restored store before replaying local legal erasures,
+so replay continues its journal. If the target has erasures, the verified backup's final audit
+event must be an unchanged prefix of the target's journal. A foreign or diverged timeline is
+refused before the swap; this also works for backups from before source-index provenance existed.
+`meta.json` is outside snapshot verification and cannot attest lineage. The CLI restores from a
+private copy of the exact verified rows it checked, so a changed backup directory cannot switch
+the image between the check and the swap. Before replacing rows, it syncs an erasure-intent sidecar
+outside the snapshot. If the CLI stops after the swap, the next CLI restore or server startup
+replays that sidecar before serving records, then removes it. A failed replay leaves the sidecar
+for the next attempt. Replay also invalidates the old physical-purge marker before consuming the
+sidecar, so a restart purges restored bytes even when the new erasure has the old sequence number.
+REST and MCP restore refuse before changing rows; stop the server and run the offline CLI command.
+Studio displays that operator step beside the backup list.
+
+MCP twins, admin only and in the session's own tenant: `discover_source` (discover), `source_profiles`
+(profiles), `source_list` (the listing), `register_source` (`source_register` alias) / `source_update` / `source_remove`
+(registration), beside `record_discovery_run` (proposals).
 
 Metrics: `aikoql_source_links_total{status}` counts the links each check found verified, unverified and
 rejected, and `aikoql_source_link_probes_total` the engine probes it asked; the audit line of a profile
 run ends with `links=<verified>/<unverified>/<rejected>`. Only counts: no column name, link name or value.
 
 Statuses: `400` invalid request / nothing to publish / not yet discovered, `404` source not found,
-`409` stale preview or version conflict, `502` the source failed (`source <name>: …`).
+`409` stale preview, version conflict or `FAILED_PRECONDITION`, `502` the source failed (`source <name>: …`).
 
 ## Testing it
 
@@ -501,7 +687,13 @@ mid-import then resume; a silent source; and route fuzz.
   chooses the tenant, exactly as for the ontology and graph routes. That is why every sources route is admin-only:
   an administrator is a global operator. A source's tenant keeps tenants' data apart, but it is not an
   authorization boundary between mutually untrusting tenants; per-user tenancy would be an auth-model change.
-- No Studio form for adding a source: sources are operator configuration by design.
+- No Studio form for adding a source: registration is through the MCP tools and REST routes above.
+- Removal decides under the store's commit lock, which every write takes (one writing node per database; a
+  standby refuses writes), so no ontology can be published between its mapping check and its write. An
+  ontology saved *after* a removal that maps the removed name is treated like one naming any unknown source:
+  it saves with a warning, and its drift check reports the missing source.
+- A registration names a secret that lives on the server (an environment variable or a file); there is no vault
+  reference yet.
 - Publishing merges relationships by name: a discovered link whose name already connects other classes is
   not added, and the preview says so (`ONT-REL-003`).
 - A Neo4j role that may not list indexes or constraints gets none recorded, not "unknown" as ClickHouse does.
@@ -528,5 +720,5 @@ mid-import then resume; a silent source; and route fuzz.
   scores F1 0.838 on Spider against 0.829 for the name rule alone (recall 0.878 against 0.802,
   precision 0.801 against 0.859), and 0.917 against 0.936 on BIRD's three held-out databases (one more
   wrong link; both find every true one). Record: `benchmarks/results/ontology/2026-12-07-links-heldout.json`.
-- Recorded proposals are kept, not acted on: nothing yet publishes from them, and Studio shows the preview,
-  not recorded runs.
+- A review decision does not publish a proposal. Source preview and publication
+  are separate operations and still require explicit owner action.

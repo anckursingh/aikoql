@@ -33,6 +33,7 @@ use crate::knowledge::kom::*;
 use crate::knowledge::notify::{EventFilter, SubscriptionRecord};
 use crate::storage::cache::KnowledgeCache;
 use crate::storage::store::{StorageEngine, WriteBatch};
+use rand::RngCore;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -48,12 +49,23 @@ const P_IDEM: &[u8] = b"idem/";
 const P_SUB: &[u8] = b"sub/";
 const P_REL_OUT: &[u8] = b"relo/";
 const P_REL_IN: &[u8] = b"reli/";
+/// Valid governed decisions by target and the review-state ordering key.
+const P_REVIEW_DECISION: &[u8] = b"gdec/";
 const P_TYPE: &[u8] = b"type/";
 const K_JOURNAL: &[u8] = b"meta/journal";
 const K_TYPE_INDEX: &[u8] = b"meta/type_index";
+const K_REVIEW_DECISION_INDEX: &[u8] = b"meta/review_decision_index";
 /// The tenant-scoped type index: `ttype/` + tenant tag + type name + koid. A reader walks only
 /// its own tenant's entries, so what it examines never depends on another tenant's data.
 const P_TTYPE: &[u8] = b"ttype/";
+/// Recorded source-table heads, keyed by tenant and source before the KOID.
+const P_SOURCE_TABLE: &[u8] = b"stable/";
+const K_SOURCE_TABLE_INDEX: &[u8] = b"meta/source_table_trusted_index";
+const K_SOURCE_TABLE_SECRET: &[u8] = b"meta/source_table_index_secret";
+const P_SOURCE_AUTH: &[u8] = b"ssauth/";
+const P_SOURCE_REG_AUTH: &[u8] = b"srgauth/";
+const P_ACTIVE_SOURCE_REG: &[u8] = b"sractive/";
+const P_SOURCE_REG_NAME: &[u8] = b"srname/";
 /// Written last by the tenant-index backfill; a read without it refuses (never answers empty).
 const K_TENANT_TYPE_INDEX: &[u8] = b"meta/tenant_type_index";
 /// Heads read and written per backfill batch: one page at a time, never the whole store.
@@ -67,6 +79,37 @@ fn obj_key(k: &KOID, commit_ts: u64) -> Vec<u8> {
     v.extend_from_slice(k.as_bytes());
     v.extend_from_slice(&commit_ts.to_be_bytes());
     v
+}
+
+#[cfg(test)]
+mod review_decision_index_tests {
+    use super::*;
+    use crate::storage::store::MemoryEngine;
+
+    #[test]
+    fn newest_decision_uses_decided_at_then_koid_not_koid_alone() {
+        let repo = KnowledgeRepository::new(Arc::new(MemoryEngine::new()));
+        let target = KOID([0x11; KOID_LEN]);
+        let earlier_high_id = KOID([0xee; KOID_LEN]);
+        let later_low_id = KOID([0x01; KOID_LEN]);
+        let mut batch = WriteBatch::new();
+        repo.write_review_decision_index(&mut batch, &target, 100, &earlier_high_id);
+        repo.write_review_decision_index(&mut batch, &target, 200, &later_low_id);
+        repo.put_review_decision_index_marker(&mut batch);
+        repo.write_batch(&batch).unwrap();
+        assert_eq!(
+            repo.latest_review_decision(&target).unwrap(),
+            Some(later_low_id)
+        );
+        let same_time_high_id = KOID([0xff; KOID_LEN]);
+        let mut tie = WriteBatch::new();
+        repo.write_review_decision_index(&mut tie, &target, 200, &same_time_high_id);
+        repo.write_batch(&tie).unwrap();
+        assert_eq!(
+            repo.latest_review_decision(&target).unwrap(),
+            Some(same_time_high_id)
+        );
+    }
 }
 fn obj_prefix(k: &KOID) -> Vec<u8> {
     let mut v = Vec::with_capacity(3 + KOID_LEN);
@@ -196,6 +239,32 @@ fn ttype_prefix(tenant: Option<&str>, type_name: &str) -> Vec<u8> {
 }
 fn ttype_key(tenant: Option<&str>, type_name: &str, koid: &KOID) -> Vec<u8> {
     let mut v = ttype_prefix(tenant, type_name);
+    v.extend_from_slice(koid.as_bytes());
+    v
+}
+fn source_table_prefix(secret: &[u8; 32], tenant: Option<&str>, source: &str) -> Vec<u8> {
+    let tag = tenant_tag(tenant);
+    let mut message = Vec::with_capacity(tag.len() + 4 + source.len());
+    message.extend_from_slice(&tag);
+    message.extend_from_slice(&(source.len() as u32).to_be_bytes());
+    message.extend_from_slice(source.as_bytes());
+    let digest = hmac_sha256(secret, &message);
+    let mut v = Vec::with_capacity(P_SOURCE_TABLE.len() + digest.len() + KOID_LEN);
+    v.extend_from_slice(P_SOURCE_TABLE);
+    v.extend_from_slice(&digest);
+    v
+}
+fn source_registration_name_key(secret: &[u8; 32], tenant: Option<&str>, name: &str) -> Vec<u8> {
+    let tag = tenant_tag(tenant);
+    let mut message = Vec::with_capacity(19 + tag.len() + 4 + name.len());
+    message.extend_from_slice(b"source-registration\0");
+    message.extend_from_slice(&tag);
+    message.extend_from_slice(&(name.len() as u32).to_be_bytes());
+    message.extend_from_slice(name.as_bytes());
+    [P_SOURCE_REG_NAME, hmac_sha256(secret, &message).as_slice()].concat()
+}
+fn source_table_key(secret: &[u8; 32], tenant: Option<&str>, source: &str, koid: &KOID) -> Vec<u8> {
+    let mut v = source_table_prefix(secret, tenant, source);
     v.extend_from_slice(koid.as_bytes());
     v
 }
@@ -457,6 +526,184 @@ impl KnowledgeRepository {
         self.engine().write_batch(batch)
     }
 
+    /// Mint the database-local key for opaque source index prefixes. A primary upgrading from
+    /// the first index layout removes its keys in bounded pages. Historical actor names are
+    /// caller supplied, so old rows enter the trusted catalog only after connector discovery.
+    pub fn ensure_source_table_secret(&self, standby: bool) -> KResult<()> {
+        if self.engine().get(K_SOURCE_TABLE_INDEX)?.is_some() {
+            self.source_table_secret()?;
+            return Ok(());
+        }
+        if standby {
+            return Ok(());
+        }
+        let mut cursor: Option<Vec<u8>> = None;
+        loop {
+            let rows = self
+                .engine()
+                .scan_page(P_SOURCE_TABLE, cursor.as_deref(), BACKFILL_PAGE)?;
+            let Some((last, _)) = rows.last() else {
+                break;
+            };
+            cursor = Some(last.clone());
+            let mut batch = WriteBatch::new();
+            for (key, _) in rows {
+                batch.del(key);
+            }
+            self.write_batch(&batch)?;
+        }
+        let secret = match self.engine().get(K_SOURCE_TABLE_SECRET)? {
+            Some(raw) => raw
+                .try_into()
+                .map_err(|_| KError::Codec("invalid source-table index secret".into()))?,
+            None => {
+                let mut secret = [0u8; 32];
+                rand::thread_rng().fill_bytes(&mut secret);
+                secret
+            }
+        };
+        let mut batch = WriteBatch::new();
+        batch.del(b"meta/source_table_index".to_vec());
+        batch.put(K_SOURCE_TABLE_SECRET.to_vec(), secret.to_vec());
+        batch.put(K_SOURCE_TABLE_INDEX.to_vec(), vec![]);
+        self.write_batch(&batch)
+    }
+
+    pub fn source_schema_trust_version(&self, id: &KOID) -> KResult<Option<u64>> {
+        let key = [P_SOURCE_AUTH, id.as_bytes()].concat();
+        self.engine()
+            .get(&key)?
+            .map(|raw| {
+                let bytes: [u8; 8] = raw
+                    .try_into()
+                    .map_err(|_| KError::Codec("invalid source schema provenance".into()))?;
+                Ok(u64::from_be_bytes(bytes))
+            })
+            .transpose()
+    }
+
+    /// The first registration version written by the kernel's source registry writer. The key is
+    /// stored atomically with the object version; older caller-created rows have no marker.
+    pub fn source_registration_trust_version(&self, id: &KOID) -> KResult<Option<u64>> {
+        self.engine()
+            .get(&[P_SOURCE_REG_AUTH, id.as_bytes()].concat())?
+            .map(|raw| {
+                let bytes: [u8; 8] = raw
+                    .try_into()
+                    .map_err(|_| KError::Codec("invalid source registration provenance".into()))?;
+                Ok(u64::from_be_bytes(bytes))
+            })
+            .transpose()
+    }
+
+    pub fn record_source_registration_trust(
+        &self,
+        batch: &mut WriteBatch,
+        id: &KOID,
+        version: u64,
+    ) -> KResult<()> {
+        if self.source_registration_trust_version(id)?.is_none() {
+            batch.put(
+                [P_SOURCE_REG_AUTH, id.as_bytes()].concat(),
+                version.to_be_bytes().to_vec(),
+            );
+        }
+        Ok(())
+    }
+
+    pub fn write_active_source_registration_index(
+        &self,
+        batch: &mut WriteBatch,
+        tenant: Option<&str>,
+        id: &KOID,
+        active: bool,
+    ) {
+        let key = [P_ACTIVE_SOURCE_REG, &tenant_tag(tenant), id.as_bytes()].concat();
+        if active {
+            batch.put(key, vec![]);
+        } else {
+            batch.del(key);
+        }
+    }
+
+    pub fn active_source_registration_page(
+        &self,
+        tenant: Option<&str>,
+        after: Option<&KOID>,
+        limit: usize,
+    ) -> KResult<TypePage> {
+        let prefix = [P_ACTIVE_SOURCE_REG, &tenant_tag(tenant)].concat();
+        let cursor = after.map(|id| [prefix.as_slice(), id.as_bytes()].concat());
+        let page = page_koids(
+            &prefix,
+            self.engine().scan_page(&prefix, cursor.as_deref(), limit)?,
+        );
+        if page.koids.len() != page.examined {
+            return Err(KError::Codec("invalid active source registry index".into()));
+        }
+        Ok(page)
+    }
+
+    pub fn source_registration_name_koid(
+        &self,
+        tenant: Option<&str>,
+        name: &str,
+    ) -> KResult<Option<KOID>> {
+        let key = source_registration_name_key(&self.source_table_secret()?, tenant, name);
+        self.engine()
+            .get(&key)?
+            .map(|raw| {
+                let bytes: [u8; KOID_LEN] = raw
+                    .try_into()
+                    .map_err(|_| KError::Codec("invalid source registry name index".into()))?;
+                Ok(KOID::from_bytes(bytes))
+            })
+            .transpose()
+    }
+
+    pub fn write_source_registration_name(
+        &self,
+        batch: &mut WriteBatch,
+        tenant: Option<&str>,
+        name: &str,
+        id: &KOID,
+    ) -> KResult<()> {
+        batch.put(
+            source_registration_name_key(&self.source_table_secret()?, tenant, name),
+            id.as_bytes().to_vec(),
+        );
+        Ok(())
+    }
+
+    pub fn record_source_schema_trust(
+        &self,
+        batch: &mut WriteBatch,
+        id: &KOID,
+        version: u64,
+    ) -> KResult<()> {
+        if self.source_schema_trust_version(id)?.is_none() {
+            batch.put(
+                [P_SOURCE_AUTH, id.as_bytes()].concat(),
+                version.to_be_bytes().to_vec(),
+            );
+        }
+        Ok(())
+    }
+
+    pub fn delete_source_schema_trust(&self, batch: &mut WriteBatch, id: &KOID) {
+        batch.del([P_SOURCE_AUTH, id.as_bytes()].concat());
+    }
+
+    fn source_table_secret(&self) -> KResult<[u8; 32]> {
+        let bytes = self
+            .engine()
+            .get(K_SOURCE_TABLE_SECRET)?
+            .ok_or_else(|| KError::Store("source-table index secret is unavailable".into()))?;
+        bytes
+            .try_into()
+            .map_err(|_| KError::Codec("invalid source-table index secret".into()))
+    }
+
     // -----------------------------------------------------------------------
     // Relationship indexes (index-free adjacency over the same KV)
     // -----------------------------------------------------------------------
@@ -507,6 +754,57 @@ impl KnowledgeRepository {
             out.push((rt, src));
         }
         Ok(out)
+    }
+
+    fn review_decision_prefix(target: &KOID) -> Vec<u8> {
+        let mut key = Vec::with_capacity(P_REVIEW_DECISION.len() + KOID_LEN + 1);
+        key.extend_from_slice(P_REVIEW_DECISION);
+        key.extend_from_slice(target.as_bytes());
+        key.push(b'/');
+        key
+    }
+
+    pub fn write_review_decision_index(
+        &self,
+        batch: &mut WriteBatch,
+        target: &KOID,
+        decided_at: i64,
+        decision: &KOID,
+    ) {
+        let mut key = Self::review_decision_prefix(target);
+        key.extend_from_slice(&((decided_at as u64) ^ (1u64 << 63)).to_be_bytes());
+        key.extend_from_slice(decision.as_bytes());
+        batch.put(key, vec![]);
+    }
+
+    pub fn latest_review_decision(&self, target: &KOID) -> KResult<Option<KOID>> {
+        if !self.review_decision_index_marker()? {
+            return Err(KError::Store(
+                "review decision index is not built yet".into(),
+            ));
+        }
+        let prefix = Self::review_decision_prefix(target);
+        let mut at = prefix.clone();
+        at.extend_from_slice(&[0xff; 8 + KOID_LEN]);
+        let Some((key, _)) = self.engine().predecessor(&prefix, &at)? else {
+            return Ok(None);
+        };
+        if key.len() != prefix.len() + 8 + KOID_LEN {
+            return Err(KError::Codec(
+                "review decision index key has wrong length".into(),
+            ));
+        }
+        let mut bytes = [0u8; KOID_LEN];
+        bytes.copy_from_slice(&key[key.len() - KOID_LEN..]);
+        Ok(Some(KOID::from_bytes(bytes)))
+    }
+
+    pub fn review_decision_index_marker(&self) -> KResult<bool> {
+        Ok(self.engine().get(K_REVIEW_DECISION_INDEX)?.is_some())
+    }
+
+    pub fn put_review_decision_index_marker(&self, batch: &mut WriteBatch) {
+        batch.put(K_REVIEW_DECISION_INDEX.to_vec(), vec![]);
     }
 
     // -----------------------------------------------------------------------
@@ -596,6 +894,75 @@ impl KnowledgeRepository {
         let prefix = ttype_prefix(tenant, type_name);
         let rows = self.engine().scan_page(&prefix, after, limit)?;
         Ok(page_koids(&prefix, rows))
+    }
+
+    /// One exact tenant/type page with a KOID cursor. The caller cannot supply a raw
+    /// index key from another tenant or type as the continuation point.
+    pub fn scan_tenant_type_page_after_koid(
+        &self,
+        tenant: Option<&str>,
+        type_name: &str,
+        after: Option<&KOID>,
+        limit: usize,
+    ) -> KResult<TypePage> {
+        let cursor = after.map(|id| ttype_key(tenant, type_name, id));
+        let page = self.scan_tenant_type_page(tenant, type_name, cursor.as_deref(), limit)?;
+        if page.koids.len() != page.examined {
+            return Err(KError::Codec("invalid tenant type index entry".into()));
+        }
+        Ok(page)
+    }
+
+    pub fn write_source_table_index(
+        &self,
+        batch: &mut WriteBatch,
+        tenant: Option<&str>,
+        source: &str,
+        id: &KOID,
+    ) -> KResult<()> {
+        let secret = self.source_table_secret()?;
+        batch.put(source_table_key(&secret, tenant, source, id), vec![]);
+        Ok(())
+    }
+
+    pub fn delete_source_table_index(
+        &self,
+        batch: &mut WriteBatch,
+        tenant: Option<&str>,
+        source: &str,
+        id: &KOID,
+    ) -> KResult<()> {
+        let secret = self.source_table_secret()?;
+        batch.del(source_table_key(&secret, tenant, source, id));
+        Ok(())
+    }
+
+    /// Reads only one configured source's entries and refuses an unbuilt index on a standby.
+    pub fn source_table_index_built(&self) -> KResult<bool> {
+        Ok(self.engine().get(K_SOURCE_TABLE_INDEX)?.is_some())
+    }
+
+    pub fn scan_source_table_page(
+        &self,
+        tenant: Option<&str>,
+        source: &str,
+        after: Option<&KOID>,
+        limit: usize,
+    ) -> KResult<TypePage> {
+        if !self.source_table_index_built()? {
+            return Err(KError::Store(
+                "the source-table index is not built yet; reopen the store on a primary".into(),
+            ));
+        }
+        let secret = self.source_table_secret()?;
+        let prefix = source_table_prefix(&secret, tenant, source);
+        let cursor = after.map(|id| source_table_key(&secret, tenant, source, id));
+        let rows = self.engine().scan_page(&prefix, cursor.as_deref(), limit)?;
+        let page = page_koids(&prefix, rows);
+        if page.koids.len() != page.examined {
+            return Err(KError::Codec("invalid source-table index entry".into()));
+        }
+        Ok(page)
     }
 
     /// `scan_type` over `tenant`'s entries only.
@@ -1143,6 +1510,11 @@ impl KnowledgeRepository {
             Some(b) => Ok(Some(self.event_with_note(&b)?)),
             None => Ok(None),
         }
+    }
+
+    /// Compare restore ancestry without exposing the stored event bytes.
+    pub(crate) fn event_wire_matches(&self, seq: u64, expected: &[u8]) -> KResult<bool> {
+        Ok(self.engine().get(&ke_key(seq))?.as_deref() == Some(expected))
     }
 
     pub fn scan_events(&self) -> KResult<Vec<KnowledgeEvent>> {

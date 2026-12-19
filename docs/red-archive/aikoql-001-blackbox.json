@@ -1,0 +1,9 @@
+{
+  "id": "aikoql-001-blackbox",
+  "pre_fix_commit": "0d334bf6",
+  "command": "bash -c cargo test -p aikoql --test source_registration",
+  "captured_at": "2026-12-12T07:34:51Z",
+  "captured_head": "0d334bf60aa907d2ee060e2d38b9a05379b49c5d",
+  "exit_code": 101,
+  "note": "RED: the server refused the [source_registration] table at startup (unknown TOML key), so it never served /health and the test timed out waiting for it. GREEN: the table is part of the config; over REST a source registered by env reference is discovered and imported without a restart, a tenant's file-referenced registration stays in its tenant, duplicate is 409, a literal secret 400, a viewer 403 on register/update/remove, a second server process on the same files lists and discovers both registrations, and the canary connection string is in no response, /metrics scrape, server log, audit log or stored file."
+}
