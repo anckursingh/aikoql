@@ -95,6 +95,7 @@ dependencies = [
  "aikoql-mongodb",
  "aikoql-native",
  "aikoql-neo4j",
+ "aikoql-p2-connectors",
  "aikoql-postgres",
  "aikoql-runtime",
  "aikoql-scheduler",

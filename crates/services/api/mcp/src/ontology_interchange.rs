@@ -1,7 +1,7 @@
 //! Authenticated REST boundary for ontology interchange.
 //! The ingestion adapters remain proposal-only; no import can save an ontology.
 
-use aikoql_ingestion::interchange::{self, dbt, graph, odcs, ossie, Error, ErrorKind, Format};
+use aikoql_ingestion::interchange::{self, catalog, dbt, graph, odcs, ossie, Error, ErrorKind, Format};
 use aikoql_ingestion::proposal_adapters::Proposed;
 use aikoql_kernel::knowledge::definitions::SemanticRef;
 use aikoql_kernel::knowledge::kom::Value as KernelValue;
@@ -746,6 +746,8 @@ pub(crate) fn route(
                     | Format::Dbt112
                     | Format::Odcs31
                     | Format::Odcs30
+                    | Format::DataHub
+                    | Format::OpenMetadata
             ) {
                 return failure(
                     &Error {
@@ -892,6 +894,18 @@ pub(crate) fn route(
                         Err(failed) => failure(&failed.error, Some(&failed.report)),
                     }
                 }
+                Format::DataHub | Format::OpenMetadata => match catalog::export(
+                    &readable.properties,
+                    format,
+                    allow_approximation,
+                    allow_drop,
+                ) {
+                    Ok(output) => (
+                        200,
+                        json!({"data": {"document": output.document, "report": output.report}}),
+                    ),
+                    Err(failed) => failure(&failed.error, Some(&failed.report)),
+                },
                 Format::JsonLd | Format::RdfTurtle => match graph::export(
                     &readable.properties,
                     format,
@@ -935,6 +949,8 @@ pub(crate) fn route(
                 Format::Ossie03 => parsed.document()["datasets"].as_array(),
                 Format::Dbt112 => parsed.document()["models"].as_array(),
                 Format::Odcs31 | Format::Odcs30 => parsed.document()["schema"].as_array(),
+                Format::DataHub => parsed.document()["datasets"].as_array(),
+                Format::OpenMetadata => parsed.document()["tables"].as_array(),
                 _ => None,
             };
             if let Some(candidates) = candidates {
@@ -956,7 +972,12 @@ pub(crate) fn route(
             }
             if !matches!(
                 format,
-                Format::Ossie03 | Format::Dbt112 | Format::Odcs31 | Format::Odcs30
+                Format::Ossie03
+                    | Format::Dbt112
+                    | Format::Odcs31
+                    | Format::Odcs30
+                    | Format::DataHub
+                    | Format::OpenMetadata
             ) {
                 return failure(
                     &Error {
@@ -988,6 +1009,11 @@ pub(crate) fn route(
                     .map_err(|failed| (failed.error, failed.report)),
                 Format::Odcs31 | Format::Odcs30 => {
                     odcs::import(&parsed, &bindings, allow_approximation, allow_drop)
+                        .map(|output| (output.definition, output.report))
+                        .map_err(|failed| (failed.error, failed.report))
+                }
+                Format::DataHub | Format::OpenMetadata => {
+                    catalog::import(&parsed, &bindings, allow_approximation, allow_drop)
                         .map(|output| (output.definition, output.report))
                         .map_err(|failed| (failed.error, failed.report))
                 }

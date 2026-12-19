@@ -395,6 +395,10 @@ fn route_inner(
             need_auth()?;
             crate::sources::resolve::tool_entity_claims(k, &args())
         }
+        ("GET", "/api/v1/sources/p2-connectors") => {
+            need_auth()?;
+            Ok(serde_json::json!({ "connectors": aikoql_p2_connectors::list_p2_connectors() }))
+        }
         ("POST", "/api/v1/sources/entity-related-docs") => {
             need_auth()?;
             crate::sources::resolve::tool_entity_related_docs(k, &args())

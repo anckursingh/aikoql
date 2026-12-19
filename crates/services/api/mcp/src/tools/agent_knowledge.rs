@@ -1580,8 +1580,8 @@ pub(crate) fn tool_capability_manifest(k: &Kernel, args: &J) -> Result<J, String
             "is_admin": is_admin,
         },
         "interchange": {
-            "export_formats": ["ossie_0_3", "dbt_1_12", "odcs_3_1", "odcs_3_0", "jsonld", "rdf_turtle"],
-            "import_formats": ["ossie_0_3", "dbt_1_12", "odcs_3_1", "odcs_3_0"],
+            "export_formats": ["ossie_0_3", "dbt_1_12", "odcs_3_1", "odcs_3_0", "datahub", "openmetadata", "jsonld", "rdf_turtle"],
+            "import_formats": ["ossie_0_3", "dbt_1_12", "odcs_3_1", "odcs_3_0", "datahub", "openmetadata"],
             "odcs_import_versions": ["v3.1.x", "v3.0.x", "v2.2.x"],
             "export_yaml_formats": ["ossie_0_3", "odcs_3_1", "odcs_3_0"],
             "duplicate_key_guard": true,
@@ -1591,6 +1591,7 @@ pub(crate) fn tool_capability_manifest(k: &Kernel, args: &J) -> Result<J, String
             "join_strategies": ["federated_hash", "materialized_left_federated_right"],
             "aggregate_strategy": "federated_exact",
         },
+        "p2_connectors": aikoql_p2_connectors::list_p2_connectors(),
         "budgets": {
             "max_document_bytes": aikoql_ingestion::interchange::MAX_DOCUMENT_BYTES,
             "max_output_bytes": aikoql_ingestion::interchange::MAX_OUTPUT_BYTES,

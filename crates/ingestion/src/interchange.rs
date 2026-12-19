@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::ops::{Deref, DerefMut};
 
+pub mod catalog;
 pub mod dbt;
 pub mod graph;
 pub mod odcs;
@@ -98,6 +99,8 @@ pub enum Format {
     Dbt112,
     Odcs31,
     Odcs30,
+    DataHub,
+    OpenMetadata,
     JsonLd,
     RdfTurtle,
 }
@@ -109,6 +112,8 @@ impl Format {
             "dbt_1_12" => Some(Self::Dbt112),
             "odcs_3_1" => Some(Self::Odcs31),
             "odcs_3_0" => Some(Self::Odcs30),
+            "datahub" => Some(Self::DataHub),
+            "openmetadata" => Some(Self::OpenMetadata),
             "jsonld" => Some(Self::JsonLd),
             "rdf_turtle" => Some(Self::RdfTurtle),
             _ => None,
@@ -121,6 +126,8 @@ impl Format {
             Self::Dbt112 => "dbt_1_12",
             Self::Odcs31 => "odcs_3_1",
             Self::Odcs30 => "odcs_3_0",
+            Self::DataHub => "datahub",
+            Self::OpenMetadata => "openmetadata",
             Self::JsonLd => "jsonld",
             Self::RdfTurtle => "rdf_turtle",
         }
@@ -466,7 +473,12 @@ pub fn check_stored_ontology_budget(props: &PropertyMap) -> Result<(), Error> {
 pub fn preflight_import(format: Format, document: &str) -> Result<Preflight, Error> {
     if !matches!(
         format,
-        Format::Ossie03 | Format::Dbt112 | Format::Odcs31 | Format::Odcs30
+        Format::Ossie03
+            | Format::Dbt112
+            | Format::Odcs31
+            | Format::Odcs30
+            | Format::DataHub
+            | Format::OpenMetadata
     ) {
         return Err(Error::new(
             ErrorKind::UnsupportedFormat,
@@ -562,6 +574,8 @@ pub fn preflight_import(format: Format, document: &str) -> Result<Preflight, Err
             }
             api_version
         }
+        Format::DataHub => "datahub-dataset-v1",
+        Format::OpenMetadata => "openmetadata-table-v1",
         _ => unreachable!("importable formats checked above"),
     };
     let digest = format!("sha256:{:x}", Sha256::digest(document.as_bytes()));
