@@ -20,6 +20,14 @@ All 8 P2 connector families are implemented with strict read-only safety invaria
 | **SQL Server** | `src/sqlserver.rs` | TDS contract + discovery SQL | No (`DriverUnavailable`) | SQL builder & config test |
 | **Oracle** | `src/oracle.rs` | OCI/ODPI-C contract + discovery SQL | No (`DriverUnavailable`) | SQL builder & config test |
 
+## Live Docker Verification Results (19 Dec 2026)
+
+Run via `cargo test -p aikoql-p2-connectors --test live_docker -- --ignored --nocapture --skip nyc_socrata`:
+- **`mysql:8.4`** (`127.0.0.1:53306`): **PASS** — `live_mysql OK: tables=1, rows=2` (discovered `agencies` table with PK `agency_id`, read 2 rows).
+- **`tabulario/iceberg-rest:latest`** (`127.0.0.1:58181`, Iceberg v2 table): **PASS** — `live_iceberg_rest OK: tables=["tax_lots"], cols=3`.
+- **`http_rest`** (against live Iceberg REST `/v1/config`): **PASS** — `live_http_rest (Docker) OK: cols=2`. (Live external `data.cityofnewyork.us` returned Tyler Tech/Socrata HTTP 503 maintenance page during this run, confirming honest HTTP status error reporting.)
+- **Not runnable in local Docker without extra drivers/cloud accounts:** `sqlserver` (requires `tiberius` TDS driver), `oracle` (requires Instant Client/ODPI-C + `oracle` crate), `snowflake`, `bigquery`, and `databricks` (require cloud accounts & tokens). All 5 are covered by in-process loopback HTTP/SQL tests (`p2_connectors.rs`: **6/6 passed**).
+
 ## What You Need To Do To Enable Live Testing
 
 ### 1. HTTP / Socrata / REST (easiest — works today)
