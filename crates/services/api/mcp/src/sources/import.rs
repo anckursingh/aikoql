@@ -370,6 +370,28 @@ fn relink(
                 ko.relationships.retain(|r| r.rel_type != d.name);
             }
             let mut stats = link_objects(&mut rows, d, &index);
+            let dangling_n = stats.get("dangling").and_then(J::as_u64).unwrap_or(0);
+            let policy = d
+                .dangling_policy
+                .as_deref()
+                .or_else(|| {
+                    def.relationship(&d.name, Some(&m.class))
+                        .and_then(|r| r.dangling_policy.as_deref())
+                })
+                .or_else(|| {
+                    def.relationship(&d.name, None)
+                        .and_then(|r| r.dangling_policy.as_deref())
+                });
+            if dangling_n > 0 && policy == Some("reject") {
+                stats["relinked"] = json!(0u64);
+                stats["rejected_by_policy"] = json!(true);
+                stats["error"] = json!(format!(
+                    "link '{}' has {dangling_n} dangling reference(s) and dangling_policy is 'reject'",
+                    d.name
+                ));
+                entry.insert(d.name.clone(), stats);
+                continue;
+            }
             let mut changed = 0u64;
             let linker_tag = format!("linker:{idx}:{}", d.name);
             for mut ko in rows {
@@ -648,6 +670,40 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
     }
     let mappings = active_mappings(k, &src)?;
     let keys = identity_keys(&src, &snapshot, &mappings);
+    // P1-2: effective dangling_policy per (container, link_name) — link overrides relationship.
+    let active_rels: BTreeMap<(String, Option<String>), Option<String>> =
+        crate::http::active_ontology_for(k, src.tenant.as_deref())
+            .and_then(|(ko, _)| aikoql_kernel::OntologyDef::from_property_map(&ko.properties).ok())
+            .map(|def| {
+                def.relationships
+                    .into_iter()
+                    .map(|(key, r)| (key, r.dangling_policy))
+                    .collect()
+            })
+            .unwrap_or_default();
+    let mut dangling_policies: BTreeMap<(String, String), String> = BTreeMap::new();
+    for m in &mappings {
+        if let Some(c) = m.physical_type.strip_prefix(&format!("{}:", src.name)) {
+            for l in &m.links {
+                let policy = l
+                    .dangling_policy
+                    .clone()
+                    .or_else(|| {
+                        active_rels
+                            .get(&(l.name.clone(), Some(m.class.clone())))
+                            .and_then(Clone::clone)
+                    })
+                    .or_else(|| {
+                        active_rels
+                            .get(&(l.name.clone(), None))
+                            .and_then(Clone::clone)
+                    });
+                if let Some(p) = policy {
+                    dangling_policies.insert((c.to_string(), l.name.clone()), p);
+                }
+            }
+        }
+    }
     // P1-5: effective classification hint per container (mapping overrides class).
     let class_classifications: BTreeMap<String, String> = crate::http::active_ontology_for(k, src.tenant.as_deref())
         .and_then(|(ko, _)| aikoql_kernel::OntologyDef::from_property_map(&ko.properties).ok())
@@ -886,14 +942,33 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
             ready.push((c, objects, cut, prune, deduped));
         } else {
             // relationships the ontology declares by column values
+            let mut dangling_rejected: Option<String> = None;
             if let Some(defs) = links.get(c.as_str()) {
                 for d in defs {
                     let index = target_index(k, src.tenant.as_deref(), d);
+                    let stats = link_objects(&mut objects, d, &index);
+                    let dangling_n = stats.get("dangling").and_then(J::as_u64).unwrap_or(0);
                     link_report
                         .entry(c.clone())
                         .or_default()
-                        .insert(d.name.clone(), link_objects(&mut objects, d, &index));
+                        .insert(d.name.clone(), stats);
+                    if dangling_n > 0
+                        && dangling_policies
+                            .get(&(c.clone(), d.name.clone()))
+                            .is_some_and(|p| p == "reject")
+                    {
+                        dangling_rejected = Some(format!(
+                            "link '{}' has {dangling_n} dangling reference(s) and dangling_policy is 'reject'",
+                            d.name
+                        ));
+                    }
                 }
+            }
+            if let Some(why) = dangling_rejected {
+                deduplicated.insert(c.clone(), deduped);
+                rejected.insert(c.clone(), objects.len() as u64);
+                skipped.push(skip(c, why));
+                continue;
             }
             done.push((c, store(objects, c, prune), cut, deduped));
         }
@@ -902,14 +977,33 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
         retarget(&mut objects, &moved);
         // Attach declared ontology links after retarget() so cross-source targets
         // are not stripped by retarget's current-batch `moved` filter.
+        let mut dangling_rejected: Option<String> = None;
         if let Some(defs) = links.get(c.as_str()) {
             for d in defs {
                 let index = target_index(k, src.tenant.as_deref(), d);
+                let stats = link_objects(&mut objects, d, &index);
+                let dangling_n = stats.get("dangling").and_then(J::as_u64).unwrap_or(0);
                 link_report
                     .entry(c.clone())
                     .or_default()
-                    .insert(d.name.clone(), link_objects(&mut objects, d, &index));
+                    .insert(d.name.clone(), stats);
+                if dangling_n > 0
+                    && dangling_policies
+                        .get(&(c.clone(), d.name.clone()))
+                        .is_some_and(|p| p == "reject")
+                {
+                    dangling_rejected = Some(format!(
+                        "link '{}' has {dangling_n} dangling reference(s) and dangling_policy is 'reject'",
+                        d.name
+                    ));
+                }
             }
+        }
+        if let Some(why) = dangling_rejected {
+            deduplicated.insert(c.clone(), deduped);
+            rejected.insert(c.clone(), objects.len() as u64);
+            skipped.push(skip(c, why));
+            continue;
         }
         done.push((c, store(objects, c, prune), cut, deduped));
     }
@@ -3800,6 +3894,148 @@ pub(crate) mod metric_over_imported_rows {
                 answer(&["region"]),
                 pairs(&[("EU", "100.25"), ("IN", "30.10"), ("null", "25.05")])
             );
+        });
+    }
+
+    #[test]
+    fn red_team_dangling_policy_reject_blocks_initial_import_and_relink() {
+        use aikoql_kernel::knowledge::ontology::{
+            Cardinality, ClassDef, LinkDef, MappingEntry, OntologyDef, PropertyDef, RelDef,
+        };
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        let db = std::env::temp_dir().join("rt-dangling-reject.sqlite");
+        let _ = std::fs::remove_file(&db);
+        {
+            let c = rusqlite::Connection::open(&db).unwrap();
+            c.execute_batch(
+                "CREATE TABLE parents (id INTEGER PRIMARY KEY);
+                 INSERT INTO parents VALUES (1);
+                 CREATE TABLE children (id INTEGER PRIMARY KEY, parent_id INTEGER);
+                 INSERT INTO children VALUES (10, 999);",
+            )
+            .unwrap();
+        }
+        let s = sqlite_source("src", None);
+        let mut def = OntologyDef {
+            namespace: "rt_dangling".into(),
+            version: "1".into(),
+            ..Default::default()
+        };
+        for cls in ["Parent", "Child"] {
+            def.classes.insert(
+                cls.into(),
+                ClassDef {
+                    name: cls.into(),
+                    properties: vec!["id".into()],
+                    ..Default::default()
+                },
+            );
+        }
+        def.property_defs.insert(
+            "id".into(),
+            PropertyDef {
+                name: "id".into(),
+                value_type: "Int".into(),
+                ..Default::default()
+            },
+        );
+        def.insert_relationship(RelDef {
+            name: "of_parent".into(),
+            domain: Some("Child".into()),
+            range: Some("Parent".into()),
+            cardinality: Some(Cardinality::ManyToOne),
+            max_count: Some(1),
+            dangling_policy: Some("reject".into()),
+            extra: Default::default(),
+        });
+        def.mappings.push(MappingEntry {
+            source: "src".into(),
+            physical_type: "src:parents".into(),
+            class: "Parent".into(),
+            identity: vec!["id".into()],
+            ..Default::default()
+        });
+        def.mappings.push(MappingEntry {
+            source: "src".into(),
+            physical_type: "src:children".into(),
+            class: "Child".into(),
+            identity: vec!["id".into()],
+            links: vec![LinkDef {
+                name: "of_parent".into(),
+                column: "parent_id".into(),
+                target_source: "src".into(),
+                target_type: "src:parents".into(),
+                target_column: "id".into(),
+                dangling_policy: None,
+                extra: Default::default(),
+            }],
+            ..Default::default()
+        });
+        let admin = Subject::with_roles("admin", &["admin"]);
+        k.publish_ontology(aikoql_kernel::knowledge::governance::Publication::direct(
+            admin,
+            None,
+            0,
+            aikoql_kernel::Metadata {
+                type_name: "aikoql:ontology".into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec!["manual".into()],
+            },
+            def.to_property_map(),
+        ))
+        .unwrap();
+
+        with_test_sources(vec![s], vec![("src".into(), conn(&db))], || {
+            tool_sources_discover(&k, &json!({"source": "src"}), "x").unwrap();
+            // Import parents first.
+            let p_out = tool_sources_import(
+                &k,
+                &json!({"source": "src", "containers": ["parents"]}),
+                "x",
+            )
+            .unwrap();
+            assert_eq!(p_out["imported"]["parents"], json!(1));
+            // Child row references missing parent 999 -> rejected, 0 stored.
+            let c_out = tool_sources_import(
+                &k,
+                &json!({"source": "src", "containers": ["children"]}),
+                "x",
+            )
+            .unwrap();
+            assert_eq!(c_out["rejected"]["children"], json!(1), "{c_out}");
+            assert!(
+                c_out["imported"].get("children").is_none(),
+                "must not write rejected container: {c_out}"
+            );
+            // Fix child row so initial import succeeds, then delete parent and confirm relink() refuses.
+            {
+                let c = rusqlite::Connection::open(&db).unwrap();
+                c.execute_batch("UPDATE children SET parent_id = 1 WHERE id = 10;")
+                    .unwrap();
+            }
+            let c_ok = tool_sources_import(
+                &k,
+                &json!({"source": "src", "containers": ["children"]}),
+                "x",
+            )
+            .unwrap();
+            assert_eq!(c_ok["imported"]["children"], json!(1), "{c_ok}");
+            {
+                let c = rusqlite::Connection::open(&db).unwrap();
+                c.execute_batch("DELETE FROM parents; INSERT INTO parents VALUES (2);")
+                    .unwrap();
+            }
+            let p2 = tool_sources_import(
+                &k,
+                &json!({"source": "src", "containers": ["parents"]}),
+                "x",
+            )
+            .unwrap();
+            let relink_stat = &p2["relinked"]["src:children"]["of_parent"];
+            assert_eq!(relink_stat["rejected_by_policy"], json!(true), "{p2}");
+            assert_eq!(relink_stat["relinked"], json!(0), "{p2}");
         });
     }
 }

@@ -705,6 +705,902 @@ fn tool_adopt_term_inner(k: &Kernel, args: &crate::J) -> Result<crate::J, String
     }))
 }
 
+/// P1-2: migration impact summary comparing two ontology definitions for renamed,
+/// removed, merged/split classes, identity-key changes, and allow_duplicates flips.
+pub(crate) fn migration_impact(
+    old: &aikoql_kernel::OntologyDef,
+    new: &aikoql_kernel::OntologyDef,
+) -> crate::J {
+    use std::collections::{BTreeMap, BTreeSet};
+    let old_classes: BTreeSet<&str> = old.classes.keys().map(String::as_str).collect();
+    let new_classes: BTreeSet<&str> = new.classes.keys().map(String::as_str).collect();
+    let removed_classes: Vec<&str> = old_classes.difference(&new_classes).copied().collect();
+    let added_classes: BTreeSet<&str> = new_classes.difference(&old_classes).copied().collect();
+
+    let old_by_key: BTreeMap<(&str, &str, &str), &aikoql_kernel::MappingEntry> = old
+        .mappings
+        .iter()
+        .map(|m| ((m.source.as_str(), m.physical_type.as_str(), m.class.as_str()), m))
+        .collect();
+    let new_by_key: BTreeMap<(&str, &str, &str), &aikoql_kernel::MappingEntry> = new
+        .mappings
+        .iter()
+        .map(|m| ((m.source.as_str(), m.physical_type.as_str(), m.class.as_str()), m))
+        .collect();
+    let old_by_phys: BTreeMap<(&str, &str), Vec<&aikoql_kernel::MappingEntry>> = {
+        let mut m: BTreeMap<(&str, &str), Vec<&aikoql_kernel::MappingEntry>> = BTreeMap::new();
+        for e in &old.mappings {
+            m.entry((e.source.as_str(), e.physical_type.as_str()))
+                .or_default()
+                .push(e);
+        }
+        m
+    };
+    let new_by_phys: BTreeMap<(&str, &str), Vec<&aikoql_kernel::MappingEntry>> = {
+        let mut m: BTreeMap<(&str, &str), Vec<&aikoql_kernel::MappingEntry>> = BTreeMap::new();
+        for e in &new.mappings {
+            m.entry((e.source.as_str(), e.physical_type.as_str()))
+                .or_default()
+                .push(e);
+        }
+        m
+    };
+
+    let mut mapping_class_moves = Vec::new();
+    let mut identity_changes = Vec::new();
+    let mut allow_duplicates_changes = Vec::new();
+    let mut renamed_pairs: BTreeSet<(String, String)> = BTreeSet::new();
+
+    for (phys, olist) in &old_by_phys {
+        let Some(nlist) = new_by_phys.get(phys) else {
+            continue;
+        };
+        if olist.len() == 1 && nlist.len() == 1 {
+            let (om, nm) = (olist[0], nlist[0]);
+            if om.class != nm.class {
+                mapping_class_moves.push(serde_json::json!({
+                    "source": phys.0,
+                    "physical_type": phys.1,
+                    "from_class": om.class,
+                    "to_class": nm.class,
+                }));
+                if !new_classes.contains(om.class.as_str())
+                    && added_classes.contains(nm.class.as_str())
+                {
+                    renamed_pairs.insert((om.class.clone(), nm.class.clone()));
+                }
+            }
+        }
+    }
+    for (key, om) in &old_by_key {
+        let Some(nm) = new_by_key.get(key) else {
+            continue;
+        };
+        if om.identity != nm.identity {
+            identity_changes.push(serde_json::json!({
+                "source": key.0,
+                "physical_type": key.1,
+                "class": nm.class,
+                "old_identity": om.identity,
+                "new_identity": nm.identity,
+                "requires_reimport": true,
+            }));
+        }
+        if om.allow_duplicates != nm.allow_duplicates {
+            allow_duplicates_changes.push(serde_json::json!({
+                "source": key.0,
+                "physical_type": key.1,
+                "class": nm.class,
+                "old_allow_duplicates": om.allow_duplicates,
+                "new_allow_duplicates": nm.allow_duplicates,
+            }));
+        }
+    }
+
+    // Term-aliased class renames (old class removed, new class added, term in `new` points at it)
+    for t in &new.terms {
+        if let aikoql_kernel::knowledge::definitions::SemanticRef::Class(target) = &t.refers_to {
+            if !added_classes.contains(target.as_str()) {
+                continue;
+            }
+            for text in std::iter::once(t.label.as_str())
+                .chain(t.aliases.iter().map(|a| a.text.as_str()))
+            {
+                if old_classes.contains(text) && !new_classes.contains(text) {
+                    renamed_pairs.insert((text.to_string(), target.clone()));
+                }
+            }
+        }
+    }
+
+    let renamed_classes: Vec<crate::J> = renamed_pairs
+        .into_iter()
+        .map(|(from, to)| serde_json::json!({"from": from, "to": to}))
+        .collect();
+
+    serde_json::json!({
+        "renamed_classes": renamed_classes,
+        "removed_classes": removed_classes,
+        "mapping_class_moves": mapping_class_moves,
+        "identity_changes": identity_changes,
+        "allow_duplicates_changes": allow_duplicates_changes,
+    })
+}
+
+pub(crate) fn diff_json(
+    old: &aikoql_kernel::OntologyDef,
+    new: &aikoql_kernel::OntologyDef,
+) -> crate::J {
+    use aikoql_kernel::knowledge::evolution;
+    let evo = evolution::classify(old, new);
+    let level = evo
+        .level
+        .map(|l| format!("{l:?}").to_lowercase())
+        .unwrap_or_else(|| "none".into());
+    let changes: Vec<crate::J> = evo
+        .changes
+        .iter()
+        .map(|c| {
+            serde_json::json!({
+                "section": c.section,
+                "element": c.element,
+                "kind": format!("{:?}", c.kind).to_lowercase(),
+                "level": format!("{:?}", c.level).to_lowercase(),
+                "fields": c.fields,
+                "alias_removed": c.alias_removed,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "level": level,
+        "changes": changes,
+        "migration_impact": migration_impact(old, new),
+    })
+}
+
+fn decode_json_def(v: &crate::J) -> Result<aikoql_kernel::OntologyDef, String> {
+    let map: aikoql_kernel::PropertyMap = v
+        .as_object()
+        .ok_or("definition must be a JSON object")?
+        .iter()
+        .map(|(k, val)| Ok((k.clone(), crate::helpers::json_to_value(val)?)))
+        .collect::<Result<_, String>>()?;
+    aikoql_kernel::OntologyDef::from_property_map(&map).map_err(|e| e.to_string())
+}
+
+fn def_to_json(def: &aikoql_kernel::OntologyDef) -> crate::J {
+    crate::J::Object(
+        def.to_property_map()
+            .iter()
+            .map(|(k, v)| (k.clone(), crate::helpers::value_to_json(v)))
+            .collect(),
+    )
+}
+
+fn diagnostics_json(def: &aikoql_kernel::OntologyDef) -> Vec<crate::J> {
+    def.diagnostics()
+        .iter()
+        .map(|d| {
+            serde_json::json!({
+                "code": d.code(),
+                "severity": d.severity().as_str(),
+                "section": d.section(),
+                "element": d.element(),
+                "message": d.to_string(),
+            })
+        })
+        .collect()
+}
+
+/// POST /api/v1/ontology/diff, MCP `ontology_diff` — read-only structural diff,
+/// validation/compatibility diagnostics, dependents, and migration impact.
+pub(crate) fn tool_ontology_diff(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
+    crate::session::reject_empty_tenant(args)?;
+    let tenant = args
+        .get("tenant")
+        .and_then(|t| t.as_str())
+        .filter(|t| !t.is_empty());
+    let mut reader = crate::session::subject_of(args);
+    reader.tenant = tenant.map(str::to_string);
+    let from_opt = opt_u64(args, "from_version")?;
+    let to_opt = opt_u64(args, "to_version")?;
+    let (base_version, base_koid, old_def, new_def) = match (from_opt, to_opt) {
+        (Some(from_v), Some(to_v)) => {
+            let (head, _) = crate::http::active_ontology_for(k, tenant)
+                .ok_or("no active ontology in this scope")?;
+            let hist = k
+                .history(reader.clone(), &head.koid)
+                .map_err(|e| e.to_string())?;
+            let from_ko = hist
+                .iter()
+                .find(|(_, ko)| ko.version == from_v)
+                .map(|(_, ko)| ko)
+                .ok_or_else(|| format!("from_version {from_v}: version does not exist"))?;
+            let to_ko = hist
+                .iter()
+                .find(|(_, ko)| ko.version == to_v)
+                .map(|(_, ko)| ko)
+                .ok_or_else(|| format!("to_version {to_v}: version does not exist"))?;
+            (
+                Some(from_v),
+                Some(head.koid.to_hex()),
+                aikoql_kernel::OntologyDef::from_property_map(&from_ko.properties)
+                    .map_err(|e| e.to_string())?,
+                aikoql_kernel::OntologyDef::from_property_map(&to_ko.properties)
+                    .map_err(|e| e.to_string())?,
+            )
+        }
+        (Some(_), None) | (None, Some(_)) => {
+            return Err("both from_version and to_version are required".into());
+        }
+        (None, None) => {
+            let raw = args
+                .get("definition")
+                .ok_or("provide either definition or from_version + to_version")?;
+            let candidate = decode_json_def(raw)?;
+            let active = crate::http::active_ontology_for(k, tenant);
+            let (bv, bk, base_def) = match active {
+                Some((ko, _)) => (
+                    Some(ko.version),
+                    Some(ko.koid.to_hex()),
+                    aikoql_kernel::OntologyDef::from_property_map(&ko.properties)
+                        .map_err(|e| e.to_string())?,
+                ),
+                None => (None, None, aikoql_kernel::OntologyDef::default()),
+            };
+            (bv, bk, base_def, candidate)
+        }
+    };
+    let mut out = diff_json(&old_def, &new_def);
+    let mut diags = diagnostics_json(&new_def);
+    let source_diags = crate::sources::checks::check(k, &reader, tenant, &new_def)?;
+    for d in &source_diags {
+        diags.push(serde_json::json!({
+            "code": d.code(),
+            "severity": d.severity().as_str(),
+            "section": d.section(),
+            "element": d.element(),
+            "message": d.to_string(),
+        }));
+    }
+    let valid = !new_def
+        .diagnostics()
+        .iter()
+        .chain(source_diags.iter())
+        .any(|d| d.severity() == aikoql_kernel::knowledge::diagnostics::Severity::Error);
+    let (deps, truncated) = dependents_of(k, &reader, tenant, &old_def, &new_def)?;
+    out["base_version"] = serde_json::json!(base_version);
+    out["base_koid"] = serde_json::json!(base_koid);
+    out["valid"] = serde_json::json!(valid);
+    out["diagnostics"] = serde_json::json!(diags);
+    out["dependents"] = serde_json::json!(deps);
+    out["dependents_truncated"] = serde_json::json!(truncated);
+    Ok(out)
+}
+
+fn dependents_of(
+    k: &Kernel,
+    reader: &crate::Subject,
+    tenant: Option<&str>,
+    old: &aikoql_kernel::OntologyDef,
+    new: &aikoql_kernel::OntologyDef,
+) -> Result<(Vec<crate::J>, bool), String> {
+    let evo = aikoql_kernel::knowledge::evolution::classify(old, new);
+    let (deps, truncated) = dependents(k, reader, tenant, &evo.changes)?;
+    let list = deps
+        .into_iter()
+        .map(|d| {
+            serde_json::json!({
+                "kind": d.kind,
+                "koid": d.koid.to_hex(),
+                "uses": d.uses,
+            })
+        })
+        .collect();
+    Ok((list, truncated))
+}
+
+/// POST /api/v1/ontology/edit, MCP `ontology_edit` — apply structured operations
+/// to the active ontology (preview or publish with `expected_version` CAS).
+pub(crate) fn tool_ontology_edit(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
+    crate::session::reject_empty_tenant(args)?;
+    use aikoql_kernel::knowledge::definitions::{DefinitionStatus, SemanticRef, TermDef};
+    use aikoql_kernel::knowledge::ontology::{AssertDef, Cardinality, ClassDef, LinkDef, MappingEntry, PropertyDef, RelDef};
+    let ops = args
+        .get("operations")
+        .and_then(|v| v.as_array())
+        .filter(|a| !a.is_empty() && a.len() <= 100)
+        .ok_or("operations must be a list of 1-100 structured edit operations")?;
+    let preview = args
+        .get("preview")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let tenant = args
+        .get("tenant")
+        .and_then(|t| t.as_str())
+        .filter(|t| !t.is_empty());
+    let active = crate::http::active_ontology_for(k, tenant);
+    let (base_version, base_def) = match &active {
+        Some((ko, _)) => (
+            Some(ko.version),
+            aikoql_kernel::OntologyDef::from_property_map(&ko.properties)
+                .map_err(|e| e.to_string())?,
+        ),
+        None => (
+            None,
+            aikoql_kernel::OntologyDef {
+                namespace: tenant.unwrap_or("global").to_string(),
+                version: "1".to_string(),
+                ..Default::default()
+            },
+        ),
+    };
+    let mut def = base_def.clone();
+    let req_str = |o: &serde_json::Map<String, crate::J>, key: &str, op: &str| -> Result<String, String> {
+        o.get(key)
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string)
+            .ok_or_else(|| format!("operation '{op}' missing string field '{key}'"))
+    };
+    let opt_str = |o: &serde_json::Map<String, crate::J>, key: &str| -> Option<String> {
+        o.get(key).and_then(|v| v.as_str()).map(str::to_string)
+    };
+    for (idx, raw_op) in ops.iter().enumerate() {
+        let o = raw_op
+            .as_object()
+            .ok_or_else(|| format!("operations[{idx}] must be an object"))?;
+        let op = req_str(o, "op", &format!("operations[{idx}]"))?;
+        match op.as_str() {
+            "upsert_class" => {
+                let name = req_str(o, "name", &op)?;
+                let props: Vec<String> = o
+                    .get("properties")
+                    .and_then(|v| v.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let entry = def.classes.entry(name.clone()).or_insert_with(|| ClassDef {
+                    name: name.clone(),
+                    ..Default::default()
+                });
+                if o.contains_key("parent") {
+                    entry.parent = opt_str(o, "parent");
+                }
+                if o.contains_key("description") {
+                    entry.description = opt_str(o, "description");
+                }
+                if o.contains_key("properties") {
+                    entry.properties = props;
+                }
+                if o.contains_key("domain") {
+                    entry.domain = opt_str(o, "domain");
+                }
+                if o.contains_key("classification") {
+                    entry.classification = opt_str(o, "classification");
+                }
+                if o.contains_key("sensitivity") {
+                    entry.sensitivity = opt_str(o, "sensitivity");
+                }
+            }
+            "remove_class" => {
+                let name = req_str(o, "name", &op)?;
+                if def.classes.remove(&name).is_none() {
+                    return Err(format!("class '{name}' not found"));
+                }
+            }
+            "rename_class" => {
+                let from = req_str(o, "from", &op)?;
+                let to = req_str(o, "to", &op)?;
+                let mut cls = def
+                    .classes
+                    .remove(&from)
+                    .ok_or_else(|| format!("class '{from}' not found"))?;
+                if def.classes.contains_key(&to) {
+                    return Err(format!("target class '{to}' already exists"));
+                }
+                cls.name = to.clone();
+                def.classes.insert(to.clone(), cls);
+                for c in def.classes.values_mut() {
+                    if c.parent.as_deref() == Some(from.as_str()) {
+                        c.parent = Some(to.clone());
+                    }
+                }
+                for m in &mut def.mappings {
+                    if m.class == from {
+                        m.class = to.clone();
+                    }
+                    for a in &mut m.asserts {
+                        if a.class == from {
+                            a.class = to.clone();
+                        }
+                    }
+                }
+                let old_rels: Vec<RelDef> = def.relationships.values().cloned().collect();
+                def.relationships.clear();
+                for mut r in old_rels {
+                    if r.domain.as_deref() == Some(from.as_str()) {
+                        r.domain = Some(to.clone());
+                    }
+                    if r.range.as_deref() == Some(from.as_str()) {
+                        r.range = Some(to.clone());
+                    }
+                    let key = (r.name.clone(), r.domain.clone());
+                    if def.relationships.contains_key(&key) {
+                        return Err(format!(
+                            "rename_class '{from}' -> '{to}' collides with existing relationship '{}'",
+                            r.name
+                        ));
+                    }
+                    def.insert_relationship(r);
+                }
+                let rewrite_ref = |sr: &mut SemanticRef| match sr {
+                    SemanticRef::Class(c) if c == &from => *c = to.clone(),
+                    SemanticRef::Property { class, .. } if class == &from => *class = to.clone(),
+                    SemanticRef::Relationship {
+                        domain: Some(d), ..
+                    } if d == &from => *d = to.clone(),
+                    _ => {}
+                };
+                fn rewrite_expr(
+                    e: &mut aikoql_kernel::knowledge::metric::MetricExpr,
+                    from: &str,
+                    to: &str,
+                ) {
+                    use aikoql_kernel::knowledge::metric::MetricExpr;
+                    match e {
+                        MetricExpr::Property { class, .. } if class == from => {
+                            *class = to.to_string()
+                        }
+                        MetricExpr::Arith { left, right, .. }
+                        | MetricExpr::Compare { left, right, .. } => {
+                            rewrite_expr(left, from, to);
+                            rewrite_expr(right, from, to);
+                        }
+                        MetricExpr::And(items) | MetricExpr::Or(items) => {
+                            for item in items {
+                                rewrite_expr(item, from, to);
+                            }
+                        }
+                        MetricExpr::Not(inner) => rewrite_expr(inner, from, to),
+                        MetricExpr::If {
+                            cond,
+                            then,
+                            otherwise,
+                        } => {
+                            rewrite_expr(cond, from, to);
+                            rewrite_expr(then, from, to);
+                            rewrite_expr(otherwise, from, to);
+                        }
+                        MetricExpr::Agg { arg, filter, .. } => {
+                            rewrite_expr(arg, from, to);
+                            if let Some(f) = filter {
+                                rewrite_expr(f, from, to);
+                            }
+                        }
+                        MetricExpr::Call { args, .. } => {
+                            for a in args {
+                                rewrite_expr(a, from, to);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                for t in &mut def.terms {
+                    rewrite_ref(&mut t.refers_to);
+                }
+                for d in &mut def.dimensions {
+                    rewrite_ref(&mut d.property);
+                    for lvl in &mut d.levels {
+                        rewrite_ref(&mut lvl.property);
+                    }
+                }
+                for cw in &mut def.crosswalks {
+                    if cw.a.class == from {
+                        cw.a.class = to.clone();
+                    }
+                    if cw.b.class == from {
+                        cw.b.class = to.clone();
+                    }
+                }
+                for r in &mut def.rules {
+                    rewrite_ref(&mut r.applies_to);
+                }
+                for c in &mut def.constraints {
+                    use aikoql_kernel::knowledge::definitions::ConstraintCheck;
+                    match &mut c.check {
+                        ConstraintCheck::AllowedValues { property, .. }
+                        | ConstraintCheck::Required { property }
+                        | ConstraintCheck::Range { property, .. } => rewrite_ref(property),
+                        ConstraintCheck::Unique { class, .. }
+                        | ConstraintCheck::RequiresMapping { class }
+                            if class == &from =>
+                        {
+                            *class = to.clone();
+                        }
+                        ConstraintCheck::MaxCardinality { relationship, .. } => {
+                            rewrite_ref(relationship)
+                        }
+                        _ => {}
+                    }
+                }
+                for m in &mut def.metrics {
+                    for g in &mut m.grain {
+                        rewrite_ref(g);
+                    }
+                    rewrite_expr(&mut m.expression, &from, &to);
+                    for f in &mut m.filters {
+                        rewrite_expr(f, &from, &to);
+                    }
+                    if let Some(ts) = &mut m.time {
+                        rewrite_ref(&mut ts.time);
+                    }
+                    if let Some(
+                        aikoql_kernel::knowledge::definitions::Aggregation::SemiAdditive {
+                            entity,
+                            ..
+                        },
+                    ) = &mut m.aggregation
+                    {
+                        rewrite_ref(entity);
+                    }
+                }
+                if o.get("keep_alias").and_then(|v| v.as_bool()).unwrap_or(true) {
+                    let base_id = format!("alias_{}", from.to_lowercase());
+                    let mut alias_id = base_id.clone();
+                    let mut n = 2u32;
+                    while def.terms.iter().any(|t| t.id == alias_id) {
+                        alias_id = format!("{base_id}_{n}");
+                        n = n.saturating_add(1);
+                    }
+                    def.terms.push(TermDef {
+                        id: alias_id,
+                        label: from,
+                        aliases: vec![],
+                        description: None,
+                        refers_to: SemanticRef::Class(to),
+                        domain: None,
+                        locale: None,
+                        status: DefinitionStatus::Deprecated,
+                        evidence_refs: vec![],
+                    });
+                }
+            }
+            "upsert_property" => {
+                let name = req_str(o, "name", &op)?;
+                let entry = def
+                    .property_defs
+                    .entry(name.clone())
+                    .or_insert_with(|| PropertyDef {
+                        name: name.clone(),
+                        value_type: "Text".into(),
+                        ..Default::default()
+                    });
+                if let Some(vt) = opt_str(o, "value_type").or_else(|| opt_str(o, "type")) {
+                    entry.value_type = vt;
+                }
+                if let Some(b) = o.get("required").and_then(|v| v.as_bool()) {
+                    entry.required = b;
+                }
+                if let Some(b) = o.get("nullable").and_then(|v| v.as_bool()) {
+                    entry.nullable = b;
+                }
+                if o.contains_key("unit") {
+                    entry.unit = opt_str(o, "unit");
+                }
+                if o.contains_key("currency") {
+                    entry.currency = opt_str(o, "currency");
+                }
+                if o.contains_key("classification") {
+                    entry.classification = opt_str(o, "classification");
+                }
+                if o.contains_key("sensitivity") {
+                    entry.sensitivity = opt_str(o, "sensitivity");
+                }
+            }
+            "remove_property" => {
+                let name = req_str(o, "name", &op)?;
+                if def.property_defs.remove(&name).is_none() {
+                    return Err(format!("property '{name}' not found"));
+                }
+            }
+            "upsert_mapping" => {
+                let source = req_str(o, "source", &op)?;
+                let physical_type = req_str(o, "physical_type", &op)?;
+                let class = req_str(o, "class", &op)?;
+                let pos = def
+                    .mappings
+                    .iter()
+                    .position(|m| m.source == source && m.physical_type == physical_type);
+                let m = match pos {
+                    Some(i) => &mut def.mappings[i],
+                    None => {
+                        def.mappings.push(MappingEntry {
+                            source: source.clone(),
+                            physical_type: physical_type.clone(),
+                            class: class.clone(),
+                            ..Default::default()
+                        });
+                        def.mappings.last_mut().unwrap()
+                    }
+                };
+                m.class = class;
+                if let Some(pm) = o.get("property_map").and_then(|v| v.as_object()) {
+                    m.property_map = pm
+                        .iter()
+                        .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                        .collect();
+                }
+                if let Some(id) = o.get("identity").and_then(|v| v.as_array()) {
+                    m.identity = id
+                        .iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect();
+                }
+                if let Some(s) = opt_str(o, "storage") {
+                    m.storage = s;
+                }
+                if o.contains_key("ttl_secs") {
+                    m.ttl_secs = o.get("ttl_secs").and_then(|v| v.as_u64());
+                }
+                if o.contains_key("watermark") {
+                    m.watermark = opt_str(o, "watermark");
+                }
+                if let Some(b) = o.get("allow_duplicates").and_then(|v| v.as_bool()) {
+                    m.allow_duplicates = b;
+                }
+                if o.contains_key("domain") {
+                    m.domain = opt_str(o, "domain");
+                }
+                if o.contains_key("classification") {
+                    m.classification = opt_str(o, "classification");
+                }
+                if o.contains_key("sensitivity") {
+                    m.sensitivity = opt_str(o, "sensitivity");
+                }
+                if o.contains_key("authority") {
+                    m.authority = opt_str(o, "authority");
+                }
+            }
+            "remove_mapping" => {
+                let source = req_str(o, "source", &op)?;
+                let physical_type = req_str(o, "physical_type", &op)?;
+                let before = def.mappings.len();
+                def.mappings
+                    .retain(|m| !(m.source == source && m.physical_type == physical_type));
+                if def.mappings.len() == before {
+                    return Err(format!("mapping '{source}.{physical_type}' not found"));
+                }
+            }
+            "set_identity" => {
+                let source = req_str(o, "source", &op)?;
+                let physical_type = req_str(o, "physical_type", &op)?;
+                let cols: Vec<String> = match o.get("identity").and_then(|v| v.as_array()) {
+                    Some(a) => a
+                        .iter()
+                        .map(|v| {
+                            v.as_str()
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string)
+                                .ok_or_else(|| {
+                                    "set_identity requires non-empty string entries in 'identity'"
+                                        .to_string()
+                                })
+                        })
+                        .collect::<Result<_, _>>()?,
+                    None => return Err("set_identity requires array field 'identity'".into()),
+                };
+                let m = def
+                    .mappings
+                    .iter_mut()
+                    .find(|m| m.source == source && m.physical_type == physical_type)
+                    .ok_or_else(|| format!("mapping '{source}.{physical_type}' not found"))?;
+                m.identity = cols;
+            }
+            "upsert_relationship" => {
+                let name = req_str(o, "name", &op)?;
+                let domain = opt_str(o, "domain");
+                let range = opt_str(o, "range");
+                let cardinality = match opt_str(o, "cardinality") {
+                    None => None,
+                    Some(c) => Some(
+                        Cardinality::from_str(&c)
+                            .ok_or_else(|| format!("invalid cardinality '{c}'"))?,
+                    ),
+                };
+                let max_count = match o.get("max_count") {
+                    None | Some(crate::J::Null) => None,
+                    Some(v) => {
+                        let n = v
+                            .as_u64()
+                            .ok_or_else(|| "max_count must be a non-negative integer".to_string())?;
+                        Some(
+                            u32::try_from(n)
+                                .map_err(|_| "max_count exceeds u32 maximum".to_string())?,
+                        )
+                    }
+                };
+                let dangling_policy = opt_str(o, "dangling_policy");
+                let existing_extra = def
+                    .relationships
+                    .get(&(name.clone(), domain.clone()))
+                    .map(|r| r.extra.clone())
+                    .unwrap_or_default();
+                def.insert_relationship(RelDef {
+                    name,
+                    domain,
+                    range,
+                    cardinality,
+                    max_count,
+                    dangling_policy,
+                    extra: existing_extra,
+                });
+            }
+            "remove_relationship" => {
+                let name = req_str(o, "name", &op)?;
+                let domain = opt_str(o, "domain");
+                if def.relationships.remove(&(name.clone(), domain)).is_none() {
+                    return Err(format!("relationship '{name}' not found"));
+                }
+            }
+            "upsert_link" => {
+                let source = req_str(o, "source", &op)?;
+                let physical_type = req_str(o, "physical_type", &op)?;
+                let name = req_str(o, "name", &op)?;
+                let column = req_str(o, "column", &op)?;
+                let target_source = req_str(o, "target_source", &op)?;
+                let target_type = req_str(o, "target_type", &op)?;
+                let target_column = req_str(o, "target_column", &op)?;
+                let dangling_policy = opt_str(o, "dangling_policy");
+                let m = def
+                    .mappings
+                    .iter_mut()
+                    .find(|m| m.source == source && m.physical_type == physical_type)
+                    .ok_or_else(|| format!("mapping '{source}.{physical_type}' not found"))?;
+                let existing_extra = m
+                    .links
+                    .iter()
+                    .find(|l| l.name == name)
+                    .map(|l| l.extra.clone())
+                    .unwrap_or_default();
+                m.links.retain(|l| l.name != name);
+                m.links.push(LinkDef {
+                    name,
+                    column,
+                    target_source,
+                    target_type,
+                    target_column,
+                    dangling_policy,
+                    extra: existing_extra,
+                });
+            }
+            "remove_link" => {
+                let source = req_str(o, "source", &op)?;
+                let physical_type = req_str(o, "physical_type", &op)?;
+                let name = req_str(o, "name", &op)?;
+                let m = def
+                    .mappings
+                    .iter_mut()
+                    .find(|m| m.source == source && m.physical_type == physical_type)
+                    .ok_or_else(|| format!("mapping '{source}.{physical_type}' not found"))?;
+                m.links.retain(|l| l.name != name);
+            }
+            "upsert_assertion" => {
+                let source = req_str(o, "source", &op)?;
+                let physical_type = req_str(o, "physical_type", &op)?;
+                let class = req_str(o, "class", &op)?;
+                let key_column = req_str(o, "key_column", &op)?;
+                let rank = match o.get("rank") {
+                    None | Some(crate::J::Null) => AssertDef::DEFAULT_RANK,
+                    Some(v) => {
+                        let n = v
+                            .as_u64()
+                            .ok_or_else(|| "rank must be a non-negative integer".to_string())?;
+                        u32::try_from(n).map_err(|_| "rank exceeds u32 maximum".to_string())?
+                    }
+                };
+                let properties = o
+                    .get("properties")
+                    .and_then(|v| v.as_object())
+                    .map(|p| {
+                        p.iter()
+                            .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let m = def
+                    .mappings
+                    .iter_mut()
+                    .find(|m| m.source == source && m.physical_type == physical_type)
+                    .ok_or_else(|| format!("mapping '{source}.{physical_type}' not found"))?;
+                let existing_extra = m
+                    .asserts
+                    .iter()
+                    .find(|a| a.class == class)
+                    .map(|a| a.extra.clone())
+                    .unwrap_or_default();
+                m.asserts.retain(|a| a.class != class);
+                m.asserts.push(AssertDef {
+                    class,
+                    key_column,
+                    properties,
+                    rank,
+                    extra: existing_extra,
+                });
+            }
+            "remove_assertion" => {
+                let source = req_str(o, "source", &op)?;
+                let physical_type = req_str(o, "physical_type", &op)?;
+                let class = req_str(o, "class", &op)?;
+                let m = def
+                    .mappings
+                    .iter_mut()
+                    .find(|m| m.source == source && m.physical_type == physical_type)
+                    .ok_or_else(|| format!("mapping '{source}.{physical_type}' not found"))?;
+                m.asserts.retain(|a| a.class != class);
+            }
+            other => return Err(format!("unknown ontology edit operation '{other}'")),
+        }
+    }
+
+    let diff = diff_json(&base_def, &def);
+    let mut diagnostics = diagnostics_json(&def);
+    let mut reader = crate::session::subject_of(args);
+    reader.tenant = tenant.map(str::to_string);
+    let source_diags = crate::sources::checks::check(k, &reader, tenant, &def)?;
+    for d in &source_diags {
+        diagnostics.push(serde_json::json!({
+            "code": d.code(),
+            "severity": d.severity().as_str(),
+            "section": d.section(),
+            "element": d.element(),
+            "message": d.to_string(),
+        }));
+    }
+    let valid = def.validate().is_ok()
+        && !source_diags
+            .iter()
+            .any(|d| d.severity() == aikoql_kernel::knowledge::diagnostics::Severity::Error);
+    let (deps, deps_truncated) = dependents_of(k, &reader, tenant, &base_def, &def)?;
+    if preview {
+        return Ok(serde_json::json!({
+            "preview": true,
+            "base_version": base_version,
+            "valid": valid,
+            "definition": def_to_json(&def),
+            "diff": diff,
+            "diagnostics": diagnostics,
+            "dependents": deps,
+            "dependents_truncated": deps_truncated,
+        }));
+    }
+    if let Err(e) = def.validate() {
+        return Err(e.to_string());
+    }
+    let mut save_args = serde_json::json!({
+        "definition": def_to_json(&def),
+    });
+    for key in [
+        "subject",
+        "roles",
+        "tenant",
+        "expected_version",
+        "expected_active_version",
+        "expected_active_koid",
+        "rationale",
+    ] {
+        if let Some(v) = args.get(key) {
+            save_args[key] = v.clone();
+        }
+    }
+    let mut saved = crate::tools::tool_save_ontology(k, &save_args)?;
+    saved["diff"] = diff;
+    Ok(saved)
+}
+
 #[cfg(test)]
 mod real_world;
 
@@ -2239,5 +3135,146 @@ mod identity_rediscovery_tests {
             "rediscovery keeps adopted crosswalks"
         );
         let _ = Arc::new(());
+    }
+
+    #[test]
+    fn p12_ontology_edit_and_diff_preview_cas_rename_and_validation() {
+        use crate::tools::governance::{tool_ontology_diff, tool_ontology_edit};
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        // Preview on empty scope creates v1 candidate without writing.
+        let before_head = k.journal_head().unwrap().0;
+        let p = tool_ontology_edit(
+            &k,
+            &json!({
+                "preview": true,
+                "operations": [
+                    {"op": "upsert_property", "name": "id", "value_type": "Text"},
+                    {"op": "upsert_property", "name": "name", "value_type": "Text"},
+                    {"op": "upsert_class", "name": "Customer", "properties": ["id", "name"]},
+                    {"op": "upsert_mapping", "source": "crm", "physical_type": "crm:customers", "class": "Customer", "identity": ["id"]}
+                ]
+            }),
+        )
+        .unwrap();
+        assert_eq!(p["preview"], json!(true));
+        assert_eq!(p["valid"], json!(true));
+        assert_eq!(k.journal_head().unwrap().0, before_head);
+
+        // Apply v1.
+        let v1 = tool_ontology_edit(
+            &k,
+            &json!({
+                "subject": "admin",
+                "roles": ["admin"],
+                "operations": [
+                    {"op": "upsert_property", "name": "id", "value_type": "Text"},
+                    {"op": "upsert_property", "name": "name", "value_type": "Text"},
+                    {"op": "upsert_class", "name": "Customer", "properties": ["id", "name"]},
+                    {"op": "upsert_mapping", "source": "crm", "physical_type": "crm:customers", "class": "Customer", "identity": ["id"]},
+                    {"op": "upsert_assertion", "source": "crm", "physical_type": "crm:customers", "class": "Customer", "key_column": "id", "properties": {"name": "name"}, "rank": 10}
+                ]
+            }),
+        )
+        .unwrap();
+        let v1_num = v1["version"].as_u64().unwrap();
+
+        // Stale expected_version fails closed.
+        assert!(tool_ontology_edit(
+            &k,
+            &json!({
+                "subject": "admin",
+                "roles": ["admin"],
+                "expected_version": v1_num + 99,
+                "operations": [
+                    {"op": "upsert_class", "name": "Note", "properties": []}
+                ]
+            })
+        )
+        .is_err());
+
+        // Rename class with alias + update authority rank on assertion.
+        let v2 = tool_ontology_edit(
+            &k,
+            &json!({
+                "subject": "admin",
+                "roles": ["admin"],
+                "expected_version": v1_num,
+                "operations": [
+                    {"op": "rename_class", "from": "Customer", "to": "Client", "keep_alias": true},
+                    {"op": "upsert_assertion", "source": "crm", "physical_type": "crm:customers", "class": "Client", "key_column": "id", "properties": {"name": "name"}, "rank": 20}
+                ]
+            }),
+        )
+        .unwrap();
+        let v2_num = v2["version"].as_u64().unwrap();
+
+        // Version-to-version diff reports renamed_classes.
+        let diff = tool_ontology_diff(
+            &k,
+            &json!({
+                "subject": "admin",
+                "roles": ["admin"],
+                "from_version": v1_num,
+                "to_version": v2_num
+            }),
+        )
+        .unwrap();
+        assert_eq!(diff["valid"], json!(true));
+        let renames = diff["migration_impact"]["renamed_classes"]
+            .as_array()
+            .unwrap();
+        assert!(
+            renames
+                .iter()
+                .any(|r| r["from"] == "Customer" && r["to"] == "Client"),
+            "missing rename in {diff}"
+        );
+    }
+
+    #[test]
+    fn red_team_rename_class_refuses_rel_collision_and_overflow_rank() {
+        use crate::tools::governance::tool_ontology_edit;
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        tool_ontology_edit(
+            &k,
+            &json!({
+                "subject": "admin",
+                "roles": ["admin"],
+                "operations": [
+                    {"op": "upsert_property", "name": "id", "value_type": "Text"},
+                    {"op": "upsert_class", "name": "A", "properties": ["id"]},
+                    {"op": "upsert_class", "name": "B", "properties": ["id"]},
+                    {"op": "upsert_class", "name": "X", "properties": ["id"]},
+                    {"op": "upsert_relationship", "name": "owns", "domain": "A", "range": "X"},
+                    {"op": "upsert_relationship", "name": "owns", "domain": "B", "range": "X"},
+                    {"op": "upsert_mapping", "source": "crm", "physical_type": "crm:a", "class": "A", "identity": ["id"]}
+                ]
+            }),
+        )
+        .unwrap();
+        // Overflow rank must be rejected, not silently truncated to 0.
+        assert!(tool_ontology_edit(
+            &k,
+            &json!({
+                "preview": true,
+                "operations": [
+                    {"op": "upsert_assertion", "source": "crm", "physical_type": "crm:a", "class": "A", "key_column": "id", "properties": {"id": "id"}, "rank": 4294967296_u64}
+                ]
+            })
+        )
+        .is_err());
+        // Non-string identity entry must be rejected, not silently cleared.
+        assert!(tool_ontology_edit(
+            &k,
+            &json!({
+                "preview": true,
+                "operations": [
+                    {"op": "set_identity", "source": "crm", "physical_type": "crm:a", "identity": [123]}
+                ]
+            })
+        )
+        .is_err());
     }
 }

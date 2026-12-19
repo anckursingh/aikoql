@@ -54,6 +54,8 @@ const READ_TOOLS: &[&str] = &[
     "metric_query",
     "metrics",
     "ontology_history",
+    "ontology_diff",
+    "source_drift_preview",
     "ontology_export",
     "ontology_import",
     "ontology_context",
@@ -170,6 +172,7 @@ pub(crate) fn check_capability(
         // and of the admin-only routes that discover a source and read its stored profiles
         ("discover_source", &["admin"]),
         ("source_profiles", &["admin"]),
+        ("source_drift_preview", &["admin"]),
         // AIKOQL-001: runtime source registration, and the list it is checked against
         ("source_list", &["admin"]),
         ("source_register", &["admin"]),

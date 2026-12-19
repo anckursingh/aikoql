@@ -207,6 +207,9 @@ const REST_TOOLS: &[(&str, &str, &str)] = &[
     ("POST", "/api/v1/ontology/path", "relationship_path"),
     ("POST", "/api/v1/ontology/plan", "query_plan"),
     ("POST", "/api/v1/ontology/history", "ontology_history"),
+    ("POST", "/api/v1/ontology/diff", "ontology_diff"),
+    ("POST", "/api/v1/ontology/edit", "ontology_edit"),
+    ("POST", "/api/v1/sources/drift", "source_drift_preview"),
     ("POST", "/api/v1/metrics/query", "metric_query"),
     ("POST", "/api/v1/metrics/answerable", "metric_answerable"),
     (
@@ -371,6 +374,10 @@ fn route_inner(
             need_auth()?;
             crate::sources::service::tool_sources_profiles(k, &args(), db_path)
         }
+        ("POST", "/api/v1/sources/drift") => {
+            need_auth()?;
+            crate::sources::checks::tool_source_drift_preview(k, &args())
+        }
         ("POST", "/api/v1/sources/import") => {
             need_auth()?;
             crate::sources::import::tool_sources_import(k, &args(), db_path)
@@ -468,6 +475,16 @@ fn route_inner(
         ("POST", "/api/v1/ontology/history") => {
             need_auth()?;
             crate::tools::governance::tool_ontology_history(k, &args())
+        }
+        ("POST", "/api/v1/ontology/diff") => {
+            need_auth()?;
+            crate::tools::governance::tool_ontology_diff(k, &args())
+        }
+        ("POST", "/api/v1/ontology/edit") => {
+            need_auth()?;
+            audited(db_path, "ontology_edit", &args(), |a| {
+                crate::tools::governance::tool_ontology_edit(k, a)
+            })
         }
         ("POST", "/api/v1/metrics/query") => {
             need_auth()?;
@@ -1209,6 +1226,7 @@ fn is_write_route(path: &str, body: &str) -> bool {
     matches!(
         path,
         "/api/v1/ontology"
+            | "/api/v1/ontology/edit"
             | "/api/v1/ontology/certify"
             | "/api/v1/ontology/review"
             | "/api/v1/ontology/adopt"
@@ -1306,6 +1324,7 @@ fn is_admin_route(path: &str) -> bool {
             | "/api/v1/sources/schema-history"
             | "/api/v1/sources/schema-tables"
             | "/api/v1/sources/profiles"
+            | "/api/v1/sources/drift"
             | "/api/v1/sources/ontology"
             | "/api/v1/sources/resolve"
             | "/api/v1/sources/import"

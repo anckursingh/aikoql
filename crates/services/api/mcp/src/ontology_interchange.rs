@@ -736,7 +736,10 @@ pub(crate) fn route(
     };
     match path {
         "/api/v1/ontology/interchange/export" => {
-            if !matches!(format, Format::Ossie03 | Format::JsonLd | Format::RdfTurtle) {
+            if !matches!(
+                format,
+                Format::Ossie03 | Format::JsonLd | Format::RdfTurtle | Format::Dbt112
+            ) {
                 return failure(
                     &Error {
                         kind: ErrorKind::UnsupportedFormat,
@@ -850,6 +853,19 @@ pub(crate) fn route(
                         Err(failed) => failure(&failed.error, Some(&failed.report)),
                     }
                 }
+                Format::Dbt112 => {
+                    match aikoql_ingestion::interchange::dbt::export(
+                        &readable.properties,
+                        allow_approximation,
+                        allow_drop,
+                    ) {
+                        Ok(output) => (
+                            200,
+                            json!({"data": {"document": output.document, "report": output.report}}),
+                        ),
+                        Err(failed) => failure(&failed.error, Some(&failed.report)),
+                    }
+                }
                 Format::JsonLd | Format::RdfTurtle => match graph::export(
                     &readable.properties,
                     format,
@@ -862,7 +878,6 @@ pub(crate) fn route(
                     ),
                     Err(failed) => failure(&failed.error, Some(&failed.report)),
                 },
-                _ => unreachable!("format checked above"),
             }
         }
         "/api/v1/ontology/interchange/import" => {

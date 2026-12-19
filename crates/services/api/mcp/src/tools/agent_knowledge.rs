@@ -2051,6 +2051,7 @@ mod ontology_context_tests {
                 range: Some("PostalArea".into()),
                 cardinality: Some(Cardinality::ManyToOne),
                 max_count: None,
+                dangling_policy: None,
                 extra: Default::default(),
             },
         );
@@ -2190,6 +2191,7 @@ mod ontology_context_tests {
                 range: Some("PostalArea".into()),
                 cardinality: Some(Cardinality::ManyToOne),
                 max_count: None,
+                dangling_policy: None,
                 extra: Default::default(),
             },
         );

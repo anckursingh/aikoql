@@ -157,6 +157,8 @@ pub struct RelDef {
     /// Maximum outbound relationships allowed from source (MRFC-0060 Phase C3).
     /// `None` = unlimited. Enforced alongside cardinality at write time.
     pub max_count: Option<u32>,
+    /// Dangling target policy (P1-2): `ignore`, `warn`, `reject`, or `defer`.
+    pub dangling_policy: Option<String>,
     /// Keys this server does not know, kept as stored so a save never drops them.
     pub extra: Extra,
 }
@@ -324,6 +326,8 @@ pub struct LinkDef {
     pub target_type: String,
     /// Physical column of the target holding the referenced value (its key).
     pub target_column: String,
+    /// Optional dangling target policy override (P1-2): `ignore`, `warn`, `reject`, or `defer`.
+    pub dangling_policy: Option<String>,
     /// Keys this server does not know, kept as stored so a save never drops them.
     pub extra: Extra,
 }
@@ -432,7 +436,14 @@ const CLASS_KEYS: &[&str] = &[
     "classification",
     "sensitivity",
 ];
-const REL_KEYS: &[&str] = &["name", "domain", "range", "cardinality", "max_count"];
+const REL_KEYS: &[&str] = &[
+    "name",
+    "domain",
+    "range",
+    "cardinality",
+    "max_count",
+    "dangling_policy",
+];
 const PROP_KEYS: &[&str] = &[
     "name",
     "type",
@@ -492,6 +503,7 @@ const LINK_KEYS: &[&str] = &[
     "target_source",
     "target_type",
     "target_column",
+    "dangling_policy",
 ];
 const ASSERT_KEYS: &[&str] = &["class", "key_column", "properties", "rank"];
 
@@ -546,6 +558,19 @@ pub(crate) fn opt_nonempty_text(
             "{what} {key} must not contain control characters"
         ))),
         other => Ok(other),
+    }
+}
+
+fn opt_dangling_policy(
+    m: &BTreeMap<String, Value>,
+    what: &str,
+) -> KResult<Option<String>> {
+    match opt_text(m, "dangling_policy", what)? {
+        None => Ok(None),
+        Some(p) if matches!(p.as_str(), "ignore" | "warn" | "reject" | "defer") => Ok(Some(p)),
+        Some(p) => Err(KError::InvalidObject(format!(
+            "{what} dangling_policy must be ignore, warn, reject or defer, not '{p}'"
+        ))),
     }
 }
 
@@ -834,6 +859,9 @@ impl OntologyDef {
             if let Some(max) = rd.max_count {
                 rm.insert("max_count".into(), Value::Int(max as i64));
             }
+            if let Some(dp) = &rd.dangling_policy {
+                rm.insert("dangling_policy".into(), Value::Text(dp.clone()));
+            }
             rels_list.push(Value::Map(rm));
         }
         m.insert("relationships".into(), Value::List(rels_list));
@@ -930,6 +958,9 @@ impl OntologyDef {
                             ("target_column", &l.target_column),
                         ] {
                             lm.insert(k.to_string(), Value::Text(v.clone()));
+                        }
+                        if let Some(dp) = &l.dangling_policy {
+                            lm.insert("dangling_policy".to_string(), Value::Text(dp.clone()));
                         }
                         Value::Map(lm)
                     })
@@ -1104,12 +1135,14 @@ impl OntologyDef {
                 })?),
             };
             let max_count = opt_u32(rm, "max_count", &what)?;
+            let dangling_policy = opt_dangling_policy(rm, &what)?;
             let rd = RelDef {
                 name,
                 domain,
                 range,
                 cardinality,
                 max_count,
+                dangling_policy,
                 extra: Extra::unknown(rm, REL_KEYS),
             };
             match relationships.entry((rd.name.clone(), rd.domain.clone())) {
@@ -1237,12 +1270,14 @@ impl OntologyDef {
                     Some(target_column),
                 ) = (name?, column?, target_source?, target_type?, target_column?)
                 {
+                    let dangling_policy = opt_dangling_policy(lm, &lw)?;
                     links.push(LinkDef {
                         name,
                         column,
                         target_source,
                         target_type,
                         target_column,
+                        dangling_policy,
                         extra: Extra::unknown(lm, LINK_KEYS),
                     });
                 }
@@ -3835,5 +3870,125 @@ mod tests {
         o.classes.get_mut("Person").unwrap().properties = vec!["ghost".into()];
         let err = o.validate().expect_err("unknown property");
         assert!(err.to_string().contains("ghost"), "{err}");
+    }
+
+    #[test]
+    fn p12_dangling_policy_round_trips_and_rejects_unknown_values() {
+        let mut o = sample_ontology();
+        let rel = RelDef {
+            name: "in_dept".into(),
+            domain: Some("Employee".into()),
+            range: Some("Department".into()),
+            cardinality: Some(Cardinality::ManyToOne),
+            max_count: Some(1),
+            dangling_policy: Some("reject".into()),
+            extra: Default::default(),
+        };
+        o.insert_relationship(rel);
+        o.mappings[0].links = vec![LinkDef {
+            name: "in_dept".into(),
+            column: "dept_id".into(),
+            target_source: "postgres".into(),
+            target_type: "departments".into(),
+            target_column: "id".into(),
+            dangling_policy: Some("defer".into()),
+            extra: Default::default(),
+        }];
+        let props = o.to_property_map();
+        let back = OntologyDef::from_property_map(&props).unwrap();
+        assert_eq!(
+            back.relationship("in_dept", Some("Employee"))
+                .unwrap()
+                .dangling_policy
+                .as_deref(),
+            Some("reject")
+        );
+        assert_eq!(
+            back.mappings[0].links[0].dangling_policy.as_deref(),
+            Some("defer")
+        );
+
+        let mut bad = o.to_property_map();
+        if let Some(Value::List(rels)) = bad.get_mut("relationships") {
+            if let Some(Value::Map(m)) = rels.iter_mut().find(|v| {
+                matches!(v, Value::Map(mm) if mm.get("name") == Some(&Value::Text("in_dept".into())))
+            }) {
+                m.insert("dangling_policy".into(), Value::Text("explode".into()));
+            }
+        }
+        assert!(OntologyDef::from_property_map(&bad).is_err());
+    }
+
+    #[test]
+    fn p12_validation_emits_rel_006_007_008_009_and_map_007() {
+        let mut o = sample_ontology();
+        // ONT-REL-006: ManyToOne with max_count=2
+        o.insert_relationship(RelDef {
+            name: "bad_max".into(),
+            domain: Some("Employee".into()),
+            range: Some("Department".into()),
+            cardinality: Some(Cardinality::ManyToOne),
+            max_count: Some(2),
+            dangling_policy: None,
+            extra: Default::default(),
+        });
+        // ONT-REL-008: self-loop cycle
+        o.insert_relationship(RelDef {
+            name: "reports_to".into(),
+            domain: Some("Employee".into()),
+            range: Some("Employee".into()),
+            cardinality: Some(Cardinality::ManyToOne),
+            max_count: Some(1),
+            dangling_policy: None,
+            extra: Default::default(),
+        });
+        // ONT-REL-009: missing domain/range
+        o.insert_relationship(RelDef {
+            name: "unscoped_rel".into(),
+            domain: None,
+            range: None,
+            cardinality: None,
+            max_count: None,
+            dangling_policy: None,
+            extra: Default::default(),
+        });
+        // ONT-REL-007: duplicate link name on same mapping
+        o.mappings[0].links = vec![
+            LinkDef {
+                name: "reports_to".into(),
+                column: "mgr_id".into(),
+                target_source: "postgres".into(),
+                target_type: "employees".into(),
+                target_column: "id".into(),
+                dangling_policy: None,
+                extra: Default::default(),
+            },
+            LinkDef {
+                name: "reports_to".into(),
+                column: "alt_mgr_id".into(),
+                target_source: "postgres".into(),
+                target_type: "employees".into(),
+                target_column: "id".into(),
+                dangling_policy: None,
+                extra: Default::default(),
+            },
+        ];
+        // ONT-MAP-007 (RG-P11-01): ttl_secs on non-cached mapping
+        o.mappings[0].storage = "stored".into();
+        o.mappings[0].ttl_secs = Some(60);
+
+        let codes: Vec<&str> = o.diagnostics().iter().map(|d| d.code()).collect();
+        for expected in [
+            "ONT-REL-006",
+            "ONT-REL-007",
+            "ONT-REL-008",
+            "ONT-REL-009",
+            "ONT-MAP-007",
+        ] {
+            assert!(
+                codes.contains(&expected),
+                "missing {expected} in {codes:?}"
+            );
+        }
     }
 }

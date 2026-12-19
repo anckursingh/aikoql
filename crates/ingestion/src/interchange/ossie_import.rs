@@ -553,6 +553,8 @@ fn aikoql_datatype(datatype: &str) -> Option<&'static str> {
         "Float" => Some("Float"),
         "Boolean" => Some("Bool"),
         "Date" => Some("Date"),
+        "Timestamp" => Some("DateTime"),
+        "Json" => Some("Json"),
         _ => None,
     }
 }
