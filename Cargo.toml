@@ -27,6 +27,7 @@ members = [
     "crates/providers/mongodb",
     "crates/providers/neo4j",
     "crates/providers/clickhouse",
+    "crates/providers/p2-connectors",
     "crates/storage/aikoql-v2",
     "crates/certification",
 ]

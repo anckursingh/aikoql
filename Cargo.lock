@@ -275,6 +275,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "aikoql-p2-connectors"
+version = "0.5.2"
+dependencies = [
+ "aikoql-kernel",
+ "mysql",
+ "serde",
+ "serde_json",
+ "ureq 2.12.1",
+]
+
+[[package]]
 name = "aikoql-postgres"
 version = "0.5.2"
 dependencies = [
