@@ -618,6 +618,209 @@ impl MongoConnector {
         })
         .map_err(|e: String| e)
     }
+
+    /// Execute a parameterized, read-only federated query against a MongoDB collection
+    /// without importing documents into the kernel (P1-1). Validates every field path
+    /// (rejecting `$`-prefixed operator injection and empty segments), builds typed BSON
+    /// filter/sort/projection documents, and caps rows at `limit`.
+    pub fn query_collection_federated(
+        &self,
+        collection: &str,
+        physical_type: &str,
+        columns: Option<&[String]>,
+        predicates: &[aikoql_kernel::ir::Predicate],
+        sort: &[aikoql_kernel::ir::SortKey],
+        limit: u64,
+        offset: u64,
+        tenant: Option<&str>,
+    ) -> Result<(Vec<KnowledgeObject>, bool), String> {
+        use aikoql_kernel::ir::{PredOp, Predicate};
+        use futures_util::StreamExt;
+        fn valid_path(field: &str) -> Result<(), String> {
+            if field.is_empty()
+                || field.contains('\0')
+                || field
+                    .split('.')
+                    .any(|seg| seg.is_empty() || seg.starts_with('$'))
+            {
+                return Err(format!(
+                    "federated pushdown: invalid MongoDB field path '{field}'"
+                ));
+            }
+            Ok(())
+        }
+        fn value_to_bson(v: &Value) -> Result<Bson, String> {
+            match v {
+                Value::Null => Ok(Bson::Null),
+                Value::Bool(b) => Ok(Bson::Boolean(*b)),
+                Value::Int(i) => Ok(Bson::Int64(*i)),
+                Value::Float(f) if f.is_finite() => Ok(Bson::Double(*f)),
+                Value::Text(s) => Ok(Bson::String(s.clone())),
+                other => Err(format!(
+                    "federated pushdown: unsupported MongoDB literal value kind ({})",
+                    std::any::type_name_of_val(other)
+                )),
+            }
+        }
+        fn compile_pred(p: &Predicate) -> Result<Document, String> {
+            match p {
+                Predicate::And(a, b) => Ok(doc! {
+                    "$and": [compile_pred(a)?, compile_pred(b)?]
+                }),
+                Predicate::Or(a, b) => Ok(doc! {
+                    "$or": [compile_pred(a)?, compile_pred(b)?]
+                }),
+                Predicate::Cmp {
+                    property,
+                    op,
+                    value,
+                } => {
+                    valid_path(property)?;
+                    if matches!(value, Value::Null) {
+                        return match op {
+                            PredOp::Eq => Ok(doc! { property.as_str(): { "$eq": Bson::Null } }),
+                            PredOp::Neq => Ok(doc! { property.as_str(): { "$ne": Bson::Null } }),
+                            _ => Err(
+                                "federated pushdown: unsupported ordering comparison on NULL"
+                                    .into(),
+                            ),
+                        };
+                    }
+                    if matches!(op, PredOp::Neq) {
+                        let b = value_to_bson(value)?;
+                        return Ok(doc! {
+                            "$and": [
+                                { property.as_str(): { "$ne": Bson::Null } },
+                                { property.as_str(): { "$ne": b } }
+                            ]
+                        });
+                    }
+                    let op_key = match op {
+                        PredOp::Eq => "$eq",
+                        PredOp::Neq => unreachable!(),
+                        PredOp::Gt => "$gt",
+                        PredOp::Lt => "$lt",
+                        PredOp::Gte => "$gte",
+                        PredOp::Lte => "$lte",
+                    };
+                    let b = value_to_bson(value)?;
+                    Ok(doc! { property.as_str(): { op_key: b } })
+                }
+            }
+        }
+
+        let filter = if predicates.is_empty() {
+            doc! {}
+        } else if predicates.len() == 1 {
+            compile_pred(&predicates[0])?
+        } else {
+            let mut parts = Vec::with_capacity(predicates.len());
+            for p in predicates {
+                parts.push(Bson::Document(compile_pred(p)?));
+            }
+            doc! { "$and": parts }
+        };
+
+        let mut sort_doc = Document::new();
+        for sk in sort {
+            valid_path(&sk.field)?;
+            sort_doc.insert(sk.field.clone(), if sk.desc { -1i32 } else { 1i32 });
+        }
+
+        let requested_names: Option<std::collections::BTreeSet<&str>> = columns
+            .filter(|l| !l.is_empty())
+            .map(|l| l.iter().map(String::as_str).collect());
+        let mut projection: Option<Document> = None;
+        if let Some(req) = &requested_names {
+            let mut pd = Document::new();
+            let refs: Vec<&str> = req.iter().copied().collect();
+            for f in &refs {
+                valid_path(f)?;
+            }
+            for f in covering(&refs) {
+                pd.insert(f, 1i32);
+            }
+            pd.insert("_id", 1i32);
+            projection = Some(pd);
+        }
+
+        let fetch_limit = limit.saturating_add(1).min(i64::MAX as u64) as i64;
+        self.block(async {
+            // Refuse views and system collections (matching count_present / sample_docs).
+            let mut meta_cur = self
+                .db
+                .list_collections()
+                .filter(doc! { "name": collection })
+                .await
+                .map_err(|e| format!("federated mongodb {collection}: {e}"))?;
+            let Some(Ok(spec)) = meta_cur.next().await else {
+                return Err(format!(
+                    "federated pushdown: collection '{collection}' not found"
+                ));
+            };
+            if !matches!(
+                spec.collection_type,
+                mongodb::results::CollectionType::Collection
+                    | mongodb::results::CollectionType::Timeseries
+            ) {
+                return Err(format!(
+                    "federated pushdown: '{collection}' is not a stored collection"
+                ));
+            }
+            let coll = self.db.collection::<Document>(collection);
+            let mut find = coll.find(filter).limit(fetch_limit);
+            if offset > 0 {
+                find = find.skip(offset);
+            }
+            if !sort_doc.is_empty() {
+                find = find.sort(sort_doc);
+            }
+            if let Some(pd) = projection {
+                find = find.projection(pd);
+            }
+            let mut cursor = find
+                .await
+                .map_err(|e| format!("federated mongodb {collection}: {e}"))?;
+            let (docs, truncated) = drain_documents(&mut cursor, collection, limit).await?;
+            let mut objects = Vec::with_capacity(docs.len());
+            for d in &docs {
+                let (mut props, koid) = document_to_ko(d, physical_type);
+                if let Some(req) = &requested_names {
+                    props.retain(|k, _| {
+                        let prefix = format!("{k}.");
+                        req.iter().any(|r| *r == k || r.starts_with(&prefix))
+                    });
+                }
+                objects.push(KnowledgeObject {
+                    koid,
+                    version: 0,
+                    commit_ts: 0,
+                    metadata: Metadata {
+                        type_name: physical_type.to_string(),
+                        tenant: tenant.map(String::from),
+                        schema_version: 1,
+                        tags: vec!["federated".into(), "source:mongodb".into()],
+                    },
+                    properties: props,
+                    semantic: None,
+                    relationships: vec![],
+                    event_refs: vec![],
+                    security: SecurityDescriptor {
+                        owner: "mongo-federated".into(),
+                        acl: vec![],
+                        classification: None,
+                    },
+                    lifecycle: Lifecycle {
+                        state: LifecycleState::Active,
+                        origin: Origin::Human,
+                    },
+                    extensions: ExtensionMap::new(),
+                });
+            }
+            Ok((objects, truncated))
+        })
+        .map_err(|e: String| e)
+    }
 }
 
 // ---------------------------------------------------------------------------

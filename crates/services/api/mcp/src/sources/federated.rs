@@ -127,13 +127,11 @@ pub(crate) fn execute_plan(
     let dialect = match src.kind {
         SourceKind::Sqlite => "sqlite",
         SourceKind::Postgres => "postgres",
-        other => {
-            return Err(format!(
-                "federated pushdown is not supported for source kind '{}'",
-                other.as_str()
-            ))
-        }
+        SourceKind::Clickhouse => "clickhouse",
+        SourceKind::Mongodb => "mongodb",
+        SourceKind::Neo4j => "neo4j",
     };
+    let database = src.database.clone().unwrap_or_default();
     let table = container_of(&mapping.source, &mapping.physical_type).to_string();
     let conn = src.connection()?;
     let timeout = Duration::from_secs(src.timeout_secs.clamp(1, 120));
@@ -183,7 +181,55 @@ pub(crate) fn execute_plan(
                     tenant_owned.as_deref(),
                 )
             }
-            _ => unreachable!("checked above"),
+            SourceKind::Clickhouse => {
+                let c = aikoql_clickhouse::ClickHouseConnector::connect_with_timeout(
+                    &conn_c,
+                    &database,
+                    Some(ms),
+                )?;
+                let schema = c.introspect_table(&table_c)?;
+                c.query_table_federated(
+                    &schema,
+                    &phys,
+                    pd.columns.as_deref(),
+                    &pd.predicates,
+                    &pd.sort,
+                    effective_limit,
+                    pd.offset,
+                    tenant_owned.as_deref(),
+                )
+            }
+            SourceKind::Mongodb => {
+                let c = aikoql_mongodb::MongoConnector::connect_with_timeout(
+                    &conn_c,
+                    &database,
+                    Some(ms),
+                )?
+                .with_deadline(left());
+                c.query_collection_federated(
+                    &table_c,
+                    &phys,
+                    pd.columns.as_deref(),
+                    &pd.predicates,
+                    &pd.sort,
+                    effective_limit,
+                    pd.offset,
+                    tenant_owned.as_deref(),
+                )
+            }
+            SourceKind::Neo4j => {
+                let c = super::introspect::neo4j_connector(&conn_c, ms)?;
+                c.query_nodes_federated(
+                    &table_c,
+                    &phys,
+                    pd.columns.as_deref(),
+                    &pd.predicates,
+                    &pd.sort,
+                    effective_limit,
+                    pd.offset,
+                    tenant_owned.as_deref(),
+                )
+            }
         }
     })
     .map_err(|e| scrub(&e, &conn))?;
@@ -221,8 +267,8 @@ pub(crate) fn execute_plan(
 /// Outcome of a federated `Join` or `Aggregate` pipeline.
 pub(crate) struct FederatedPipelineOutcome {
     pub row_set: aikoql_runtime::RowSet,
-    pub left_dialect: &'static str,
-    pub left_table: String,
+    pub left_dialect: Option<&'static str>,
+    pub left_table: Option<String>,
     pub left_rows: usize,
     pub left_truncated: bool,
     pub join_execution: Option<&'static str>,
@@ -373,13 +419,16 @@ pub(crate) fn execute_pipeline(
     tenant: Option<&str>,
 ) -> Result<FederatedPipelineOutcome, String> {
     let mode = is_pipeline_eligible(plan)?;
+    let left_is_ext_fed = left_mapping.storage == "federated"
+        && left_mapping.source != "kernel"
+        && left_mapping.source != "native";
     if mode == "pushdown" {
         let out = execute_plan(k, left_mapping, plan, tenant)?;
         let n = out.objects.len();
         return Ok(FederatedPipelineOutcome {
             row_set: aikoql_runtime::RowSet::Objects(out.objects),
-            left_dialect: out.dialect,
-            left_table: out.table,
+            left_dialect: Some(out.dialect),
+            left_table: Some(out.table),
             left_rows: n,
             left_truncated: out.truncated,
             join_execution: None,
@@ -418,24 +467,45 @@ pub(crate) fn execute_pipeline(
         description: None,
     };
     let left_pd = extract_pushdown(&left_plan)?;
-    let left_out = execute_plan(k, left_mapping, &left_plan, tenant)?;
-    if left_out.truncated {
-        return Err(
-            "federated join/aggregate refused: left source exceeded row cap (truncated result would be incomplete)"
-                .into(),
-        );
-    }
     let role_refs: Vec<&str> = left_pd.scan_roles.iter().map(String::as_str).collect();
     let mut caller = crate::Subject::with_roles(&left_pd.scan_subject, &role_refs);
     caller.tenant = left_pd.scan_tenant.clone();
 
+    let (left_dialect, left_table, mut base_objects): (
+        Option<&'static str>,
+        Option<String>,
+        Vec<KnowledgeObject>,
+    ) = if left_is_ext_fed {
+        let left_out = execute_plan(k, left_mapping, &left_plan, tenant)?;
+        if left_out.truncated {
+            return Err(
+                "federated join/aggregate refused: left source exceeded row cap (truncated result would be incomplete)"
+                    .into(),
+            );
+        }
+        (
+            Some(left_out.dialect),
+            Some(left_out.table),
+            left_out.objects,
+        )
+    } else {
+        // Materialized left side joining a federated right side: execute left pipeline in kernel.
+        let rs = aikoql_runtime::Interpreter::execute(k, &left_plan).map_err(|e| e.to_string())?;
+        let kos = match rs {
+            aikoql_runtime::RowSet::Objects(kos) => kos,
+            _ => {
+                return Err(
+                    "federated join requires object rows from materialized left side".into(),
+                )
+            }
+        };
+        (None, None, kos)
+    };
+    let left_rows = base_objects.len();
     let mut right_executions = Vec::new();
     let mut join_execution = None;
     let mut aggregate_execution = None;
-
     let mut joined_pairs: Option<Vec<(KnowledgeObject, Option<KnowledgeObject>)>> = None;
-    let mut base_objects: Vec<KnowledgeObject> = left_out.objects;
-    let left_rows = base_objects.len();
 
     if let Some(IrOp::Join {
         right_type,
@@ -545,7 +615,11 @@ pub(crate) fn execute_pipeline(
                             .unwrap_or(aikoql_kernel::Value::Null)
                     })
                     .collect();
-                let kh = format!("{key:?}");
+                let kh: String = key
+                    .iter()
+                    .map(|v| value_key(v).unwrap_or_else(|| format!("{v:?}")))
+                    .collect::<Vec<_>>()
+                    .join("\u{1f}");
                 let i = match idx.get(&kh) {
                     Some(&i) => i,
                     None => {
@@ -588,8 +662,8 @@ pub(crate) fn execute_pipeline(
         }
         return Ok(FederatedPipelineOutcome {
             row_set: aikoql_runtime::RowSet::Grouped(out_groups),
-            left_dialect: left_out.dialect,
-            left_table: left_out.table,
+            left_dialect,
+            left_table,
             left_rows,
             left_truncated: false,
             join_execution,
@@ -621,8 +695,8 @@ pub(crate) fn execute_pipeline(
     }
     Ok(FederatedPipelineOutcome {
         row_set: aikoql_runtime::RowSet::Joined(pairs),
-        left_dialect: left_out.dialect,
-        left_table: left_out.table,
+        left_dialect,
+        left_table,
         left_rows,
         left_truncated: false,
         join_execution,
@@ -1026,5 +1100,94 @@ mod tests {
         let t = make_ko(Value::Text("z".into()));
         let n = make_ko(Value::Int(1));
         assert!(compute_agg(&AggFunc::Min, &Some("v".into()), &[&t, &n]).is_err());
+    }
+
+    #[test]
+    fn p11_materialized_left_join_federated_right() {
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        let pid = std::process::id();
+        let db_custs = std::env::temp_dir().join(format!("p11-mat-fed-custs-{pid}.sqlite"));
+        let _ = std::fs::remove_file(&db_custs);
+        {
+            let c = rusqlite::Connection::open(&db_custs).unwrap();
+            c.execute_batch(
+                "CREATE TABLE customers (id INTEGER PRIMARY KEY, cname TEXT);
+                 INSERT INTO customers VALUES (10, 'Acme'), (20, 'Beta');",
+            )
+            .unwrap();
+        }
+        let s_custs = sqlite_source("custsrc", None);
+        with_test_sources(vec![s_custs], vec![("custsrc".into(), conn(&db_custs))], || {
+            crate::tools::tool_save_ontology(
+                &k,
+                &json!({
+                    "subject": "admin",
+                    "roles": ["admin"],
+                    "definition": {
+                        "namespace": "p11matfed",
+                        "version": "1",
+                        "classes": [
+                            {"name": "LocalOrder", "properties": ["order_id", "cust_id"]},
+                            {"name": "RemoteCustomer", "properties": ["id", "cname"]}
+                        ],
+                        "property_defs": [
+                            {"name": "order_id", "type": "Int"},
+                            {"name": "cust_id", "type": "Int"},
+                            {"name": "id", "type": "Int"},
+                            {"name": "cname", "type": "Text"}
+                        ],
+                        "mappings": [
+                            {
+                                "source": "kernel",
+                                "physical_type": "local_orders",
+                                "class": "LocalOrder",
+                                "property_map": {"order_id": "order_id", "cust_id": "cust_id"}
+                            },
+                            {
+                                "source": "custsrc",
+                                "physical_type": "custsrc:customers",
+                                "class": "RemoteCustomer",
+                                "identity": ["id"],
+                                "storage": "federated",
+                                "property_map": {"id": "id", "cname": "cname"}
+                            }
+                        ]
+                    }
+                }),
+            )
+            .unwrap();
+            crate::tools::tool_remember(
+                &k,
+                &json!({"subject": "admin", "roles": ["admin"], "type_name": "local_orders", "properties": {"order_id": 1, "cust_id": 10}}),
+            )
+            .unwrap();
+            crate::tools::tool_remember(
+                &k,
+                &json!({"subject": "admin", "roles": ["admin"], "type_name": "local_orders", "properties": {"order_id": 2, "cust_id": 99}}),
+            )
+            .unwrap();
+            let ans = crate::tools::query::tool_aikoql(
+                &k,
+                &json!({
+                    "query": "MATCH LocalOrder JOIN RemoteCustomer ON cust_id == id RETURN *",
+                    "subject": "admin",
+                    "roles": ["admin"]
+                }),
+            )
+            .unwrap();
+            let rows = ans["results"].as_array().unwrap();
+            assert_eq!(rows.len(), 1, "{ans}");
+            assert_eq!(rows[0]["properties"]["order_id"], json!(1));
+            assert_eq!(
+                ans["provenance"]["joins"][0]["joined"][0]["execution"],
+                json!("federated")
+            );
+            assert_eq!(
+                ans["provenance"]["joins"][0]["joined"][0]["dialect"],
+                json!("sqlite")
+            );
+        });
+        let _ = std::fs::remove_file(&db_custs);
     }
 }
