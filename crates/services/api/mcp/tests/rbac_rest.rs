@@ -230,7 +230,7 @@ fn viewer_blocked_on_write_tools() {
         resp["error"]["message"]
             .as_str()
             .unwrap_or("")
-            .contains("viewer"),
+            .contains("read-only role is read-only"),
         "{resp}"
     );
 }
@@ -251,7 +251,7 @@ fn viewer_write_gate_holds_without_metrics_listener() {
         resp["error"]["message"]
             .as_str()
             .unwrap_or("")
-            .contains("viewer"),
+            .contains("read-only role is read-only"),
         "{resp}"
     );
     // a read tool stays reachable on the same connection shape
@@ -536,7 +536,7 @@ fn unlicensed_tcp_token_roles_and_a_read_only_viewer() {
         viewer["error"]["message"]
             .as_str()
             .unwrap_or("")
-            .contains("viewer role is read-only"),
+            .contains("read-only role is read-only"),
         "{viewer}"
     );
     let viewer_read = mcp_call(mcp_port, "vtok", "recall", &json!({"query": "anything"}));
