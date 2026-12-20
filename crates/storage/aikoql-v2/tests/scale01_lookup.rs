@@ -49,9 +49,10 @@ fn direct_and_generic_reads_report_their_segment_work() {
     assert_eq!(db.get_object(newest, b"missing").unwrap(), None);
     let after_fallback = db.object_lookup_stats();
     assert_eq!(after_fallback.calls - before_fallback.calls, 1);
+    // SCALE-05 prunes every segment whose key range excludes b"missing".
     assert_eq!(
         after_fallback.fallback_segment_checks - before_fallback.fallback_segment_checks,
-        8
+        0
     );
 
     let before_generic = db.read_path_stats();

@@ -1766,7 +1766,21 @@ impl Db {
         }
         let mut fallback_checks = 0;
         let result = (|| {
-            for seg in segments.iter().rev() {
+            let l1_prefix = self.ctrl_resolve_read().l1_routed_prefix;
+            let (l0, l1) = match l1_prefix {
+                Some(prefix) if prefix <= segments.len() => {
+                    let (l1, l0) = segments.split_at(prefix);
+                    let (start, end) = l1_candidate_bounds(l1, key);
+                    (l0, &l1[start..end])
+                }
+                _ => (&segments[..], &segments[..0]),
+            };
+            for seg in l0
+                .iter()
+                .rev()
+                .filter(|seg| key_in_segment(seg, key))
+                .chain(l1.iter().rev())
+            {
                 fallback_checks += 1;
                 if let Some(e) = seg.get_by_rid(key, rid)? {
                     return Ok(if e.flags & FLAG_DELETE != 0 {
