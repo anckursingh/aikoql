@@ -23,8 +23,11 @@ fn measure_config(name: &str, shard_count: u16, keys: u32, reads: u32) {
 
     let t_write = Instant::now();
     for i in 0..keys {
-        db.put(format!("obj:{i:06}").as_bytes(), b"payload-value-0123456789")
-            .unwrap();
+        db.put(
+            format!("obj:{i:06}").as_bytes(),
+            b"payload-value-0123456789",
+        )
+        .unwrap();
     }
     db.flush_all().unwrap();
     let write_s = t_write.elapsed().as_secs_f64();

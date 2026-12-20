@@ -131,14 +131,16 @@ impl ShardedDb {
         base_config: &Config,
     ) -> Result<Self, FormatError> {
         if shard_count == 0 {
-            return Err(FormatError::Invalid("shard_count must be at least 1".into()));
+            return Err(FormatError::Invalid(
+                "shard_count must be at least 1".into(),
+            ));
         }
         let root = root.as_ref().to_path_buf();
         std::fs::create_dir_all(&root).map_err(|e| FormatError::Io(e.to_string()))?;
         let meta_path = root.join("SHARDS");
         if meta_path.exists() {
-            let text = std::fs::read_to_string(&meta_path)
-                .map_err(|e| FormatError::Io(e.to_string()))?;
+            let text =
+                std::fs::read_to_string(&meta_path).map_err(|e| FormatError::Io(e.to_string()))?;
             let recorded: u16 = text.trim().parse().map_err(|_| {
                 FormatError::Corrupt(format!("invalid shard count metadata: {text:?}"))
             })?;
@@ -241,41 +243,41 @@ impl ShardedDb {
                 }
                 let shard_keys: Vec<&[u8]> = entries.iter().map(|&(_, k)| k).collect();
                 let vals = self.shards[sid].get_many(&shard_keys)?;
-                for ((orig_pos, _), val) in entries.into_iter().zip(vals.into_iter()) {
+                for ((orig_pos, _), val) in entries.into_iter().zip(vals) {
                     results[orig_pos] = val;
                 }
             }
             return Ok(results);
         }
 
-        let shard_results: Vec<Result<Vec<(usize, Option<Vec<u8>>)>, FormatError>> =
-            std::thread::scope(|s| {
-                let handles: Vec<_> = buckets
-                    .into_iter()
-                    .enumerate()
-                    .filter(|(_, entries)| !entries.is_empty())
-                    .map(|(sid, entries)| {
-                        let shard = &self.shards[sid];
-                        s.spawn(move || {
-                            let shard_keys: Vec<&[u8]> = entries.iter().map(|&(_, k)| k).collect();
-                            let vals = shard.get_many(&shard_keys)?;
-                            Ok(entries
-                                .into_iter()
-                                .zip(vals.into_iter())
-                                .map(|((orig_pos, _), v)| (orig_pos, v))
-                                .collect())
-                        })
+        type ShardBatchResult = Result<Vec<(usize, Option<Vec<u8>>)>, FormatError>;
+        let shard_results: Vec<ShardBatchResult> = std::thread::scope(|s| {
+            let handles: Vec<_> = buckets
+                .into_iter()
+                .enumerate()
+                .filter(|(_, entries)| !entries.is_empty())
+                .map(|(sid, entries)| {
+                    let shard = &self.shards[sid];
+                    s.spawn(move || {
+                        let shard_keys: Vec<&[u8]> = entries.iter().map(|&(_, k)| k).collect();
+                        let vals = shard.get_many(&shard_keys)?;
+                        Ok(entries
+                            .into_iter()
+                            .zip(vals)
+                            .map(|((orig_pos, _), v)| (orig_pos, v))
+                            .collect())
                     })
-                    .collect();
-                handles
-                    .into_iter()
-                    .map(|h| {
-                        h.join().unwrap_or_else(|_| {
-                            Err(FormatError::Io("shard get_many worker panicked".into()))
-                        })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| {
+                    h.join().unwrap_or_else(|_| {
+                        Err(FormatError::Io("shard get_many worker panicked".into()))
                     })
-                    .collect()
-            });
+                })
+                .collect()
+        });
 
         for res in shard_results {
             for (orig_pos, val) in res? {
@@ -300,7 +302,12 @@ impl ShardedDb {
             next_start: Option<Vec<u8>>,
             exhausted: bool,
         }
-        fn refill(db: &Db, prefix: &[u8], cur: &mut ShardCursor, page: usize) -> Result<(), FormatError> {
+        fn refill(
+            db: &Db,
+            prefix: &[u8],
+            cur: &mut ShardCursor,
+            page: usize,
+        ) -> Result<(), FormatError> {
             if cur.exhausted {
                 return Ok(());
             }
@@ -319,7 +326,8 @@ impl ShardedDb {
 
         let page = limit.min(PAGE_SIZE);
         let mut cursors: Vec<ShardCursor> = Vec::with_capacity(self.shards.len());
-        let mut heap: BinaryHeap<Reverse<(Vec<u8>, usize, Vec<u8>)>> = BinaryHeap::new();
+        type HeapEntry = Reverse<(Vec<u8>, usize, Vec<u8>)>;
+        let mut heap: BinaryHeap<HeapEntry> = BinaryHeap::new();
 
         for (sid, shard) in self.shards.iter().enumerate() {
             let mut cur = ShardCursor {
@@ -366,7 +374,9 @@ impl ShardedDb {
         base_config: &Config,
     ) -> Result<(ShardedDb, ReshardReport), FormatError> {
         if new_shard_count == 0 {
-            return Err(FormatError::Invalid("new_shard_count must be at least 1".into()));
+            return Err(FormatError::Invalid(
+                "new_shard_count must be at least 1".into(),
+            ));
         }
         let new_root = new_root.as_ref();
         if new_root == self.root {

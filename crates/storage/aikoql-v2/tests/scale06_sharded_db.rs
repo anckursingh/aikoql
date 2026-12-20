@@ -19,7 +19,11 @@ fn jump_router_is_deterministic_balanced_and_minimizes_reshard_movement() {
         bytes[..4].copy_from_slice(&i.to_le_bytes());
         let oid = ObjectId(bytes);
         let s8 = r8.shard_for_object(oid);
-        assert_eq!(s8, r8.shard_for_object(oid), "routing must be deterministic");
+        assert_eq!(
+            s8,
+            r8.shard_for_object(oid),
+            "routing must be deterministic"
+        );
         counts[usize::from(s8.0)] += 1;
         if r9.shard_for_object(oid) != s8 {
             moved += 1;

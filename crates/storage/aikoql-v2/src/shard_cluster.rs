@@ -93,8 +93,8 @@ impl ShardReplicaGroup {
         let state_path = root.join("GROUP_STATE");
         let (mut epoch, mut leader_idx) = (1u64, 0usize);
         if state_path.exists() {
-            let text = std::fs::read_to_string(&state_path)
-                .map_err(|e| FormatError::Io(e.to_string()))?;
+            let text =
+                std::fs::read_to_string(&state_path).map_err(|e| FormatError::Io(e.to_string()))?;
             let parts: Vec<&str> = text.split_whitespace().collect();
             if parts.len() >= 2 {
                 epoch = parts[0].parse().unwrap_or(1).max(1);
