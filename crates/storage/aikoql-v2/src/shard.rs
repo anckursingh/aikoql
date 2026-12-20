@@ -387,6 +387,7 @@ impl ShardedDb {
             ..Default::default()
         };
         const PAGE_SIZE: usize = 512;
+        let dst_count = target.shards.len();
         for (src_sid, shard) in self.shards.iter().enumerate() {
             let mut start: Vec<u8> = Vec::new();
             loop {
@@ -396,6 +397,8 @@ impl ShardedDb {
                     let next = rows.pop().unwrap();
                     start = next.0;
                 }
+                let mut dst_buckets: Vec<Vec<(Vec<u8>, Vec<u8>)>> =
+                    (0..dst_count).map(|_| Vec::new()).collect();
                 for (k, v) in rows {
                     report.total_keys_scanned += 1;
                     let dst_sid = usize::from(target.router.shard_for_key(&k).0);
@@ -404,7 +407,35 @@ impl ShardedDb {
                     } else {
                         report.keys_moved += 1;
                     }
-                    target.shards[dst_sid].put(&k, &v)?;
+                    dst_buckets[dst_sid].push((k, v));
+                }
+                // Write target shard buckets in parallel across independent shard locks/WALs.
+                let outcomes: Vec<Result<(), FormatError>> = std::thread::scope(|s| {
+                    let handles: Vec<_> = dst_buckets
+                        .into_iter()
+                        .enumerate()
+                        .filter(|(_, batch)| !batch.is_empty())
+                        .map(|(dst_sid, batch)| {
+                            let dst_shard = &target.shards[dst_sid];
+                            s.spawn(move || {
+                                for (k, v) in batch {
+                                    dst_shard.put(&k, &v)?;
+                                }
+                                Ok(())
+                            })
+                        })
+                        .collect();
+                    handles
+                        .into_iter()
+                        .map(|h| {
+                            h.join().unwrap_or_else(|_| {
+                                Err(FormatError::Io("reshard write worker panicked".into()))
+                            })
+                        })
+                        .collect()
+                });
+                for outcome in outcomes {
+                    outcome?;
                 }
                 if !has_more {
                     break;

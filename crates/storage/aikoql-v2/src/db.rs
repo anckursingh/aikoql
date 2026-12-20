@@ -2133,24 +2133,22 @@ impl Db {
             }
             _ => (&segments[..], &segments[..0]),
         };
+        let mut l0_skipped = 0u64;
         for seg in l0
             .iter()
             .rev()
-            .filter(|seg| key_in_segment(seg, key))
+            .filter(|seg| {
+                let keep = key_in_segment(seg, key);
+                if !keep {
+                    l0_skipped += 1;
+                }
+                keep
+            })
             .chain(l1.iter().rev())
         {
             self.stats
                 .segments_considered
                 .fetch_add(1, Ordering::Relaxed);
-            // SE2-M9 — key-range skip: a segment whose [key_min, key_max]
-            // excludes the target cannot hold it; skip before the bloom is
-            // even probed. Considered counts the iteration.
-            if key < seg.key_min() || key > seg.key_max() {
-                self.stats
-                    .segments_range_skipped
-                    .fetch_add(1, Ordering::Relaxed);
-                continue;
-            }
             // SE2-M7 — bloom pre-check: false positives possible, false
             // negatives never (M1 pin), so skipping a segment the bloom
             // rejects is answer-preserving; it just saves the probe.
@@ -2171,12 +2169,22 @@ impl Db {
                 .segments_index_searched
                 .fetch_add(1, Ordering::Relaxed);
             if let Some(e) = seg.get(key)? {
+                if l0_skipped > 0 {
+                    self.stats
+                        .segments_range_skipped
+                        .fetch_add(l0_skipped, Ordering::Relaxed);
+                }
                 return Ok(if e.flags & FLAG_DELETE != 0 {
                     None // tombstone: shadow everything older
                 } else {
                     Some(e.value)
                 });
             }
+        }
+        if l0_skipped > 0 {
+            self.stats
+                .segments_range_skipped
+                .fetch_add(l0_skipped, Ordering::Relaxed);
         }
         Ok(None)
     }

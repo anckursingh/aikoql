@@ -232,14 +232,33 @@ impl ShardReplicaGroup {
         };
         let mut acks = 0usize;
         let mut last_err: Option<FormatError> = None;
-        for idx in 0..self.replicas.len() {
-            // Skip offline replicas AND lagging replicas so we never create a causal gap.
-            if !self.online[idx] || self.applied_seq[idx] != expected_prev {
-                continue;
-            }
-            match apply_op(&self.replicas[idx], &entry.op) {
+        let op_ref = &entry.op;
+        let outcomes: Vec<(usize, Result<(), FormatError>)> = std::thread::scope(|s| {
+            let handles: Vec<_> = (0..self.replicas.len())
+                .filter(|&idx| self.online[idx] && self.applied_seq[idx] == expected_prev)
+                .map(|idx| {
+                    let replica = &self.replicas[idx];
+                    s.spawn(move || (idx, apply_op(replica, op_ref)))
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| {
+                    h.join().unwrap_or_else(|_| {
+                        (
+                            usize::MAX,
+                            Err(FormatError::Io("replica write worker panicked".into())),
+                        )
+                    })
+                })
+                .collect()
+        });
+        for (idx, res) in outcomes {
+            match res {
                 Ok(()) => {
-                    self.applied_seq[idx] = seq;
+                    if idx < self.applied_seq.len() {
+                        self.applied_seq[idx] = seq;
+                    }
                     acks += 1;
                 }
                 Err(e) => {
