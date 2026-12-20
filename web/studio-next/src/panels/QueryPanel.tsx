@@ -231,6 +231,28 @@ export function QueryPanel({
             </div>
           )}
 
+          <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--border)] bg-[var(--surface-elevated)]/60 px-3.5 py-1.5">
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--muted)] mr-1">
+              Templates:
+            </span>
+            {[
+              { label: "All (25)", q: "MATCH * LIMIT 25" },
+              { label: "Ontologies", q: "MATCH aikoql:ontology LIMIT 25" },
+              { label: "Memories", q: "MATCH aikoql:memory LIMIT 25" },
+              { label: "Contradictions", q: "MATCH aikoql:contradiction LIMIT 25" },
+              { label: "Explain", q: "EXPLAIN MATCH * LIMIT 25" },
+            ].map((tpl) => (
+              <button
+                key={tpl.label}
+                type="button"
+                onClick={() => setQuery(tpl.q)}
+                className="rounded border border-[var(--border)] bg-[var(--bg)] px-2 py-0.5 font-mono text-[11px] text-[var(--text)] hover:border-[var(--accent)] hover:text-[var(--accent)] cursor-pointer"
+              >
+                {tpl.label}
+              </button>
+            ))}
+          </div>
+
           <textarea
             value={query}
             onChange={(e) => setQuery(e.target.value)}
