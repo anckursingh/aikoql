@@ -57,13 +57,14 @@ fn direct_and_generic_reads_report_their_segment_work() {
     let before_generic = db.read_path_stats();
     assert_eq!(db.get(b"generic-0").unwrap(), Some(b"v".to_vec()));
     let after_generic = db.read_path_stats();
+    // SCALE-04 prunes the 7 newer L0 segments whose key ranges do not cover b"generic-0".
     assert_eq!(
         after_generic.segments_considered - before_generic.segments_considered,
-        8
+        1
     );
     let (identity, replica, placement) = db.directory_resident_bytes();
     eprintln!(
-        "SCALE01 segments=8 direct_segment_checks=0 direct_index_lookups=1 generic_segments_considered=8 directory_bytes={} segment_index_bytes={}",
+        "SCALE01 segments=8 direct_segment_checks=0 direct_index_lookups=1 generic_segments_considered=1 directory_bytes={} segment_index_bytes={}",
         identity + replica + placement,
         db.segment_index_resident_bytes()
     );

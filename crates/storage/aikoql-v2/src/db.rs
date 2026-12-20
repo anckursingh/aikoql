@@ -2109,7 +2109,12 @@ impl Db {
             }
             _ => (&segments[..], &segments[..0]),
         };
-        for seg in l0.iter().rev().chain(l1.iter().rev()) {
+        for seg in l0
+            .iter()
+            .rev()
+            .filter(|seg| key_in_segment(seg, key))
+            .chain(l1.iter().rev())
+        {
             self.stats
                 .segments_considered
                 .fetch_add(1, Ordering::Relaxed);
@@ -3308,6 +3313,14 @@ fn l1_candidate_bounds(l1: &[Arc<SegmentReader>], key: &[u8]) -> (usize, usize) 
     (start, end)
 }
 
+fn key_in_segment(seg: &SegmentReader, key: &[u8]) -> bool {
+    key >= seg.key_min() && key <= seg.key_max()
+}
+
+fn any_key_in_segment(seg: &SegmentReader, keys: &[&[u8]], remaining: &[usize]) -> bool {
+    remaining.iter().any(|&pos| key_in_segment(seg, keys[pos]))
+}
+
 fn batch_segment_indices(
     segments: &[Arc<SegmentReader>],
     l1_routed_prefix: Option<usize>,
@@ -3315,7 +3328,15 @@ fn batch_segment_indices(
     remaining: &[usize],
 ) -> Vec<usize> {
     let Some(prefix) = l1_routed_prefix.filter(|&p| p <= segments.len()) else {
-        return (0..segments.len()).collect();
+        // SCALE-04: even when the manifest is not a sorted non-overlapping L1 prefix
+        // (uncompacted L0, interleaved levels, or overlapping L1), prune segments whose
+        // key range covers none of the requested keys while preserving ascending order
+        // (so callers still iterate newest-first).
+        return segments
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, seg)| any_key_in_segment(seg, keys, remaining).then_some(idx))
+            .collect();
     };
     let l1 = &segments[..prefix];
     let mut candidates = Vec::new();
@@ -3325,7 +3346,12 @@ fn batch_segment_indices(
     }
     candidates.sort_unstable();
     candidates.dedup();
-    candidates.extend(prefix..segments.len());
+    // SCALE-04: prune trailing L0 segments that do not overlap any requested key.
+    for (offset, seg) in segments[prefix..].iter().enumerate() {
+        if any_key_in_segment(seg, keys, remaining) {
+            candidates.push(prefix + offset);
+        }
+    }
     candidates
 }
 
