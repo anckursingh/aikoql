@@ -407,16 +407,19 @@ pub fn export(
             ConstraintCheck::AllowedValues { property, values } => match property {
                 SemanticRef::Property { class, property } => {
                     let key = (class.as_str(), property.as_str());
-                    if allowed_values.contains_key(&key) {
-                        report.push(loss_entry(
-                            format!("/constraints/{c_idx}"),
-                            "constraint",
-                            Disposition::Dropped,
-                            "AIKOQL_EXTENSION",
-                            "duplicate AllowedValues constraint for same property dropped",
-                        ));
-                    } else {
-                        allowed_values.insert(key, values.clone());
+                    match allowed_values.entry(key) {
+                        std::collections::btree_map::Entry::Occupied(_) => {
+                            report.push(loss_entry(
+                                format!("/constraints/{c_idx}"),
+                                "constraint",
+                                Disposition::Dropped,
+                                "AIKOQL_EXTENSION",
+                                "duplicate AllowedValues constraint for same property dropped",
+                            ));
+                        }
+                        std::collections::btree_map::Entry::Vacant(slot) => {
+                            slot.insert(values.clone());
+                        }
                     }
                 }
                 _ => {
@@ -432,16 +435,19 @@ pub fn export(
             ConstraintCheck::Range { property, min, max } => match property {
                 SemanticRef::Property { class, property } => {
                     let key = (class.as_str(), property.as_str());
-                    if ranges.contains_key(&key) {
-                        report.push(loss_entry(
-                            format!("/constraints/{c_idx}"),
-                            "constraint",
-                            Disposition::Dropped,
-                            "AIKOQL_EXTENSION",
-                            "duplicate Range constraint for same property dropped",
-                        ));
-                    } else {
-                        ranges.insert(key, (min.clone(), max.clone()));
+                    match ranges.entry(key) {
+                        std::collections::btree_map::Entry::Occupied(_) => {
+                            report.push(loss_entry(
+                                format!("/constraints/{c_idx}"),
+                                "constraint",
+                                Disposition::Dropped,
+                                "AIKOQL_EXTENSION",
+                                "duplicate Range constraint for same property dropped",
+                            ));
+                        }
+                        std::collections::btree_map::Entry::Vacant(slot) => {
+                            slot.insert((min.clone(), max.clone()));
+                        }
                     }
                 }
                 _ => {

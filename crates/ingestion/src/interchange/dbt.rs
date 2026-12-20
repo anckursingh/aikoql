@@ -835,20 +835,18 @@ pub fn import(
                 extra: Default::default(),
             });
             let rel_key = (link_name.clone(), Some(fk.src_class.clone()));
-            if !definition.relationships.contains_key(&rel_key) {
-                definition.relationships.insert(
-                    rel_key,
-                    RelDef {
-                        name: link_name,
-                        domain: Some(fk.src_class),
-                        range: Some(t_class.clone()),
-                        cardinality: Some(Cardinality::ManyToOne),
-                        max_count: None,
-                        dangling_policy: None,
-                        extra: Default::default(),
-                    },
-                );
-            }
+            definition
+                .relationships
+                .entry(rel_key)
+                .or_insert_with(|| RelDef {
+                    name: link_name,
+                    domain: Some(fk.src_class),
+                    range: Some(t_class.clone()),
+                    cardinality: Some(Cardinality::ManyToOne),
+                    max_count: None,
+                    dangling_policy: None,
+                    extra: Default::default(),
+                });
             mapped(&mut report, fk.path, "entity");
         } else {
             dropped(
