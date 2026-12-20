@@ -1,0 +1,255 @@
+//! SCALE-06 — deterministic consistent shard router and partitioned `ShardedDb`.
+//!
+//! Routes object-scoped operations (`put_object`, `get_object`) by `ObjectId`
+//! and generic key operations (`put`, `get`, `delete`, `get_many`) by key using
+//! jump consistent hashing (Lamping & Veach, 2014) over a platform-independent
+//! FNV-1a 64-bit digest. Every shard is an independent `Db` under
+//! `<root>/shard-NNNN`, bounding per-shard resident directory maps, segment
+//! lookup tables, WAL replay, and compaction work to roughly `1 / shard_count`.
+//!
+//! Scope: single-node multi-shard partitioning. Cross-node Raft replication per
+//! shard, online resharding/rebalancing, and distributed range-scan merge
+//! iterators are intentionally separate follow-on phases.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::compaction::CompactStats;
+use crate::db::{Config, Db};
+use crate::format::FormatError;
+use crate::identity::ObjectId;
+
+/// Zero-based index of a shard within a `ShardedDb`.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub struct ShardId(pub u16);
+
+/// Deterministic jump-consistent-hash router.
+///
+/// Guarantees:
+/// - **Platform-independent**: uses FNV-1a 64-bit + integer jump hashing.
+/// - **Minimal movement**: increasing `shard_count` from `n` to `n + 1` moves
+///   only `~1 / (n + 1)` of keys (never reshuffles the entire keyspace).
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct ShardRouter {
+    shard_count: u16,
+}
+
+impl ShardRouter {
+    /// Create a router for `shard_count` shards. Panics if `shard_count == 0`.
+    pub fn new(shard_count: u16) -> Self {
+        assert!(shard_count > 0, "shard_count must be at least 1");
+        Self { shard_count }
+    }
+
+    /// Number of shards managed by this router.
+    pub fn shard_count(self) -> u16 {
+        self.shard_count
+    }
+
+    /// Route an `ObjectId` to its owning shard.
+    pub fn shard_for_object(self, oid: ObjectId) -> ShardId {
+        self.shard_for_bytes(&oid.0)
+    }
+
+    /// Route a generic byte key to its owning shard.
+    pub fn shard_for_key(self, key: &[u8]) -> ShardId {
+        self.shard_for_bytes(key)
+    }
+
+    fn shard_for_bytes(self, bytes: &[u8]) -> ShardId {
+        let hash = fnv1a_64(bytes);
+        ShardId(jump_consistent_hash(hash, u32::from(self.shard_count)) as u16)
+    }
+}
+
+/// Platform-independent FNV-1a 64-bit hash.
+pub fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+/// Jump consistent hash (Lamping & Veach, 2014): maps `key` into `0..num_buckets`
+/// with uniform balance and minimal key movement when `num_buckets` grows.
+pub fn jump_consistent_hash(mut key: u64, num_buckets: u32) -> u32 {
+    debug_assert!(num_buckets > 0);
+    let mut b: i64 = -1;
+    let mut j: i64 = 0;
+    while j < i64::from(num_buckets) {
+        b = j;
+        key = key.wrapping_mul(2_862_933_555_777_941_757).wrapping_add(1);
+        let denom = ((key >> 33) + 1) as f64;
+        j = ((b + 1) as f64 * ((1u64 << 31) as f64 / denom)) as i64;
+    }
+    b as u32
+}
+
+/// Summary of routing and resident memory across all shards.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ShardedSummary {
+    pub shard_count: usize,
+    pub total_segments: u64,
+    pub total_directory_bytes: usize,
+    pub total_segment_index_bytes: usize,
+    pub max_shard_directory_bytes: usize,
+    pub shard_segment_counts: Vec<u64>,
+    pub point_routed_ops: u64,
+    pub batch_shard_dispatches: u64,
+}
+
+/// Partitioned multi-shard storage engine backed by `N` independent `Db` shards.
+pub struct ShardedDb {
+    root: PathBuf,
+    router: ShardRouter,
+    shards: Vec<Db>,
+    point_routed_ops: AtomicU64,
+    batch_shard_dispatches: AtomicU64,
+}
+
+impl ShardedDb {
+    /// Open or create a `ShardedDb` with `shard_count` shards under `root`.
+    /// Each shard inherits `base_config` with its own subdirectory
+    /// `<root>/shard-NNNN`.
+    pub fn open(
+        root: impl AsRef<Path>,
+        shard_count: u16,
+        base_config: &Config,
+    ) -> Result<Self, FormatError> {
+        let root = root.as_ref().to_path_buf();
+        std::fs::create_dir_all(&root).map_err(|e| FormatError::Io(e.to_string()))?;
+        let router = ShardRouter::new(shard_count);
+        let mut shards = Vec::with_capacity(usize::from(shard_count));
+        for idx in 0..shard_count {
+            let mut cfg = base_config.clone();
+            cfg.dir = root.join(format!("shard-{idx:04}"));
+            shards.push(Db::open(cfg)?);
+        }
+        Ok(Self {
+            root,
+            router,
+            shards,
+            point_routed_ops: AtomicU64::new(0),
+            batch_shard_dispatches: AtomicU64::new(0),
+        })
+    }
+
+    /// Root directory containing all shard subdirectories.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// The deterministic router used by this database.
+    pub fn router(&self) -> ShardRouter {
+        self.router
+    }
+
+    /// Borrow a single shard directly for diagnostics or shard-local maintenance.
+    pub fn shard(&self, id: ShardId) -> Option<&Db> {
+        self.shards.get(usize::from(id.0))
+    }
+
+    /// Write an object-scoped key to the single shard owning `oid`.
+    pub fn put_object(&self, oid: ObjectId, key: &[u8], value: &[u8]) -> Result<u64, FormatError> {
+        let id = self.router.shard_for_object(oid);
+        self.point_routed_ops.fetch_add(1, Ordering::Relaxed);
+        self.shards[usize::from(id.0)].put_object(oid, key, value)
+    }
+
+    /// Read an object-scoped key from the single shard owning `oid`.
+    pub fn get_object(&self, oid: ObjectId, key: &[u8]) -> Result<Option<Vec<u8>>, FormatError> {
+        let id = self.router.shard_for_object(oid);
+        self.point_routed_ops.fetch_add(1, Ordering::Relaxed);
+        self.shards[usize::from(id.0)].get_object(oid, key)
+    }
+
+    /// Write a generic key to its owning shard.
+    pub fn put(&self, key: &[u8], value: &[u8]) -> Result<u64, FormatError> {
+        let id = self.router.shard_for_key(key);
+        self.point_routed_ops.fetch_add(1, Ordering::Relaxed);
+        self.shards[usize::from(id.0)].put(key, value)
+    }
+
+    /// Read a generic key from its owning shard.
+    pub fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, FormatError> {
+        let id = self.router.shard_for_key(key);
+        self.point_routed_ops.fetch_add(1, Ordering::Relaxed);
+        self.shards[usize::from(id.0)].get(key)
+    }
+
+    /// Delete a generic key on its owning shard.
+    pub fn delete(&self, key: &[u8]) -> Result<u64, FormatError> {
+        let id = self.router.shard_for_key(key);
+        self.point_routed_ops.fetch_add(1, Ordering::Relaxed);
+        self.shards[usize::from(id.0)].delete(key)
+    }
+
+    /// Read multiple generic keys, dispatching each key only to its owning shard.
+    /// Results are returned in the exact input order.
+    pub fn get_many(&self, keys: &[&[u8]]) -> Result<Vec<Option<Vec<u8>>>, FormatError> {
+        let mut results: Vec<Option<Vec<u8>>> = vec![None; keys.len()];
+        let mut by_shard: BTreeMap<usize, Vec<(usize, &[u8])>> = BTreeMap::new();
+        for (pos, &key) in keys.iter().enumerate() {
+            let sid = usize::from(self.router.shard_for_key(key).0);
+            by_shard.entry(sid).or_default().push((pos, key));
+        }
+        for (sid, entries) in by_shard {
+            self.batch_shard_dispatches.fetch_add(1, Ordering::Relaxed);
+            let shard_keys: Vec<&[u8]> = entries.iter().map(|&(_, k)| k).collect();
+            let vals = self.shards[sid].get_many(&shard_keys)?;
+            for ((orig_pos, _), val) in entries.into_iter().zip(vals.into_iter()) {
+                results[orig_pos] = val;
+            }
+        }
+        Ok(results)
+    }
+
+    /// Flush memtables across every shard.
+    pub fn flush_all(&self) -> Result<(), FormatError> {
+        for shard in &self.shards {
+            shard.flush()?;
+        }
+        Ok(())
+    }
+
+    /// Compact every shard.
+    pub fn compact_all(&self) -> Result<Vec<CompactStats>, FormatError> {
+        let mut out = Vec::with_capacity(self.shards.len());
+        for shard in &self.shards {
+            out.push(shard.compact()?);
+        }
+        Ok(out)
+    }
+
+    /// Aggregate resident memory, segment counts, and routing counters across shards.
+    pub fn summary(&self) -> ShardedSummary {
+        let mut total_segments = 0;
+        let mut total_directory_bytes = 0;
+        let mut total_segment_index_bytes = 0;
+        let mut max_shard_directory_bytes = 0;
+        let mut shard_segment_counts = Vec::with_capacity(self.shards.len());
+        for shard in &self.shards {
+            let segs = shard.stats().segments.count;
+            let (id_b, rep_b, pl_b) = shard.directory_resident_bytes();
+            let dir_b = id_b + rep_b + pl_b;
+            total_segments += segs;
+            total_directory_bytes += dir_b;
+            total_segment_index_bytes += shard.segment_index_resident_bytes();
+            max_shard_directory_bytes = max_shard_directory_bytes.max(dir_b);
+            shard_segment_counts.push(segs);
+        }
+        ShardedSummary {
+            shard_count: self.shards.len(),
+            total_segments,
+            total_directory_bytes,
+            total_segment_index_bytes,
+            max_shard_directory_bytes,
+            shard_segment_counts,
+            point_routed_ops: self.point_routed_ops.load(Ordering::Relaxed),
+            batch_shard_dispatches: self.batch_shard_dispatches.load(Ordering::Relaxed),
+        }
+    }
+}
