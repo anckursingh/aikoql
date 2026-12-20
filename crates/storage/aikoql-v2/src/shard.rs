@@ -12,7 +12,7 @@
 //! iterators are intentionally separate follow-on phases.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap};
+use std::collections::BinaryHeap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -218,19 +218,67 @@ impl ShardedDb {
     }
 
     /// Read multiple generic keys, dispatching each key only to its owning shard.
+    /// Uses a flat shard-indexed bucket table (no `BTreeMap` allocation) and
+    /// dispatches multi-shard batches in parallel via `std::thread::scope`.
     /// Results are returned in the exact input order.
     pub fn get_many(&self, keys: &[&[u8]]) -> Result<Vec<Option<Vec<u8>>>, FormatError> {
         let mut results: Vec<Option<Vec<u8>>> = vec![None; keys.len()];
-        let mut by_shard: BTreeMap<usize, Vec<(usize, &[u8])>> = BTreeMap::new();
+        let n_shards = self.shards.len();
+        let mut buckets: Vec<Vec<(usize, &[u8])>> = (0..n_shards).map(|_| Vec::new()).collect();
         for (pos, &key) in keys.iter().enumerate() {
             let sid = usize::from(self.router.shard_for_key(key).0);
-            by_shard.entry(sid).or_default().push((pos, key));
+            buckets[sid].push((pos, key));
         }
-        for (sid, entries) in by_shard {
-            self.batch_shard_dispatches.fetch_add(1, Ordering::Relaxed);
-            let shard_keys: Vec<&[u8]> = entries.iter().map(|&(_, k)| k).collect();
-            let vals = self.shards[sid].get_many(&shard_keys)?;
-            for ((orig_pos, _), val) in entries.into_iter().zip(vals.into_iter()) {
+
+        let active_count = buckets.iter().filter(|b| !b.is_empty()).count();
+        self.batch_shard_dispatches
+            .fetch_add(active_count as u64, Ordering::Relaxed);
+
+        if active_count <= 1 || keys.len() < 32 {
+            for (sid, entries) in buckets.into_iter().enumerate() {
+                if entries.is_empty() {
+                    continue;
+                }
+                let shard_keys: Vec<&[u8]> = entries.iter().map(|&(_, k)| k).collect();
+                let vals = self.shards[sid].get_many(&shard_keys)?;
+                for ((orig_pos, _), val) in entries.into_iter().zip(vals.into_iter()) {
+                    results[orig_pos] = val;
+                }
+            }
+            return Ok(results);
+        }
+
+        let shard_results: Vec<Result<Vec<(usize, Option<Vec<u8>>)>, FormatError>> =
+            std::thread::scope(|s| {
+                let handles: Vec<_> = buckets
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(_, entries)| !entries.is_empty())
+                    .map(|(sid, entries)| {
+                        let shard = &self.shards[sid];
+                        s.spawn(move || {
+                            let shard_keys: Vec<&[u8]> = entries.iter().map(|&(_, k)| k).collect();
+                            let vals = shard.get_many(&shard_keys)?;
+                            Ok(entries
+                                .into_iter()
+                                .zip(vals.into_iter())
+                                .map(|((orig_pos, _), v)| (orig_pos, v))
+                                .collect())
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| {
+                        h.join().unwrap_or_else(|_| {
+                            Err(FormatError::Io("shard get_many worker panicked".into()))
+                        })
+                    })
+                    .collect()
+            });
+
+        for res in shard_results {
+            for (orig_pos, val) in res? {
                 results[orig_pos] = val;
             }
         }
@@ -338,35 +386,91 @@ impl ShardedDb {
             to_shards: new_shard_count,
             ..Default::default()
         };
+        const PAGE_SIZE: usize = 512;
         for (src_sid, shard) in self.shards.iter().enumerate() {
-            for (k, v) in shard.scan(&[])? {
-                report.total_keys_scanned += 1;
-                let dst_sid = usize::from(target.router.shard_for_key(&k).0);
-                if dst_sid == src_sid {
-                    report.keys_kept_same_shard += 1;
-                } else {
-                    report.keys_moved += 1;
+            let mut start: Vec<u8> = Vec::new();
+            loop {
+                let mut rows = shard.scan_from_limit(&[], &start, PAGE_SIZE + 1)?;
+                let has_more = rows.len() > PAGE_SIZE;
+                if has_more {
+                    let next = rows.pop().unwrap();
+                    start = next.0;
                 }
-                target.shards[dst_sid].put(&k, &v)?;
+                for (k, v) in rows {
+                    report.total_keys_scanned += 1;
+                    let dst_sid = usize::from(target.router.shard_for_key(&k).0);
+                    if dst_sid == src_sid {
+                        report.keys_kept_same_shard += 1;
+                    } else {
+                        report.keys_moved += 1;
+                    }
+                    target.shards[dst_sid].put(&k, &v)?;
+                }
+                if !has_more {
+                    break;
+                }
             }
         }
         target.flush_all()?;
         Ok((target, report))
     }
 
-    /// Flush memtables across every shard.
+    /// Flush memtables across every shard in parallel.
     pub fn flush_all(&self) -> Result<(), FormatError> {
-        for shard in &self.shards {
-            shard.flush()?;
+        if self.shards.len() <= 1 {
+            for shard in &self.shards {
+                shard.flush()?;
+            }
+            return Ok(());
+        }
+        let outcomes: Vec<Result<(), FormatError>> = std::thread::scope(|s| {
+            let handles: Vec<_> = self
+                .shards
+                .iter()
+                .map(|shard| s.spawn(move || shard.flush()))
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| {
+                    h.join().unwrap_or_else(|_| {
+                        Err(FormatError::Io("shard flush worker panicked".into()))
+                    })
+                })
+                .collect()
+        });
+        for r in outcomes {
+            r?;
         }
         Ok(())
     }
 
-    /// Compact every shard.
+    /// Compact every shard in parallel.
     pub fn compact_all(&self) -> Result<Vec<CompactStats>, FormatError> {
-        let mut out = Vec::with_capacity(self.shards.len());
-        for shard in &self.shards {
-            out.push(shard.compact()?);
+        if self.shards.len() <= 1 {
+            let mut out = Vec::with_capacity(self.shards.len());
+            for shard in &self.shards {
+                out.push(shard.compact()?);
+            }
+            return Ok(out);
+        }
+        let outcomes: Vec<Result<CompactStats, FormatError>> = std::thread::scope(|s| {
+            let handles: Vec<_> = self
+                .shards
+                .iter()
+                .map(|shard| s.spawn(move || shard.compact()))
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| {
+                    h.join().unwrap_or_else(|_| {
+                        Err(FormatError::Io("shard compact worker panicked".into()))
+                    })
+                })
+                .collect()
+        });
+        let mut out = Vec::with_capacity(outcomes.len());
+        for r in outcomes {
+            out.push(r?);
         }
         Ok(out)
     }

@@ -1958,8 +1958,8 @@ impl Db {
         let mut first_pos: HashMap<&[u8], usize> = HashMap::with_capacity(keys.len());
         let mut unique: Vec<usize> = Vec::with_capacity(keys.len());
         for (pos, key) in keys.iter().enumerate() {
-            if !first_pos.contains_key(key) {
-                first_pos.insert(key, pos);
+            if let std::collections::hash_map::Entry::Vacant(e) = first_pos.entry(key) {
+                e.insert(pos);
                 unique.push(pos);
             }
         }

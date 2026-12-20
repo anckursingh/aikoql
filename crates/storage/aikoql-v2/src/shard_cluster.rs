@@ -17,7 +17,7 @@
 //! Scope: in-process replica transport. Networked Raft RPC, TLS framing, and
 //! persistent epoch/log storage across restarts remain separate deployment phases.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::db::{Config, Db};
 use crate::format::FormatError;
@@ -64,16 +64,20 @@ impl From<FormatError> for ReplicaError {
 
 /// One shard replicated across `R` independent `Db` directories.
 pub struct ShardReplicaGroup {
+    root: PathBuf,
     replicas: Vec<Db>,
     online: Vec<bool>,
     applied_seq: Vec<u64>,
     leader_idx: usize,
     epoch: u64,
+    log_base_seq: u64,
     log: Vec<ReplicatedEntry>,
 }
 
 impl ShardReplicaGroup {
     /// Open or create a replica group of `replica_count` replicas under `root`.
+    /// Persists and recovers `epoch` and `leader_idx` across restarts so deposed
+    /// leaders remain fenced.
     pub fn open(
         root: impl AsRef<Path>,
         replica_count: usize,
@@ -84,22 +88,64 @@ impl ShardReplicaGroup {
                 "replica_count must be at least 1".into(),
             ));
         }
-        let root = root.as_ref();
-        std::fs::create_dir_all(root).map_err(|e| FormatError::Io(e.to_string()))?;
+        let root = root.as_ref().to_path_buf();
+        std::fs::create_dir_all(&root).map_err(|e| FormatError::Io(e.to_string()))?;
+        let state_path = root.join("GROUP_STATE");
+        let (mut epoch, mut leader_idx) = (1u64, 0usize);
+        if state_path.exists() {
+            let text = std::fs::read_to_string(&state_path)
+                .map_err(|e| FormatError::Io(e.to_string()))?;
+            let parts: Vec<&str> = text.split_whitespace().collect();
+            if parts.len() >= 2 {
+                epoch = parts[0].parse().unwrap_or(1).max(1);
+                let idx: usize = parts[1].parse().unwrap_or(0);
+                leader_idx = if idx < replica_count { idx } else { 0 };
+            }
+        }
         let mut replicas = Vec::with_capacity(replica_count);
         for idx in 0..replica_count {
             let mut cfg = base_config.clone();
             cfg.dir = root.join(format!("replica-{idx:02}"));
             replicas.push(Db::open(cfg)?);
         }
-        Ok(Self {
+        let group = Self {
+            root,
             replicas,
             online: vec![true; replica_count],
             applied_seq: vec![0; replica_count],
-            leader_idx: 0,
-            epoch: 1,
+            leader_idx,
+            epoch,
+            log_base_seq: 0,
             log: Vec::new(),
-        })
+        };
+        group.persist_state()?;
+        Ok(group)
+    }
+
+    fn persist_state(&self) -> Result<(), FormatError> {
+        let path = self.root.join("GROUP_STATE");
+        std::fs::write(&path, format!("{} {}\n", self.epoch, self.leader_idx))
+            .map_err(|e| FormatError::Io(e.to_string()))
+    }
+
+    /// Number of entries currently retained in the in-memory replication log.
+    pub fn retained_log_len(&self) -> usize {
+        self.log.len()
+    }
+
+    /// Trim committed log entries already applied by every replica, keeping
+    /// memory bounded to the lag window of the slowest follower.
+    pub fn compact_log(&mut self) -> usize {
+        let min_applied = self.applied_seq.iter().copied().min().unwrap_or(0);
+        if min_applied <= self.log_base_seq {
+            return 0;
+        }
+        let drop_count = ((min_applied - self.log_base_seq) as usize).min(self.log.len());
+        if drop_count > 0 {
+            self.log.drain(0..drop_count);
+            self.log_base_seq += drop_count as u64;
+        }
+        drop_count
     }
 
     pub fn epoch(&self) -> u64 {
@@ -151,6 +197,7 @@ impl ShardReplicaGroup {
         self.catch_up(new_leader)?;
         self.epoch += 1;
         self.leader_idx = new_leader;
+        self.persist_state()?;
         Ok(self.epoch)
     }
 
@@ -166,7 +213,7 @@ impl ShardReplicaGroup {
                 current: self.epoch,
             });
         }
-        let expected_prev = self.log.len() as u64;
+        let expected_prev = self.log_base_seq + (self.log.len() as u64);
         let online_caught_up = (0..self.replicas.len())
             .filter(|&i| self.online[i] && self.applied_seq[i] == expected_prev)
             .count();
@@ -228,7 +275,8 @@ impl ShardReplicaGroup {
             return Err(ReplicaError::InvalidReplica(replica_idx));
         }
         let mut replayed = 0u64;
-        let start = (self.applied_seq[replica_idx] as usize).min(self.log.len());
+        let offset = self.applied_seq[replica_idx].saturating_sub(self.log_base_seq) as usize;
+        let start = offset.min(self.log.len());
         for entry in &self.log[start..] {
             apply_op(&self.replicas[replica_idx], &entry.op)?;
             self.applied_seq[replica_idx] = entry.seq;

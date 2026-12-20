@@ -119,6 +119,17 @@ fn replica_group_enforces_quorum_fences_stale_leader_and_catches_up_follower() {
         Some(b"v_gap".to_vec())
     );
 
+    // Log trimming drops all entries applied by every replica.
+    let dropped = group.compact_log();
+    assert!(dropped > 0);
+    assert_eq!(group.retained_log_len(), 0);
+
+    // Epoch and leader persist across reopen so deposed epoch-1 stays fenced.
+    drop(group);
+    let reopened = ShardReplicaGroup::open(&root, 3, &cfg).unwrap();
+    assert_eq!(reopened.epoch(), 2);
+    assert_eq!(reopened.leader(), 1);
+
     // Red-team regression (#16): replica_count == 0 returns Err instead of panicking.
     assert!(ShardReplicaGroup::open(dir("scale09-zero"), 0, &cfg).is_err());
 }
