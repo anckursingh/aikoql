@@ -37,6 +37,7 @@ pub mod migration;
 pub mod placement;
 pub mod segment;
 pub mod shard;
+pub mod shard_cluster;
 pub mod snapshot;
 pub mod stats;
 pub mod wal;

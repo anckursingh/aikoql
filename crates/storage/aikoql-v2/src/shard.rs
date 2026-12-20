@@ -11,12 +11,13 @@
 //! shard, online resharding/rebalancing, and distributed range-scan merge
 //! iterators are intentionally separate follow-on phases.
 
-use std::collections::BTreeMap;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::compaction::CompactStats;
-use crate::db::{Config, Db};
+use crate::db::{Config, Db, ScanRow};
 use crate::format::FormatError;
 use crate::identity::ObjectId;
 
@@ -86,6 +87,16 @@ pub fn jump_consistent_hash(mut key: u64, num_buckets: u32) -> u32 {
         j = ((b + 1) as f64 * ((1u64 << 31) as f64 / denom)) as i64;
     }
     b as u32
+}
+
+/// Report returned by [`ShardedDb::reshard`].
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ReshardReport {
+    pub from_shards: u16,
+    pub to_shards: u16,
+    pub total_keys_scanned: u64,
+    pub keys_moved: u64,
+    pub keys_kept_same_shard: u64,
 }
 
 /// Summary of routing and resident memory across all shards.
@@ -205,6 +216,72 @@ impl ShardedDb {
             }
         }
         Ok(results)
+    }
+
+    /// SCALE-07: k-way min-heap merge prefix scan across all shards.
+    ///
+    /// Returns up to `limit` rows in ascending key order, preserving strict
+    /// lexicographic ordering without loading unneeded keys past `limit` from
+    /// any shard.
+    pub fn scan_prefix(&self, prefix: &[u8], limit: usize) -> Result<Vec<ScanRow>, FormatError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut streams: Vec<std::vec::IntoIter<ScanRow>> = Vec::with_capacity(self.shards.len());
+        let mut heap: BinaryHeap<Reverse<(Vec<u8>, usize, Vec<u8>)>> = BinaryHeap::new();
+
+        for (sid, shard) in self.shards.iter().enumerate() {
+            let mut iter = shard.scan_from_limit(prefix, prefix, limit)?.into_iter();
+            if let Some((k, v)) = iter.next() {
+                heap.push(Reverse((k, sid, v)));
+            }
+            streams.push(iter);
+        }
+
+        let mut merged = Vec::with_capacity(limit.min(1024));
+        while merged.len() < limit {
+            let Some(Reverse((key, sid, value))) = heap.pop() else {
+                break;
+            };
+            if let Some((nk, nv)) = streams[sid].next() {
+                heap.push(Reverse((nk, sid, nv)));
+            }
+            merged.push((key, value));
+        }
+        Ok(merged)
+    }
+
+    /// SCALE-08: deterministically reshard all generic key-value entries into a
+    /// new `ShardedDb` with `new_shard_count` shards under `new_root`.
+    ///
+    /// Returns both the reopened target database and a [`ReshardReport`]
+    /// recording how many keys stayed on the same shard index versus moved.
+    pub fn reshard(
+        &self,
+        new_root: impl AsRef<Path>,
+        new_shard_count: u16,
+        base_config: &Config,
+    ) -> Result<(ShardedDb, ReshardReport), FormatError> {
+        let target = ShardedDb::open(new_root, new_shard_count, base_config)?;
+        let mut report = ReshardReport {
+            from_shards: self.router.shard_count(),
+            to_shards: new_shard_count,
+            ..Default::default()
+        };
+        for (src_sid, shard) in self.shards.iter().enumerate() {
+            for (k, v) in shard.scan(&[])? {
+                report.total_keys_scanned += 1;
+                let dst_sid = usize::from(target.router.shard_for_key(&k).0);
+                if dst_sid == src_sid {
+                    report.keys_kept_same_shard += 1;
+                } else {
+                    report.keys_moved += 1;
+                }
+                target.shards[dst_sid].put(&k, &v)?;
+            }
+        }
+        target.flush_all()?;
+        Ok((target, report))
     }
 
     /// Flush memtables across every shard.
