@@ -4,8 +4,18 @@
 //! replicas so shard failover, stale-leader fencing, quorum acknowledgment, and
 //! follower catch-up can be tested and exercised directly.
 //!
+//! Red-team hardened invariants:
+//! - `write()` never advances `applied_seq[idx]` across a gap (lagging replicas
+//!   are caught up from the committed log before accepting new writes).
+//! - `write()` tolerates minority replica failures when majority quorum is met
+//!   and commits the entry to `self.log` before returning `QuorumAck`.
+//! - `failover_to()` catches up the candidate *before* bumping `epoch` /
+//!   changing `leader_idx`.
+//! - `read_replica()` / `read_leader()` reject offline replicas fail-closed.
+//! - `open()` returns `Err(FormatError::Invalid(...))` when `replica_count == 0`.
+//!
 //! Scope: in-process replica transport. Networked Raft RPC, TLS framing, and
-//! cross-host membership reconfiguration remain separate deployment phases.
+//! persistent epoch/log storage across restarts remain separate deployment phases.
 
 use std::path::Path;
 
@@ -36,11 +46,12 @@ pub struct QuorumAck {
     pub quorum: usize,
 }
 
-/// Error returned when a write is rejected by leader fencing or lacks quorum.
+/// Error returned when a write or read violates replication safety invariants.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ReplicaError {
     StaleLeaderEpoch { offered: u64, current: u64 },
     NoQuorum { acks: usize, required: usize },
+    ReplicaOffline(usize),
     InvalidReplica(usize),
     Storage(String),
 }
@@ -68,7 +79,11 @@ impl ShardReplicaGroup {
         replica_count: usize,
         base_config: &Config,
     ) -> Result<Self, FormatError> {
-        assert!(replica_count >= 1, "replica_count must be >= 1");
+        if replica_count == 0 {
+            return Err(FormatError::Invalid(
+                "replica_count must be at least 1".into(),
+            ));
+        }
         let root = root.as_ref();
         std::fs::create_dir_all(root).map_err(|e| FormatError::Io(e.to_string()))?;
         let mut replicas = Vec::with_capacity(replica_count);
@@ -95,11 +110,17 @@ impl ShardReplicaGroup {
         self.leader_idx
     }
 
+    pub fn applied_seq(&self, replica_idx: usize) -> Option<u64> {
+        self.applied_seq.get(replica_idx).copied()
+    }
+
     pub fn quorum_size(&self) -> usize {
         (self.replicas.len() / 2) + 1
     }
 
-    /// Take a replica offline (simulating partition or crash).
+    /// Take a replica offline or bring it back online.
+    /// Does not advance `applied_seq`; lagging replicas must replay via `catch_up`
+    /// (and `write()` refuses to skip missed entries).
     pub fn set_online(&mut self, replica_idx: usize, is_online: bool) -> Result<(), ReplicaError> {
         let slot = self
             .online
@@ -109,18 +130,31 @@ impl ShardReplicaGroup {
         Ok(())
     }
 
-    /// Promote a new online leader and bump the fencing epoch.
+    /// Promote a new online leader after catching it up, then bump the epoch.
     pub fn failover_to(&mut self, new_leader: usize) -> Result<u64, ReplicaError> {
-        if new_leader >= self.replicas.len() || !self.online[new_leader] {
+        if new_leader >= self.replicas.len() {
             return Err(ReplicaError::InvalidReplica(new_leader));
         }
+        if !self.online[new_leader] {
+            return Err(ReplicaError::ReplicaOffline(new_leader));
+        }
+        let online_count = self.online.iter().filter(|&&o| o).count();
+        let quorum = self.quorum_size();
+        if online_count < quorum {
+            return Err(ReplicaError::NoQuorum {
+                acks: online_count,
+                required: quorum,
+            });
+        }
+        // Catch up BEFORE mutating epoch or leader_idx so a failed catch-up leaves
+        // group leadership unchanged.
+        self.catch_up(new_leader)?;
         self.epoch += 1;
         self.leader_idx = new_leader;
-        self.catch_up(new_leader)?;
         Ok(self.epoch)
     }
 
-    /// Apply a fenced write requiring majority quorum across online replicas.
+    /// Apply a fenced write requiring majority quorum across online, up-to-date replicas.
     pub fn write(
         &mut self,
         offered_epoch: u64,
@@ -132,30 +166,54 @@ impl ShardReplicaGroup {
                 current: self.epoch,
             });
         }
-        let online_count = self.online.iter().filter(|&&o| o).count();
+        let expected_prev = self.log.len() as u64;
+        let online_caught_up = (0..self.replicas.len())
+            .filter(|&i| self.online[i] && self.applied_seq[i] == expected_prev)
+            .count();
         let quorum = self.quorum_size();
-        if online_count < quorum {
+        if online_caught_up < quorum {
             return Err(ReplicaError::NoQuorum {
-                acks: online_count,
+                acks: online_caught_up,
                 required: quorum,
             });
         }
-        let seq = (self.log.len() as u64) + 1;
+        let seq = expected_prev + 1;
         let entry = ReplicatedEntry {
             epoch: self.epoch,
             seq,
             op,
         };
         let mut acks = 0usize;
-        for (idx, replica) in self.replicas.iter().enumerate() {
-            if !self.online[idx] {
+        let mut last_err: Option<FormatError> = None;
+        for idx in 0..self.replicas.len() {
+            // Skip offline replicas AND lagging replicas so we never create a causal gap.
+            if !self.online[idx] || self.applied_seq[idx] != expected_prev {
                 continue;
             }
-            apply_op(replica, &entry.op)?;
-            self.applied_seq[idx] = seq;
-            acks += 1;
+            match apply_op(&self.replicas[idx], &entry.op) {
+                Ok(()) => {
+                    self.applied_seq[idx] = seq;
+                    acks += 1;
+                }
+                Err(e) => {
+                    last_err = Some(e);
+                }
+            }
         }
-        self.log.push(entry);
+        // Commit to the log if any replica applied so `applied_seq[idx] <= log.len()`
+        // always holds and subsequent catch_up never panics.
+        if acks > 0 {
+            self.log.push(entry);
+        }
+        if acks < quorum {
+            return Err(match last_err {
+                Some(e) if acks == 0 => ReplicaError::from(e),
+                _ => ReplicaError::NoQuorum {
+                    acks,
+                    required: quorum,
+                },
+            });
+        }
         Ok(QuorumAck {
             epoch: self.epoch,
             seq,
@@ -170,7 +228,7 @@ impl ShardReplicaGroup {
             return Err(ReplicaError::InvalidReplica(replica_idx));
         }
         let mut replayed = 0u64;
-        let start = self.applied_seq[replica_idx] as usize;
+        let start = (self.applied_seq[replica_idx] as usize).min(self.log.len());
         for entry in &self.log[start..] {
             apply_op(&self.replicas[replica_idx], &entry.op)?;
             self.applied_seq[replica_idx] = entry.seq;
@@ -179,7 +237,7 @@ impl ShardReplicaGroup {
         Ok(replayed)
     }
 
-    /// Read a key from a specific replica (or the current leader via `read_leader`).
+    /// Read a key from an online replica. Fails closed when marked offline.
     pub fn read_replica(
         &self,
         replica_idx: usize,
@@ -189,6 +247,9 @@ impl ShardReplicaGroup {
             .replicas
             .get(replica_idx)
             .ok_or(ReplicaError::InvalidReplica(replica_idx))?;
+        if !self.online[replica_idx] {
+            return Err(ReplicaError::ReplicaOffline(replica_idx));
+        }
         Ok(r.get(key)?)
     }
 

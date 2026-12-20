@@ -1720,7 +1720,7 @@ impl Db {
         // hide in a memtable. An anchor that doesn't answer (pre-v4
         // segment, stale, or another key of a multi-key object) falls back
         // to the rid-filtered scan, which answers every case.
-        let (mem_hit, segments, direct, index_lookups) = {
+        let (mem_hit, segments, l1_prefix, direct, index_lookups) = {
             let state = self.state.read().unwrap();
             let (direct, index_lookups) = match state.placements.get(&rid) {
                 Some(Placement::Segment(loc)) => (
@@ -1747,7 +1747,13 @@ impl Db {
                     .rev()
                     .find_map(|mem| mem.get_by_rid(key, rid).map(|e| e.value.clone()))
             };
-            (mem_hit, Arc::clone(&state.segments), direct, index_lookups)
+            (
+                mem_hit,
+                Arc::clone(&state.segments),
+                state.l1_routed_prefix,
+                direct,
+                index_lookups,
+            )
         };
         self.stats
             .object_segment_index_lookups
@@ -1766,7 +1772,6 @@ impl Db {
         }
         let mut fallback_checks = 0;
         let result = (|| {
-            let l1_prefix = self.ctrl_resolve_read().l1_routed_prefix;
             let (l0, l1) = match l1_prefix {
                 Some(prefix) if prefix <= segments.len() => {
                     let (l1, l0) = segments.split_at(prefix);
@@ -1880,6 +1885,11 @@ impl Db {
                 std::mem::size_of::<(ReplicaId, Placement)>(),
             ),
         )
+    }
+
+    /// True when at least one object-scoped identity entry exists in this shard.
+    pub fn has_objects(&self) -> bool {
+        !self.state.read().unwrap().identity.is_empty()
     }
 
     /// Resident bytes used by the segment-ID routing table (allocator

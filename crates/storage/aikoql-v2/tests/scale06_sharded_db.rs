@@ -92,4 +92,9 @@ fn sharded_db_routes_objects_and_batches_across_isolated_shards_and_reopens() {
     );
     assert_eq!(reopened.get(b"k-39").unwrap(), Some(b"v-39".to_vec()));
     assert_eq!(reopened.get(b"k-7").unwrap(), None);
+
+    // Red-team regression (#13 & #7): reopening with wrong shard_count or 0 fails closed.
+    drop(reopened);
+    assert!(ShardedDb::open(&root, 8, &cfg).is_err());
+    assert!(ShardedDb::open(dir("scale06-zero"), 0, &cfg).is_err());
 }

@@ -39,7 +39,42 @@ fn replica_group_enforces_quorum_fences_stale_leader_and_catches_up_follower() {
             },
         )
         .unwrap();
+    assert_eq!(
+        group.read_replica(2, b"k2"),
+        Err(ReplicaError::ReplicaOffline(2))
+    );
+
+    // Red-team regression (#2): bringing a lagging replica back online and
+    // committing k_after must NOT skip k2 or advance applied_seq[2] past k2.
+    group.set_online(2, true).unwrap();
+    group
+        .write(
+            1,
+            ReplicatedOp::Put {
+                key: b"k_after".to_vec(),
+                value: b"v_after".to_vec(),
+            },
+        )
+        .unwrap();
+    assert_eq!(group.applied_seq(2), Some(1));
     assert_eq!(group.read_replica(2, b"k2").unwrap(), None);
+    let caught = group.catch_up(2).unwrap();
+    assert_eq!(caught, 2);
+    assert_eq!(group.read_replica(2, b"k2").unwrap(), Some(b"v2".to_vec()));
+    assert_eq!(
+        group.read_replica(2, b"k_after").unwrap(),
+        Some(b"v_after".to_vec())
+    );
+    group.set_online(2, false).unwrap();
+    group
+        .write(
+            1,
+            ReplicatedOp::Put {
+                key: b"k_gap".to_vec(),
+                value: b"v_gap".to_vec(),
+            },
+        )
+        .unwrap();
 
     // Take replica 1 offline too; losing quorum rejects writes fail-closed.
     group.set_online(1, false).unwrap();
@@ -75,9 +110,15 @@ fn replica_group_enforces_quorum_fences_stale_leader_and_catches_up_follower() {
         })
     );
 
-    // Bring replica 2 back online and catch it up (only k2 was committed while it was offline).
+    // Bring replica 2 back online and catch it up (only k_gap was committed while offline).
     group.set_online(2, true).unwrap();
     let replayed = group.catch_up(2).unwrap();
     assert_eq!(replayed, 1);
-    assert_eq!(group.read_replica(2, b"k2").unwrap(), Some(b"v2".to_vec()));
+    assert_eq!(
+        group.read_replica(2, b"k_gap").unwrap(),
+        Some(b"v_gap".to_vec())
+    );
+
+    // Red-team regression (#16): replica_count == 0 returns Err instead of panicking.
+    assert!(ShardReplicaGroup::open(dir("scale09-zero"), 0, &cfg).is_err());
 }

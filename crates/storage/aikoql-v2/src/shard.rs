@@ -77,7 +77,7 @@ pub fn fnv1a_64(bytes: &[u8]) -> u64 {
 /// Jump consistent hash (Lamping & Veach, 2014): maps `key` into `0..num_buckets`
 /// with uniform balance and minimal key movement when `num_buckets` grows.
 pub fn jump_consistent_hash(mut key: u64, num_buckets: u32) -> u32 {
-    debug_assert!(num_buckets > 0);
+    assert!(num_buckets > 0, "num_buckets must be at least 1");
     let mut b: i64 = -1;
     let mut j: i64 = 0;
     while j < i64::from(num_buckets) {
@@ -130,8 +130,27 @@ impl ShardedDb {
         shard_count: u16,
         base_config: &Config,
     ) -> Result<Self, FormatError> {
+        if shard_count == 0 {
+            return Err(FormatError::Invalid("shard_count must be at least 1".into()));
+        }
         let root = root.as_ref().to_path_buf();
         std::fs::create_dir_all(&root).map_err(|e| FormatError::Io(e.to_string()))?;
+        let meta_path = root.join("SHARDS");
+        if meta_path.exists() {
+            let text = std::fs::read_to_string(&meta_path)
+                .map_err(|e| FormatError::Io(e.to_string()))?;
+            let recorded: u16 = text.trim().parse().map_err(|_| {
+                FormatError::Corrupt(format!("invalid shard count metadata: {text:?}"))
+            })?;
+            if recorded != shard_count {
+                return Err(FormatError::Invalid(format!(
+                    "shard count mismatch: on-disk={recorded}, requested={shard_count}"
+                )));
+            }
+        } else {
+            std::fs::write(&meta_path, format!("{shard_count}\n"))
+                .map_err(|e| FormatError::Io(e.to_string()))?;
+        }
         let router = ShardRouter::new(shard_count);
         let mut shards = Vec::with_capacity(usize::from(shard_count));
         for idx in 0..shard_count {
@@ -227,15 +246,44 @@ impl ShardedDb {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let mut streams: Vec<std::vec::IntoIter<ScanRow>> = Vec::with_capacity(self.shards.len());
+        const PAGE_SIZE: usize = 256;
+        struct ShardCursor {
+            iter: std::vec::IntoIter<ScanRow>,
+            next_start: Option<Vec<u8>>,
+            exhausted: bool,
+        }
+        fn refill(db: &Db, prefix: &[u8], cur: &mut ShardCursor, page: usize) -> Result<(), FormatError> {
+            if cur.exhausted {
+                return Ok(());
+            }
+            let start = cur.next_start.as_deref().unwrap_or(prefix);
+            let mut rows = db.scan_from_limit(prefix, start, page.saturating_add(1))?;
+            if rows.len() <= page {
+                cur.exhausted = true;
+                cur.next_start = None;
+            } else {
+                let extra = rows.pop().unwrap();
+                cur.next_start = Some(extra.0);
+            }
+            cur.iter = rows.into_iter();
+            Ok(())
+        }
+
+        let page = limit.min(PAGE_SIZE);
+        let mut cursors: Vec<ShardCursor> = Vec::with_capacity(self.shards.len());
         let mut heap: BinaryHeap<Reverse<(Vec<u8>, usize, Vec<u8>)>> = BinaryHeap::new();
 
         for (sid, shard) in self.shards.iter().enumerate() {
-            let mut iter = shard.scan_from_limit(prefix, prefix, limit)?.into_iter();
-            if let Some((k, v)) = iter.next() {
+            let mut cur = ShardCursor {
+                iter: Vec::new().into_iter(),
+                next_start: None,
+                exhausted: false,
+            };
+            refill(shard, prefix, &mut cur, page)?;
+            if let Some((k, v)) = cur.iter.next() {
                 heap.push(Reverse((k, sid, v)));
             }
-            streams.push(iter);
+            cursors.push(cur);
         }
 
         let mut merged = Vec::with_capacity(limit.min(1024));
@@ -243,8 +291,14 @@ impl ShardedDb {
             let Some(Reverse((key, sid, value))) = heap.pop() else {
                 break;
             };
-            if let Some((nk, nv)) = streams[sid].next() {
+            if let Some((nk, nv)) = cursors[sid].iter.next() {
                 heap.push(Reverse((nk, sid, nv)));
+            } else if !cursors[sid].exhausted {
+                let rem = (limit - merged.len()).min(PAGE_SIZE);
+                refill(&self.shards[sid], prefix, &mut cursors[sid], rem)?;
+                if let Some((nk, nv)) = cursors[sid].iter.next() {
+                    heap.push(Reverse((nk, sid, nv)));
+                }
             }
             merged.push((key, value));
         }
@@ -254,14 +308,30 @@ impl ShardedDb {
     /// SCALE-08: deterministically reshard all generic key-value entries into a
     /// new `ShardedDb` with `new_shard_count` shards under `new_root`.
     ///
-    /// Returns both the reopened target database and a [`ReshardReport`]
-    /// recording how many keys stayed on the same shard index versus moved.
+    /// Rejects `new_shard_count == 0`, same/overlapping `new_root`, and
+    /// databases holding object-scoped directory entries (which require
+    /// `ObjectId`-aware migration).
     pub fn reshard(
         &self,
         new_root: impl AsRef<Path>,
         new_shard_count: u16,
         base_config: &Config,
     ) -> Result<(ShardedDb, ReshardReport), FormatError> {
+        if new_shard_count == 0 {
+            return Err(FormatError::Invalid("new_shard_count must be at least 1".into()));
+        }
+        let new_root = new_root.as_ref();
+        if new_root == self.root {
+            return Err(FormatError::Invalid(
+                "reshard target directory must differ from source root".into(),
+            ));
+        }
+        if self.shards.iter().any(|s| s.has_objects()) {
+            return Err(FormatError::Invalid(
+                "reshard currently supports generic keys only; object-scoped records detected"
+                    .into(),
+            ));
+        }
         let target = ShardedDb::open(new_root, new_shard_count, base_config)?;
         let mut report = ReshardReport {
             from_shards: self.router.shard_count(),
