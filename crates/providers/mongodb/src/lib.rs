@@ -623,6 +623,7 @@ impl MongoConnector {
     /// without importing documents into the kernel (P1-1). Validates every field path
     /// (rejecting `$`-prefixed operator injection and empty segments), builds typed BSON
     /// filter/sort/projection documents, and caps rows at `limit`.
+    #[allow(clippy::too_many_arguments)]
     pub fn query_collection_federated(
         &self,
         collection: &str,

@@ -522,6 +522,7 @@ impl ClickHouseConnector {
     /// Execute a parameterized, read-only federated query against ClickHouse without
     /// importing rows into the kernel (P1-1). Validates every column against `t.columns`,
     /// binds every literal as a typed ClickHouse parameter `{pN:Type}`, and caps rows.
+    #[allow(clippy::too_many_arguments)]
     pub fn query_table_federated(
         &self,
         t: &TableSchema,
@@ -553,7 +554,7 @@ impl ClickHouseConnector {
             .map(|l| l.iter().map(String::as_str).collect());
         let selected: Vec<&ColumnInfo> = match columns {
             None => t.columns.iter().collect(),
-            Some(list) if list.is_empty() => t.columns.iter().collect(),
+            Some([]) => t.columns.iter().collect(),
             Some(list) => {
                 let mut seen = std::collections::BTreeSet::new();
                 let mut out = Vec::new();

@@ -54,6 +54,7 @@ impl SnowflakeConnector {
     }
 
     /// Execute a strictly read-only SQL statement via `/api/v2/statements`.
+    #[allow(clippy::type_complexity)]
     pub fn execute_statement(
         &self,
         statement: &str,

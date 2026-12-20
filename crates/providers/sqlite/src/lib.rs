@@ -722,6 +722,7 @@ impl SqliteConnector {
     /// Execute a parameterized, read-only federated query against `schema` without
     /// importing rows into the kernel (P1-1). Validates every identifier against
     /// `schema.columns`, binds every literal parameter, and caps rows at `max_rows`.
+    #[allow(clippy::too_many_arguments)]
     pub fn query_table_federated(
         &self,
         schema: &TableSchema,
@@ -744,7 +745,7 @@ impl SqliteConnector {
             .map(|l| l.iter().map(String::as_str).collect());
         let selected: Vec<&ColumnInfo> = match columns {
             None => schema.columns.iter().collect(),
-            Some(list) if list.is_empty() => schema.columns.iter().collect(),
+            Some([]) => schema.columns.iter().collect(),
             Some(list) => {
                 let mut seen = std::collections::BTreeSet::new();
                 let mut out = Vec::new();
@@ -913,10 +914,6 @@ impl SqliteConnector {
             } else {
                 pk_parts
             };
-            let mut props = props;
-            if let Some(req) = &requested_names {
-                props.retain(|k, _| req.contains(k.as_str()));
-            }
             let mut props = props;
             if let Some(req) = &requested_names {
                 props.retain(|k, _| req.contains(k.as_str()));

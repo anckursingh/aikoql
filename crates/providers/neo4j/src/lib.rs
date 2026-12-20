@@ -670,6 +670,7 @@ impl Neo4jConnector {
     /// Execute a parameterized, read-only federated Cypher query against a Neo4j label
     /// without importing nodes into the kernel (P1-1). Passes every property name and
     /// literal value as a Cypher `$param` (zero identifier or value injection).
+    #[allow(clippy::too_many_arguments)]
     pub fn query_nodes_federated(
         &self,
         label: &str,

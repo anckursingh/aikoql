@@ -1930,9 +1930,11 @@ mod ontology_context_tests {
 
     #[test]
     fn context_counts_classes_properties_mappings_sources_and_relationships() {
-        let mut def = OntologyDef::default();
-        def.namespace = "gov".into();
-        def.version = "v1".into();
+        let mut def = OntologyDef {
+            namespace: "gov".into(),
+            version: "v1".into(),
+            ..Default::default()
+        };
         def.classes.insert(
             "RestaurantInspection".into(),
             ClassDef {

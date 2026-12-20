@@ -53,6 +53,7 @@ impl DatabricksConnector {
         })
     }
 
+    #[allow(clippy::type_complexity)]
     pub fn execute_sql(
         &self,
         statement: &str,

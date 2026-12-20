@@ -1082,7 +1082,13 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
         .keys()
         .map(|c| physical_type(&src.name, c))
         .collect();
-    let relinked = relink(k, &run_id, &[conn.clone()], src.tenant.as_deref(), &written);
+    let relinked = relink(
+        k,
+        &run_id,
+        std::slice::from_ref(&conn),
+        src.tenant.as_deref(),
+        &written,
+    );
     // P1-1: record per-container freshness so a later query or describe_class can name the
     // last import run, whether it was truncated, and when — never silently re-derived.
     let as_of_ms = std::time::SystemTime::now()

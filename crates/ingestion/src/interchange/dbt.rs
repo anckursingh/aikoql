@@ -1041,6 +1041,459 @@ pub fn import(
     })
 }
 
+/// Export a fully readable `OntologyDef` to dbt 1.12 semantic-model YAML (P1-2).
+pub fn export(
+    properties: &aikoql_kernel::PropertyMap,
+    allow_approximation: bool,
+    allow_drop: bool,
+) -> Result<super::ossie::Export, super::ossie::ExportFailure> {
+    use super::ossie::{Export, ExportFailure};
+    use super::{
+        bounded_source_digest, Disposition, Error, ErrorKind, LossEntry, LossReport,
+        LosslessPropertyMap, MAX_OUTPUT_BYTES,
+    };
+    let empty_report = || LossReport {
+        format: Format::Dbt112.as_wire().into(),
+        format_version: "1.12".into(),
+        source_digest: String::new(),
+        losses: vec![],
+    };
+    let digest =
+        bounded_source_digest(&LosslessPropertyMap(properties)).map_err(|error| ExportFailure {
+            error,
+            report: Box::new(empty_report()),
+        })?;
+    super::check_stored_ontology_budget(properties).map_err(|error| ExportFailure {
+        error,
+        report: Box::new(empty_report()),
+    })?;
+    let def = OntologyDef::from_property_map(properties).map_err(|_| ExportFailure {
+        error: Error {
+            kind: ErrorKind::Invalid,
+            code: "INTERCHANGE_ONTOLOGY_INVALID",
+            message: "stored ontology is invalid",
+        },
+        report: Box::new(empty_report()),
+    })?;
+    let mut report = BoundedReport::new(LossReport {
+        format: Format::Dbt112.as_wire().into(),
+        format_version: "1.12".into(),
+        source_digest: digest,
+        losses: vec![],
+    });
+    let drop_ext =
+        |report: &mut BoundedReport, path: String, construct: &str, explanation: &str| {
+            report.push(LossEntry {
+                path,
+                construct: construct.into(),
+                disposition: Disposition::Dropped,
+                portable: false,
+                reason_code: "AIKOQL_EXTENSION".into(),
+                explanation: explanation.into(),
+            });
+        };
+    let mut models = Vec::new();
+    let mut seen_model_names = BTreeSet::new();
+    let mut mapped_classes = BTreeSet::new();
+    let mut mapped_rels = BTreeSet::new();
+    for (idx, m) in def.mappings.iter().enumerate() {
+        mapped_classes.insert(m.class.clone());
+        let class = def.classes.get(&m.class);
+        let raw_model_name = m
+            .physical_type
+            .split_once(':')
+            .map(|(_, c)| c)
+            .unwrap_or(&m.physical_type);
+        let sanitized: String = raw_model_name
+            .chars()
+            .map(|ch| {
+                if ch.is_ascii_alphanumeric() || ch == '_' {
+                    ch
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let mut model_name = if sanitized != raw_model_name {
+            report.push(LossEntry {
+                path: format!("/mappings/{idx}/physical_type"),
+                construct: "model_name".into(),
+                disposition: Disposition::Approximated,
+                portable: false,
+                reason_code: "DBT_MODEL_NAME_DISAMBIGUATED".into(),
+                explanation: "model name sanitized to direct dbt identifier".into(),
+            });
+            sanitized
+        } else {
+            raw_model_name.to_string()
+        };
+        if !seen_model_names.insert(model_name.clone()) {
+            let base = format!("{}_{}", m.source, model_name);
+            let mut candidate = base.clone();
+            let mut suffix = 2u32;
+            while !seen_model_names.insert(candidate.clone()) {
+                candidate = format!("{base}_{suffix}");
+                suffix = suffix.saturating_add(1);
+            }
+            report.push(LossEntry {
+                path: format!("/mappings/{idx}/physical_type"),
+                construct: "model_name".into(),
+                disposition: Disposition::Approximated,
+                portable: false,
+                reason_code: "DBT_MODEL_NAME_DISAMBIGUATED".into(),
+                explanation: "duplicate physical model name disambiguated with unique suffix"
+                    .into(),
+            });
+            model_name = candidate;
+        }
+        // Collect physical column names accurately from property_map, class properties, identity, and links.
+        let mut col_to_prop: BTreeMap<String, String> = BTreeMap::new();
+        for (phys, prop) in &m.property_map {
+            col_to_prop.insert(phys.clone(), prop.clone());
+            if phys != prop {
+                report.push(LossEntry {
+                    path: format!("/mappings/{idx}/property_map/{phys}"),
+                    construct: "property_rename".into(),
+                    disposition: Disposition::Approximated,
+                    portable: false,
+                    reason_code: "DBT_PROPERTY_RENAME_LOST".into(),
+                    explanation: "dbt export emits physical column name without separate alias"
+                        .into(),
+                });
+            }
+        }
+        let mapped_props: BTreeSet<&str> = m.property_map.values().map(String::as_str).collect();
+        if let Some(c) = class {
+            for prop in &c.properties {
+                if !mapped_props.contains(prop.as_str()) {
+                    col_to_prop
+                        .entry(prop.clone())
+                        .or_insert_with(|| prop.clone());
+                }
+            }
+        }
+        for id_col in &m.identity {
+            col_to_prop
+                .entry(id_col.clone())
+                .or_insert_with(|| id_col.clone());
+        }
+        for l in &m.links {
+            col_to_prop
+                .entry(l.column.clone())
+                .or_insert_with(|| l.column.clone());
+            mapped_rels.insert((l.name.clone(), Some(m.class.clone())));
+        }
+        let mut columns = Vec::new();
+        for (col, prop_name) in col_to_prop {
+            let data_type = def
+                .property_defs
+                .get(&prop_name)
+                .map(|p| match p.value_type.as_str() {
+                    "Int" => "integer",
+                    "Float" => "double",
+                    "Bool" => "boolean",
+                    "Date" => "date",
+                    "DateTime" => "timestamp",
+                    "Json" => "json",
+                    _ => "varchar",
+                })
+                .unwrap_or("varchar");
+            let mut c = serde_json::json!({"name": col, "data_type": data_type});
+            if m.identity.contains(&col) {
+                c["entity"] = serde_json::json!({"type": "primary"});
+            } else if let Some(link) = m.links.iter().find(|l| l.column == col) {
+                c["entity"] = serde_json::json!({"type": "foreign", "name": link.name});
+                report.push(LossEntry {
+                    path: format!("/mappings/{idx}/links/{}", link.name),
+                    construct: "link".into(),
+                    disposition: Disposition::Mapped,
+                    portable: true,
+                    reason_code: "DBT_FOREIGN_ENTITY".into(),
+                    explanation: "link exported as dbt foreign entity".into(),
+                });
+                if link.dangling_policy.is_some() {
+                    drop_ext(
+                        &mut report,
+                        format!("/mappings/{idx}/links/{}/dangling_policy", link.name),
+                        "dangling_policy",
+                        "dbt 1.12 YAML does not represent dangling_policy",
+                    );
+                }
+            }
+            columns.push(c);
+        }
+        let mut model = serde_json::json!({
+            "name": model_name,
+            "semantic_model": true,
+            "columns": columns,
+        });
+        if let Some(desc) = class.and_then(|c| c.description.as_ref()) {
+            model["description"] = serde_json::json!(desc);
+        }
+        models.push(model);
+        report.push(LossEntry {
+            path: format!("/mappings/{idx}"),
+            construct: "model".into(),
+            disposition: Disposition::Mapped,
+            portable: true,
+            reason_code: "DBT_MODEL".into(),
+            explanation: "mapping exported as dbt semantic model".into(),
+        });
+        // Explicit honest loss accounting for AIKOQL-only mapping fields.
+        if m.storage != "materialized" && !m.storage.is_empty() {
+            drop_ext(
+                &mut report,
+                format!("/mappings/{idx}/storage"),
+                "storage",
+                "dbt 1.12 YAML does not represent mapping storage mode",
+            );
+        }
+        if m.ttl_secs.is_some() {
+            drop_ext(
+                &mut report,
+                format!("/mappings/{idx}/ttl_secs"),
+                "ttl_secs",
+                "dbt 1.12 YAML does not represent cache TTL",
+            );
+        }
+        if m.watermark.is_some() {
+            drop_ext(
+                &mut report,
+                format!("/mappings/{idx}/watermark"),
+                "watermark",
+                "dbt 1.12 YAML does not represent watermark column",
+            );
+        }
+        if m.allow_duplicates {
+            drop_ext(
+                &mut report,
+                format!("/mappings/{idx}/allow_duplicates"),
+                "allow_duplicates",
+                "dbt 1.12 YAML does not represent allow_duplicates",
+            );
+        }
+        if m.domain.is_some() {
+            drop_ext(
+                &mut report,
+                format!("/mappings/{idx}/domain"),
+                "domain",
+                "dbt 1.12 YAML does not represent domain metadata",
+            );
+        }
+        if m.classification.is_some() {
+            drop_ext(
+                &mut report,
+                format!("/mappings/{idx}/classification"),
+                "classification",
+                "dbt 1.12 YAML does not represent classification metadata",
+            );
+        }
+        if m.sensitivity.is_some() {
+            drop_ext(
+                &mut report,
+                format!("/mappings/{idx}/sensitivity"),
+                "sensitivity",
+                "dbt 1.12 YAML does not represent sensitivity metadata",
+            );
+        }
+        if m.authority.is_some() {
+            drop_ext(
+                &mut report,
+                format!("/mappings/{idx}/authority"),
+                "authority",
+                "dbt 1.12 YAML does not represent authority metadata",
+            );
+        }
+        for (a_idx, _) in m.asserts.iter().enumerate() {
+            drop_ext(
+                &mut report,
+                format!("/mappings/{idx}/asserts/{a_idx}"),
+                "assert",
+                "dbt 1.12 YAML does not represent multi-source assertions",
+            );
+        }
+        if !m.extra.is_empty() {
+            drop_ext(
+                &mut report,
+                format!("/mappings/{idx}/extra"),
+                "extra",
+                "dbt 1.12 YAML does not preserve mapping extension keys",
+            );
+        }
+    }
+    // Report unmapped classes, unmapped relationships, dangling_policy, constraints, and non-exported semantic sections.
+    for (name, c) in &def.classes {
+        if !mapped_classes.contains(name) {
+            drop_ext(
+                &mut report,
+                format!("/classes/{name}"),
+                "class",
+                "unmapped class has no dbt semantic model mapping",
+            );
+        }
+        if c.parent.is_some() {
+            drop_ext(
+                &mut report,
+                format!("/classes/{name}/parent"),
+                "inheritance",
+                "dbt 1.12 YAML does not represent class inheritance",
+            );
+        }
+        if c.domain.is_some() || c.classification.is_some() || c.sensitivity.is_some() {
+            drop_ext(
+                &mut report,
+                format!("/classes/{name}/metadata"),
+                "class_metadata",
+                "dbt 1.12 YAML does not represent class governance metadata",
+            );
+        }
+        if !c.extra.is_empty() {
+            drop_ext(
+                &mut report,
+                format!("/classes/{name}/extra"),
+                "extra",
+                "dbt 1.12 YAML does not preserve class extension keys",
+            );
+        }
+    }
+    for (pname, pd) in &def.property_defs {
+        if pd.required
+            || pd.nullable
+            || pd.unit.is_some()
+            || pd.currency.is_some()
+            || pd.currency_property.is_some()
+            || pd.decimal.is_some()
+            || pd.classification.is_some()
+            || pd.sensitivity.is_some()
+            || !pd.extra.is_empty()
+        {
+            drop_ext(
+                &mut report,
+                format!("/property_defs/{pname}/metadata"),
+                "property_metadata",
+                "dbt 1.12 YAML does not represent property constraints or governance metadata",
+            );
+        }
+    }
+    for (key, r) in &def.relationships {
+        if !mapped_rels.contains(key) {
+            drop_ext(
+                &mut report,
+                format!("/relationships/{}", r.name),
+                "relationship",
+                "relationship has no mapped foreign-key link for dbt export",
+            );
+        }
+        if r.cardinality.is_some() || r.max_count.is_some() || !r.extra.is_empty() {
+            drop_ext(
+                &mut report,
+                format!("/relationships/{}/constraints", r.name),
+                "relationship_metadata",
+                "dbt 1.12 YAML does not represent relationship cardinality, max_count, or extensions",
+            );
+        }
+        if r.dangling_policy.is_some() {
+            drop_ext(
+                &mut report,
+                format!("/relationships/{}/dangling_policy", r.name),
+                "dangling_policy",
+                "dbt 1.12 YAML does not represent dangling_policy",
+            );
+        }
+    }
+    for (idx, _) in def.crosswalks.iter().enumerate() {
+        drop_ext(
+            &mut report,
+            format!("/crosswalks/{idx}"),
+            "crosswalk",
+            "dbt 1.12 YAML does not represent crosswalks",
+        );
+    }
+    for (idx, _) in def.terms.iter().enumerate() {
+        drop_ext(
+            &mut report,
+            format!("/terms/{idx}"),
+            "term",
+            "dbt 1.12 YAML export does not emit terms",
+        );
+    }
+    for (idx, _) in def.rules.iter().enumerate() {
+        drop_ext(
+            &mut report,
+            format!("/rules/{idx}"),
+            "rule",
+            "dbt 1.12 YAML export does not emit business rules",
+        );
+    }
+    for (idx, _) in def.constraints.iter().enumerate() {
+        drop_ext(
+            &mut report,
+            format!("/constraints/{idx}"),
+            "constraint",
+            "dbt 1.12 YAML export does not emit constraints",
+        );
+    }
+    for (idx, _) in def.metrics.iter().enumerate() {
+        drop_ext(
+            &mut report,
+            format!("/metrics/{idx}"),
+            "metric",
+            "dbt 1.12 YAML export does not emit metrics",
+        );
+    }
+    for (idx, _) in def.dimensions.iter().enumerate() {
+        drop_ext(
+            &mut report,
+            format!("/dimensions/{idx}"),
+            "dimension",
+            "dbt 1.12 YAML export does not emit dimensions",
+        );
+    }
+    let root = serde_json::json!({
+        "version": 2,
+        "models": models,
+    });
+    let document = serde_saphyr::to_string(&root).map_err(|_| ExportFailure {
+        error: Error {
+            kind: ErrorKind::Invalid,
+            code: "INTERCHANGE_EXPORT_FAILED",
+            message: "failed to serialize dbt 1.12 YAML",
+        },
+        report: Box::new(report.clone().into()),
+    })?;
+    if document.len() > MAX_OUTPUT_BYTES {
+        return Err(ExportFailure {
+            error: Error {
+                kind: ErrorKind::TooLarge,
+                code: "INTERCHANGE_OUTPUT_TOO_LARGE",
+                message: "dbt 1.12 YAML exceeds output limit",
+            },
+            report: Box::new(report.into()),
+        });
+    }
+    if report.overflow() {
+        return Err(ExportFailure {
+            error: Error {
+                kind: ErrorKind::TooLarge,
+                code: "INTERCHANGE_OUTPUT_TOO_LARGE",
+                message: "dbt 1.12 export loss report exceeds limit",
+            },
+            report: Box::new(report.into()),
+        });
+    }
+    report.sort();
+    report
+        .check(allow_approximation, allow_drop)
+        .map_err(|error| ExportFailure {
+            error,
+            report: Box::new(report.clone().into()),
+        })?;
+    Ok(Export {
+        document: serde_json::Value::String(document),
+        report: report.into(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1527,457 +1980,4 @@ models:
             .iter()
             .any(|l| l.reason_code == "DBT_FOREIGN_ENTITY_UNRESOLVED"));
     }
-}
-
-/// Export a fully readable `OntologyDef` to dbt 1.12 semantic-model YAML (P1-2).
-pub fn export(
-    properties: &aikoql_kernel::PropertyMap,
-    allow_approximation: bool,
-    allow_drop: bool,
-) -> Result<super::ossie::Export, super::ossie::ExportFailure> {
-    use super::ossie::{Export, ExportFailure};
-    use super::{
-        bounded_source_digest, Disposition, Error, ErrorKind, LossEntry, LossReport,
-        LosslessPropertyMap, MAX_OUTPUT_BYTES,
-    };
-    let empty_report = || LossReport {
-        format: Format::Dbt112.as_wire().into(),
-        format_version: "1.12".into(),
-        source_digest: String::new(),
-        losses: vec![],
-    };
-    let digest =
-        bounded_source_digest(&LosslessPropertyMap(properties)).map_err(|error| ExportFailure {
-            error,
-            report: Box::new(empty_report()),
-        })?;
-    super::check_stored_ontology_budget(properties).map_err(|error| ExportFailure {
-        error,
-        report: Box::new(empty_report()),
-    })?;
-    let def = OntologyDef::from_property_map(properties).map_err(|_| ExportFailure {
-        error: Error {
-            kind: ErrorKind::Invalid,
-            code: "INTERCHANGE_ONTOLOGY_INVALID",
-            message: "stored ontology is invalid",
-        },
-        report: Box::new(empty_report()),
-    })?;
-    let mut report = BoundedReport::new(LossReport {
-        format: Format::Dbt112.as_wire().into(),
-        format_version: "1.12".into(),
-        source_digest: digest,
-        losses: vec![],
-    });
-    let drop_ext =
-        |report: &mut BoundedReport, path: String, construct: &str, explanation: &str| {
-            report.push(LossEntry {
-                path,
-                construct: construct.into(),
-                disposition: Disposition::Dropped,
-                portable: false,
-                reason_code: "AIKOQL_EXTENSION".into(),
-                explanation: explanation.into(),
-            });
-        };
-    let mut models = Vec::new();
-    let mut seen_model_names = BTreeSet::new();
-    let mut mapped_classes = BTreeSet::new();
-    let mut mapped_rels = BTreeSet::new();
-    for (idx, m) in def.mappings.iter().enumerate() {
-        mapped_classes.insert(m.class.clone());
-        let class = def.classes.get(&m.class);
-        let raw_model_name = m
-            .physical_type
-            .split_once(':')
-            .map(|(_, c)| c)
-            .unwrap_or(&m.physical_type);
-        let sanitized: String = raw_model_name
-            .chars()
-            .map(|ch| {
-                if ch.is_ascii_alphanumeric() || ch == '_' {
-                    ch
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        let mut model_name = if sanitized != raw_model_name {
-            report.push(LossEntry {
-                path: format!("/mappings/{idx}/physical_type"),
-                construct: "model_name".into(),
-                disposition: Disposition::Approximated,
-                portable: false,
-                reason_code: "DBT_MODEL_NAME_DISAMBIGUATED".into(),
-                explanation: "model name sanitized to direct dbt identifier".into(),
-            });
-            sanitized
-        } else {
-            raw_model_name.to_string()
-        };
-        if !seen_model_names.insert(model_name.clone()) {
-            let base = format!("{}_{}", m.source, model_name);
-            let mut candidate = base.clone();
-            let mut suffix = 2u32;
-            while !seen_model_names.insert(candidate.clone()) {
-                candidate = format!("{base}_{suffix}");
-                suffix = suffix.saturating_add(1);
-            }
-            report.push(LossEntry {
-                path: format!("/mappings/{idx}/physical_type"),
-                construct: "model_name".into(),
-                disposition: Disposition::Approximated,
-                portable: false,
-                reason_code: "DBT_MODEL_NAME_DISAMBIGUATED".into(),
-                explanation: "duplicate physical model name disambiguated with unique suffix"
-                    .into(),
-            });
-            model_name = candidate;
-        }
-        // Collect physical column names accurately from property_map, class properties, identity, and links.
-        let mut col_to_prop: BTreeMap<String, String> = BTreeMap::new();
-        for (phys, prop) in &m.property_map {
-            col_to_prop.insert(phys.clone(), prop.clone());
-            if phys != prop {
-                report.push(LossEntry {
-                    path: format!("/mappings/{idx}/property_map/{phys}"),
-                    construct: "property_rename".into(),
-                    disposition: Disposition::Approximated,
-                    portable: false,
-                    reason_code: "DBT_PROPERTY_RENAME_LOST".into(),
-                    explanation: "dbt export emits physical column name without separate alias"
-                        .into(),
-                });
-            }
-        }
-        let mapped_props: BTreeSet<&str> = m.property_map.values().map(String::as_str).collect();
-        if let Some(c) = class {
-            for prop in &c.properties {
-                if !mapped_props.contains(prop.as_str()) {
-                    col_to_prop
-                        .entry(prop.clone())
-                        .or_insert_with(|| prop.clone());
-                }
-            }
-        }
-        for id_col in &m.identity {
-            col_to_prop
-                .entry(id_col.clone())
-                .or_insert_with(|| id_col.clone());
-        }
-        for l in &m.links {
-            col_to_prop
-                .entry(l.column.clone())
-                .or_insert_with(|| l.column.clone());
-            mapped_rels.insert((l.name.clone(), Some(m.class.clone())));
-        }
-        let mut columns = Vec::new();
-        for (col, prop_name) in col_to_prop {
-            let data_type = def
-                .property_defs
-                .get(&prop_name)
-                .map(|p| match p.value_type.as_str() {
-                    "Int" => "integer",
-                    "Float" => "double",
-                    "Bool" => "boolean",
-                    "Date" => "date",
-                    "DateTime" => "timestamp",
-                    "Json" => "json",
-                    _ => "varchar",
-                })
-                .unwrap_or("varchar");
-            let mut c = serde_json::json!({"name": col, "data_type": data_type});
-            if m.identity.contains(&col) {
-                c["entity"] = serde_json::json!({"type": "primary"});
-            } else if let Some(link) = m.links.iter().find(|l| l.column == col) {
-                c["entity"] = serde_json::json!({"type": "foreign", "name": link.name});
-                report.push(LossEntry {
-                    path: format!("/mappings/{idx}/links/{}", link.name),
-                    construct: "link".into(),
-                    disposition: Disposition::Mapped,
-                    portable: true,
-                    reason_code: "DBT_FOREIGN_ENTITY".into(),
-                    explanation: "link exported as dbt foreign entity".into(),
-                });
-                if link.dangling_policy.is_some() {
-                    drop_ext(
-                        &mut report,
-                        format!("/mappings/{idx}/links/{}/dangling_policy", link.name),
-                        "dangling_policy",
-                        "dbt 1.12 YAML does not represent dangling_policy",
-                    );
-                }
-            }
-            columns.push(c);
-        }
-        let mut model = serde_json::json!({
-            "name": model_name,
-            "semantic_model": true,
-            "columns": columns,
-        });
-        if let Some(desc) = class.and_then(|c| c.description.as_ref()) {
-            model["description"] = serde_json::json!(desc);
-        }
-        models.push(model);
-        report.push(LossEntry {
-            path: format!("/mappings/{idx}"),
-            construct: "model".into(),
-            disposition: Disposition::Mapped,
-            portable: true,
-            reason_code: "DBT_MODEL".into(),
-            explanation: "mapping exported as dbt semantic model".into(),
-        });
-        // Explicit honest loss accounting for AIKOQL-only mapping fields.
-        if m.storage != "materialized" && !m.storage.is_empty() {
-            drop_ext(
-                &mut report,
-                format!("/mappings/{idx}/storage"),
-                "storage",
-                "dbt 1.12 YAML does not represent mapping storage mode",
-            );
-        }
-        if m.ttl_secs.is_some() {
-            drop_ext(
-                &mut report,
-                format!("/mappings/{idx}/ttl_secs"),
-                "ttl_secs",
-                "dbt 1.12 YAML does not represent cache TTL",
-            );
-        }
-        if m.watermark.is_some() {
-            drop_ext(
-                &mut report,
-                format!("/mappings/{idx}/watermark"),
-                "watermark",
-                "dbt 1.12 YAML does not represent watermark column",
-            );
-        }
-        if m.allow_duplicates {
-            drop_ext(
-                &mut report,
-                format!("/mappings/{idx}/allow_duplicates"),
-                "allow_duplicates",
-                "dbt 1.12 YAML does not represent allow_duplicates",
-            );
-        }
-        if m.domain.is_some() {
-            drop_ext(
-                &mut report,
-                format!("/mappings/{idx}/domain"),
-                "domain",
-                "dbt 1.12 YAML does not represent domain metadata",
-            );
-        }
-        if m.classification.is_some() {
-            drop_ext(
-                &mut report,
-                format!("/mappings/{idx}/classification"),
-                "classification",
-                "dbt 1.12 YAML does not represent classification metadata",
-            );
-        }
-        if m.sensitivity.is_some() {
-            drop_ext(
-                &mut report,
-                format!("/mappings/{idx}/sensitivity"),
-                "sensitivity",
-                "dbt 1.12 YAML does not represent sensitivity metadata",
-            );
-        }
-        if m.authority.is_some() {
-            drop_ext(
-                &mut report,
-                format!("/mappings/{idx}/authority"),
-                "authority",
-                "dbt 1.12 YAML does not represent authority metadata",
-            );
-        }
-        for (a_idx, _) in m.asserts.iter().enumerate() {
-            drop_ext(
-                &mut report,
-                format!("/mappings/{idx}/asserts/{a_idx}"),
-                "assert",
-                "dbt 1.12 YAML does not represent multi-source assertions",
-            );
-        }
-        if !m.extra.is_empty() {
-            drop_ext(
-                &mut report,
-                format!("/mappings/{idx}/extra"),
-                "extra",
-                "dbt 1.12 YAML does not preserve mapping extension keys",
-            );
-        }
-    }
-    // Report unmapped classes, unmapped relationships, dangling_policy, constraints, and non-exported semantic sections.
-    for (name, c) in &def.classes {
-        if !mapped_classes.contains(name) {
-            drop_ext(
-                &mut report,
-                format!("/classes/{name}"),
-                "class",
-                "unmapped class has no dbt semantic model mapping",
-            );
-        }
-        if c.parent.is_some() {
-            drop_ext(
-                &mut report,
-                format!("/classes/{name}/parent"),
-                "inheritance",
-                "dbt 1.12 YAML does not represent class inheritance",
-            );
-        }
-        if c.domain.is_some() || c.classification.is_some() || c.sensitivity.is_some() {
-            drop_ext(
-                &mut report,
-                format!("/classes/{name}/metadata"),
-                "class_metadata",
-                "dbt 1.12 YAML does not represent class governance metadata",
-            );
-        }
-        if !c.extra.is_empty() {
-            drop_ext(
-                &mut report,
-                format!("/classes/{name}/extra"),
-                "extra",
-                "dbt 1.12 YAML does not preserve class extension keys",
-            );
-        }
-    }
-    for (pname, pd) in &def.property_defs {
-        if pd.required
-            || pd.nullable
-            || pd.unit.is_some()
-            || pd.currency.is_some()
-            || pd.currency_property.is_some()
-            || pd.decimal.is_some()
-            || pd.classification.is_some()
-            || pd.sensitivity.is_some()
-            || !pd.extra.is_empty()
-        {
-            drop_ext(
-                &mut report,
-                format!("/property_defs/{pname}/metadata"),
-                "property_metadata",
-                "dbt 1.12 YAML does not represent property constraints or governance metadata",
-            );
-        }
-    }
-    for (key, r) in &def.relationships {
-        if !mapped_rels.contains(key) {
-            drop_ext(
-                &mut report,
-                format!("/relationships/{}", r.name),
-                "relationship",
-                "relationship has no mapped foreign-key link for dbt export",
-            );
-        }
-        if r.cardinality.is_some() || r.max_count.is_some() || !r.extra.is_empty() {
-            drop_ext(
-                &mut report,
-                format!("/relationships/{}/constraints", r.name),
-                "relationship_metadata",
-                "dbt 1.12 YAML does not represent relationship cardinality, max_count, or extensions",
-            );
-        }
-        if r.dangling_policy.is_some() {
-            drop_ext(
-                &mut report,
-                format!("/relationships/{}/dangling_policy", r.name),
-                "dangling_policy",
-                "dbt 1.12 YAML does not represent dangling_policy",
-            );
-        }
-    }
-    for (idx, _) in def.crosswalks.iter().enumerate() {
-        drop_ext(
-            &mut report,
-            format!("/crosswalks/{idx}"),
-            "crosswalk",
-            "dbt 1.12 YAML does not represent crosswalks",
-        );
-    }
-    for (idx, _) in def.terms.iter().enumerate() {
-        drop_ext(
-            &mut report,
-            format!("/terms/{idx}"),
-            "term",
-            "dbt 1.12 YAML export does not emit terms",
-        );
-    }
-    for (idx, _) in def.rules.iter().enumerate() {
-        drop_ext(
-            &mut report,
-            format!("/rules/{idx}"),
-            "rule",
-            "dbt 1.12 YAML export does not emit business rules",
-        );
-    }
-    for (idx, _) in def.constraints.iter().enumerate() {
-        drop_ext(
-            &mut report,
-            format!("/constraints/{idx}"),
-            "constraint",
-            "dbt 1.12 YAML export does not emit constraints",
-        );
-    }
-    for (idx, _) in def.metrics.iter().enumerate() {
-        drop_ext(
-            &mut report,
-            format!("/metrics/{idx}"),
-            "metric",
-            "dbt 1.12 YAML export does not emit metrics",
-        );
-    }
-    for (idx, _) in def.dimensions.iter().enumerate() {
-        drop_ext(
-            &mut report,
-            format!("/dimensions/{idx}"),
-            "dimension",
-            "dbt 1.12 YAML export does not emit dimensions",
-        );
-    }
-    let root = serde_json::json!({
-        "version": 2,
-        "models": models,
-    });
-    let document = serde_saphyr::to_string(&root).map_err(|_| ExportFailure {
-        error: Error {
-            kind: ErrorKind::Invalid,
-            code: "INTERCHANGE_EXPORT_FAILED",
-            message: "failed to serialize dbt 1.12 YAML",
-        },
-        report: Box::new(report.clone().into()),
-    })?;
-    if document.len() > MAX_OUTPUT_BYTES {
-        return Err(ExportFailure {
-            error: Error {
-                kind: ErrorKind::TooLarge,
-                code: "INTERCHANGE_OUTPUT_TOO_LARGE",
-                message: "dbt 1.12 YAML exceeds output limit",
-            },
-            report: Box::new(report.into()),
-        });
-    }
-    if report.overflow() {
-        return Err(ExportFailure {
-            error: Error {
-                kind: ErrorKind::TooLarge,
-                code: "INTERCHANGE_OUTPUT_TOO_LARGE",
-                message: "dbt 1.12 export loss report exceeds limit",
-            },
-            report: Box::new(report.into()),
-        });
-    }
-    report.sort();
-    report
-        .check(allow_approximation, allow_drop)
-        .map_err(|error| ExportFailure {
-            error,
-            report: Box::new(report.clone().into()),
-        })?;
-    Ok(Export {
-        document: serde_json::Value::String(document),
-        report: report.into(),
-    })
 }

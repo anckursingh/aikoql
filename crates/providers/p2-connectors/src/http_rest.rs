@@ -143,7 +143,7 @@ impl HttpRestConnector {
         resource: &str,
         sample_limit: usize,
     ) -> Result<TableSchema, ConnectorError> {
-        let rows = self.read_resource(resource, sample_limit.max(1).min(500), 0)?;
+        let rows = self.read_resource(resource, sample_limit.clamp(1, 500), 0)?;
         let mut cols = BTreeMap::<String, ColumnSchema>::new();
         for row in &rows {
             for (k, v) in row {
