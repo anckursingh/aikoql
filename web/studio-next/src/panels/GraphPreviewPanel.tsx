@@ -111,7 +111,7 @@ export function GraphPreviewPanel({
         return;
       }
       setCanvasError(null);
-      const visNodes = nodes.slice(0, 250).map((n, idx) => {
+      const visNodes = nodes.slice(0, 120).map((n, idx) => {
         const id = String(n.koid ?? n.id ?? idx);
         const label = String(n.name ?? n.label ?? n.type ?? id.slice(0, 10));
         const group = String(n.type ?? n.class ?? "node");
@@ -151,12 +151,12 @@ export function GraphPreviewPanel({
           edges: {
             color: { color: borderColor, highlight: "#5cc3f0" },
             font: { color: mutedColor, size: 10, strokeWidth: 0 },
-            smooth: { type: "continuous" },
+            smooth: false,
           },
           physics: {
-            stabilization: { iterations: 100 },
+            stabilization: { iterations: 35, updateInterval: 10 },
           },
-          interaction: { hover: true, tooltipDelay: 120 },
+          interaction: { hover: true, tooltipDelay: 120, hideEdgesOnDrag: true },
         }
       );
       network.on("click", (params) => {

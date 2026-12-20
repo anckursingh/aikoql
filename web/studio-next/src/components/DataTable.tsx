@@ -3,6 +3,7 @@ import {
   flexRender,
   getCoreRowModel,
   getFilteredRowModel,
+  getPaginationRowModel,
   getSortedRowModel,
   useReactTable,
   type ColumnDef,
@@ -96,6 +97,7 @@ export function DataTable({
   const table = useReactTable({
     data: rows,
     columns: colDefs,
+    initialState: { pagination: { pageSize: 50 } },
     state: { sorting, globalFilter },
     onSortingChange: setSorting,
     onGlobalFilterChange: setGlobalFilter,
@@ -108,6 +110,7 @@ export function DataTable({
     getCoreRowModel: getCoreRowModel(),
     getSortedRowModel: getSortedRowModel(),
     getFilteredRowModel: getFilteredRowModel(),
+    getPaginationRowModel: getPaginationRowModel(),
   });
 
   const copyText = async (text: string, label: string) => {
@@ -265,6 +268,51 @@ export function DataTable({
           </tbody>
         </table>
       </div>
+
+      {table.getPageCount() > 1 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--muted)]">
+          <span>
+            Page{" "}
+            <strong className="text-[var(--text-strong)]">
+              {table.getState().pagination.pageIndex + 1}
+            </strong>{" "}
+            of{" "}
+            <strong className="text-[var(--text-strong)]">
+              {table.getPageCount()}
+            </strong>
+          </span>
+          <div className="flex items-center gap-2">
+            <select
+              aria-label="Rows per page"
+              value={table.getState().pagination.pageSize}
+              onChange={(e) => table.setPageSize(Number(e.target.value))}
+              className="rounded border border-[var(--border)] bg-[var(--bg)] px-2 py-1 text-xs text-[var(--text-strong)]"
+            >
+              {[25, 50, 100, 250].map((sz) => (
+                <option key={sz} value={sz}>
+                  {sz} / page
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => table.previousPage()}
+              disabled={!table.getCanPreviousPage()}
+              className="rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-2.5 py-1 text-xs text-[var(--text)] disabled:opacity-40 cursor-pointer"
+            >
+              Prev
+            </button>
+            <button
+              type="button"
+              onClick={() => table.nextPage()}
+              disabled={!table.getCanNextPage()}
+              className="rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-2.5 py-1 text-xs text-[var(--text)] disabled:opacity-40 cursor-pointer"
+            >
+              Next
+            </button>
+          </div>
+        </div>
+      )}
 
       {selectedRow && (
         <div className="rounded-lg border border-[var(--border-strong)] bg-[var(--surface-elevated)] p-3">
