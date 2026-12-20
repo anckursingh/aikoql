@@ -185,12 +185,10 @@ mod tests {
     fn parse_json_unique_keys_rejects_duplicate_keys_at_any_depth() {
         assert!(parse_json_unique_keys(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#).is_ok());
         assert!(parse_json_unique_keys(r#"{"a":1,"a":2}"#).is_err());
-        assert!(
-            parse_json_unique_keys(
-                r#"{"jsonrpc":"2.0","params":{"arguments":{"source_bindings":{"t":"a","t":"b"}}}}"#
-            )
-            .is_err()
-        );
+        assert!(parse_json_unique_keys(
+            r#"{"jsonrpc":"2.0","params":{"arguments":{"source_bindings":{"t":"a","t":"b"}}}}"#
+        )
+        .is_err());
         // Escaped unicode key that decodes to the same string must also be rejected.
         assert!(parse_json_unique_keys(r#"{"tenant":"a","\u0074enant":"b"}"#).is_err());
         // Trailing garbage rejected.

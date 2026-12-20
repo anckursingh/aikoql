@@ -77,8 +77,14 @@ fn http_rest_discovers_and_reads_json_rows() {
     .unwrap();
     let schema = conn.discover_resource("dataset.json", 10).unwrap();
     assert_eq!(schema.columns.len(), 3);
-    assert!(schema.columns.iter().any(|c| c.name == "id" && c.canonical_type == "Int"));
-    assert!(schema.columns.iter().any(|c| c.name == "active" && c.canonical_type == "Bool"));
+    assert!(schema
+        .columns
+        .iter()
+        .any(|c| c.name == "id" && c.canonical_type == "Int"));
+    assert!(schema
+        .columns
+        .iter()
+        .any(|c| c.name == "active" && c.canonical_type == "Bool"));
 }
 
 #[test]
@@ -211,15 +217,22 @@ fn iceberg_rest_discovers_table_schema() {
 #[test]
 fn sql_builders_cdc_cursor_and_secret_scrubbing_fail_closed() {
     assert!(validate_http_base("https://user:pass@example.com").is_err());
-    assert_eq!(scrub_secret("boom secret123!", &["secret123"]), "boom [REDACTED]!");
+    assert_eq!(
+        scrub_secret("boom secret123!", &["secret123"]),
+        "boom [REDACTED]!"
+    );
     assert_eq!(
         mysql::build_read_sql("app", "users").unwrap(),
         "SELECT * FROM `app`.`users` LIMIT ? OFFSET ?"
     );
     assert!(mysql::build_read_sql("app; DROP TABLE x", "users").is_err());
-    assert!(sqlserver::read_table_sql("dbo", "orders", 100).unwrap().contains("[dbo].[orders]"));
+    assert!(sqlserver::read_table_sql("dbo", "orders", 100)
+        .unwrap()
+        .contains("[dbo].[orders]"));
     assert!(sqlserver::discovery_columns_sql("dbo; --").is_err());
-    assert!(oracle::read_table_sql("HR", "EMPLOYEES", 50).unwrap().contains("FETCH FIRST 50 ROWS ONLY"));
+    assert!(oracle::read_table_sql("HR", "EMPLOYEES", 50)
+        .unwrap()
+        .contains("FETCH FIRST 50 ROWS ONLY"));
     assert!(oracle::discovery_columns_sql("HR' OR 1=1").is_err());
 
     let mut cursor = CursorState {
@@ -255,5 +268,8 @@ fn sql_builders_cdc_cursor_and_secret_scrubbing_fail_closed() {
         password_env: "SQLSERVER_PASSWORD".into(),
     })
     .unwrap();
-    assert!(matches!(ss.discover_tables(), Err(ConnectorError::DriverUnavailable(_))));
+    assert!(matches!(
+        ss.discover_tables(),
+        Err(ConnectorError::DriverUnavailable(_))
+    ));
 }

@@ -29,7 +29,10 @@ impl BigQueryConnector {
     pub fn new(cfg: BigQueryConfig) -> Result<Self, ConnectorError> {
         let base = validate_http_base(&cfg.base_url)?;
         if cfg.project_id.trim().is_empty()
-            || cfg.project_id.chars().any(|c| !c.is_ascii_alphanumeric() && c != '-' && c != ':')
+            || cfg
+                .project_id
+                .chars()
+                .any(|c| !c.is_ascii_alphanumeric() && c != '-' && c != ':')
             || !is_safe_ident(&cfg.dataset_id)
         {
             return Err(ConnectorError::InvalidConfig(
@@ -74,7 +77,12 @@ impl BigQueryConnector {
                     detail: scrub_secret(&r.into_string().unwrap_or_default(), &secrets),
                 });
             }
-            Err(e) => return Err(ConnectorError::Network(scrub_secret(&e.to_string(), &secrets))),
+            Err(e) => {
+                return Err(ConnectorError::Network(scrub_secret(
+                    &e.to_string(),
+                    &secrets,
+                )))
+            }
         };
         let payload = read_bounded_json(resp, &secrets)?;
         let fields = payload["schema"]["fields"]
@@ -112,7 +120,10 @@ impl BigQueryConnector {
         sql: &str,
         max_results: usize,
     ) -> Result<Vec<BTreeMap<String, Value>>, ConnectorError> {
-        let url = format!("{}/bigquery/v2/projects/{}/queries", self.base, self.project_id);
+        let url = format!(
+            "{}/bigquery/v2/projects/{}/queries",
+            self.base, self.project_id
+        );
         let body = json!({
             "query": sql,
             "useLegacySql": false,
@@ -134,7 +145,12 @@ impl BigQueryConnector {
                     detail: scrub_secret(&r.into_string().unwrap_or_default(), &secrets),
                 });
             }
-            Err(e) => return Err(ConnectorError::Network(scrub_secret(&e.to_string(), &secrets))),
+            Err(e) => {
+                return Err(ConnectorError::Network(scrub_secret(
+                    &e.to_string(),
+                    &secrets,
+                )))
+            }
         };
         let payload = read_bounded_json(resp, &secrets)?;
         let fields = payload["schema"]["fields"]
@@ -149,7 +165,11 @@ impl BigQueryConnector {
                 };
                 let mut map = BTreeMap::new();
                 for (i, name) in names.iter().enumerate() {
-                    let v = cells.get(i).and_then(|c| c.get("v")).cloned().unwrap_or(Value::Null);
+                    let v = cells
+                        .get(i)
+                        .and_then(|c| c.get("v"))
+                        .cloned()
+                        .unwrap_or(Value::Null);
                     map.insert((*name).to_owned(), v);
                 }
                 out.push(map);

@@ -1051,8 +1051,10 @@ impl PostgresConnector {
         if offset > 0 {
             sql.push_str(&format!(" OFFSET {}", offset.min(i64::MAX as u64)));
         }
-        let param_refs: Vec<&(dyn postgres::types::ToSql + Sync)> =
-            params.iter().map(|p| p.as_ref() as &(dyn postgres::types::ToSql + Sync)).collect();
+        let param_refs: Vec<&(dyn postgres::types::ToSql + Sync)> = params
+            .iter()
+            .map(|p| p.as_ref() as &(dyn postgres::types::ToSql + Sync))
+            .collect();
         let rows = self
             .client
             .query(&sql, &param_refs)

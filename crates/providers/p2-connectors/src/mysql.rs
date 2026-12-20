@@ -24,7 +24,10 @@ pub struct MySqlConnector {
 
 impl MySqlConnector {
     pub fn connect(cfg: MySqlConfig) -> Result<Self, ConnectorError> {
-        if cfg.host.trim().is_empty() || cfg.database.trim().is_empty() || !is_safe_ident(&cfg.database) {
+        if cfg.host.trim().is_empty()
+            || cfg.database.trim().is_empty()
+            || !is_safe_ident(&cfg.database)
+        {
             return Err(ConnectorError::InvalidConfig(
                 "host and safe ASCII database name are required".into(),
             ));
@@ -45,17 +48,18 @@ impl MySqlConnector {
     }
 
     pub fn discover_tables(&self) -> Result<Vec<TableSchema>, ConnectorError> {
-        let mut conn = self
-            .pool
-            .get_conn()
-            .map_err(|e| ConnectorError::Network(scrub_secret(&e.to_string(), &[&self.password])))?;
+        let mut conn = self.pool.get_conn().map_err(|e| {
+            ConnectorError::Network(scrub_secret(&e.to_string(), &[&self.password]))
+        })?;
         let tables: Vec<(String, Option<u64>)> = conn
             .exec(
                 "SELECT TABLE_NAME, TABLE_ROWS FROM INFORMATION_SCHEMA.TABLES \
                  WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'BASE TABLE' ORDER BY TABLE_NAME",
                 (&self.database,),
             )
-            .map_err(|e| ConnectorError::QueryFailed(scrub_secret(&e.to_string(), &[&self.password])))?;
+            .map_err(|e| {
+                ConnectorError::QueryFailed(scrub_secret(&e.to_string(), &[&self.password]))
+            })?;
 
         let mut out = Vec::with_capacity(tables.len());
         for (table_name, row_est) in tables {
@@ -111,19 +115,21 @@ impl MySqlConnector {
             "SELECT * FROM `{}`.`{}` LIMIT ? OFFSET ?",
             self.database, table
         );
-        let mut conn = self
-            .pool
-            .get_conn()
-            .map_err(|e| ConnectorError::Network(scrub_secret(&e.to_string(), &[&self.password])))?;
-        let rows: Vec<mysql::Row> = conn
-            .exec(&sql, (limit as u64, offset as u64))
-            .map_err(|e| ConnectorError::QueryFailed(scrub_secret(&e.to_string(), &[&self.password])))?;
+        let mut conn = self.pool.get_conn().map_err(|e| {
+            ConnectorError::Network(scrub_secret(&e.to_string(), &[&self.password]))
+        })?;
+        let rows: Vec<mysql::Row> =
+            conn.exec(&sql, (limit as u64, offset as u64))
+                .map_err(|e| {
+                    ConnectorError::QueryFailed(scrub_secret(&e.to_string(), &[&self.password]))
+                })?;
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
             let mut map = BTreeMap::new();
             for (idx, col) in row.columns_ref().iter().enumerate() {
                 let name = col.name_str().into_owned();
-                let val = mysql_to_json(row.get_opt(idx).and_then(Result::ok).unwrap_or(MyVal::NULL));
+                let val =
+                    mysql_to_json(row.get_opt(idx).and_then(Result::ok).unwrap_or(MyVal::NULL));
                 map.insert(name, val);
             }
             out.push(map);
@@ -161,5 +167,7 @@ pub fn build_read_sql(database: &str, table: &str) -> Result<String, ConnectorEr
             "database and table must be safe ASCII identifiers".into(),
         ));
     }
-    Ok(format!("SELECT * FROM `{database}`.`{table}` LIMIT ? OFFSET ?"))
+    Ok(format!(
+        "SELECT * FROM `{database}`.`{table}` LIMIT ? OFFSET ?"
+    ))
 }

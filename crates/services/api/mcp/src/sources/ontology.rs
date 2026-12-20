@@ -2431,7 +2431,8 @@ mod tests {
         );
         // With explicit override, discovery-owned class updates cleanly.
         let id_ovr = std::collections::HashSet::from(["s:t".to_string()]);
-        let lk_ovr = std::collections::HashSet::from([("s:t".to_string(), "for_account".to_string())]);
+        let lk_ovr =
+            std::collections::HashSet::from([("s:t".to_string(), "for_account".to_string())]);
         let m2 = merge_with_overrides(Some(&have), &draft, &id_ovr, &lk_ovr, &empty_pairs);
         assert_eq!(m2.definition["mappings"][0]["identity"], json!(["alt_id"]));
         assert_eq!(
@@ -2451,7 +2452,8 @@ mod tests {
         let empty_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
         let empty_pairs: std::collections::HashSet<(String, String)> =
             std::collections::HashSet::new();
-        let lk_ovr = std::collections::HashSet::from([("s:t".to_string(), "for_account".to_string())]);
+        let lk_ovr =
+            std::collections::HashSet::from([("s:t".to_string(), "for_account".to_string())]);
         let m = merge_with_overrides(Some(&have), &draft, &empty_ids, &lk_ovr, &empty_pairs);
         let got = &m.definition["mappings"][0]["links"][0];
         assert_eq!(got["column"], json!("new_account_id"));

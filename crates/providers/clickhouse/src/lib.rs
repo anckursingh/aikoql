@@ -536,18 +536,18 @@ impl ClickHouseConnector {
         use aikoql_kernel::ir::{PredOp, Predicate};
         use std::io::{BufRead, Read};
         let stored_engine = t.engine.ends_with("MergeTree")
-            || matches!(t.engine.as_str(), "Memory" | "Log" | "TinyLog" | "StripeLog");
+            || matches!(
+                t.engine.as_str(),
+                "Memory" | "Log" | "TinyLog" | "StripeLog"
+            );
         if !stored_engine {
             return Err(format!(
                 "federated pushdown: clickhouse engine '{}' is not a stored table",
                 t.engine
             ));
         }
-        let col_map: HashMap<&str, &ColumnInfo> = t
-            .columns
-            .iter()
-            .map(|c| (c.name.as_str(), c))
-            .collect();
+        let col_map: HashMap<&str, &ColumnInfo> =
+            t.columns.iter().map(|c| (c.name.as_str(), c)).collect();
         let requested_names: Option<std::collections::BTreeSet<&str>> = columns
             .filter(|l| !l.is_empty())
             .map(|l| l.iter().map(String::as_str).collect());

@@ -180,7 +180,12 @@ pub fn map_sql_type(raw: &str) -> &'static str {
         "DateTime"
     } else if up == "DATE" {
         "Date"
-    } else if up.contains("JSON") || up.contains("VARIANT") || up.contains("ARRAY") || up.contains("MAP") || up.contains("STRUCT") {
+    } else if up.contains("JSON")
+        || up.contains("VARIANT")
+        || up.contains("ARRAY")
+        || up.contains("MAP")
+        || up.contains("STRUCT")
+    {
         "Json"
     } else {
         "Text"

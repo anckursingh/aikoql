@@ -82,12 +82,19 @@ impl DatabricksConnector {
                     detail: scrub_secret(&r.into_string().unwrap_or_default(), &secrets),
                 });
             }
-            Err(e) => return Err(ConnectorError::Network(scrub_secret(&e.to_string(), &secrets))),
+            Err(e) => {
+                return Err(ConnectorError::Network(scrub_secret(
+                    &e.to_string(),
+                    &secrets,
+                )))
+            }
         };
         let payload = read_bounded_json(resp, &secrets)?;
         let cols: Vec<ColumnSchema> = payload["manifest"]["schema"]["columns"]
             .as_array()
-            .ok_or_else(|| ConnectorError::InvalidResponse("missing manifest.schema.columns".into()))?
+            .ok_or_else(|| {
+                ConnectorError::InvalidResponse("missing manifest.schema.columns".into())
+            })?
             .iter()
             .map(|c| {
                 let name = c["name"].as_str().unwrap_or("").to_owned();
@@ -109,7 +116,10 @@ impl DatabricksConnector {
                 };
                 let mut map = BTreeMap::new();
                 for (i, col) in cols.iter().enumerate() {
-                    map.insert(col.name.clone(), cells.get(i).cloned().unwrap_or(Value::Null));
+                    map.insert(
+                        col.name.clone(),
+                        cells.get(i).cloned().unwrap_or(Value::Null),
+                    );
                 }
                 rows.push(map);
             }
@@ -123,7 +133,10 @@ impl DatabricksConnector {
                 "Databricks table name must be a safe ASCII identifier".into(),
             ));
         }
-        let sql = format!("DESCRIBE TABLE `{}`.`{}`.`{table}`", self.catalog, self.schema);
+        let sql = format!(
+            "DESCRIBE TABLE `{}`.`{}`.`{table}`",
+            self.catalog, self.schema
+        );
         let (_, rows) = self.execute_sql(&sql, 1000)?;
         let columns = rows
             .into_iter()
@@ -132,7 +145,11 @@ impl DatabricksConnector {
                 if name.is_empty() || name.starts_with('#') {
                     return None;
                 }
-                let dtype = r.get("data_type").and_then(Value::as_str).unwrap_or("STRING").to_owned();
+                let dtype = r
+                    .get("data_type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("STRING")
+                    .to_owned();
                 Some(ColumnSchema {
                     name,
                     canonical_type: map_sql_type(&dtype).to_owned(),

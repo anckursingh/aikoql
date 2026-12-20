@@ -401,8 +401,12 @@ pub(crate) fn tool_source_drift_preview(k: &Kernel, args: &crate::J) -> Result<c
     let source = super::name_arg(o.get("source"), "source")?;
     let tenant = super::tenant_arg(o)?;
     let src = super::find_source(k, &source, tenant.as_deref())?;
-    let snapshot = super::store::latest_snapshot(k, &src)?
-        .ok_or_else(|| format!("source {source} has {} - discover it first", super::NO_SCHEMA))?;
+    let snapshot = super::store::latest_snapshot(k, &src)?.ok_or_else(|| {
+        format!(
+            "source {source} has {} - discover it first",
+            super::NO_SCHEMA
+        )
+    })?;
     let Some((ont_ko, _)) = crate::http::active_ontology_for(k, tenant.as_deref()) else {
         return Ok(crate::json!({
             "source": source,
@@ -522,7 +526,8 @@ pub(crate) fn tool_source_drift_preview(k: &Kernel, args: &crate::J) -> Result<c
         }
         // Check property column type fit.
         for (col, prop) in &m.property_map {
-            if let (Some(fi), Some(pd)) = (col_by_name.get(col.as_str()), def.property_defs.get(prop))
+            if let (Some(fi), Some(pd)) =
+                (col_by_name.get(col.as_str()), def.property_defs.get(prop))
             {
                 match fit(&fi.data_type, pd) {
                     Fit::Breaks => type_drift.push(crate::json!({
@@ -653,8 +658,8 @@ pub(crate) fn tool_source_drift_preview(k: &Kernel, args: &crate::J) -> Result<c
                     Some(Cardinality::OneToOne | Cardinality::ManyToOne)
                 )
             });
-            let needs_unique_source = matching_rel
-                .is_some_and(|r| matches!(r.cardinality, Some(Cardinality::OneToOne)));
+            let needs_unique_source =
+                matching_rel.is_some_and(|r| matches!(r.cardinality, Some(Cardinality::OneToOne)));
             let source_not_unique = needs_unique_source
                 && matches!(schemas.container(&m.source, &m.physical_type), Seen::Found(own) if !unique(&own, &l.column));
             if (needs_unique_target && !unique(&[*ci], &l.target_column)) || source_not_unique {
@@ -1763,7 +1768,11 @@ mod tests {
         keyed.containers[1].unique_groups = vec![vec!["customer_id".into()]];
         def.mappings[1].links = vec![link("customers", "id")];
         assert_eq!(
-            run(vec![(sqlite_source("crm", None), Some(keyed.clone()))], None, &def),
+            run(
+                vec![(sqlite_source("crm", None), Some(keyed.clone()))],
+                None,
+                &def
+            ),
             vec![]
         );
         // a unique group or primary key counts as unique too
@@ -2672,7 +2681,11 @@ mod tests {
 
             let head_before = k.journal_head().unwrap().0;
             let out = tool_source_drift_preview(&k, &crate::json!({"source": "crm"})).unwrap();
-            assert_eq!(k.journal_head().unwrap().0, head_before, "drift preview must be read-only");
+            assert_eq!(
+                k.journal_head().unwrap().0,
+                head_before,
+                "drift preview must be read-only"
+            );
             assert_eq!(out["has_drift"], crate::json!(true));
             assert!(out["removed_columns"]
                 .as_array()

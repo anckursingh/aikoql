@@ -720,12 +720,30 @@ pub(crate) fn migration_impact(
     let old_by_key: BTreeMap<(&str, &str, &str), &aikoql_kernel::MappingEntry> = old
         .mappings
         .iter()
-        .map(|m| ((m.source.as_str(), m.physical_type.as_str(), m.class.as_str()), m))
+        .map(|m| {
+            (
+                (
+                    m.source.as_str(),
+                    m.physical_type.as_str(),
+                    m.class.as_str(),
+                ),
+                m,
+            )
+        })
         .collect();
     let new_by_key: BTreeMap<(&str, &str, &str), &aikoql_kernel::MappingEntry> = new
         .mappings
         .iter()
-        .map(|m| ((m.source.as_str(), m.physical_type.as_str(), m.class.as_str()), m))
+        .map(|m| {
+            (
+                (
+                    m.source.as_str(),
+                    m.physical_type.as_str(),
+                    m.class.as_str(),
+                ),
+                m,
+            )
+        })
         .collect();
     let old_by_phys: BTreeMap<(&str, &str), Vec<&aikoql_kernel::MappingEntry>> = {
         let mut m: BTreeMap<(&str, &str), Vec<&aikoql_kernel::MappingEntry>> = BTreeMap::new();
@@ -803,8 +821,8 @@ pub(crate) fn migration_impact(
             if !added_classes.contains(target.as_str()) {
                 continue;
             }
-            for text in std::iter::once(t.label.as_str())
-                .chain(t.aliases.iter().map(|a| a.text.as_str()))
+            for text in
+                std::iter::once(t.label.as_str()).chain(t.aliases.iter().map(|a| a.text.as_str()))
             {
                 if old_classes.contains(text) && !new_classes.contains(text) {
                     renamed_pairs.insert((text.to_string(), target.clone()));
@@ -1005,7 +1023,9 @@ fn dependents_of(
 pub(crate) fn tool_ontology_edit(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
     crate::session::reject_empty_tenant(args)?;
     use aikoql_kernel::knowledge::definitions::{DefinitionStatus, SemanticRef, TermDef};
-    use aikoql_kernel::knowledge::ontology::{AssertDef, Cardinality, ClassDef, LinkDef, MappingEntry, PropertyDef, RelDef};
+    use aikoql_kernel::knowledge::ontology::{
+        AssertDef, Cardinality, ClassDef, LinkDef, MappingEntry, PropertyDef, RelDef,
+    };
     let ops = args
         .get("operations")
         .and_then(|v| v.as_array())
@@ -1036,13 +1056,14 @@ pub(crate) fn tool_ontology_edit(k: &Kernel, args: &crate::J) -> Result<crate::J
         ),
     };
     let mut def = base_def.clone();
-    let req_str = |o: &serde_json::Map<String, crate::J>, key: &str, op: &str| -> Result<String, String> {
-        o.get(key)
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .map(str::to_string)
-            .ok_or_else(|| format!("operation '{op}' missing string field '{key}'"))
-    };
+    let req_str =
+        |o: &serde_json::Map<String, crate::J>, key: &str, op: &str| -> Result<String, String> {
+            o.get(key)
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+                .ok_or_else(|| format!("operation '{op}' missing string field '{key}'"))
+        };
     let opt_str = |o: &serde_json::Map<String, crate::J>, key: &str| -> Option<String> {
         o.get(key).and_then(|v| v.as_str()).map(str::to_string)
     };
@@ -1248,7 +1269,10 @@ pub(crate) fn tool_ontology_edit(k: &Kernel, args: &crate::J) -> Result<crate::J
                         rewrite_ref(entity);
                     }
                 }
-                if o.get("keep_alias").and_then(|v| v.as_bool()).unwrap_or(true) {
+                if o.get("keep_alias")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true)
+                {
                     let base_id = format!("alias_{}", from.to_lowercase());
                     let mut alias_id = base_id.clone();
                     let mut n = 2u32;
@@ -1414,9 +1438,9 @@ pub(crate) fn tool_ontology_edit(k: &Kernel, args: &crate::J) -> Result<crate::J
                 let max_count = match o.get("max_count") {
                     None | Some(crate::J::Null) => None,
                     Some(v) => {
-                        let n = v
-                            .as_u64()
-                            .ok_or_else(|| "max_count must be a non-negative integer".to_string())?;
+                        let n = v.as_u64().ok_or_else(|| {
+                            "max_count must be a non-negative integer".to_string()
+                        })?;
                         Some(
                             u32::try_from(n)
                                 .map_err(|_| "max_count exceeds u32 maximum".to_string())?,

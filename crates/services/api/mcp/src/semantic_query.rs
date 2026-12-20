@@ -269,13 +269,7 @@ pub(crate) fn run(
             };
             let outcome = {
                 let _span = tracing::info_span!("aikoql.federated").entered();
-                match crate::sources::federated::execute_pipeline(
-                    k,
-                    m,
-                    &p.joined,
-                    &plan,
-                    tenant,
-                ) {
+                match crate::sources::federated::execute_pipeline(k, m, &p.joined, &plan, tenant) {
                     Ok(o) => o,
                     Err(e) => {
                         crate::observability::record_semantic_query(

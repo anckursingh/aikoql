@@ -258,7 +258,9 @@ pub fn export(
                     }
                 }
                 for (phys, canon) in &m.property_map {
-                    prop_entries.entry(phys.clone()).or_insert_with(|| canon.clone());
+                    prop_entries
+                        .entry(phys.clone())
+                        .or_insert_with(|| canon.clone());
                 }
                 for pk in &m.identity {
                     prop_entries.entry(pk.clone()).or_insert_with(|| pk.clone());
@@ -322,7 +324,9 @@ pub fn export(
                     }
                 }
                 for (phys, canon) in &m.property_map {
-                    prop_entries.entry(phys.clone()).or_insert_with(|| canon.clone());
+                    prop_entries
+                        .entry(phys.clone())
+                        .or_insert_with(|| canon.clone());
                 }
                 for pk in &m.identity {
                     prop_entries.entry(pk.clone()).or_insert_with(|| pk.clone());
@@ -510,18 +514,16 @@ pub fn import(
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or(name)
                     .to_owned();
-                let fields = ds["schemaMetadata"]["fields"]
-                    .as_array()
-                    .ok_or_else(|| {
-                        fail_import(
-                            Error::new(
-                                ErrorKind::Invalid,
-                                "INTERCHANGE_DOCUMENT_INVALID",
-                                "DataHub dataset requires schemaMetadata.fields array",
-                            ),
-                            report.clone().into(),
-                        )
-                    })?;
+                let fields = ds["schemaMetadata"]["fields"].as_array().ok_or_else(|| {
+                    fail_import(
+                        Error::new(
+                            ErrorKind::Invalid,
+                            "INTERCHANGE_DOCUMENT_INVALID",
+                            "DataHub dataset requires schemaMetadata.fields array",
+                        ),
+                        report.clone().into(),
+                    )
+                })?;
                 let mut class_props = Vec::new();
                 let mut identity = Vec::new();
                 for f in fields {
@@ -562,20 +564,24 @@ pub fn import(
                     if f["isPartOfKey"].as_bool().unwrap_or(false) {
                         identity.push(fpath.to_owned());
                     }
-                    def.property_defs.entry(fpath.to_owned()).or_insert_with(|| PropertyDef {
-                        name: fpath.to_owned(),
-                        value_type: vt.to_owned(),
-                        required: !nullable,
-                        nullable,
-                        ..PropertyDef::default()
-                    });
+                    def.property_defs
+                        .entry(fpath.to_owned())
+                        .or_insert_with(|| PropertyDef {
+                            name: fpath.to_owned(),
+                            value_type: vt.to_owned(),
+                            required: !nullable,
+                            nullable,
+                            ..PropertyDef::default()
+                        });
                     class_props.push(fpath.to_owned());
                 }
-                def.classes.entry(class_name.clone()).or_insert_with(|| ClassDef {
-                    name: class_name.clone(),
-                    properties: class_props,
-                    ..ClassDef::default()
-                });
+                def.classes
+                    .entry(class_name.clone())
+                    .or_insert_with(|| ClassDef {
+                        name: class_name.clone(),
+                        properties: class_props,
+                        ..ClassDef::default()
+                    });
                 def.mappings.push(MappingEntry {
                     source: source.clone(),
                     physical_type: name.to_owned(),
@@ -681,13 +687,15 @@ pub fn import(
                             status: DefinitionStatus::Draft,
                         });
                     }
-                    def.property_defs.entry(cname.to_owned()).or_insert_with(|| PropertyDef {
-                        name: cname.to_owned(),
-                        value_type: vt.to_owned(),
-                        required,
-                        nullable: !required,
-                        ..PropertyDef::default()
-                    });
+                    def.property_defs
+                        .entry(cname.to_owned())
+                        .or_insert_with(|| PropertyDef {
+                            name: cname.to_owned(),
+                            value_type: vt.to_owned(),
+                            required,
+                            nullable: !required,
+                            ..PropertyDef::default()
+                        });
                     class_props.push(cname.to_owned());
                 }
                 if let Some(tcs) = tbl["tableConstraints"].as_array() {
@@ -703,11 +711,13 @@ pub fn import(
                         }
                     }
                 }
-                def.classes.entry(class_name.clone()).or_insert_with(|| ClassDef {
-                    name: class_name.clone(),
-                    properties: class_props,
-                    ..ClassDef::default()
-                });
+                def.classes
+                    .entry(class_name.clone())
+                    .or_insert_with(|| ClassDef {
+                        name: class_name.clone(),
+                        properties: class_props,
+                        ..ClassDef::default()
+                    });
                 def.mappings.push(MappingEntry {
                     source: source.clone(),
                     physical_type: name.to_owned(),
@@ -730,7 +740,8 @@ pub fn import(
             report.into(),
         ));
     }
-    super::check_import_mapping_keys(&def).map_err(|err| fail_import(err, report.clone().into()))?;
+    super::check_import_mapping_keys(&def)
+        .map_err(|err| fail_import(err, report.clone().into()))?;
     let report: LossReport = report.into();
     let props = def.to_property_map();
     bounded_json(&LosslessPropertyMap(&props)).map_err(|err| fail_import(err, report.clone()))?;

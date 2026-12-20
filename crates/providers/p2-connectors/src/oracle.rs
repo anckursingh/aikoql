@@ -69,7 +69,8 @@ impl OracleConnector {
 
     pub fn discover_tables(&self) -> Result<Vec<TableSchema>, ConnectorError> {
         Err(ConnectorError::DriverUnavailable(
-            "Oracle live OCI/ODPI-C driver not bundled; see docs/FABRIC-TASK015-P2-CONNECTORS.md".into(),
+            "Oracle live OCI/ODPI-C driver not bundled; see docs/FABRIC-TASK015-P2-CONNECTORS.md"
+                .into(),
         ))
     }
 }

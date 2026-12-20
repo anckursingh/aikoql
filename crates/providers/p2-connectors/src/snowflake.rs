@@ -85,12 +85,19 @@ impl SnowflakeConnector {
                     detail: scrub_secret(&r.into_string().unwrap_or_default(), &secrets),
                 });
             }
-            Err(e) => return Err(ConnectorError::Network(scrub_secret(&e.to_string(), &secrets))),
+            Err(e) => {
+                return Err(ConnectorError::Network(scrub_secret(
+                    &e.to_string(),
+                    &secrets,
+                )))
+            }
         };
         let payload = read_bounded_json(resp, &secrets)?;
         let cols: Vec<ColumnSchema> = payload["resultSetMetaData"]["rowType"]
             .as_array()
-            .ok_or_else(|| ConnectorError::InvalidResponse("missing resultSetMetaData.rowType".into()))?
+            .ok_or_else(|| {
+                ConnectorError::InvalidResponse("missing resultSetMetaData.rowType".into())
+            })?
             .iter()
             .map(|c| {
                 let name = c["name"].as_str().unwrap_or("").to_owned();
@@ -112,7 +119,10 @@ impl SnowflakeConnector {
                 };
                 let mut map = BTreeMap::new();
                 for (i, col) in cols.iter().enumerate() {
-                    map.insert(col.name.clone(), cells.get(i).cloned().unwrap_or(Value::Null));
+                    map.insert(
+                        col.name.clone(),
+                        cells.get(i).cloned().unwrap_or(Value::Null),
+                    );
                 }
                 rows.push(map);
             }
@@ -137,8 +147,16 @@ impl SnowflakeConnector {
         let columns = rows
             .into_iter()
             .map(|r| {
-                let name = r.get("COLUMN_NAME").and_then(Value::as_str).unwrap_or("").to_owned();
-                let dtype = r.get("DATA_TYPE").and_then(Value::as_str).unwrap_or("TEXT").to_owned();
+                let name = r
+                    .get("COLUMN_NAME")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let dtype = r
+                    .get("DATA_TYPE")
+                    .and_then(Value::as_str)
+                    .unwrap_or("TEXT")
+                    .to_owned();
                 let nullable = r.get("IS_NULLABLE").and_then(Value::as_str) != Some("NO");
                 ColumnSchema {
                     name,

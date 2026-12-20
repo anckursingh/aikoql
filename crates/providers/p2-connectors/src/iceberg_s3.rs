@@ -52,7 +52,12 @@ impl IcebergRestConnector {
                     detail: scrub_secret(&r.into_string().unwrap_or_default(), &secrets),
                 });
             }
-            Err(e) => return Err(ConnectorError::Network(scrub_secret(&e.to_string(), &secrets))),
+            Err(e) => {
+                return Err(ConnectorError::Network(scrub_secret(
+                    &e.to_string(),
+                    &secrets,
+                )))
+            }
         };
         read_bounded_json(resp, &secrets)
     }

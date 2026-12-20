@@ -852,11 +852,7 @@ impl SqliteConnector {
             order_parts.push(format!("{} {dir}", quote(&sk.field)));
         }
         let col_sql: Vec<String> = selected.iter().map(|c| quote(&c.name)).collect();
-        let mut sql = format!(
-            "SELECT {} FROM {}",
-            col_sql.join(", "),
-            quote(&schema.name)
-        );
+        let mut sql = format!("SELECT {} FROM {}", col_sql.join(", "), quote(&schema.name));
         if !where_parts.is_empty() {
             sql.push_str(" WHERE ");
             sql.push_str(&where_parts.join(" AND "));

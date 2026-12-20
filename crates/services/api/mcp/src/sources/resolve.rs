@@ -202,7 +202,11 @@ pub(crate) fn tool_entity_related_docs(k: &Kernel, args: &J) -> Result<J, String
     let o = args_obj(args)?;
     let koid_hex = match o.get("entity_koid") {
         Some(J::String(s)) if !s.trim().is_empty() && s == s.trim() && s.len() <= 128 => s.as_str(),
-        _ => return Err(format!("{INVALID}entity_koid must be a valid KOID hex string")),
+        _ => {
+            return Err(format!(
+                "{INVALID}entity_koid must be a valid KOID hex string"
+            ))
+        }
     };
     let entity_koid = crate::KOID::from_hex(koid_hex)
         .map_err(|_| format!("{INVALID}entity_koid is not a valid KOID"))?;
@@ -305,7 +309,9 @@ pub(crate) fn tool_entity_related_docs(k: &Kernel, args: &J) -> Result<J, String
     };
     if let Some(raw_ms) = o.get("wait_for_freshness_ms") {
         let ms = raw_ms.as_u64().ok_or_else(|| {
-            format!("{INVALID}wait_for_freshness_ms must be an integer 0..={MAX_RELATED_DOCS_WAIT_MS}")
+            format!(
+                "{INVALID}wait_for_freshness_ms must be an integer 0..={MAX_RELATED_DOCS_WAIT_MS}"
+            )
         })?;
         if ms > MAX_RELATED_DOCS_WAIT_MS {
             return Err(format!(
@@ -368,7 +374,9 @@ pub(crate) fn tool_entity_related_docs(k: &Kernel, args: &J) -> Result<J, String
     let mut query_terms = Vec::new();
     let mut total_chars = 0usize;
     for field in candidate_keys {
-        if matched_via_fields.len() >= MAX_ENTITY_QUERY_FIELDS || total_chars >= MAX_ENTITY_QUERY_CHARS {
+        if matched_via_fields.len() >= MAX_ENTITY_QUERY_FIELDS
+            || total_chars >= MAX_ENTITY_QUERY_CHARS
+        {
             break;
         }
         if masked.hides(&field) {
@@ -431,8 +439,8 @@ pub(crate) fn tool_entity_related_docs(k: &Kernel, args: &J) -> Result<J, String
         "bm25"
     };
 
-    let raw = crate::IrPlan::new(ops)
-        .with_description(format!("entity_related_docs type={doc_type}"));
+    let raw =
+        crate::IrPlan::new(ops).with_description(format!("entity_related_docs type={doc_type}"));
     let plan = aikoql_compiler::planner::Planner::optimize(&raw);
     let result = aikoql_runtime::Interpreter::execute(k, &plan).map_err(|e| e.to_string())?;
     let lag_ms: Option<u64> = k.index_maintainer().and_then(|m| m.lag(k).ok());
@@ -440,9 +448,7 @@ pub(crate) fn tool_entity_related_docs(k: &Kernel, args: &J) -> Result<J, String
     let scored = match result {
         aikoql_runtime::RowSet::Scored(scored) => scored,
         _ => {
-            return Err(
-                "INTERNAL: entity_related_docs expected scored similarity results".into(),
-            );
+            return Err("INTERNAL: entity_related_docs expected scored similarity results".into());
         }
     };
     let mut results = Vec::new();
@@ -451,8 +457,7 @@ pub(crate) fn tool_entity_related_docs(k: &Kernel, args: &J) -> Result<J, String
         let Ok(doc) = k.get(&subject, &doc_koid) else {
             continue;
         };
-        if doc.metadata.tenant.as_deref() != tenant.as_deref()
-            || doc.metadata.type_name != doc_type
+        if doc.metadata.tenant.as_deref() != tenant.as_deref() || doc.metadata.type_name != doc_type
         {
             continue;
         }
@@ -1596,10 +1601,7 @@ mod tests {
         assert_eq!(res["entity"]["matched_via_fields"], json!(["dba", "bbl"]));
         let hits = res["results"].as_array().unwrap();
         assert!(!hits.is_empty(), "{res}");
-        assert!(
-            hits.iter().all(|h| h["koid"] == doc_a.to_hex()),
-            "{res}"
-        );
+        assert!(hits.iter().all(|h| h["koid"] == doc_a.to_hex()), "{res}");
 
         // Cross-tenant and nonexistent KOID return the same opaque error (no existence oracle).
         let denied = tool_entity_related_docs(

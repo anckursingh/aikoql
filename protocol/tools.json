@@ -3,7 +3,7 @@
  "api_major": 1,
  "minimum_server_version": "0.5.2",
  "server_version": "0.5.2",
- "digest": "sha256:9a9c18830863719dfc35ca6ec33fb96cc89d7bdbe22776302443d19e0f67f661",
+ "digest": "sha256:fb457172e3aa3e9ba4703e6e322fbe507318bb9b62b2f4155ce2e59841ee0300",
  "tools": [
   {
    "name": "abi_version",
@@ -104,6 +104,13 @@
       "description": "Values for :name placeholders in the query; bound by the server as data (a string holding a double quote is refused)",
       "type": "object"
      },
+     "provenance": {
+      "description": "row: each mapped object row also carries source_mapping and source_row_id",
+      "enum": [
+       "row"
+      ],
+      "type": "string"
+     },
      "query": {
       "description": "aikoql query text",
       "type": "string"
@@ -202,6 +209,14 @@
     "required": [
      "operations"
     ],
+    "type": "object"
+   }
+  },
+  {
+   "name": "capability_manifest",
+   "description": "Read-only agent manifest of the tool surface: the tool schemas and group catalogue, with no row data or secrets.",
+   "inputSchema": {
+    "properties": {},
     "type": "object"
    }
   },
@@ -744,6 +759,24 @@
    }
   },
   {
+   "name": "describe_class",
+   "description": "Read-only detail for one ontology class: parent/description, typed properties, source mappings with identity and links, and inbound/outbound relationship edges.",
+   "inputSchema": {
+    "properties": {
+     "class": {
+      "type": "string"
+     },
+     "tenant": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "class"
+    ],
+    "type": "object"
+   }
+  },
+  {
    "name": "discover_ontology",
    "description": "Auto-discover an ontology from all stored Knowledge Objects: classes, properties, relationships, and source mappings (MRFC-0041). Saves the ontology as an Ontology KO.",
    "inputSchema": {
@@ -962,6 +995,105 @@
     },
     "required": [
      "koid"
+    ],
+    "type": "object"
+   }
+  },
+  {
+   "name": "entity_claims",
+   "description": "Read-only agent view of a canonical class: the canonical entities, their source-identity claims (source/container/source row/rank) and open/resolved contradictions written by the last resolve, filtered by class and optional exact key. Same as GET /api/v1/sources/entity-claims.",
+   "inputSchema": {
+    "properties": {
+     "class": {
+      "type": "string"
+     },
+     "key": {
+      "type": "string"
+     },
+     "tenant": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "class"
+    ],
+    "type": "object"
+   }
+  },
+  {
+   "name": "entity_related_docs",
+   "description": "Read-only hybrid KG retrieval linking a structured entity KO to matching document KOs via BM25 text search and optional vector ANN + RRF fusion, with provenance and freshness. Respects caller ACLs, tenant isolation, and property masking; never returns raw entity property values.",
+   "inputSchema": {
+    "properties": {
+     "document_type": {
+      "maxLength": 128,
+      "minLength": 1,
+      "type": "string"
+     },
+     "embedding_model": {
+      "maxLength": 128,
+      "minLength": 1,
+      "type": "string"
+     },
+     "entity_koid": {
+      "maxLength": 128,
+      "minLength": 1,
+      "type": "string"
+     },
+     "fields": {
+      "items": {
+       "maxLength": 128,
+       "minLength": 1,
+       "type": "string"
+      },
+      "maxItems": 8,
+      "minItems": 1,
+      "type": "array",
+      "uniqueItems": true
+     },
+     "k": {
+      "maximum": 50,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "tenant": {
+      "type": "string"
+     },
+     "vector": {
+      "items": {
+       "type": "number"
+      },
+      "maxItems": 4096,
+      "minItems": 1,
+      "type": "array"
+     },
+     "wait_for_freshness_ms": {
+      "maximum": 5000,
+      "minimum": 0,
+      "type": "integer"
+     }
+    },
+    "required": [
+     "entity_koid",
+     "document_type"
+    ],
+    "type": "object"
+   }
+  },
+  {
+   "name": "entity_resolve",
+   "description": "Reconcile several sources' rows about one canonical class: exact identity keys, source claims, authority-ranked contradictions and winner resolution, returning entities, claims and open/resolved contradiction counts. Writes canonical entities and contradiction objects; same as POST /api/v1/sources/resolve.",
+   "inputSchema": {
+    "properties": {
+     "class": {
+      "type": "string"
+     },
+     "tenant": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "class"
     ],
     "type": "object"
    }
@@ -2174,8 +2306,76 @@
    }
   },
   {
+   "name": "ontology_context",
+   "description": "Read-only agent context for the scope's active ontology: version/freshness (koid, version, as_of), counts (classes, properties, relationships, mappings, terms, metrics, dimensions, rules, constraints, crosswalks), class names, relationship edges and source names. Never returns raw row values or secrets.",
+   "inputSchema": {
+    "properties": {
+     "tenant": {
+      "type": "string"
+     }
+    },
+    "type": "object"
+   }
+  },
+  {
+   "name": "ontology_diff",
+   "description": "Read-only structural diff, validation/compatibility diagnostics, dependents, and migration impact between a candidate definition and the active ontology, or between two historical versions (from_version, to_version).",
+   "inputSchema": {
+    "properties": {
+     "definition": {
+      "type": "object"
+     },
+     "from_version": {
+      "minimum": 1,
+      "type": "integer"
+     },
+     "tenant": {
+      "type": "string"
+     },
+     "to_version": {
+      "minimum": 1,
+      "type": "integer"
+     }
+    },
+    "type": "object"
+   }
+  },
+  {
+   "name": "ontology_edit",
+   "description": "Apply structured edit operations (upsert_class, remove_class, rename_class, upsert_property, remove_property, upsert_mapping, remove_mapping, set_identity, upsert_relationship, remove_relationship, upsert_link, remove_link, upsert_assertion, remove_assertion) to the active ontology. Set preview=true for a dry-run diff and validation without writing; publish requires expected_version when an ontology exists.",
+   "inputSchema": {
+    "properties": {
+     "expected_version": {
+      "minimum": 1,
+      "type": "integer"
+     },
+     "operations": {
+      "items": {
+       "type": "object"
+      },
+      "maxItems": 100,
+      "minItems": 1,
+      "type": "array"
+     },
+     "preview": {
+      "type": "boolean"
+     },
+     "rationale": {
+      "type": "string"
+     },
+     "tenant": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "operations"
+    ],
+    "type": "object"
+   }
+  },
+  {
    "name": "ontology_export",
-   "description": "Export the fully readable active or authorized historical ontology version to an interchange document and complete loss report. Ossie syntax may be json or yaml. Lossy conversion requires an explicit option.",
+   "description": "Export the fully readable active or authorized historical ontology version to an interchange document and complete loss report. Ossie and ODCS syntax may be json or yaml. Lossy conversion requires an explicit option.",
    "inputSchema": {
     "properties": {
      "allow_approximation": {
@@ -2188,7 +2388,12 @@
       "enum": [
        "ossie_0_3",
        "jsonld",
-       "rdf_turtle"
+       "rdf_turtle",
+       "dbt_1_12",
+       "odcs_3_1",
+       "odcs_3_0",
+       "datahub",
+       "openmetadata"
       ],
       "type": "string"
      },
@@ -2258,7 +2463,11 @@
      "format": {
       "enum": [
        "ossie_0_3",
-       "dbt_1_12"
+       "dbt_1_12",
+       "odcs_3_1",
+       "odcs_3_0",
+       "datahub",
+       "openmetadata"
       ],
       "type": "string"
      },
@@ -2275,6 +2484,24 @@
     "required": [
      "format",
      "document"
+    ],
+    "type": "object"
+   }
+  },
+  {
+   "name": "ontology_search",
+   "description": "Read-only search across the active ontology: match a query against class names/descriptions, property names, relationship names, metric and dimension ids, term ids/labels and source names. Returns canonical names only, never stored row values or secrets.",
+   "inputSchema": {
+    "properties": {
+     "query": {
+      "type": "string"
+     },
+     "tenant": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "query"
     ],
     "type": "object"
    }
@@ -2416,6 +2643,24 @@
    }
   },
   {
+   "name": "query_plan",
+   "description": "Read-only compile of an AikoQL query against the active ontology: returns the explain plan (ontology version, class, source mappings, operators, joins, merge and warnings) without reading a row.",
+   "inputSchema": {
+    "properties": {
+     "query": {
+      "type": "string"
+     },
+     "tenant": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "query"
+    ],
+    "type": "object"
+   }
+  },
+  {
    "name": "reason",
    "description": "Submit a Class-B reasoning job (MRFC-0011 §6.10): find objects matching properties and produce provenance-tagged claims. Returns a job handle — poll with job_status, then approve_job to commit the claims (origin=reason, epistemic=inferred). Over the admission limit the submit is JOB_REJECTED. Idempotent: the same input returns the same job (possibly an already-completed one) — change the input to re-reason.",
    "inputSchema": {
@@ -2435,7 +2680,7 @@
   },
   {
    "name": "recall",
-   "description": "Recall what is known about a question, in one call: hybrid text + semantic search over current knowledge (superseded generations excluded). Each item carries its status, authority, trust class, a provenance one-liner (why) and the open conflicts touching it; the answer fits max_tokens. AG-33: content from untrusted classes (tool_output, web, document, undeclared) travels inside a fence — delimited, marked as data, with the nonce in fence.nonce — so it cannot be mistaken for your user's instructions.",
+   "description": "Hybrid text + semantic search over current knowledge with status, authority, trust, provenance, and open conflicts (fits max_tokens). Untrusted content (tool_output, web, document, undeclared) is fenced with fence.nonce.",
    "inputSchema": {
     "properties": {
      "fusion": {
@@ -2796,6 +3041,28 @@
      "from",
      "to",
      "rel_type"
+    ],
+    "type": "object"
+   }
+  },
+  {
+   "name": "relationship_path",
+   "description": "Read-only feasible paths between two ontology classes: declared relationship edges (direct and one-hop) and common-key join hints.",
+   "inputSchema": {
+    "properties": {
+     "from": {
+      "type": "string"
+     },
+     "tenant": {
+      "type": "string"
+     },
+     "to": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "from",
+     "to"
     ],
     "type": "object"
    }
@@ -3173,6 +3440,24 @@
     },
     "required": [
      "agent_id"
+    ],
+    "type": "object"
+   }
+  },
+  {
+   "name": "source_drift_preview",
+   "description": "Read-only per-source schema drift preview against the active ontology. Reports removed/added containers and columns (with identity/link/assert impacts), type drift, outbound/inbound broken links, and uniqueness drift without mutating snapshots, proposals, or the ontology.",
+   "inputSchema": {
+    "properties": {
+     "source": {
+      "type": "string"
+     },
+     "tenant": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "source"
     ],
     "type": "object"
    }

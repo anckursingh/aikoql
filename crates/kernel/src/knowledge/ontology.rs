@@ -561,10 +561,7 @@ pub(crate) fn opt_nonempty_text(
     }
 }
 
-fn opt_dangling_policy(
-    m: &BTreeMap<String, Value>,
-    what: &str,
-) -> KResult<Option<String>> {
+fn opt_dangling_policy(m: &BTreeMap<String, Value>, what: &str) -> KResult<Option<String>> {
     match opt_text(m, "dangling_policy", what)? {
         None => Ok(None),
         Some(p) if matches!(p.as_str(), "ignore" | "warn" | "reject" | "defer") => Ok(Some(p)),
@@ -3985,10 +3982,7 @@ mod tests {
             "ONT-REL-009",
             "ONT-MAP-007",
         ] {
-            assert!(
-                codes.contains(&expected),
-                "missing {expected} in {codes:?}"
-            );
+            assert!(codes.contains(&expected), "missing {expected} in {codes:?}");
         }
     }
 }

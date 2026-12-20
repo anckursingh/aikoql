@@ -73,7 +73,10 @@ impl HttpRestConnector {
         offset: usize,
     ) -> Result<Vec<BTreeMap<String, Value>>, ConnectorError> {
         let path = resource.trim().trim_start_matches('/');
-        if path.is_empty() || path.contains("..") || path.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        if path.is_empty()
+            || path.contains("..")
+            || path.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
             return Err(ConnectorError::InvalidConfig(
                 "resource path must be non-empty without '..' or whitespace".into(),
             ));
@@ -98,12 +101,21 @@ impl HttpRestConnector {
                     detail: scrub_secret(&body, &secrets),
                 });
             }
-            Err(e) => return Err(ConnectorError::Network(scrub_secret(&e.to_string(), &secrets))),
+            Err(e) => {
+                return Err(ConnectorError::Network(scrub_secret(
+                    &e.to_string(),
+                    &secrets,
+                )))
+            }
         };
         let json = read_bounded_json(resp, &secrets)?;
         let rows = match json {
             Value::Array(arr) => arr,
-            Value::Object(mut obj) => match obj.remove("data").or_else(|| obj.remove("rows")).or_else(|| obj.remove("results")) {
+            Value::Object(mut obj) => match obj
+                .remove("data")
+                .or_else(|| obj.remove("rows"))
+                .or_else(|| obj.remove("results"))
+            {
                 Some(Value::Array(arr)) => arr,
                 _ => vec![Value::Object(obj)],
             },

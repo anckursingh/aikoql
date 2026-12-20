@@ -1408,10 +1408,7 @@ models:
         let bindings = BTreeMap::from([("orders".into(), "pg".into())]);
         let reimp = import(&parsed, &bindings, false, false).unwrap();
         assert!(reimp.definition.classes.contains_key("orders"));
-        assert_eq!(
-            reimp.definition.property_defs["payload"].value_type,
-            "Json"
-        );
+        assert_eq!(reimp.definition.property_defs["payload"].value_type, "Json");
     }
 
     #[test]
@@ -1503,8 +1500,7 @@ models:
             .find(|m| m.class == "orders")
             .unwrap();
         assert_eq!(orders_map.links.len(), 2);
-        let link_names: BTreeSet<&str> =
-            orders_map.links.iter().map(|l| l.name.as_str()).collect();
+        let link_names: BTreeSet<&str> = orders_map.links.iter().map(|l| l.name.as_str()).collect();
         assert_eq!(link_names.len(), 2);
 
         let bad_pk = r#"version: 2
@@ -1552,12 +1548,11 @@ pub fn export(
         source_digest: String::new(),
         losses: vec![],
     };
-    let digest = bounded_source_digest(&LosslessPropertyMap(properties)).map_err(|error| {
-        ExportFailure {
+    let digest =
+        bounded_source_digest(&LosslessPropertyMap(properties)).map_err(|error| ExportFailure {
             error,
             report: Box::new(empty_report()),
-        }
-    })?;
+        })?;
     super::check_stored_ontology_budget(properties).map_err(|error| ExportFailure {
         error,
         report: Box::new(empty_report()),
@@ -1576,16 +1571,17 @@ pub fn export(
         source_digest: digest,
         losses: vec![],
     });
-    let drop_ext = |report: &mut BoundedReport, path: String, construct: &str, explanation: &str| {
-        report.push(LossEntry {
-            path,
-            construct: construct.into(),
-            disposition: Disposition::Dropped,
-            portable: false,
-            reason_code: "AIKOQL_EXTENSION".into(),
-            explanation: explanation.into(),
-        });
-    };
+    let drop_ext =
+        |report: &mut BoundedReport, path: String, construct: &str, explanation: &str| {
+            report.push(LossEntry {
+                path,
+                construct: construct.into(),
+                disposition: Disposition::Dropped,
+                portable: false,
+                reason_code: "AIKOQL_EXTENSION".into(),
+                explanation: explanation.into(),
+            });
+        };
     let mut models = Vec::new();
     let mut seen_model_names = BTreeSet::new();
     let mut mapped_classes = BTreeSet::new();

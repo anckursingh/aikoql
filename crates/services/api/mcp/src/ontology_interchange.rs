@@ -1,7 +1,9 @@
 //! Authenticated REST boundary for ontology interchange.
 //! The ingestion adapters remain proposal-only; no import can save an ontology.
 
-use aikoql_ingestion::interchange::{self, catalog, dbt, graph, odcs, ossie, Error, ErrorKind, Format};
+use aikoql_ingestion::interchange::{
+    self, catalog, dbt, graph, odcs, ossie, Error, ErrorKind, Format,
+};
 use aikoql_ingestion::proposal_adapters::Proposed;
 use aikoql_kernel::knowledge::definitions::SemanticRef;
 use aikoql_kernel::knowledge::kom::Value as KernelValue;
@@ -884,7 +886,12 @@ pub(crate) fn route(
                             allow_drop,
                         )
                     } else {
-                        odcs::export(&readable.properties, format, allow_approximation, allow_drop)
+                        odcs::export(
+                            &readable.properties,
+                            format,
+                            allow_approximation,
+                            allow_drop,
+                        )
                     };
                     match converted {
                         Ok(output) => (

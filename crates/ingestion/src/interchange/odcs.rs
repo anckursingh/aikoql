@@ -516,7 +516,9 @@ pub fn export(
                 .or_insert_with(|| canonical.clone());
         }
         for col in &m.identity {
-            prop_entries.entry(col.clone()).or_insert_with(|| col.clone());
+            prop_entries
+                .entry(col.clone())
+                .or_insert_with(|| col.clone());
         }
         for link in &m.links {
             prop_entries
@@ -606,9 +608,9 @@ pub fn export(
             };
             prop_obj.insert("physicalType".into(), Value::String(physical_type));
 
-            let req_by_constraint =
-                required_constraints.contains(&(m.class.as_str(), canonical_name.as_str()))
-                    || required_constraints.contains(&(m.class.as_str(), physical_col.as_str()));
+            let req_by_constraint = required_constraints
+                .contains(&(m.class.as_str(), canonical_name.as_str()))
+                || required_constraints.contains(&(m.class.as_str(), physical_col.as_str()));
             if required_constraints.contains(&(m.class.as_str(), canonical_name.as_str())) {
                 applied_required.insert((m.class.clone(), canonical_name.clone()));
             }
@@ -801,7 +803,10 @@ pub fn export(
         let mut schema_obj = Map::new();
         schema_obj.insert("name".into(), Value::String(schema_name.clone()));
         schema_obj.insert("businessName".into(), Value::String(m.class.clone()));
-        schema_obj.insert("physicalName".into(), Value::String(m.physical_type.clone()));
+        schema_obj.insert(
+            "physicalName".into(),
+            Value::String(m.physical_type.clone()),
+        );
         schema_obj.insert("logicalType".into(), Value::String("object".into()));
         schema_obj.insert("physicalType".into(), Value::String("table".into()));
         if let Some(desc) = class_def.and_then(|c| c.description.as_ref()) {
@@ -1419,8 +1424,8 @@ pub fn import(
             .map_err(|e| fail_import(e, report.clone().into()))?;
         let authority = custom_opt_str("aikoql.authority")
             .map_err(|e| fail_import(e, report.clone().into()))?;
-        let domain = custom_opt_str("aikoql.domain")
-            .map_err(|e| fail_import(e, report.clone().into()))?;
+        let domain =
+            custom_opt_str("aikoql.domain").map_err(|e| fail_import(e, report.clone().into()))?;
         let classification = custom_opt_str("aikoql.classification")
             .map_err(|e| fail_import(e, report.clone().into()))?;
         let sensitivity = custom_opt_str("aikoql.sensitivity")
@@ -1531,8 +1536,8 @@ pub fn import(
                 }
             }
 
-            let req_opt = opt_bool(p_obj, "required")
-                .map_err(|e| fail_import(e, report.clone().into()))?;
+            let req_opt =
+                opt_bool(p_obj, "required").map_err(|e| fail_import(e, report.clone().into()))?;
             let is_null_opt = if ver == OdcsVersion::V2_2 {
                 opt_bool(p_obj, "isNullable").map_err(|e| fail_import(e, report.clone().into()))?
             } else {
@@ -1565,10 +1570,11 @@ pub fn import(
                 (None, None) => false,
             };
 
-            let pk_opt = opt_bool(p_obj, "primaryKey")
-                .map_err(|e| fail_import(e, report.clone().into()))?;
+            let pk_opt =
+                opt_bool(p_obj, "primaryKey").map_err(|e| fail_import(e, report.clone().into()))?;
             let v22_pk_opt = if ver == OdcsVersion::V2_2 {
-                opt_bool(p_obj, "isPrimaryKey").map_err(|e| fail_import(e, report.clone().into()))?
+                opt_bool(p_obj, "isPrimaryKey")
+                    .map_err(|e| fail_import(e, report.clone().into()))?
             } else {
                 None
             };
@@ -1710,8 +1716,8 @@ pub fn import(
             }
             class_props.push(canonical.clone());
 
-            if let Some(qualities) = opt_array(p_obj, "quality")
-                .map_err(|e| fail_import(e, report.clone().into()))?
+            if let Some(qualities) =
+                opt_array(p_obj, "quality").map_err(|e| fail_import(e, report.clone().into()))?
             {
                 for (q_idx, q) in qualities.iter().enumerate() {
                     let valid_vals = q
@@ -1769,7 +1775,9 @@ pub fn import(
                             .map(|n| Some(n.to_string()))
                             .ok_or_else(|| {
                                 fail_import(
-                                    invalid_field("logicalTypeOptions bound must be a finite number"),
+                                    invalid_field(
+                                        "logicalTypeOptions bound must be a finite number",
+                                    ),
                                     report.clone().into(),
                                 )
                             }),
@@ -1999,8 +2007,8 @@ pub fn import(
     }
 
     // Parse slaProperties[] freshness -> mapping.ttl_secs without clobbering element overrides.
-    if let Some(slas) = opt_array(root, "slaProperties")
-        .map_err(|e| fail_import(e, report.clone().into()))?
+    if let Some(slas) =
+        opt_array(root, "slaProperties").map_err(|e| fail_import(e, report.clone().into()))?
     {
         let mut element_sla_seen = BTreeSet::<usize>::new();
         let mut global_freshness: Option<u64> = None;
@@ -2128,7 +2136,8 @@ pub fn import(
             report.into(),
         ));
     }
-    super::check_import_mapping_keys(&def).map_err(|err| fail_import(err, report.clone().into()))?;
+    super::check_import_mapping_keys(&def)
+        .map_err(|err| fail_import(err, report.clone().into()))?;
     if report.overflow() {
         return Err(fail_import(
             Error::new(
@@ -2546,8 +2555,7 @@ schema:
         });
         let props = def.to_property_map();
         let exported = export(&props, Format::Odcs31, true, true).unwrap();
-        let preflight =
-            preflight_import(Format::Odcs31, &exported.document.to_string()).unwrap();
+        let preflight = preflight_import(Format::Odcs31, &exported.document.to_string()).unwrap();
         let bindings = BTreeMap::from([
             ("pg_orders_v1".into(), "pg".into()),
             ("pg_orders_v2".into(), "pg".into()),

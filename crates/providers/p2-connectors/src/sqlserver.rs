@@ -55,9 +55,7 @@ pub fn read_table_sql(schema: &str, table: &str, limit: usize) -> Result<String,
             "SQL Server schema and table must be safe ASCII identifiers".into(),
         ));
     }
-    Ok(format!(
-        "SELECT TOP ({limit}) * FROM [{schema}].[{table}]"
-    ))
+    Ok(format!("SELECT TOP ({limit}) * FROM [{schema}].[{table}]"))
 }
 
 pub struct SqlServerConnector {
@@ -72,7 +70,8 @@ impl SqlServerConnector {
 
     pub fn discover_tables(&self) -> Result<Vec<TableSchema>, ConnectorError> {
         Err(ConnectorError::DriverUnavailable(
-            "SQL Server live TDS driver not bundled; see docs/FABRIC-TASK015-P2-CONNECTORS.md".into(),
+            "SQL Server live TDS driver not bundled; see docs/FABRIC-TASK015-P2-CONNECTORS.md"
+                .into(),
         ))
     }
 }

@@ -38,7 +38,11 @@ fn live_mysql_discovers_and_reads_table() {
 
     let rows = conn.read_table("agencies", 10, 0).unwrap();
     assert_eq!(rows.len(), 2);
-    println!("live_mysql OK: tables={}, rows={}", tables.len(), rows.len());
+    println!(
+        "live_mysql OK: tables={}, rows={}",
+        tables.len(),
+        rows.len()
+    );
 }
 
 #[test]

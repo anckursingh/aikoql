@@ -706,15 +706,16 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
         }
     }
     // P1-5: effective classification hint per container (mapping overrides class).
-    let class_classifications: BTreeMap<String, String> = crate::http::active_ontology_for(k, src.tenant.as_deref())
-        .and_then(|(ko, _)| aikoql_kernel::OntologyDef::from_property_map(&ko.properties).ok())
-        .map(|def| {
-            def.classes
-                .into_iter()
-                .filter_map(|(n, c)| c.classification.map(|cl| (n, cl)))
-                .collect()
-        })
-        .unwrap_or_default();
+    let class_classifications: BTreeMap<String, String> =
+        crate::http::active_ontology_for(k, src.tenant.as_deref())
+            .and_then(|(ko, _)| aikoql_kernel::OntologyDef::from_property_map(&ko.properties).ok())
+            .map(|def| {
+                def.classes
+                    .into_iter()
+                    .filter_map(|(n, c)| c.classification.map(|cl| (n, cl)))
+                    .collect()
+            })
+            .unwrap_or_default();
     let classifications: BTreeMap<String, String> = mappings
         .iter()
         .filter_map(|m| {
@@ -1164,8 +1165,7 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
     let mut relink_had_issue = false;
     for (phys, links_map) in &relinked {
         let local_container = phys.strip_prefix(&format!("{}:", src.name));
-        let already_counted =
-            local_container.is_some_and(|c| link_report.contains_key(c));
+        let already_counted = local_container.is_some_and(|c| link_report.contains_key(c));
         for stats in links_map.values() {
             if stats.get("error").is_some()
                 || stats.get("rejected_by_policy") == Some(&json!(true))
@@ -1774,7 +1774,11 @@ mod tests {
             assert_eq!(rs["dangling"], 1, "{re}");
             assert_eq!(rs["no_value"], 1, "{re}");
             assert_eq!(rs["unresolved"].as_array().map(Vec::len), Some(4), "{re}");
-            assert_eq!(head(&k), before, "an idempotent relink must not move the journal");
+            assert_eq!(
+                head(&k),
+                before,
+                "an idempotent relink must not move the journal"
+            );
 
             // add the missing target: exactly one order relinks
             make(&db, "INSERT INTO customers VALUES (4, 'nobody');");
@@ -1983,7 +1987,11 @@ mod tests {
                 vec![],
             );
             let mut order = KnowledgeObject::new(
-                identity_koid("pg", "orders", &[crate::derived_ids::identity_part(&Value::Int(1))]),
+                identity_koid(
+                    "pg",
+                    "orders",
+                    &[crate::derived_ids::identity_part(&Value::Int(1))],
+                ),
                 aikoql_kernel::Metadata {
                     type_name: "pg:orders".into(),
                     tenant: None,
@@ -2035,11 +2043,17 @@ mod tests {
             assert_eq!(pg_order.relationships[0].rel_type, "placed_by");
 
             let alice_obj = orders.iter().find(|o| o.koid == manual_koid).unwrap();
-            assert!(alice_obj.relationships.is_empty(), "manual object untouched");
+            assert!(
+                alice_obj.relationships.is_empty(),
+                "manual object untouched"
+            );
 
             let before = head(&k);
             let re = import(&k, &["customers"]).unwrap();
-            assert_eq!(re["relinked"]["pg:orders"]["placed_by"]["relinked"], 0, "{re}");
+            assert_eq!(
+                re["relinked"]["pg:orders"]["placed_by"]["relinked"], 0,
+                "{re}"
+            );
             assert_eq!(head(&k), before);
         });
     }
@@ -2080,7 +2094,10 @@ mod tests {
             let before = head(&k);
             let re = import(&k, &["users"]).unwrap();
             for rel in ["buyer", "seller"] {
-                assert_eq!(re["relinked"]["crm:orders"][rel]["relinked"], 0, "{rel}: {re}");
+                assert_eq!(
+                    re["relinked"]["crm:orders"][rel]["relinked"], 0,
+                    "{rel}: {re}"
+                );
             }
             assert_eq!(head(&k), before);
         });
@@ -2182,7 +2199,10 @@ mod tests {
             )
             .expect("ontology");
             let r2 = import(&k, &["items"]).unwrap();
-            assert_eq!(r2["imported"]["items"], 2, "classification update lands: {r2}");
+            assert_eq!(
+                r2["imported"]["items"], 2,
+                "classification update lands: {r2}"
+            );
             let rows2 = k.scan_by_type(&reader, "crm:items").unwrap();
             assert_eq!(rows2.len(), 2);
             assert_eq!(
@@ -4389,10 +4409,8 @@ pub(crate) mod metric_over_imported_rows {
             },
             extensions: aikoql_kernel::ExtensionMap::new(),
         };
-        let mut req = aikoql_kernel::RememberRequest::create(
-            admin_subj.clone(),
-            canon.metadata.clone(),
-        );
+        let mut req =
+            aikoql_kernel::RememberRequest::create(admin_subj.clone(), canon.metadata.clone());
         req.koid = Some(canon.koid);
         req.properties = canon.properties.clone();
         k.remember(req).unwrap();

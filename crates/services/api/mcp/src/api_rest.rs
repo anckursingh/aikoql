@@ -1524,7 +1524,13 @@ pub(crate) fn tenant_gate(
             let user = token
                 .and_then(|t| sessions.lock().unwrap().get(t).map(|s| s.username.clone()))
                 .unwrap_or_default();
-            crate::audit::audit_log(db_path, &user, "rest", "denied:tenant", "403: tenant required");
+            crate::audit::audit_log(
+                db_path,
+                &user,
+                "rest",
+                "denied:tenant",
+                "403: tenant required",
+            );
             return Err((403, json!({"error": "tenant required"})));
         }
     }
