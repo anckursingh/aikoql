@@ -5,6 +5,7 @@
 //! query *parameter* (`param_db` + `{db:String}`), never spliced into SQL, and
 //! credentials go in headers, never in a URL, a log line or an error.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 /// Largest reply body accepted from the server.
@@ -443,6 +444,7 @@ impl ClickHouseConnector {
             Vec::new()
         };
         let (mut objects, mut total, mut line) = (Vec::new(), 0u64, Vec::new());
+        let mut content_seen: HashMap<String, usize> = HashMap::new();
         loop {
             line.clear();
             let n = (&mut reader)
@@ -471,7 +473,7 @@ impl ClickHouseConnector {
                 return Err("clickhouse reply was not JSON".into());
             };
             let identity = if key_cols.is_empty() {
-                row.to_string()
+                content_identity(row.to_string(), &mut content_seen)
             } else {
                 key_cols
                     .iter()
@@ -514,6 +516,270 @@ impl ClickHouseConnector {
         }
         let truncated = objects.len() as u64 > max_rows;
         objects.truncate(usize::try_from(max_rows).unwrap_or(usize::MAX));
+        Ok((objects, truncated))
+    }
+
+    /// Execute a parameterized, read-only federated query against ClickHouse without
+    /// importing rows into the kernel (P1-1). Validates every column against `t.columns`,
+    /// binds every literal as a typed ClickHouse parameter `{pN:Type}`, and caps rows.
+    #[allow(clippy::too_many_arguments)]
+    pub fn query_table_federated(
+        &self,
+        t: &TableSchema,
+        physical_type: &str,
+        columns: Option<&[String]>,
+        predicates: &[aikoql_kernel::ir::Predicate],
+        sort: &[aikoql_kernel::ir::SortKey],
+        limit: u64,
+        offset: u64,
+        tenant: Option<&str>,
+    ) -> Result<(Vec<KnowledgeObject>, bool), String> {
+        use aikoql_kernel::ir::{PredOp, Predicate};
+        use std::io::{BufRead, Read};
+        let stored_engine = t.engine.ends_with("MergeTree")
+            || matches!(
+                t.engine.as_str(),
+                "Memory" | "Log" | "TinyLog" | "StripeLog"
+            );
+        if !stored_engine {
+            return Err(format!(
+                "federated pushdown: clickhouse engine '{}' is not a stored table",
+                t.engine
+            ));
+        }
+        let col_map: HashMap<&str, &ColumnInfo> =
+            t.columns.iter().map(|c| (c.name.as_str(), c)).collect();
+        let requested_names: Option<std::collections::BTreeSet<&str>> = columns
+            .filter(|l| !l.is_empty())
+            .map(|l| l.iter().map(String::as_str).collect());
+        let selected: Vec<&ColumnInfo> = match columns {
+            None => t.columns.iter().collect(),
+            Some([]) => t.columns.iter().collect(),
+            Some(list) => {
+                let mut seen = std::collections::BTreeSet::new();
+                let mut out = Vec::new();
+                for name in list {
+                    let c = col_map.get(name.as_str()).ok_or_else(|| {
+                        format!(
+                            "federated pushdown: column '{}' not found in table '{}'",
+                            name, t.name
+                        )
+                    })?;
+                    if seen.insert(c.name.as_str()) {
+                        out.push(*c);
+                    }
+                }
+                // Always include sorting_key columns for stable row KOIDs on replacing engines.
+                for sk in &t.sorting_key {
+                    if let Some(c) = col_map.get(sk.as_str()) {
+                        if seen.insert(c.name.as_str()) {
+                            out.push(*c);
+                        }
+                    }
+                }
+                out
+            }
+        };
+
+        let mut params: Vec<(String, String)> = vec![
+            ("db".into(), self.database.clone()),
+            ("t".into(), t.name.clone()),
+        ];
+        fn compile_pred(
+            p: &Predicate,
+            col_map: &HashMap<&str, &ColumnInfo>,
+            params: &mut Vec<(String, String)>,
+        ) -> Result<String, String> {
+            match p {
+                Predicate::And(a, b) => Ok(format!(
+                    "({} AND {})",
+                    compile_pred(a, col_map, params)?,
+                    compile_pred(b, col_map, params)?
+                )),
+                Predicate::Or(a, b) => Ok(format!(
+                    "({} OR {})",
+                    compile_pred(a, col_map, params)?,
+                    compile_pred(b, col_map, params)?
+                )),
+                Predicate::Cmp {
+                    property,
+                    op,
+                    value,
+                } => {
+                    if !col_map.contains_key(property.as_str()) {
+                        return Err(format!(
+                            "federated pushdown: filter column '{}' not found in table",
+                            property
+                        ));
+                    }
+                    let col = quote_ident(property);
+                    if matches!(value, Value::Null) {
+                        return match op {
+                            PredOp::Eq => Ok(format!("{col} IS NULL")),
+                            PredOp::Neq => Ok(format!("{col} IS NOT NULL")),
+                            _ => Err(
+                                "federated pushdown: unsupported ordering comparison on NULL"
+                                    .into(),
+                            ),
+                        };
+                    }
+                    let sql_op = match op {
+                        PredOp::Eq => "=",
+                        PredOp::Neq => "!=",
+                        PredOp::Gt => ">",
+                        PredOp::Lt => "<",
+                        PredOp::Gte => ">=",
+                        PredOp::Lte => "<=",
+                    };
+                    let idx = params.len();
+                    let pname = format!("p{idx}");
+                    let (ch_ty, pval) = match value {
+                        Value::Bool(b) => ("Bool", if *b { "true" } else { "false" }.to_string()),
+                        Value::Int(i) => ("Int64", i.to_string()),
+                        Value::Float(f) if f.is_finite() => ("Float64", f.to_string()),
+                        Value::Text(s) => ("String", s.clone()),
+                        other => {
+                            return Err(format!(
+                                "federated pushdown: unsupported literal value kind ({})",
+                                std::any::type_name_of_val(other)
+                            ))
+                        }
+                    };
+                    params.push((pname.clone(), pval));
+                    Ok(format!("{col} {sql_op} {{{pname}:{ch_ty}}}"))
+                }
+            }
+        }
+        let mut where_parts = Vec::new();
+        for p in predicates {
+            where_parts.push(compile_pred(p, &col_map, &mut params)?);
+        }
+        let mut order_parts = Vec::new();
+        for sk in sort {
+            if !col_map.contains_key(sk.field.as_str()) {
+                return Err(format!(
+                    "federated pushdown: sort column '{}' not found in table '{}'",
+                    sk.field, t.name
+                ));
+            }
+            let dir = if sk.desc { "DESC" } else { "ASC" };
+            order_parts.push(format!("{} {dir}", quote_ident(&sk.field)));
+        }
+        let col_sql: Vec<String> = selected.iter().map(|c| quote_ident(&c.name)).collect();
+        let final_kw = if reads_final(&t.engine) { " FINAL" } else { "" };
+        let mut sql = format!(
+            "SELECT {} FROM {{db:Identifier}}.{{t:Identifier}}{final_kw}",
+            col_sql.join(", ")
+        );
+        if !where_parts.is_empty() {
+            sql.push_str(" WHERE ");
+            sql.push_str(&where_parts.join(" AND "));
+        }
+        if !order_parts.is_empty() {
+            sql.push_str(" ORDER BY ");
+            sql.push_str(&order_parts.join(", "));
+        }
+        let fetch_limit = limit.saturating_add(1).min(i64::MAX as u64);
+        sql.push_str(&format!(" LIMIT {fetch_limit}"));
+        if offset > 0 {
+            sql.push_str(&format!(" OFFSET {}", offset.min(i64::MAX as u64)));
+        }
+
+        let param_refs: Vec<(&str, &str)> = params
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        let extra = [
+            ("output_format_json_quote_denormals", "1"),
+            ("output_format_json_quote_decimals", "1"),
+        ];
+        let started = std::time::Instant::now();
+        let resp = self.send(&sql, &param_refs, &extra).map_err(|e| e.msg)?;
+        let mut reader = std::io::BufReader::new(resp.into_reader());
+        let all_plain_keys = !t.sorting_key.is_empty()
+            && t.sorting_key
+                .iter()
+                .all(|k| col_map.contains_key(k.as_str()) && selected.iter().any(|c| c.name == *k));
+        let key_cols: Vec<&str> = if reads_final(&t.engine) && all_plain_keys {
+            t.sorting_key.iter().map(String::as_str).collect()
+        } else {
+            Vec::new()
+        };
+        let (mut objects, mut total, mut line) = (Vec::new(), 0u64, Vec::new());
+        let mut content_seen: HashMap<String, usize> = HashMap::new();
+        loop {
+            line.clear();
+            let n = (&mut reader)
+                .take(MAX_BODY as u64 + 1)
+                .read_until(b'\n', &mut line)
+                .map_err(|e| {
+                    if is_timeout(&e, started.elapsed(), self.limit) {
+                        "clickhouse timed out".to_string()
+                    } else {
+                        "clickhouse unreachable".to_string()
+                    }
+                })?;
+            if n == 0 {
+                break;
+            }
+            total += n as u64;
+            if total > MAX_IMPORT_BYTES || (n > MAX_BODY && !line.ends_with(b"\n")) {
+                return Err("clickhouse federated reply too large; lower the row cap".into());
+            }
+            if line.iter().all(u8::is_ascii_whitespace) {
+                continue;
+            }
+            let row: serde_json::Value = serde_json::from_slice(&line)
+                .map_err(|_| "clickhouse reply was not JSON".to_string())?;
+            let Some(obj) = row.as_object() else {
+                return Err("clickhouse reply was not JSON".into());
+            };
+            let identity = if key_cols.is_empty() {
+                content_identity(row.to_string(), &mut content_seen)
+            } else {
+                key_cols
+                    .iter()
+                    .map(|k| obj.get(*k).map_or_else(String::new, |v| v.to_string()))
+                    .collect::<Vec<_>>()
+                    .join("\u{1f}")
+            };
+            let mut props = PropertyMap::new();
+            for c in &selected {
+                if let Some(cell) = obj.get(&c.name) {
+                    props.insert(c.name.clone(), value_from_json(cell, &c.ch_type));
+                }
+            }
+            if let Some(req) = &requested_names {
+                props.retain(|k, _| req.contains(k.as_str()));
+            }
+            objects.push(KnowledgeObject {
+                koid: row_koid(physical_type, &identity),
+                version: 0,
+                commit_ts: 0,
+                metadata: Metadata {
+                    type_name: physical_type.to_string(),
+                    tenant: tenant.map(String::from),
+                    schema_version: 1,
+                    tags: vec!["federated".into(), "source:clickhouse".into()],
+                },
+                properties: props,
+                semantic: None,
+                relationships: vec![],
+                event_refs: vec![],
+                security: SecurityDescriptor {
+                    owner: "clickhouse-federated".into(),
+                    acl: vec![],
+                    classification: None,
+                },
+                lifecycle: Lifecycle {
+                    state: LifecycleState::Active,
+                    origin: Origin::Human,
+                },
+                extensions: ExtensionMap::new(),
+            });
+        }
+        let truncated = objects.len() as u64 > limit;
+        objects.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
         Ok((objects, truncated))
     }
 
@@ -1140,6 +1406,18 @@ fn import_sql(t: &TableSchema, limit: u64) -> String {
     }
     sql.push_str(&format!(" LIMIT {}", limit.saturating_add(1)));
     sql
+}
+
+/// Content-keyed rows get an occurrence suffix so identical source rows stay
+/// individually addressable instead of collapsing to one KOID.
+fn content_identity(content: String, seen: &mut HashMap<String, usize>) -> String {
+    let n = seen.entry(content.clone()).or_insert(0);
+    *n += 1;
+    if *n == 1 {
+        content
+    } else {
+        format!("{content}\u{1f}{}", *n)
+    }
 }
 
 #[cfg(test)]
@@ -1901,6 +2179,22 @@ mod tests {
         assert_ne!(objects[0].koid, objects[1].koid);
         let (all, cut) = c.import_table_limited(&two_col(), None, 3).unwrap();
         assert_eq!((all.len(), cut), (3, false));
+        assert_eq!(all.len(), 3);
+
+        // identical content-keyed rows must remain individually addressable
+        let (url, _) = serve(import_router(|| {
+            Reply::ok(&rows(&[
+                r#"{"id":"1","label":"same"}"#,
+                r#"{"id":"1","label":"same"}"#,
+                r#"{"id":"2","label":"other"}"#,
+            ]))
+        }));
+        let c = ClickHouseConnector::connect_with_timeout(&url, "d", Some(2_000)).unwrap();
+        let (dup, _) = c.import_table_limited(&two_col(), None, 10).unwrap();
+        assert_eq!(dup.len(), 3, "no keyless row may be collapsed");
+        let unique: std::collections::HashSet<_> = dup.iter().map(|o| o.koid).collect();
+        assert_eq!(unique.len(), 3, "every row gets its own KOID");
+
         // the request is read-only and binds the table as a parameter, never in the text
         let seen = seen.lock().unwrap();
         let req = seen

@@ -5,7 +5,8 @@
 use aikoql_kernel::knowledge::governance::{Review, ReviewKind, DECIDES, DECISION_TYPE};
 use aikoql_kernel::knowledge::proposal::{ProposalDef, ProposalKind, RunDef, PROPOSAL_TYPE};
 use aikoql_kernel::*;
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Barrier};
 
 fn kernel() -> Kernel {
     Kernel::open(
@@ -96,6 +97,132 @@ fn state(k: &Kernel, target: &KOID) -> String {
 fn refused(r: KResult<String>, code: &str) {
     let e = r.expect_err(code).to_string();
     assert!(e.contains(code), "{code}: {e}");
+}
+
+#[test]
+fn evidence_only_conditional_review_cannot_race_a_proposal_update() {
+    let k = Arc::new(kernel());
+    let p = proposal(&k, None, "concurrent review");
+    let evidence = k
+        .remember(RememberRequest::create(
+            who("admin", &["admin"], None),
+            Metadata {
+                type_name: "Evidence".into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec![],
+            },
+        ))
+        .unwrap()
+        .koid;
+    let barrier = Arc::new(Barrier::new(3));
+    let updated = {
+        let k = k.clone();
+        let barrier = barrier.clone();
+        std::thread::spawn(move || {
+            barrier.wait();
+            proposal(&k, None, "concurrent review");
+        })
+    };
+    let reviewed = {
+        let k = k.clone();
+        let barrier = barrier.clone();
+        std::thread::spawn(move || {
+            barrier.wait();
+            k.review_with_expectations(
+                Review {
+                    context: who("admin", &["admin"], None).into(),
+                    target: p,
+                    kind: ReviewKind::RequestReview,
+                    rationale: Some("checked".into()),
+                    evidence: vec![evidence],
+                },
+                None,
+                &BTreeMap::from([(evidence, 1)]),
+            )
+        })
+    };
+    barrier.wait();
+    updated.join().unwrap();
+    assert!(
+        reviewed.join().unwrap().is_err(),
+        "evidence pins alone must never seal a conditional review"
+    );
+    assert_eq!(k.inbound_edges(&p, Some(DECIDES)).unwrap().len(), 0);
+    assert_eq!(
+        k.get(who("admin", &["admin"], None), &p).unwrap().version,
+        2
+    );
+}
+
+#[test]
+fn review_decision_history_beyond_64_survives_restart() {
+    let store = Arc::new(MemoryEngine::new());
+    let clock = Arc::new(ManualClock::new(10_000));
+    let k = Kernel::open(store.clone(), clock.clone(), 0xC0FFEE).unwrap();
+    let p = proposal(&k, None, "many reviews");
+    let requester = who("alice", &["admin"], None);
+    let reviewer = who("bob", &["ontology-reviewer"], None);
+    for _ in 0..22 {
+        review(&k, requester.clone(), p, ReviewKind::RequestReview).unwrap();
+        review(&k, reviewer.clone(), p, ReviewKind::Approve).unwrap();
+        review(&k, reviewer.clone(), p, ReviewKind::Reject).unwrap();
+    }
+    assert_eq!(k.inbound_edges(&p, Some(DECIDES)).unwrap().len(), 66);
+    drop(k);
+    // Simulate a previous-release store: all decisions and relationship edges
+    // exist, but the derived review index and its marker do not.
+    let rows = store.scan(b"gdec/").unwrap();
+    assert_eq!(rows.len(), 66);
+    let mut old_store = WriteBatch::new();
+    for (key, _) in rows {
+        old_store.del(key);
+    }
+    old_store.del(b"meta/review_decision_index".to_vec());
+    store.write_batch(&old_store).unwrap();
+    let before_standby = store.len();
+    let standby = Kernel::open_standby(store.clone(), clock.clone(), 0xC0FFEE).unwrap();
+    assert_eq!(
+        store.len(),
+        before_standby,
+        "a standby cannot backfill the index"
+    );
+    assert!(
+        standby
+            .review_state(&who("admin", &["admin"], None), &p)
+            .is_err(),
+        "an unmigrated standby must refuse a review-state answer"
+    );
+    let reopened = Kernel::open(store, clock, 0xC0FFEE).unwrap();
+    assert_eq!(
+        state(&standby, &p),
+        "rejected",
+        "the standby reads the primary's replicated backfill"
+    );
+    assert_eq!(state(&reopened, &p), "rejected");
+    review(&reopened, requester, p, ReviewKind::RequestReview).unwrap();
+    review(&reopened, reviewer, p, ReviewKind::Approve).unwrap();
+    assert_eq!(state(&reopened, &p), "approved");
+    let mut unrelated = RememberRequest::create(
+        who("other", &["admin"], None),
+        Metadata {
+            type_name: "Note".into(),
+            tenant: None,
+            schema_version: 1,
+            tags: vec![],
+        },
+    );
+    unrelated.relationships.push(RelationshipRef {
+        rel_type: DECIDES.into(),
+        target: p,
+        direction: Direction::Outbound,
+    });
+    reopened.remember(unrelated).unwrap();
+    assert_eq!(
+        state(&reopened, &p),
+        "approved",
+        "an unrelated DECIDES edge cannot displace the governed decision"
+    );
 }
 
 #[test]

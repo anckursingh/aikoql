@@ -3,7 +3,7 @@
  "api_major": 1,
  "minimum_server_version": "0.5.2",
  "server_version": "0.5.2",
- "digest": "sha256:90b3201fbf28c3406cf0a826e2f5904f04cdea645a80a2323b8aaded0199e014",
+ "digest": "sha256:fb457172e3aa3e9ba4703e6e322fbe507318bb9b62b2f4155ce2e59841ee0300",
  "tools": [
   {
    "name": "abi_version",
@@ -104,6 +104,13 @@
       "description": "Values for :name placeholders in the query; bound by the server as data (a string holding a double quote is refused)",
       "type": "object"
      },
+     "provenance": {
+      "description": "row: each mapped object row also carries source_mapping and source_row_id",
+      "enum": [
+       "row"
+      ],
+      "type": "string"
+     },
      "query": {
       "description": "aikoql query text",
       "type": "string"
@@ -202,6 +209,14 @@
     "required": [
      "operations"
     ],
+    "type": "object"
+   }
+  },
+  {
+   "name": "capability_manifest",
+   "description": "Read-only agent manifest of the tool surface: the tool schemas and group catalogue, with no row data or secrets.",
+   "inputSchema": {
+    "properties": {},
     "type": "object"
    }
   },
@@ -744,6 +759,24 @@
    }
   },
   {
+   "name": "describe_class",
+   "description": "Read-only detail for one ontology class: parent/description, typed properties, source mappings with identity and links, and inbound/outbound relationship edges.",
+   "inputSchema": {
+    "properties": {
+     "class": {
+      "type": "string"
+     },
+     "tenant": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "class"
+    ],
+    "type": "object"
+   }
+  },
+  {
    "name": "discover_ontology",
    "description": "Auto-discover an ontology from all stored Knowledge Objects: classes, properties, relationships, and source mappings (MRFC-0041). Saves the ontology as an Ontology KO.",
    "inputSchema": {
@@ -962,6 +995,105 @@
     },
     "required": [
      "koid"
+    ],
+    "type": "object"
+   }
+  },
+  {
+   "name": "entity_claims",
+   "description": "Read-only agent view of a canonical class: the canonical entities, their source-identity claims (source/container/source row/rank) and open/resolved contradictions written by the last resolve, filtered by class and optional exact key. Same as GET /api/v1/sources/entity-claims.",
+   "inputSchema": {
+    "properties": {
+     "class": {
+      "type": "string"
+     },
+     "key": {
+      "type": "string"
+     },
+     "tenant": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "class"
+    ],
+    "type": "object"
+   }
+  },
+  {
+   "name": "entity_related_docs",
+   "description": "Read-only hybrid KG retrieval linking a structured entity KO to matching document KOs via BM25 text search and optional vector ANN + RRF fusion, with provenance and freshness. Respects caller ACLs, tenant isolation, and property masking; never returns raw entity property values.",
+   "inputSchema": {
+    "properties": {
+     "document_type": {
+      "maxLength": 128,
+      "minLength": 1,
+      "type": "string"
+     },
+     "embedding_model": {
+      "maxLength": 128,
+      "minLength": 1,
+      "type": "string"
+     },
+     "entity_koid": {
+      "maxLength": 128,
+      "minLength": 1,
+      "type": "string"
+     },
+     "fields": {
+      "items": {
+       "maxLength": 128,
+       "minLength": 1,
+       "type": "string"
+      },
+      "maxItems": 8,
+      "minItems": 1,
+      "type": "array",
+      "uniqueItems": true
+     },
+     "k": {
+      "maximum": 50,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "tenant": {
+      "type": "string"
+     },
+     "vector": {
+      "items": {
+       "type": "number"
+      },
+      "maxItems": 4096,
+      "minItems": 1,
+      "type": "array"
+     },
+     "wait_for_freshness_ms": {
+      "maximum": 5000,
+      "minimum": 0,
+      "type": "integer"
+     }
+    },
+    "required": [
+     "entity_koid",
+     "document_type"
+    ],
+    "type": "object"
+   }
+  },
+  {
+   "name": "entity_resolve",
+   "description": "Reconcile several sources' rows about one canonical class: exact identity keys, source claims, authority-ranked contradictions and winner resolution, returning entities, claims and open/resolved contradiction counts. Writes canonical entities and contradiction objects; same as POST /api/v1/sources/resolve.",
+   "inputSchema": {
+    "properties": {
+     "class": {
+      "type": "string"
+     },
+     "tenant": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "class"
     ],
     "type": "object"
    }
@@ -2174,8 +2306,76 @@
    }
   },
   {
+   "name": "ontology_context",
+   "description": "Read-only agent context for the scope's active ontology: version/freshness (koid, version, as_of), counts (classes, properties, relationships, mappings, terms, metrics, dimensions, rules, constraints, crosswalks), class names, relationship edges and source names. Never returns raw row values or secrets.",
+   "inputSchema": {
+    "properties": {
+     "tenant": {
+      "type": "string"
+     }
+    },
+    "type": "object"
+   }
+  },
+  {
+   "name": "ontology_diff",
+   "description": "Read-only structural diff, validation/compatibility diagnostics, dependents, and migration impact between a candidate definition and the active ontology, or between two historical versions (from_version, to_version).",
+   "inputSchema": {
+    "properties": {
+     "definition": {
+      "type": "object"
+     },
+     "from_version": {
+      "minimum": 1,
+      "type": "integer"
+     },
+     "tenant": {
+      "type": "string"
+     },
+     "to_version": {
+      "minimum": 1,
+      "type": "integer"
+     }
+    },
+    "type": "object"
+   }
+  },
+  {
+   "name": "ontology_edit",
+   "description": "Apply structured edit operations (upsert_class, remove_class, rename_class, upsert_property, remove_property, upsert_mapping, remove_mapping, set_identity, upsert_relationship, remove_relationship, upsert_link, remove_link, upsert_assertion, remove_assertion) to the active ontology. Set preview=true for a dry-run diff and validation without writing; publish requires expected_version when an ontology exists.",
+   "inputSchema": {
+    "properties": {
+     "expected_version": {
+      "minimum": 1,
+      "type": "integer"
+     },
+     "operations": {
+      "items": {
+       "type": "object"
+      },
+      "maxItems": 100,
+      "minItems": 1,
+      "type": "array"
+     },
+     "preview": {
+      "type": "boolean"
+     },
+     "rationale": {
+      "type": "string"
+     },
+     "tenant": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "operations"
+    ],
+    "type": "object"
+   }
+  },
+  {
    "name": "ontology_export",
-   "description": "Export the fully readable active or authorized historical ontology version to an interchange document and complete loss report. Ossie syntax may be json or yaml. Lossy conversion requires an explicit option.",
+   "description": "Export the fully readable active or authorized historical ontology version to an interchange document and complete loss report. Ossie and ODCS syntax may be json or yaml. Lossy conversion requires an explicit option.",
    "inputSchema": {
     "properties": {
      "allow_approximation": {
@@ -2188,7 +2388,12 @@
       "enum": [
        "ossie_0_3",
        "jsonld",
-       "rdf_turtle"
+       "rdf_turtle",
+       "dbt_1_12",
+       "odcs_3_1",
+       "odcs_3_0",
+       "datahub",
+       "openmetadata"
       ],
       "type": "string"
      },
@@ -2258,7 +2463,11 @@
      "format": {
       "enum": [
        "ossie_0_3",
-       "dbt_1_12"
+       "dbt_1_12",
+       "odcs_3_1",
+       "odcs_3_0",
+       "datahub",
+       "openmetadata"
       ],
       "type": "string"
      },
@@ -2275,6 +2484,24 @@
     "required": [
      "format",
      "document"
+    ],
+    "type": "object"
+   }
+  },
+  {
+   "name": "ontology_search",
+   "description": "Read-only search across the active ontology: match a query against class names/descriptions, property names, relationship names, metric and dimension ids, term ids/labels and source names. Returns canonical names only, never stored row values or secrets.",
+   "inputSchema": {
+    "properties": {
+     "query": {
+      "type": "string"
+     },
+     "tenant": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "query"
     ],
     "type": "object"
    }
@@ -2416,6 +2643,24 @@
    }
   },
   {
+   "name": "query_plan",
+   "description": "Read-only compile of an AikoQL query against the active ontology: returns the explain plan (ontology version, class, source mappings, operators, joins, merge and warnings) without reading a row.",
+   "inputSchema": {
+    "properties": {
+     "query": {
+      "type": "string"
+     },
+     "tenant": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "query"
+    ],
+    "type": "object"
+   }
+  },
+  {
    "name": "reason",
    "description": "Submit a Class-B reasoning job (MRFC-0011 §6.10): find objects matching properties and produce provenance-tagged claims. Returns a job handle — poll with job_status, then approve_job to commit the claims (origin=reason, epistemic=inferred). Over the admission limit the submit is JOB_REJECTED. Idempotent: the same input returns the same job (possibly an already-completed one) — change the input to re-reason.",
    "inputSchema": {
@@ -2435,7 +2680,7 @@
   },
   {
    "name": "recall",
-   "description": "Recall what is known about a question, in one call: hybrid text + semantic search over current knowledge (superseded generations excluded). Each item carries its status, authority, trust class, a provenance one-liner (why) and the open conflicts touching it; the answer fits max_tokens. AG-33: content from untrusted classes (tool_output, web, document, undeclared) travels inside a fence — delimited, marked as data, with the nonce in fence.nonce — so it cannot be mistaken for your user's instructions.",
+   "description": "Hybrid text + semantic search over current knowledge with status, authority, trust, provenance, and open conflicts (fits max_tokens). Untrusted content (tool_output, web, document, undeclared) is fenced with fence.nonce.",
    "inputSchema": {
     "properties": {
      "fusion": {
@@ -2672,6 +2917,106 @@
    }
   },
   {
+   "name": "register_source",
+   "description": "Register a source at runtime in the caller's tenant, durable across restarts. The secret is named by reference only (env:NAME or file:/path inside the server's allow-list); a literal connection string or credential in any field is refused. The connection is tested (one schema read) before anything is stored; a failed test stores nothing. An exact retry returns the existing version; a changed descriptor or a name in the server's file is FAILED_PRECONDITION. Admin only. Same as POST /api/v1/sources/register.",
+   "inputSchema": {
+    "properties": {
+     "admit_reserved": {
+      "additionalProperties": {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      "description": "Exact system columns discovery may propose, by container",
+      "type": "object"
+     },
+     "connection": {
+      "description": "Where the connection string is, never the string itself: env:NAME (an environment variable) or file:/absolute/path, inside the server's [source_registration] allow-list for the caller's scope",
+      "type": "string"
+     },
+     "database": {
+      "description": "Database name (required for mongodb and clickhouse)",
+      "type": "string"
+     },
+     "exclude": {
+      "additionalProperties": {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      "description": "Columns profile mode never reads, by container",
+      "type": "object"
+     },
+     "import_max_rows": {
+      "description": "Rows one import reads at most (default 10000)",
+      "maximum": 100000000,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "kind": {
+      "enum": [
+       "postgres",
+       "mongodb",
+       "neo4j",
+       "sqlite",
+       "clickhouse"
+      ],
+      "type": "string"
+     },
+     "max_containers": {
+      "description": "Containers read at most (default 500)",
+      "maximum": 100000,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "name": {
+      "description": "Source name, 1-64 characters of [A-Za-z0-9_-]",
+      "type": "string"
+     },
+     "profile_max_bytes": {
+      "description": "Value bytes a profile reads from one container at most (default 1 MiB)",
+      "maximum": 67108864,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "reveal": {
+      "additionalProperties": {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      "description": "Columns whose raw values a profile may keep, by container",
+      "type": "object"
+     },
+     "sample_limit": {
+      "description": "Rows sampled per container (default 100)",
+      "maximum": 10000,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "tenant": {
+      "description": "Tenant of the source (stdio only); over the network the token's tenant applies, and naming another is refused",
+      "type": "string"
+     },
+     "timeout_secs": {
+      "description": "Time allowed for one source call (default 15)",
+      "maximum": 600,
+      "minimum": 1,
+      "type": "integer"
+     }
+    },
+    "required": [
+     "name",
+     "kind",
+     "connection"
+    ],
+    "type": "object"
+   }
+  },
+  {
    "name": "relate",
    "description": "Add a directed relationship edge from one KO to another.",
    "inputSchema": {
@@ -2696,6 +3041,28 @@
      "from",
      "to",
      "rel_type"
+    ],
+    "type": "object"
+   }
+  },
+  {
+   "name": "relationship_path",
+   "description": "Read-only feasible paths between two ontology classes: declared relationship edges (direct and one-hop) and common-key join hints.",
+   "inputSchema": {
+    "properties": {
+     "from": {
+      "type": "string"
+     },
+     "tenant": {
+      "type": "string"
+     },
+     "to": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "from",
+     "to"
     ],
     "type": "object"
    }
@@ -2934,11 +3301,11 @@
   },
   {
    "name": "restore",
-   "description": "Restore the database from a backup directory.",
+   "description": "Restore requires stopping the server and running the offline `aikoql restore` CLI. This tool returns that guidance without changing the database.",
    "inputSchema": {
     "properties": {
      "backup": {
-      "description": "Backup path (as returned by `backup`) or entry name from `list_backups`; over the network it must be next to the database file",
+      "description": "Backup path for the offline restore command",
       "type": "string"
      }
     },
@@ -2950,7 +3317,7 @@
   },
   {
    "name": "review_proposal",
-   "description": "Record a review decision on a discovery proposal: request_review, approve or reject. Approving or rejecting needs the admin or ontology-reviewer role, a person, and someone other than who asked for the review.",
+   "description": "Record a review decision on a discovery proposal: request_review, approve or reject. Approving or rejecting needs the admin or ontology-reviewer role, a person, and someone other than who asked for the review. Optional expected versions refuse decisions on changed material.",
    "inputSchema": {
     "properties": {
      "evidence": {
@@ -2958,6 +3325,13 @@
        "type": "string"
       },
       "type": "array"
+     },
+     "expected_evidence_versions": {
+      "type": "object"
+     },
+     "expected_target_version": {
+      "minimum": 1,
+      "type": "integer"
      },
      "kind": {
       "enum": [
@@ -2981,6 +3355,36 @@
     "required": [
      "proposal",
      "kind"
+    ],
+    "type": "object"
+   }
+  },
+  {
+   "name": "review_run",
+   "description": "Page through an authorized discovery run's proposal manifest, or inspect one member proposal and a page of its evidence. Returns versions for conditional review.",
+   "inputSchema": {
+    "properties": {
+     "limit": {
+      "maximum": 100,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "offset": {
+      "minimum": 0,
+      "type": "integer"
+     },
+     "proposal": {
+      "type": "string"
+     },
+     "run": {
+      "type": "string"
+     },
+     "tenant": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "run"
     ],
     "type": "object"
    }
@@ -3041,6 +3445,37 @@
    }
   },
   {
+   "name": "source_drift_preview",
+   "description": "Read-only per-source schema drift preview against the active ontology. Reports removed/added containers and columns (with identity/link/assert impacts), type drift, outbound/inbound broken links, and uniqueness drift without mutating snapshots, proposals, or the ontology.",
+   "inputSchema": {
+    "properties": {
+     "source": {
+      "type": "string"
+     },
+     "tenant": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "source"
+    ],
+    "type": "object"
+   }
+  },
+  {
+   "name": "source_list",
+   "description": "The sources of the caller's tenant: those of the server's file (origin config) and those registered at runtime (origin registered, with their record version), each with its kind, limits, how its secret is referenced (env or file; never where or what it is) and its last discovery. Admin only. Same as GET /api/v1/sources.",
+   "inputSchema": {
+    "properties": {
+     "tenant": {
+      "description": "Tenant of the source (stdio only); over the network the token's tenant applies, and naming another is refused",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   }
+  },
+  {
    "name": "source_profiles",
    "description": "The value profiles the last profile run of a configured source stored, by container: what was read (method, rows, bytes, the budget that ran out) and each field's statistics. Admin only. Same as POST /api/v1/sources/profiles.",
    "inputSchema": {
@@ -3056,6 +3491,233 @@
     },
     "required": [
      "source"
+    ],
+    "type": "object"
+   }
+  },
+  {
+   "name": "source_register",
+   "description": "Register a source at runtime in the caller's tenant, durable across restarts. The secret is named by reference only (env:NAME or file:/path inside the server's allow-list); a literal connection string or credential in any field is refused. The connection is tested (one schema read) before anything is stored; a failed test stores nothing. An exact retry returns the existing version; a changed descriptor or a name in the server's file is FAILED_PRECONDITION. Admin only. Same as POST /api/v1/sources/register.",
+   "inputSchema": {
+    "properties": {
+     "admit_reserved": {
+      "additionalProperties": {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      "description": "Exact system columns discovery may propose, by container",
+      "type": "object"
+     },
+     "connection": {
+      "description": "Where the connection string is, never the string itself: env:NAME (an environment variable) or file:/absolute/path, inside the server's [source_registration] allow-list for the caller's scope",
+      "type": "string"
+     },
+     "database": {
+      "description": "Database name (required for mongodb and clickhouse)",
+      "type": "string"
+     },
+     "exclude": {
+      "additionalProperties": {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      "description": "Columns profile mode never reads, by container",
+      "type": "object"
+     },
+     "import_max_rows": {
+      "description": "Rows one import reads at most (default 10000)",
+      "maximum": 100000000,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "kind": {
+      "enum": [
+       "postgres",
+       "mongodb",
+       "neo4j",
+       "sqlite",
+       "clickhouse"
+      ],
+      "type": "string"
+     },
+     "max_containers": {
+      "description": "Containers read at most (default 500)",
+      "maximum": 100000,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "name": {
+      "description": "Source name, 1-64 characters of [A-Za-z0-9_-]",
+      "type": "string"
+     },
+     "profile_max_bytes": {
+      "description": "Value bytes a profile reads from one container at most (default 1 MiB)",
+      "maximum": 67108864,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "reveal": {
+      "additionalProperties": {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      "description": "Columns whose raw values a profile may keep, by container",
+      "type": "object"
+     },
+     "sample_limit": {
+      "description": "Rows sampled per container (default 100)",
+      "maximum": 10000,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "tenant": {
+      "description": "Tenant of the source (stdio only); over the network the token's tenant applies, and naming another is refused",
+      "type": "string"
+     },
+     "timeout_secs": {
+      "description": "Time allowed for one source call (default 15)",
+      "maximum": 600,
+      "minimum": 1,
+      "type": "integer"
+     }
+    },
+    "required": [
+     "name",
+     "kind",
+     "connection"
+    ],
+    "type": "object"
+   }
+  },
+  {
+   "name": "source_remove",
+   "description": "Remove a runtime-registered source of the caller's tenant. Refused with FAILED_PRECONDITION while an ontology of the scope maps it (the message names the classes). Its recorded schema, profiles and imported objects stay; registering the name again carries on from them. Admin only. Same as POST /api/v1/sources/remove.",
+   "inputSchema": {
+    "properties": {
+     "name": {
+      "description": "The registered source",
+      "type": "string"
+     },
+     "tenant": {
+      "description": "Tenant of the source (stdio only); over the network the token's tenant applies, and naming another is refused",
+      "type": "string"
+     }
+    },
+    "required": [
+     "name"
+    ],
+    "type": "object"
+   }
+  },
+  {
+   "name": "source_update",
+   "description": "Change a runtime-registered source of the caller's tenant: the fields given replace the stored ones (kind can't change), the result is checked and its connection tested again before it is stored. With expected_version, a registration changed since is a conflict. Sources of the server's file are FAILED_PRECONDITION. Admin only. Same as POST /api/v1/sources/update.",
+   "inputSchema": {
+    "properties": {
+     "admit_reserved": {
+      "additionalProperties": {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      "description": "Exact system columns discovery may propose, by container",
+      "type": "object"
+     },
+     "connection": {
+      "description": "Where the connection string is, never the string itself: env:NAME (an environment variable) or file:/absolute/path, inside the server's [source_registration] allow-list for the caller's scope",
+      "type": "string"
+     },
+     "database": {
+      "description": "Database name (required for mongodb and clickhouse); null clears it",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "exclude": {
+      "additionalProperties": {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      "description": "Columns profile mode never reads, by container",
+      "type": "object"
+     },
+     "expected_version": {
+      "description": "The registration's record version as last read",
+      "minimum": 1,
+      "type": "integer"
+     },
+     "import_max_rows": {
+      "description": "Rows one import reads at most (default 10000)",
+      "maximum": 100000000,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "kind": {
+      "description": "Must be the registered kind",
+      "enum": [
+       "postgres",
+       "mongodb",
+       "neo4j",
+       "sqlite",
+       "clickhouse"
+      ],
+      "type": "string"
+     },
+     "max_containers": {
+      "description": "Containers read at most (default 500)",
+      "maximum": 100000,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "name": {
+      "description": "The registered source",
+      "type": "string"
+     },
+     "profile_max_bytes": {
+      "description": "Value bytes a profile reads from one container at most (default 1 MiB)",
+      "maximum": 67108864,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "reveal": {
+      "additionalProperties": {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      "description": "Columns whose raw values a profile may keep, by container",
+      "type": "object"
+     },
+     "sample_limit": {
+      "description": "Rows sampled per container (default 100)",
+      "maximum": 10000,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "tenant": {
+      "description": "Tenant of the source (stdio only); over the network the token's tenant applies, and naming another is refused",
+      "type": "string"
+     },
+     "timeout_secs": {
+      "description": "Time allowed for one source call (default 15)",
+      "maximum": 600,
+      "minimum": 1,
+      "type": "integer"
+     }
+    },
+    "required": [
+     "name"
     ],
     "type": "object"
    }

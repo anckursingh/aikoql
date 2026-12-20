@@ -116,8 +116,8 @@ fn another_tenant_reads_no_version_of_the_history() {
         who("eve", &["viewer"], "globex"),
     ] {
         assert!(
-            k.history(eve, &first.koid).unwrap().is_empty(),
-            "another tenant read a version"
+            matches!(k.history(eve, &first.koid), Err(KError::NotFound(_))),
+            "another tenant must see the same missing-object error as get"
         );
     }
 }
@@ -144,10 +144,10 @@ fn a_reader_without_access_reads_no_version() {
         classification: None,
     });
     let out = k.publish_ontology(p).unwrap();
-    assert!(k
-        .history(who("carol", &["viewer"], "acme"), &out.koid)
-        .unwrap()
-        .is_empty());
+    assert!(matches!(
+        k.history(who("carol", &["viewer"], "acme"), &out.koid),
+        Err(KError::AccessDenied { .. })
+    ));
     for koid in [out.koid, out.impact, out.decision] {
         assert!(k.get(who("carol", &["viewer"], "acme"), &koid).is_err());
     }

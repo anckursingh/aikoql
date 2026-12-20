@@ -1,0 +1,8 @@
+{
+  "id": "pr16-review-workbench",
+  "pre_fix_commit": "d279c381",
+  "command": "cargo test -p aikoql pr16_review_tests -- --nocapture",
+  "captured_at": "2026-12-16T19:41:07Z",
+  "captured_head": "d279c381a28356264b18314b6507ac213a13f676",
+  "exit_code": 101
+}

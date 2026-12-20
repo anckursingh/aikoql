@@ -302,23 +302,35 @@ fn handle_dot_command(
         }
 
         ".backup" => {
-            let dir_name = if arg.is_empty() {
-                format!(
-                    "{}.backup.{}",
-                    db_path,
-                    std::time::UNIX_EPOCH
-                        .elapsed()
-                        .map(|d| d.as_secs())
-                        .unwrap_or(0)
-                )
-            } else {
-                arg.to_string()
-            };
             let admin = match admin {
                 Some(a) => a,
                 None => {
                     return DotResult::Error("storage admin unavailable on this backend".into())
                 }
+            };
+            let dir_name = if arg.is_empty() {
+                let ts = std::time::UNIX_EPOCH
+                    .elapsed()
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                match crate::admin::reserve_backup_dir(db_path, ts) {
+                    Ok(path) => path,
+                    Err(e) => return DotResult::Error(format!("reserve backup directory: {e}")),
+                }
+            } else {
+                // An explicit destination is exclusive too; an existing empty
+                // directory must not be shared with a concurrent snapshot.
+                if let Some(parent) = std::path::Path::new(arg).parent() {
+                    if !parent.as_os_str().is_empty() {
+                        if let Err(e) = std::fs::create_dir_all(parent) {
+                            return DotResult::Error(format!("create backup parent: {e}"));
+                        }
+                    }
+                }
+                if let Err(e) = std::fs::create_dir(arg) {
+                    return DotResult::Error(format!("reserve backup directory: {e}"));
+                }
+                arg.to_string()
             };
             match admin.snapshot_to(std::path::Path::new(&dir_name)) {
                 Ok(info) => println!(

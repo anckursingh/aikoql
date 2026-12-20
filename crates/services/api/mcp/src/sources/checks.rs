@@ -117,7 +117,7 @@ impl Schemas {
     fn load(k: &Kernel, tenant: Option<&str>) -> Result<Self, String> {
         let mut by_kind: BTreeMap<&'static str, Kind> = BTreeMap::new();
         let mut by_source: BTreeMap<String, Kind> = BTreeMap::new();
-        for src in super::configured()
+        for src in super::configured(k, tenant)?
             .iter()
             .filter(|s| s.tenant.as_deref() == tenant)
         {
@@ -313,15 +313,23 @@ impl Schemas {
                         codes.insert("ONT-MAP-003");
                     }
                     Ok(true) => {
-                        // a 1:1 or N:1 row links to the one target its key names
-                        let one_to_one = def.relationships.values().any(|r| {
-                            r.name == l.name
-                                && matches!(
-                                    r.cardinality,
-                                    Some(Cardinality::OneToOne | Cardinality::ManyToOne)
-                                )
+                        // a 1:1 or N:1 row links to the one target its key names (scoped to domain first)
+                        let matching_rel = def
+                            .relationship(&l.name, Some(&m.class))
+                            .or_else(|| def.relationship(&l.name, None));
+                        let needs_unique_target = matching_rel.is_some_and(|r| {
+                            matches!(
+                                r.cardinality,
+                                Some(Cardinality::OneToOne | Cardinality::ManyToOne)
+                            )
                         });
-                        if one_to_one && !unique(&found, &l.target_column) {
+                        let needs_unique_source = matching_rel
+                            .is_some_and(|r| matches!(r.cardinality, Some(Cardinality::OneToOne)));
+                        let source_unique = !needs_unique_source
+                            || matches!(self.container(&m.source, &m.physical_type), Seen::Found(own) if unique(&own, &l.column));
+                        if (needs_unique_target && !unique(&found, &l.target_column))
+                            || !source_unique
+                        {
                             codes.insert("ONT-REL-005");
                         }
                     }
@@ -383,6 +391,309 @@ pub(crate) fn drift(k: &Kernel, tenant: Option<&str>, def: &OntologyDef) -> Resu
         gone: gone.into_iter().collect(),
         unknown,
     })
+}
+
+/// POST /api/v1/sources/drift, MCP `source_drift_preview` — read-only per-source
+/// schema drift preview against the active ontology. Never mutates snapshots,
+/// proposals, or the published ontology (P1-2).
+pub(crate) fn tool_source_drift_preview(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
+    let o = super::args_obj(args)?;
+    let source = super::name_arg(o.get("source"), "source")?;
+    let tenant = super::tenant_arg(o)?;
+    let src = super::find_source(k, &source, tenant.as_deref())?;
+    let snapshot = super::store::latest_snapshot(k, &src)?.ok_or_else(|| {
+        format!(
+            "source {source} has {} - discover it first",
+            super::NO_SCHEMA
+        )
+    })?;
+    let Some((ont_ko, _)) = crate::http::active_ontology_for(k, tenant.as_deref()) else {
+        return Ok(crate::json!({
+            "source": source,
+            "ontology_version": null,
+            "has_drift": false,
+            "unknown": false,
+            "removed_containers": [],
+            "added_containers": snapshot.containers.iter().map(|c| c.name.clone()).collect::<Vec<_>>(),
+            "removed_columns": [],
+            "added_columns": [],
+            "type_drift": [],
+            "broken_links": [],
+            "uniqueness_drift": [],
+        }));
+    };
+    let def = OntologyDef::from_property_map(&ont_ko.properties).map_err(|e| e.to_string())?;
+    let schemas = Schemas::load(k, tenant.as_deref())?;
+    let snap_by_name: BTreeMap<&str, &ContainerInfo> = snapshot
+        .containers
+        .iter()
+        .map(|c| (c.name.as_str(), c))
+        .collect();
+    let mapped_containers: BTreeSet<String> = def
+        .mappings
+        .iter()
+        .filter(|m| m.source == source)
+        .map(|m| super::container_of(&m.source, &m.physical_type).to_string())
+        .collect();
+    let added_containers: Vec<String> = snapshot
+        .containers
+        .iter()
+        .filter(|c| !mapped_containers.contains(&c.name))
+        .map(|c| c.name.clone())
+        .collect();
+    let mut removed_containers = Vec::new();
+    let mut removed_columns = Vec::new();
+    let mut added_columns = Vec::new();
+    let mut type_drift = Vec::new();
+    let mut broken_links = Vec::new();
+    let mut uniqueness_drift = Vec::new();
+    let mut unknown = false;
+
+    for m in def.mappings.iter().filter(|m| m.source == source) {
+        let cname = super::container_of(&m.source, &m.physical_type);
+        let Some(ci) = snap_by_name.get(cname) else {
+            if snapshot.truncated {
+                unknown = true;
+            } else {
+                removed_containers.push(crate::json!({
+                    "code": "ONT-MAP-001",
+                    "class": m.class,
+                    "physical_type": m.physical_type,
+                    "container": cname,
+                }));
+            }
+            continue;
+        };
+        let col_by_name: BTreeMap<&str, &aikoql_ingestion::FieldInfo> =
+            ci.fields.iter().map(|f| (f.name.as_str(), f)).collect();
+        let mut referenced: BTreeMap<String, Vec<&'static str>> = BTreeMap::new();
+        for col in m.property_map.keys() {
+            referenced
+                .entry(col.clone())
+                .or_default()
+                .push("property_map");
+        }
+        for col in &m.identity {
+            referenced.entry(col.clone()).or_default().push("identity");
+        }
+        for l in &m.links {
+            referenced
+                .entry(l.column.clone())
+                .or_default()
+                .push("link_source");
+        }
+        for a in &m.asserts {
+            referenced
+                .entry(a.key_column.clone())
+                .or_default()
+                .push("assert_key");
+            for col in a.properties.keys() {
+                referenced
+                    .entry(col.clone())
+                    .or_default()
+                    .push("assert_property");
+            }
+        }
+        for (col, impacts) in &referenced {
+            if !col_by_name.contains_key(col.as_str()) {
+                if ci.fields_truncated {
+                    unknown = true;
+                } else {
+                    removed_columns.push(crate::json!({
+                        "code": "ONT-MAP-002",
+                        "class": m.class,
+                        "container": cname,
+                        "column": col,
+                        "impacts": impacts,
+                    }));
+                }
+            }
+        }
+        let class_props: BTreeSet<&str> = def
+            .classes
+            .get(&m.class)
+            .map(|c| c.properties.iter().map(String::as_str).collect())
+            .unwrap_or_default();
+        for f in &ci.fields {
+            if !referenced.contains_key(&f.name) && !class_props.contains(f.name.as_str()) {
+                added_columns.push(crate::json!({
+                    "class": m.class,
+                    "container": cname,
+                    "column": f.name,
+                    "data_type": f.data_type,
+                }));
+            }
+        }
+        // Check property column type fit.
+        for (col, prop) in &m.property_map {
+            if let (Some(fi), Some(pd)) =
+                (col_by_name.get(col.as_str()), def.property_defs.get(prop))
+            {
+                match fit(&fi.data_type, pd) {
+                    Fit::Breaks => type_drift.push(crate::json!({
+                        "code": "ONT-MAP-005",
+                        "class": m.class,
+                        "container": cname,
+                        "column": col,
+                        "property": prop,
+                        "data_type": fi.data_type,
+                        "expected_type": pd.value_type,
+                    })),
+                    Fit::Unknown => type_drift.push(crate::json!({
+                        "code": "ONT-MAP-006",
+                        "class": m.class,
+                        "container": cname,
+                        "column": col,
+                        "property": prop,
+                        "data_type": fi.data_type,
+                        "expected_type": pd.value_type,
+                    })),
+                    Fit::Fits => {}
+                }
+            }
+        }
+        // Outbound links from this source.
+        for l in &m.links {
+            match schemas.container(&l.target_source, &l.target_type) {
+                Seen::Absent => broken_links.push(crate::json!({
+                    "code": "ONT-REL-004",
+                    "direction": "outbound",
+                    "from_source": m.source,
+                    "from_type": m.physical_type,
+                    "link": l.name,
+                    "target_source": l.target_source,
+                    "target_type": l.target_type,
+                    "target_column": l.target_column,
+                })),
+                Seen::Unknown => unknown = true,
+                Seen::Found(found) => match Schemas::has_field(&found, &l.target_column) {
+                    Ok(false) => broken_links.push(crate::json!({
+                        "code": "ONT-REL-004",
+                        "direction": "outbound",
+                        "from_source": m.source,
+                        "from_type": m.physical_type,
+                        "link": l.name,
+                        "target_source": l.target_source,
+                        "target_type": l.target_type,
+                        "target_column": l.target_column,
+                    })),
+                    Err(()) => unknown = true,
+                    Ok(true) => {
+                        let matching_rel = def.relationships.values().find(|r| {
+                            r.name == l.name
+                                && (r.domain.is_none()
+                                    || r.domain.as_deref() == Some(m.class.as_str()))
+                        });
+                        let needs_unique_target = matching_rel.is_some_and(|r| {
+                            matches!(
+                                r.cardinality,
+                                Some(Cardinality::OneToOne | Cardinality::ManyToOne)
+                            )
+                        });
+                        let needs_unique_source = matching_rel
+                            .is_some_and(|r| matches!(r.cardinality, Some(Cardinality::OneToOne)));
+                        if (needs_unique_target && !unique(&found, &l.target_column))
+                            || (needs_unique_source && !unique(&[*ci], &l.column))
+                        {
+                            uniqueness_drift.push(crate::json!({
+                                "code": "ONT-REL-005",
+                                "direction": "outbound",
+                                "from_source": m.source,
+                                "from_type": m.physical_type,
+                                "link": l.name,
+                                "target_type": l.target_type,
+                                "target_column": l.target_column,
+                            }));
+                        }
+                    }
+                },
+            }
+        }
+    }
+
+    // Inbound links from OTHER sources whose target is this source.
+    for m in def.mappings.iter().filter(|m| m.source != source) {
+        for l in m.links.iter().filter(|l| l.target_source == source) {
+            let tname = super::container_of(&source, &l.target_type);
+            let Some(ci) = snap_by_name.get(tname) else {
+                if snapshot.truncated {
+                    unknown = true;
+                } else {
+                    broken_links.push(crate::json!({
+                        "code": "ONT-REL-004",
+                        "direction": "inbound",
+                        "from_source": m.source,
+                        "from_type": m.physical_type,
+                        "link": l.name,
+                        "target_source": l.target_source,
+                        "target_type": l.target_type,
+                        "target_column": l.target_column,
+                    }));
+                }
+                continue;
+            };
+            if !ci.fields.iter().any(|f| f.name == l.target_column) {
+                if ci.fields_truncated {
+                    unknown = true;
+                } else {
+                    broken_links.push(crate::json!({
+                        "code": "ONT-REL-004",
+                        "direction": "inbound",
+                        "from_source": m.source,
+                        "from_type": m.physical_type,
+                        "link": l.name,
+                        "target_source": l.target_source,
+                        "target_type": l.target_type,
+                        "target_column": l.target_column,
+                    }));
+                }
+                continue;
+            }
+            let matching_rel = def
+                .relationship(&l.name, Some(&m.class))
+                .or_else(|| def.relationship(&l.name, None));
+            let needs_unique_target = matching_rel.is_some_and(|r| {
+                matches!(
+                    r.cardinality,
+                    Some(Cardinality::OneToOne | Cardinality::ManyToOne)
+                )
+            });
+            let needs_unique_source =
+                matching_rel.is_some_and(|r| matches!(r.cardinality, Some(Cardinality::OneToOne)));
+            let source_not_unique = needs_unique_source
+                && matches!(schemas.container(&m.source, &m.physical_type), Seen::Found(own) if !unique(&own, &l.column));
+            if (needs_unique_target && !unique(&[*ci], &l.target_column)) || source_not_unique {
+                uniqueness_drift.push(crate::json!({
+                    "code": "ONT-REL-005",
+                    "direction": "inbound",
+                    "from_source": m.source,
+                    "from_type": m.physical_type,
+                    "link": l.name,
+                    "target_type": l.target_type,
+                    "target_column": l.target_column,
+                }));
+            }
+        }
+    }
+
+    let has_drift = !removed_containers.is_empty()
+        || !removed_columns.is_empty()
+        || !type_drift.is_empty()
+        || !broken_links.is_empty()
+        || !uniqueness_drift.is_empty();
+    Ok(crate::json!({
+        "source": source,
+        "ontology_version": ont_ko.version,
+        "has_drift": has_drift,
+        "unknown": unknown,
+        "removed_containers": removed_containers,
+        "added_containers": added_containers,
+        "removed_columns": removed_columns,
+        "added_columns": added_columns,
+        "type_drift": type_drift,
+        "broken_links": broken_links,
+        "uniqueness_drift": uniqueness_drift,
+    }))
 }
 
 /// What the recorded schemas say is missing from a mapping's own container.
@@ -1449,10 +1760,22 @@ mod tests {
         one_to_one(&mut def);
         def.mappings[1].links = vec![link("customers", "email")];
         assert_eq!(run(crm_source(), None, &def), vec![at("ONT-REL-005", 1)]);
+        // A 1:1 link also requires the source column to be unique.
         def.mappings[1].links = vec![link("customers", "id")];
-        assert_eq!(run(crm_source(), None, &def), vec![]);
-        // a unique group or primary key counts as unique too
+        assert_eq!(run(crm_source(), None, &def), vec![at("ONT-REL-005", 1)]);
+        // With unique source column, unique target column passes cleanly.
         let mut keyed = crm();
+        keyed.containers[1].unique_groups = vec![vec!["customer_id".into()]];
+        def.mappings[1].links = vec![link("customers", "id")];
+        assert_eq!(
+            run(
+                vec![(sqlite_source("crm", None), Some(keyed.clone()))],
+                None,
+                &def
+            ),
+            vec![]
+        );
+        // a unique group or primary key counts as unique too
         keyed.containers[0].unique_groups = vec![vec!["email".into()]];
         def.mappings[1].links = vec![link("customers", "email")];
         assert_eq!(
@@ -2239,6 +2562,279 @@ mod tests {
                     assert_eq!(g.code, code, "round {round}");
                 }
             }
+        });
+    }
+
+    #[test]
+    fn p12_source_drift_preview_is_read_only_and_reports_impacts_and_inbound_links() {
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        let crm_s = sqlite_source("crm", None);
+        let shop_s = sqlite_source("shop", None);
+        let mut def = OntologyDef {
+            namespace: "drift_test".into(),
+            version: "1".into(),
+            ..Default::default()
+        };
+        def.classes.insert(
+            "Customer".into(),
+            aikoql_kernel::knowledge::ontology::ClassDef {
+                name: "Customer".into(),
+                properties: vec!["id".into(), "email".into()],
+                ..Default::default()
+            },
+        );
+        def.classes.insert(
+            "Order".into(),
+            aikoql_kernel::knowledge::ontology::ClassDef {
+                name: "Order".into(),
+                properties: vec!["id".into(), "customer_id".into()],
+                ..Default::default()
+            },
+        );
+        for (p, t) in [("id", "Text"), ("email", "Text"), ("customer_id", "Text")] {
+            def.property_defs.insert(
+                p.into(),
+                aikoql_kernel::knowledge::ontology::PropertyDef {
+                    name: p.into(),
+                    value_type: t.into(),
+                    ..Default::default()
+                },
+            );
+        }
+        def.insert_relationship(aikoql_kernel::knowledge::ontology::RelDef {
+            name: "ordered_by".into(),
+            domain: Some("Order".into()),
+            range: Some("Customer".into()),
+            cardinality: Some(Cardinality::ManyToOne),
+            max_count: Some(1),
+            dangling_policy: None,
+            extra: Default::default(),
+        });
+        def.mappings.push(MappingEntry {
+            source: "crm".into(),
+            physical_type: "crm:customers".into(),
+            class: "Customer".into(),
+            identity: vec!["id".into()],
+            property_map: [("id".into(), "id".into()), ("email".into(), "email".into())].into(),
+            ..Default::default()
+        });
+        def.mappings.push(MappingEntry {
+            source: "shop".into(),
+            physical_type: "shop:orders".into(),
+            class: "Order".into(),
+            identity: vec!["id".into()],
+            property_map: [
+                ("id".into(), "id".into()),
+                ("customer_id".into(), "customer_id".into()),
+            ]
+            .into(),
+            links: vec![aikoql_kernel::knowledge::ontology::LinkDef {
+                name: "ordered_by".into(),
+                column: "customer_id".into(),
+                target_source: "crm".into(),
+                target_type: "crm:customers".into(),
+                target_column: "id".into(),
+                dangling_policy: None,
+                extra: Default::default(),
+            }],
+            ..Default::default()
+        });
+        let admin = crate::Subject::with_roles("admin", &["admin"]);
+        k.publish_ontology(aikoql_kernel::knowledge::governance::Publication::direct(
+            admin,
+            None,
+            0,
+            aikoql_kernel::Metadata {
+                type_name: "aikoql:ontology".into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec!["manual".into()],
+            },
+            def.to_property_map(),
+        ))
+        .unwrap();
+
+        with_test_sources(vec![crm_s.clone(), shop_s.clone()], vec![], || {
+            // Snapshot of crm where `id` lost uniqueness and `email` was dropped, plus a new `phone` column.
+            let mut crm_meta = crm();
+            crm_meta.containers = vec![ContainerInfo {
+                name: "customers".into(),
+                kind: Some("table".into()),
+                fields: vec![field("id", false), field("phone", false)],
+                unique_groups: vec![],
+                ..Default::default()
+            }];
+            record_snapshot(&k, &crm_s, &crm_meta).unwrap();
+            let shop_meta = ConnectorMetadata {
+                containers: vec![ContainerInfo {
+                    name: "orders".into(),
+                    kind: Some("table".into()),
+                    fields: vec![field("id", true), field("customer_id", false)],
+                    unique_groups: vec![vec!["id".into()]],
+                    ..Default::default()
+                }],
+                truncated: false,
+                ..crm()
+            };
+            record_snapshot(&k, &shop_s, &shop_meta).unwrap();
+
+            let head_before = k.journal_head().unwrap().0;
+            let out = tool_source_drift_preview(&k, &crate::json!({"source": "crm"})).unwrap();
+            assert_eq!(
+                k.journal_head().unwrap().0,
+                head_before,
+                "drift preview must be read-only"
+            );
+            assert_eq!(out["has_drift"], crate::json!(true));
+            assert!(out["removed_columns"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["column"] == "email"));
+            assert!(out["added_columns"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["column"] == "phone"));
+            assert!(out["uniqueness_drift"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|u| u["code"] == "ONT-REL-005" && u["link"] == "ordered_by"));
+        });
+    }
+
+    #[test]
+    fn red_team_drift_preview_respects_truncated_and_checks_inbound_one_to_one() {
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        let crm_s = sqlite_source("crm", None);
+        let shop_s = sqlite_source("shop", None);
+        let mut def = OntologyDef {
+            namespace: "rt_drift".into(),
+            version: "1".into(),
+            ..Default::default()
+        };
+        def.classes.insert(
+            "Customer".into(),
+            aikoql_kernel::knowledge::ontology::ClassDef {
+                name: "Customer".into(),
+                properties: vec!["id".into(), "email".into()],
+                ..Default::default()
+            },
+        );
+        def.classes.insert(
+            "Profile".into(),
+            aikoql_kernel::knowledge::ontology::ClassDef {
+                name: "Profile".into(),
+                properties: vec!["id".into(), "customer_id".into()],
+                ..Default::default()
+            },
+        );
+        for p in ["id", "email", "customer_id"] {
+            def.property_defs.insert(
+                p.into(),
+                aikoql_kernel::knowledge::ontology::PropertyDef {
+                    name: p.into(),
+                    value_type: "Text".into(),
+                    ..Default::default()
+                },
+            );
+        }
+        def.insert_relationship(aikoql_kernel::knowledge::ontology::RelDef {
+            name: "profile_of".into(),
+            domain: Some("Profile".into()),
+            range: Some("Customer".into()),
+            cardinality: Some(Cardinality::OneToOne),
+            max_count: Some(1),
+            dangling_policy: None,
+            extra: Default::default(),
+        });
+        def.mappings.push(MappingEntry {
+            source: "crm".into(),
+            physical_type: "crm:customers".into(),
+            class: "Customer".into(),
+            identity: vec!["id".into()],
+            property_map: [("id".into(), "id".into()), ("email".into(), "email".into())].into(),
+            ..Default::default()
+        });
+        def.mappings.push(MappingEntry {
+            source: "shop".into(),
+            physical_type: "shop:profiles".into(),
+            class: "Profile".into(),
+            identity: vec!["id".into()],
+            property_map: [
+                ("id".into(), "id".into()),
+                ("customer_id".into(), "customer_id".into()),
+            ]
+            .into(),
+            links: vec![aikoql_kernel::knowledge::ontology::LinkDef {
+                name: "profile_of".into(),
+                column: "customer_id".into(),
+                target_source: "crm".into(),
+                target_type: "crm:customers".into(),
+                target_column: "id".into(),
+                dangling_policy: None,
+                extra: Default::default(),
+            }],
+            ..Default::default()
+        });
+        let admin = crate::Subject::with_roles("admin", &["admin"]);
+        k.publish_ontology(aikoql_kernel::knowledge::governance::Publication::direct(
+            admin,
+            None,
+            0,
+            aikoql_kernel::Metadata {
+                type_name: "aikoql:ontology".into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec!["manual".into()],
+            },
+            def.to_property_map(),
+        ))
+        .unwrap();
+
+        with_test_sources(vec![crm_s.clone(), shop_s.clone()], vec![], || {
+            let crm_meta = ConnectorMetadata {
+                containers: vec![ContainerInfo {
+                    name: "customers".into(),
+                    kind: Some("table".into()),
+                    fields: vec![field("id", true)],
+                    fields_truncated: true,
+                    unique_groups: vec![vec!["id".into()]],
+                    ..Default::default()
+                }],
+                truncated: false,
+                ..crm()
+            };
+            record_snapshot(&k, &crm_s, &crm_meta).unwrap();
+            let shop_meta = ConnectorMetadata {
+                containers: vec![ContainerInfo {
+                    name: "profiles".into(),
+                    kind: Some("table".into()),
+                    fields: vec![field("id", true), field("customer_id", false)],
+                    unique_groups: vec![vec!["id".into()]],
+                    ..Default::default()
+                }],
+                truncated: false,
+                ..crm()
+            };
+            record_snapshot(&k, &shop_s, &shop_meta).unwrap();
+            let out = tool_source_drift_preview(&k, &crate::json!({"source": "crm"})).unwrap();
+            assert_eq!(out["unknown"], crate::json!(true));
+            assert!(
+                out["removed_columns"].as_array().unwrap().is_empty(),
+                "truncated fields must not report false ONT-MAP-002: {out}"
+            );
+            assert!(
+                out["uniqueness_drift"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|u| u["code"] == "ONT-REL-005" && u["direction"] == "inbound"),
+                "expected inbound 1:1 source uniqueness drift: {out}"
+            );
         });
     }
 }

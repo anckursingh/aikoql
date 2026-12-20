@@ -12,8 +12,10 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::ops::{Deref, DerefMut};
 
+pub mod catalog;
 pub mod dbt;
 pub mod graph;
+pub mod odcs;
 pub mod ossie;
 pub mod ossie_import;
 
@@ -95,6 +97,10 @@ impl Serialize for LosslessValue<'_> {
 pub enum Format {
     Ossie03,
     Dbt112,
+    Odcs31,
+    Odcs30,
+    DataHub,
+    OpenMetadata,
     JsonLd,
     RdfTurtle,
 }
@@ -104,6 +110,10 @@ impl Format {
         match s {
             "ossie_0_3" => Some(Self::Ossie03),
             "dbt_1_12" => Some(Self::Dbt112),
+            "odcs_3_1" => Some(Self::Odcs31),
+            "odcs_3_0" => Some(Self::Odcs30),
+            "datahub" => Some(Self::DataHub),
+            "openmetadata" => Some(Self::OpenMetadata),
             "jsonld" => Some(Self::JsonLd),
             "rdf_turtle" => Some(Self::RdfTurtle),
             _ => None,
@@ -114,6 +124,10 @@ impl Format {
         match self {
             Self::Ossie03 => "ossie_0_3",
             Self::Dbt112 => "dbt_1_12",
+            Self::Odcs31 => "odcs_3_1",
+            Self::Odcs30 => "odcs_3_0",
+            Self::DataHub => "datahub",
+            Self::OpenMetadata => "openmetadata",
             Self::JsonLd => "jsonld",
             Self::RdfTurtle => "rdf_turtle",
         }
@@ -457,7 +471,15 @@ pub fn check_stored_ontology_budget(props: &PropertyMap) -> Result<(), Error> {
 /// Parse one JSON/YAML interchange document with strict resource budgets.
 /// JSON is valid YAML 1.2, so both forms share duplicate-key and depth checks.
 pub fn preflight_import(format: Format, document: &str) -> Result<Preflight, Error> {
-    if !matches!(format, Format::Ossie03 | Format::Dbt112) {
+    if !matches!(
+        format,
+        Format::Ossie03
+            | Format::Dbt112
+            | Format::Odcs31
+            | Format::Odcs30
+            | Format::DataHub
+            | Format::OpenMetadata
+    ) {
         return Err(Error::new(
             ErrorKind::UnsupportedFormat,
             "INTERCHANGE_FORMAT_UNSUPPORTED",
@@ -525,6 +547,35 @@ pub fn preflight_import(format: Format, document: &str) -> Result<Preflight, Err
             version
         }
         Format::Dbt112 => "1.12",
+        Format::Odcs31 | Format::Odcs30 => {
+            let api_version = root
+                .get("apiVersion")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    Error::new(
+                        ErrorKind::Invalid,
+                        "INTERCHANGE_DOCUMENT_INVALID",
+                        "ODCS apiVersion is required",
+                    )
+                })?;
+            let Some((parsed_ver, _)) = odcs::parse_odcs_version(api_version) else {
+                return Err(Error::new(
+                    ErrorKind::UnsupportedVersion,
+                    "INTERCHANGE_ODCS_VERSION_UNSUPPORTED",
+                    "ODCS apiVersion is unsupported (supported: v3.1.x, v3.0.x, v2.2.x)",
+                ));
+            };
+            if format == Format::Odcs30 && parsed_ver == odcs::OdcsVersion::V3_1 {
+                return Err(Error::new(
+                    ErrorKind::UnsupportedVersion,
+                    "INTERCHANGE_ODCS_VERSION_UNSUPPORTED",
+                    "odcs_3_0 format does not accept v3.1.x documents; use odcs_3_1",
+                ));
+            }
+            api_version
+        }
+        Format::DataHub => "datahub-dataset-v1",
+        Format::OpenMetadata => "openmetadata-table-v1",
         _ => unreachable!("importable formats checked above"),
     };
     let digest = format!("sha256:{:x}", Sha256::digest(document.as_bytes()));

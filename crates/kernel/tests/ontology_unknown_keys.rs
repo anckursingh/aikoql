@@ -31,17 +31,51 @@ const TOP: &[&str] = &[
     "origin",
     "origin_inferred",
 ];
-const CLASS: &[&str] = &["name", "parent", "description", "properties"];
-const REL: &[&str] = &["name", "domain", "range", "cardinality", "max_count"];
-const PROP: &[&str] = &["name", "type", "required", "nullable"];
+const CLASS: &[&str] = &[
+    "name",
+    "parent",
+    "description",
+    "properties",
+    "domain",
+    "classification",
+    "sensitivity",
+];
+const REL: &[&str] = &[
+    "name",
+    "domain",
+    "range",
+    "cardinality",
+    "max_count",
+    "dangling_policy",
+];
+const PROP: &[&str] = &[
+    "name",
+    "type",
+    "required",
+    "nullable",
+    "unit",
+    "currency",
+    "currency_property",
+    "decimal",
+    "classification",
+    "sensitivity",
+];
 const MAPPING: &[&str] = &[
     "source",
     "physical_type",
     "class",
     "property_map",
     "identity",
+    "storage",
+    "ttl_secs",
+    "watermark",
+    "allow_duplicates",
     "links",
     "asserts",
+    "domain",
+    "classification",
+    "sensitivity",
+    "authority",
 ];
 const LINK: &[&str] = &[
     "name",
@@ -49,6 +83,7 @@ const LINK: &[&str] = &[
     "target_source",
     "target_type",
     "target_column",
+    "dangling_policy",
 ];
 const ASSERT: &[&str] = &["class", "key_column", "properties", "rank"];
 

@@ -1,0 +1,4 @@
+assertion `left != right` failed: evidence-only conditional review omitted its target pin: {"data":{"decision":"01a2810745910000000000000000a9c9","state":"review_required"}}
+  left: 200
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.02s
+EXIT=101

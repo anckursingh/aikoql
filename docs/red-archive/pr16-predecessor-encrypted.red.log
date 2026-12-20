@@ -1,0 +1,21 @@
+running 1 test
+test storage::encrypted::tests::encrypted_predecessor_forwards_one_seek_without_whole_scan ... FAILED
+
+failures:
+
+---- storage::encrypted::tests::encrypted_predecessor_forwards_one_seek_without_whole_scan stdout ----
+
+thread 'storage::encrypted::tests::encrypted_predecessor_forwards_one_seek_without_whole_scan' (56854726) panicked at crates/kernel/src/storage/encrypted.rs:286:9:
+assertion `left == right` failed
+  left: 1
+ right: 0
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    storage::encrypted::tests::encrypted_predecessor_forwards_one_seek_without_whole_scan
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 301 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-kernel --lib`
+EXIT=101

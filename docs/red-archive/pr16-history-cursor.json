@@ -1,0 +1,8 @@
+{
+  "id": "pr16-history-cursor",
+  "pre_fix_commit": "db6c4b79",
+  "command": "cargo test -p aikoql-kernel --lib history_page_cursor_does_not_signal_an_inaccessible_older_revision",
+  "captured_at": "2026-12-17T01:28:57.051496+00:00",
+  "captured_head": "db6c4b79",
+  "exit_code": 101
+}

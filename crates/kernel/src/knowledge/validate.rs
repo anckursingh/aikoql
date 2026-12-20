@@ -11,8 +11,9 @@ use crate::knowledge::ontology::OntologyDef;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The sections in their reporting order.
-const ORDER: [&str; 7] = [
+const ORDER: [&str; 8] = [
     "property_defs",
+    "relationships",
     "mappings",
     "terms",
     "metrics",
@@ -39,6 +40,7 @@ pub(crate) fn diagnostics(def: &OntologyDef) -> Vec<Diagnostic> {
     let mut f = Findings(BTreeSet::new());
     let idx = Index::of(def);
     currency_properties(def, &mut f);
+    relationships(def, &mut f);
     mappings(def, &mut f);
     structure(def, &idx, &mut f);
     let checked = crate::knowledge::metric_check::check(def);
@@ -252,6 +254,16 @@ fn currency_properties(def: &OntologyDef, f: &mut Findings) {
 fn mappings(def: &OntologyDef, f: &mut Findings) {
     let mut first: std::collections::BTreeMap<(&str, &str), &crate::MappingEntry> =
         std::collections::BTreeMap::new();
+    let mut by_container: std::collections::BTreeMap<(&str, &str), &crate::MappingEntry> =
+        std::collections::BTreeMap::new();
+    let mut target_classes: std::collections::BTreeMap<(&str, &str), BTreeSet<&str>> =
+        std::collections::BTreeMap::new();
+    for m in &def.mappings {
+        target_classes
+            .entry((m.source.as_str(), m.physical_type.as_str()))
+            .or_default()
+            .insert(m.class.as_str());
+    }
     for (i, m) in def.mappings.iter().enumerate() {
         let seen = *first
             .entry((m.class.as_str(), m.physical_type.as_str()))
@@ -263,7 +275,109 @@ fn mappings(def: &OntologyDef, f: &mut Findings) {
         if same != *m {
             f.add("ONT-MAP-004", "mappings", i);
         }
+        // RG-P11-01 / ONT-MAP-007: ttl_secs/watermark only belong on cached mappings,
+        // and two mappings of one (source, physical_type) must agree on storage semantics.
+        if m.storage() != "cached" && (m.ttl_secs.is_some() || m.watermark.is_some()) {
+            f.add("ONT-MAP-007", "mappings", i);
+        }
+        let prior = *by_container
+            .entry((m.source.as_str(), m.physical_type.as_str()))
+            .or_insert(m);
+        if prior.storage() != m.storage()
+            || prior.ttl_secs != m.ttl_secs
+            || prior.watermark != m.watermark
+            || prior.allow_duplicates != m.allow_duplicates
+        {
+            f.add("ONT-MAP-007", "mappings", i);
+        }
+        // ONT-REL-007: link uniqueness, declared relationship match, and range class fit.
+        let mut link_names = BTreeSet::new();
+        for l in &m.links {
+            if !link_names.insert(l.name.as_str()) {
+                f.add("ONT-REL-007", "mappings", i);
+                continue;
+            }
+            let rel = def
+                .relationship(&l.name, Some(&m.class))
+                .or_else(|| def.relationship(&l.name, None));
+            let Some(rel) = rel else {
+                // Warn rather than error so legacy link-only stored ontologies continue to load.
+                f.add("ONT-REL-009", "mappings", i);
+                continue;
+            };
+            if let Some(range) = rel.range.as_deref() {
+                if let Some(classes) =
+                    target_classes.get(&(l.target_source.as_str(), l.target_type.as_str()))
+                {
+                    if !classes.contains(range) {
+                        f.add("ONT-REL-007", "mappings", i);
+                    }
+                }
+            }
+        }
     }
+}
+
+fn relationships(def: &OntologyDef, f: &mut Findings) {
+    use crate::knowledge::ontology::Cardinality;
+    let mut unscoped = BTreeSet::new();
+    let mut scoped = BTreeSet::new();
+    let mut adj: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (i, rd) in def.relationships.values().enumerate() {
+        // ONT-REL-006: cardinality vs max_count consistency.
+        if let Some(max) = rd.max_count {
+            let bad = max == 0
+                || (matches!(
+                    rd.cardinality,
+                    Some(Cardinality::OneToOne | Cardinality::ManyToOne)
+                ) && max > 1);
+            if bad {
+                f.add("ONT-REL-006", "relationships", i);
+            }
+        }
+        // ONT-REL-009: missing domain/range or mixed scoped/unscoped definitions of one name.
+        if rd.domain.is_none() || rd.range.is_none() {
+            f.add("ONT-REL-009", "relationships", i);
+        }
+        match rd.domain.as_deref() {
+            None => {
+                unscoped.insert(rd.name.as_str());
+            }
+            Some(d) => {
+                scoped.insert(rd.name.as_str());
+                if let Some(r) = rd.range.as_deref() {
+                    adj.entry(d).or_default().push(r);
+                }
+            }
+        }
+    }
+    for (i, rd) in def.relationships.values().enumerate() {
+        if unscoped.contains(rd.name.as_str()) && scoped.contains(rd.name.as_str()) {
+            f.add("ONT-REL-009", "relationships", i);
+        }
+        // ONT-REL-008: cycle or self-loop reachable from this relationship's domain.
+        if let (Some(d), Some(r)) = (rd.domain.as_deref(), rd.range.as_deref()) {
+            if d == r || reaches(&adj, r, d) {
+                f.add("ONT-REL-008", "relationships", i);
+            }
+        }
+    }
+}
+
+fn reaches(adj: &BTreeMap<&str, Vec<&str>>, start: &str, goal: &str) -> bool {
+    let mut visited = BTreeSet::new();
+    let mut stack = vec![start];
+    while let Some(node) = stack.pop() {
+        if node == goal {
+            return true;
+        }
+        if visited.insert(node) {
+            if let Some(nexts) = adj.get(node) {
+                stack.extend(nexts.iter().copied());
+            }
+        }
+    }
+    false
 }
 
 /// A text two terms of one domain and locale give two meanings (compared without case or

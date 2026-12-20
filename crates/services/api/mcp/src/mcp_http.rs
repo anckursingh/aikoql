@@ -296,7 +296,7 @@ impl McpHttp {
             return ("204 No Content", vec![], "text/plain", String::new());
         }
 
-        let msg: J = match serde_json::from_str(body) {
+        let msg: J = match crate::protocol::parse_json_unique_keys(body) {
             Ok(m) => m,
             Err(e) => return rpc_error(&J::Null, -32700, &format!("parse error: {e}")),
         };

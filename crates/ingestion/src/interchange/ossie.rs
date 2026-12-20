@@ -105,6 +105,8 @@ fn datatype(value_type: &str) -> Option<&'static str> {
         "Float" => Some("Float"),
         "Bool" => Some("Boolean"),
         "Date" => Some("Date"),
+        "DateTime" => Some("Timestamp"),
+        "Json" => Some("Json"),
         _ => None,
     }
 }
@@ -524,6 +526,43 @@ pub fn export(
                     ));
                 }
             }
+            for (meta_key, meta_val) in [
+                ("domain", class.domain.as_ref()),
+                ("classification", class.classification.as_ref()),
+                ("sensitivity", class.sensitivity.as_ref()),
+            ] {
+                if meta_val.is_some() {
+                    report.losses.push(entry(
+                        format!("/classes/{}/{meta_key}", mapping.class),
+                        meta_key,
+                        Disposition::Dropped,
+                        false,
+                        "AIKOQL_EXTENSION",
+                        "class governance metadata is not portable to Ossie",
+                    ));
+                }
+            }
+        }
+        for (field, present) in [
+            ("storage", !mapping.storage.is_empty()),
+            ("ttl_secs", mapping.ttl_secs.is_some()),
+            ("watermark", mapping.watermark.is_some()),
+            ("allow_duplicates", mapping.allow_duplicates),
+            ("domain", mapping.domain.is_some()),
+            ("classification", mapping.classification.is_some()),
+            ("sensitivity", mapping.sensitivity.is_some()),
+            ("authority", mapping.authority.is_some()),
+        ] {
+            if present {
+                report.losses.push(entry(
+                    format!("/mappings/{index}/{field}"),
+                    "mapping_policy",
+                    Disposition::Mapped,
+                    false,
+                    "AIKOQL_EXTENSION",
+                    "mapping execution/policy metadata is preserved in the AikoQL vendor extension",
+                ));
+            }
         }
         if !mapping.asserts.is_empty() || !mapping.extra.is_empty() {
             report.losses.push(entry(
@@ -770,7 +809,7 @@ pub fn export(
             "OSSIE_RELATIONSHIP",
             "physical link and semantic relationship form an Ossie join",
         ));
-        if rel.max_count.is_some() || !rel.extra.is_empty() {
+        if rel.max_count.is_some() || rel.dangling_policy.is_some() || !rel.extra.is_empty() {
             report.losses.push(entry(
                 format!("/relationships/{rel_index}/nonportable"),
                 "relationship",
@@ -891,6 +930,23 @@ pub fn export(
                 "DIMENSION_UNMAPPED",
                 "dimension has no unique exported field role",
             ));
+        }
+    }
+    for (pname, pd) in &def.property_defs {
+        for (meta_key, meta_val) in [
+            ("classification", pd.classification.as_ref()),
+            ("sensitivity", pd.sensitivity.as_ref()),
+        ] {
+            if meta_val.is_some() {
+                report.losses.push(entry(
+                    format!("/property_defs/{pname}/{meta_key}"),
+                    meta_key,
+                    Disposition::Dropped,
+                    false,
+                    "AIKOQL_EXTENSION",
+                    "property governance metadata is not portable to Ossie",
+                ));
+            }
         }
     }
     for (path, present) in [
@@ -1967,5 +2023,93 @@ mod tests {
                 assert_eq!(failure.error.kind, ErrorKind::TooLarge);
             }
         }
+    }
+
+    #[test]
+    fn p12_ossie_supports_datetime_json_and_reports_policy_metadata_loss() {
+        let mut def = mapped();
+        def.property_defs.insert(
+            "created_at".into(),
+            PropertyDef {
+                name: "created_at".into(),
+                value_type: "DateTime".into(),
+                ..Default::default()
+            },
+        );
+        def.property_defs.insert(
+            "payload".into(),
+            PropertyDef {
+                name: "payload".into(),
+                value_type: "Json".into(),
+                ..Default::default()
+            },
+        );
+        def.classes
+            .get_mut("Order")
+            .unwrap()
+            .properties
+            .extend(["created_at".into(), "payload".into()]);
+        def.mappings[0]
+            .property_map
+            .insert("created_at".into(), "created_at".into());
+        def.mappings[0]
+            .property_map
+            .insert("payload".into(), "payload".into());
+        def.mappings[0].storage = "cached".into();
+        def.mappings[0].ttl_secs = Some(300);
+        def.mappings[0].domain = Some("commerce".into());
+        def.mappings[0].classification = Some("internal".into());
+
+        let props = def.to_property_map();
+        let exported = export(&props, true, true).unwrap();
+        let fields = exported.document["datasets"][0]["fields"]
+            .as_array()
+            .unwrap();
+        assert!(fields
+            .iter()
+            .any(|f| f["name"] == "created_at" && f["datatype"] == "Timestamp"));
+        assert!(fields
+            .iter()
+            .any(|f| f["name"] == "payload" && f["datatype"] == "Json"));
+        let loss_paths: Vec<&str> = exported
+            .report
+            .losses
+            .iter()
+            .filter(|l| l.reason_code == "AIKOQL_EXTENSION")
+            .map(|l| l.path.as_str())
+            .collect();
+        for want in [
+            "/mappings/0/storage",
+            "/mappings/0/ttl_secs",
+            "/mappings/0/domain",
+            "/mappings/0/classification",
+        ] {
+            assert!(
+                loss_paths.contains(&want),
+                "missing AIKOQL_EXTENSION loss for {want}: {loss_paths:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn red_team_ossie_reports_class_and_property_governance_metadata() {
+        let mut def = mapped();
+        let c = def.classes.get_mut("Order").unwrap();
+        c.domain = Some("commerce".into());
+        c.classification = Some("confidential".into());
+        c.sensitivity = Some("high".into());
+        let p = def.property_defs.values_mut().next().unwrap();
+        p.classification = Some("restricted".into());
+        p.sensitivity = Some("pii".into());
+        let props = def.to_property_map();
+        let err = export(&props, false, false).unwrap_err();
+        assert_eq!(err.error.code, "INTERCHANGE_LOSS_REFUSED");
+        let exp = export(&props, true, true).unwrap();
+        let paths: Vec<&str> = exp.report.losses.iter().map(|l| l.path.as_str()).collect();
+        assert!(paths.iter().any(|p| p == &"/classes/Order/domain"));
+        assert!(paths.iter().any(|p| p == &"/classes/Order/classification"));
+        assert!(paths.iter().any(|p| p == &"/classes/Order/sensitivity"));
+        assert!(paths.iter().any(|p| p.ends_with("/classification")));
+        assert!(paths.iter().any(|p| p.ends_with("/sensitivity")));
     }
 }

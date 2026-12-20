@@ -13,6 +13,7 @@
 
 use aikoql_kernel::knowledge::kom::*;
 use rusqlite::{Connection, OpenFlags};
+use std::collections::HashMap;
 
 // ---------------------------------------------------------------------------
 // Schema types
@@ -665,16 +666,24 @@ impl SqliteConnector {
             .map_err(|e| format!("query {}: {}", schema.name, e))?;
 
         let mut objects = Vec::new();
+        let mut content_seen: HashMap<String, usize> = HashMap::new();
         for r in rows {
             let (props, pk_parts) = r.map_err(|e| format!("row: {}", e))?;
-            // If no explicit PK, use rowid-style: hash of all values.
+            // If no explicit PK, content decides identity; identical rows get an
+            // occurrence suffix so every source row stays addressable.
             let pk = if pk_parts.is_empty() {
                 let combined: String = props
                     .values()
                     .map(value_to_string)
                     .collect::<Vec<_>>()
                     .join("|");
-                vec![combined]
+                let n = content_seen.entry(combined.clone()).or_insert(0);
+                *n += 1;
+                if *n == 1 {
+                    vec![combined]
+                } else {
+                    vec![format!("{combined}\u{1f}{}", *n)]
+                }
             } else {
                 pk_parts
             };
@@ -707,6 +716,236 @@ impl SqliteConnector {
         }
         let truncated = objects.len() as u64 > max_rows;
         objects.truncate(usize::try_from(max_rows).unwrap_or(usize::MAX));
+        Ok((objects, truncated))
+    }
+
+    /// Execute a parameterized, read-only federated query against `schema` without
+    /// importing rows into the kernel (P1-1). Validates every identifier against
+    /// `schema.columns`, binds every literal parameter, and caps rows at `max_rows`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn query_table_federated(
+        &self,
+        schema: &TableSchema,
+        physical_type: &str,
+        columns: Option<&[String]>,
+        predicates: &[aikoql_kernel::ir::Predicate],
+        sort: &[aikoql_kernel::ir::SortKey],
+        limit: u64,
+        offset: u64,
+        tenant: Option<&str>,
+    ) -> Result<(Vec<KnowledgeObject>, bool), String> {
+        use aikoql_kernel::ir::{PredOp, Predicate};
+        let col_map: HashMap<&str, &ColumnInfo> = schema
+            .columns
+            .iter()
+            .map(|c| (c.name.as_str(), c))
+            .collect();
+        let requested_names: Option<std::collections::BTreeSet<&str>> = columns
+            .filter(|l| !l.is_empty())
+            .map(|l| l.iter().map(String::as_str).collect());
+        let selected: Vec<&ColumnInfo> = match columns {
+            None => schema.columns.iter().collect(),
+            Some([]) => schema.columns.iter().collect(),
+            Some(list) => {
+                let mut seen = std::collections::BTreeSet::new();
+                let mut out = Vec::new();
+                for name in list {
+                    let c = col_map.get(name.as_str()).ok_or_else(|| {
+                        format!(
+                            "federated pushdown: column '{}' not found in table '{}'",
+                            name, schema.name
+                        )
+                    })?;
+                    if seen.insert(c.name.as_str()) {
+                        out.push(*c);
+                    }
+                }
+                // Always fetch full primary key so KOID stays stable and collision-free.
+                for c in &schema.columns {
+                    if c.is_primary_key && seen.insert(c.name.as_str()) {
+                        out.push(c);
+                    }
+                }
+                out
+            }
+        };
+        let quote = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
+        let mut params: Vec<rusqlite::types::Value> = Vec::new();
+        let compile_pred = {
+            fn go(
+                p: &Predicate,
+                col_map: &HashMap<&str, &ColumnInfo>,
+                params: &mut Vec<rusqlite::types::Value>,
+            ) -> Result<String, String> {
+                match p {
+                    Predicate::And(a, b) => Ok(format!(
+                        "({} AND {})",
+                        go(a, col_map, params)?,
+                        go(b, col_map, params)?
+                    )),
+                    Predicate::Or(a, b) => Ok(format!(
+                        "({} OR {})",
+                        go(a, col_map, params)?,
+                        go(b, col_map, params)?
+                    )),
+                    Predicate::Cmp {
+                        property,
+                        op,
+                        value,
+                    } => {
+                        if !col_map.contains_key(property.as_str()) {
+                            return Err(format!(
+                                "federated pushdown: filter column '{}' not found in table",
+                                property
+                            ));
+                        }
+                        let col = format!("\"{}\"", property.replace('"', "\"\""));
+                        if matches!(value, Value::Null) {
+                            return match op {
+                                PredOp::Eq => Ok(format!("{col} IS NULL")),
+                                PredOp::Neq => Ok(format!("{col} IS NOT NULL")),
+                                _ => Err(
+                                    "federated pushdown: unsupported ordering comparison on NULL"
+                                        .into(),
+                                ),
+                            };
+                        }
+                        let sql_op = match op {
+                            PredOp::Eq => "=",
+                            PredOp::Neq => "!=",
+                            PredOp::Gt => ">",
+                            PredOp::Lt => "<",
+                            PredOp::Gte => ">=",
+                            PredOp::Lte => "<=",
+                        };
+                        let bound = match value {
+                            Value::Bool(b) => rusqlite::types::Value::Integer(i64::from(*b)),
+                            Value::Int(i) => rusqlite::types::Value::Integer(*i),
+                            Value::Float(f) if f.is_finite() => rusqlite::types::Value::Real(*f),
+                            Value::Text(s) => rusqlite::types::Value::Text(s.clone()),
+                            other => {
+                                return Err(format!(
+                                    "federated pushdown: unsupported literal value kind ({})",
+                                    std::any::type_name_of_val(other)
+                                ))
+                            }
+                        };
+                        params.push(bound);
+                        Ok(format!("{col} {sql_op} ?{}", params.len()))
+                    }
+                }
+            }
+            go
+        };
+        let mut where_parts = Vec::new();
+        for p in predicates {
+            where_parts.push(compile_pred(p, &col_map, &mut params)?);
+        }
+        let mut order_parts = Vec::new();
+        for sk in sort {
+            if !col_map.contains_key(sk.field.as_str()) {
+                return Err(format!(
+                    "federated pushdown: sort column '{}' not found in table '{}'",
+                    sk.field, schema.name
+                ));
+            }
+            let dir = if sk.desc { "DESC" } else { "ASC" };
+            order_parts.push(format!("{} {dir}", quote(&sk.field)));
+        }
+        let col_sql: Vec<String> = selected.iter().map(|c| quote(&c.name)).collect();
+        let mut sql = format!("SELECT {} FROM {}", col_sql.join(", "), quote(&schema.name));
+        if !where_parts.is_empty() {
+            sql.push_str(" WHERE ");
+            sql.push_str(&where_parts.join(" AND "));
+        }
+        if !order_parts.is_empty() {
+            sql.push_str(" ORDER BY ");
+            sql.push_str(&order_parts.join(", "));
+        }
+        let fetch_limit = limit.saturating_add(1).min(i64::MAX as u64);
+        sql.push_str(&format!(" LIMIT {fetch_limit}"));
+        if offset > 0 {
+            sql.push_str(&format!(" OFFSET {}", offset.min(i64::MAX as u64)));
+        }
+
+        let mut stmt = self
+            .conn
+            .prepare(&sql)
+            .map_err(|e| format!("federated query {}: {}", schema.name, e))?;
+        let col_types: Vec<&str> = selected.iter().map(|c| c.sqlite_type.as_str()).collect();
+        let col_names: Vec<&str> = selected.iter().map(|c| c.name.as_str()).collect();
+        let pk_names: Vec<&str> = schema
+            .columns
+            .iter()
+            .filter(|c| c.is_primary_key)
+            .map(|c| c.name.as_str())
+            .collect();
+        let rows = stmt
+            .query_map(rusqlite::params_from_iter(params.iter()), |row| {
+                let mut props = PropertyMap::new();
+                let mut pk_parts = Vec::new();
+                for (i, name) in col_names.iter().enumerate() {
+                    let val = sqlite_cell_to_value(row, i, col_types[i]);
+                    props.insert((*name).to_string(), val.clone());
+                    if pk_names.contains(name) {
+                        pk_parts.push(value_to_string(&val));
+                    }
+                }
+                Ok((props, pk_parts))
+            })
+            .map_err(|e| format!("federated query {}: {}", schema.name, e))?;
+        let mut objects = Vec::new();
+        let mut content_seen: HashMap<String, usize> = HashMap::new();
+        for r in rows {
+            let (props, pk_parts) = r.map_err(|e| format!("federated row: {e}"))?;
+            let pk = if pk_parts.is_empty() {
+                let combined: String = props
+                    .values()
+                    .map(value_to_string)
+                    .collect::<Vec<_>>()
+                    .join("|");
+                let n = content_seen.entry(combined.clone()).or_insert(0);
+                *n += 1;
+                if *n == 1 {
+                    vec![combined]
+                } else {
+                    vec![format!("{combined}\u{1f}{}", *n)]
+                }
+            } else {
+                pk_parts
+            };
+            let mut props = props;
+            if let Some(req) = &requested_names {
+                props.retain(|k, _| req.contains(k.as_str()));
+            }
+            objects.push(KnowledgeObject {
+                koid: deterministic_koid(physical_type, &pk),
+                version: 0,
+                commit_ts: 0,
+                metadata: Metadata {
+                    type_name: physical_type.to_string(),
+                    tenant: tenant.map(String::from),
+                    schema_version: 1,
+                    tags: vec!["federated".into(), "source:sqlite".into()],
+                },
+                properties: props,
+                semantic: None,
+                relationships: vec![],
+                event_refs: vec![],
+                security: SecurityDescriptor {
+                    owner: "sqlite-federated".into(),
+                    acl: vec![],
+                    classification: None,
+                },
+                lifecycle: Lifecycle {
+                    state: LifecycleState::Active,
+                    origin: Origin::Human,
+                },
+                extensions: ExtensionMap::new(),
+            });
+        }
+        let truncated = objects.len() as u64 > limit;
+        objects.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
         Ok((objects, truncated))
     }
 }
@@ -1119,6 +1358,22 @@ mod tests {
         );
         let (objs, cut) = c.import_table_limited(&schema, None, 0).unwrap();
         assert_eq!((objs.len(), cut), (0, true));
+    }
+
+    #[test]
+    fn import_keeps_identical_rows_in_a_keyless_table() {
+        let c = SqliteConnector::open(":memory:").unwrap();
+        c.conn
+            .execute_batch(
+                "CREATE TABLE notes (body TEXT, n INTEGER);
+                 INSERT INTO notes VALUES ('same', 1), ('same', 1), ('other', 2);",
+            )
+            .unwrap();
+        let schema = c.introspect_table("notes").unwrap();
+        let objs = c.import_table(&schema, None).unwrap();
+        assert_eq!(objs.len(), 3, "no keyless row may be collapsed");
+        let unique: std::collections::HashSet<_> = objs.iter().map(|o| o.koid).collect();
+        assert_eq!(unique.len(), 3, "every row gets its own KOID");
     }
 
     /// SQLite's authorizer sees every column a statement reads, ORDER BY keys included; it records here,

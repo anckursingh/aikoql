@@ -1,0 +1,24 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.34s
+     Running unittests src/lib.rs (target/debug/deps/aikoql_kernel-08a6088e13719dd0)
+
+running 1 test
+test transaction::kernel::tests::history_page_cursor_does_not_signal_an_inaccessible_older_revision ... FAILED
+
+failures:
+
+---- transaction::kernel::tests::history_page_cursor_does_not_signal_an_inaccessible_older_revision stdout ----
+
+thread 'transaction::kernel::tests::history_page_cursor_does_not_signal_an_inaccessible_older_revision' (57581636) panicked at crates/kernel/src/transaction/kernel.rs:8499:9:
+assertion `left == right` failed
+  left: true
+ right: false
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    transaction::kernel::tests::history_page_cursor_does_not_signal_an_inaccessible_older_revision
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 303 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-kernel --lib`
+EXIT=101

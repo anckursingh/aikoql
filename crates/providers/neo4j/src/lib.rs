@@ -667,6 +667,184 @@ impl Neo4jConnector {
         Ok((objects, id_map, truncated))
     }
 
+    /// Execute a parameterized, read-only federated Cypher query against a Neo4j label
+    /// without importing nodes into the kernel (P1-1). Passes every property name and
+    /// literal value as a Cypher `$param` (zero identifier or value injection).
+    #[allow(clippy::too_many_arguments)]
+    pub fn query_nodes_federated(
+        &self,
+        label: &str,
+        physical_type: &str,
+        columns: Option<&[String]>,
+        predicates: &[aikoql_kernel::ir::Predicate],
+        sort: &[aikoql_kernel::ir::SortKey],
+        limit: u64,
+        offset: u64,
+        tenant: Option<&str>,
+    ) -> Result<(Vec<KnowledgeObject>, bool), String> {
+        use aikoql_kernel::ir::{PredOp, Predicate};
+        let mut params = serde_json::Map::new();
+        let mut seq: usize = 0;
+        let mut bind_val = |v: serde_json::Value| -> String {
+            let k = format!("p{seq}");
+            seq += 1;
+            params.insert(k.clone(), v);
+            format!("${k}")
+        };
+        fn compile_pred(
+            p: &Predicate,
+            bind: &mut dyn FnMut(serde_json::Value) -> String,
+        ) -> Result<String, String> {
+            match p {
+                Predicate::And(a, b) => Ok(format!(
+                    "({} AND {})",
+                    compile_pred(a, bind)?,
+                    compile_pred(b, bind)?
+                )),
+                Predicate::Or(a, b) => Ok(format!(
+                    "({} OR {})",
+                    compile_pred(a, bind)?,
+                    compile_pred(b, bind)?
+                )),
+                Predicate::Cmp {
+                    property,
+                    op,
+                    value,
+                } => {
+                    if property.is_empty() || property.contains('\0') {
+                        return Err("federated pushdown: invalid Neo4j property name".into());
+                    }
+                    let kparam = bind(serde_json::Value::String(property.clone()));
+                    if matches!(value, Value::Null) {
+                        return match op {
+                            PredOp::Eq => Ok(format!("n[{kparam}] IS NULL")),
+                            PredOp::Neq => Ok(format!("n[{kparam}] IS NOT NULL")),
+                            _ => Err(
+                                "federated pushdown: unsupported ordering comparison on NULL"
+                                    .into(),
+                            ),
+                        };
+                    }
+                    let c_op = match op {
+                        PredOp::Eq => "=",
+                        PredOp::Neq => "<>",
+                        PredOp::Gt => ">",
+                        PredOp::Lt => "<",
+                        PredOp::Gte => ">=",
+                        PredOp::Lte => "<=",
+                    };
+                    let jv = match value {
+                        Value::Bool(b) => serde_json::Value::Bool(*b),
+                        Value::Int(i) => serde_json::json!(*i),
+                        Value::Float(f) if f.is_finite() => serde_json::json!(*f),
+                        Value::Text(s) => serde_json::Value::String(s.clone()),
+                        other => {
+                            return Err(format!(
+                                "federated pushdown: unsupported Neo4j literal value kind ({})",
+                                std::any::type_name_of_val(other)
+                            ))
+                        }
+                    };
+                    let vparam = bind(jv);
+                    Ok(format!("n[{kparam}] {c_op} {vparam}"))
+                }
+            }
+        }
+        let mut where_parts = Vec::new();
+        for p in predicates {
+            where_parts.push(compile_pred(p, &mut bind_val)?);
+        }
+        let mut order_parts = Vec::new();
+        for sk in sort {
+            if sk.field.is_empty() || sk.field.contains('\0') {
+                return Err("federated pushdown: invalid Neo4j sort property name".into());
+            }
+            let kp = bind_val(serde_json::Value::String(sk.field.clone()));
+            let dir = if sk.desc { "DESC" } else { "ASC" };
+            order_parts.push(format!("n[{kp}] {dir}"));
+        }
+        let fetch_limit = limit.saturating_add(1).min(i64::MAX as u64);
+        let mut stmt = format!("MATCH (n:`{}`)", quote_label(label));
+        if !where_parts.is_empty() {
+            stmt.push_str(" WHERE ");
+            stmt.push_str(&where_parts.join(" AND "));
+        }
+        stmt.push_str(" RETURN elementId(n), properties(n), labels(n)");
+        if !order_parts.is_empty() {
+            stmt.push_str(" ORDER BY ");
+            stmt.push_str(&order_parts.join(", "));
+        } else {
+            stmt.push_str(" ORDER BY elementId(n)");
+        }
+        if offset > 0 {
+            stmt.push_str(&format!(" SKIP {}", offset.min(i64::MAX as u64)));
+        }
+        stmt.push_str(&format!(" LIMIT {fetch_limit}"));
+
+        let rows = self.cypher_rows(&stmt, serde_json::Value::Object(params))?;
+        let requested_names: Option<std::collections::BTreeSet<&str>> = columns
+            .filter(|l| !l.is_empty())
+            .map(|l| l.iter().map(String::as_str).collect());
+        let mut objects = Vec::with_capacity(rows.len());
+        for row in &rows {
+            if row.len() < 3 {
+                continue;
+            }
+            let elem_id = row[0].as_str().ok_or_else(|| {
+                "federated pushdown: Neo4j node missing string elementId".to_string()
+            })?;
+            let mut props = PropertyMap::new();
+            if let Some(obj) = row[1].as_object() {
+                for (k, v) in obj {
+                    props.insert(k.clone(), neo4j_json_to_value(v));
+                }
+            }
+            let mut labels: Vec<String> = row[2]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            labels.sort();
+            props
+                .entry("labels".into())
+                .or_insert_with(|| Value::List(labels.into_iter().map(Value::Text).collect()));
+            if let Some(req) = &requested_names {
+                props.retain(|k, _| req.contains(k.as_str()));
+            }
+            objects.push(KnowledgeObject {
+                koid: deterministic_koid("neo4j", elem_id),
+                version: 0,
+                commit_ts: 0,
+                metadata: Metadata {
+                    type_name: physical_type.to_string(),
+                    tenant: tenant.map(String::from),
+                    schema_version: 1,
+                    tags: vec!["federated".into(), "source:neo4j".into()],
+                },
+                properties: props,
+                semantic: None,
+                relationships: vec![],
+                event_refs: vec![],
+                security: SecurityDescriptor {
+                    owner: "neo4j-federated".into(),
+                    acl: vec![],
+                    classification: None,
+                },
+                lifecycle: Lifecycle {
+                    state: LifecycleState::Active,
+                    origin: Origin::Human,
+                },
+                extensions: ExtensionMap::new(),
+            });
+        }
+        let truncated = objects.len() as u64 > limit;
+        objects.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+        Ok((objects, truncated))
+    }
+
     /// Import all relationships of a given type.
     /// Requires `id_map` from node import to resolve elementIds to KOIDs.
     /// Returns (ref, source KOID, target KOID, relationship properties) —

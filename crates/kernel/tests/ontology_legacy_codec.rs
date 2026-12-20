@@ -314,7 +314,10 @@ fn random_def(r: &mut Rng) -> OntologyDef {
             2 => Some(Cardinality::ManyToMany),
             _ => None,
         };
-        let max_count = (r.below(2) == 0).then(|| r.u32_edge());
+        let max_count = (r.below(2) == 0).then(|| match cardinality {
+            Some(Cardinality::OneToOne | Cardinality::ManyToOne) => 1,
+            Some(Cardinality::OneToMany | Cardinality::ManyToMany) | None => r.u32_edge().max(1),
+        });
         d.insert_relationship(RelDef {
             name,
             domain: r.opt_name(),

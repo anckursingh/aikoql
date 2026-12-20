@@ -1,0 +1,30 @@
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/slice-c-sources/crates/kernel)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.51s
+     Running tests/source_registration_writes.rs (target/debug/deps/source_registration_writes-08d434213c2ec675)
+
+running 2 tests
+test a_plain_write_of_a_source_registration_is_refused ... FAILED
+test no_other_write_path_makes_a_source_registration ... FAILED
+
+failures:
+
+---- a_plain_write_of_a_source_registration_is_refused stdout ----
+
+thread 'a_plain_write_of_a_source_registration_is_refused' (41917335) panicked at crates/kernel/tests/source_registration_writes.rs:49:17:
+remember a registration: Remembered { koid: KOID(00000000271000000001000000c0ffee), version: 1, commit_ts: 655360001, journal_seq: 2 }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- no_other_write_path_makes_a_source_registration stdout ----
+
+thread 'no_other_write_path_makes_a_source_registration' (41917336) panicked at crates/kernel/tests/source_registration_writes.rs:49:17:
+observe: Remembered { koid: KOID(00000000271000000003000000c0ffee), version: 1, commit_ts: 655360003, journal_seq: 4 }
+
+
+failures:
+    a_plain_write_of_a_source_registration_is_refused
+    no_other_write_path_makes_a_source_registration
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test source_registration_writes`
+EXIT=101

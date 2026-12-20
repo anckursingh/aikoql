@@ -743,6 +743,94 @@ pub fn decode_tools_page(
     Ok((tools, next))
 }
 
+/// The fields of a source registration call (AIKOQL-001). Empty strings are left out; `options`
+/// carries the server's other settings (sample_limit, max_containers, timeout_secs,
+/// import_max_rows, profile_max_bytes, exclude, reveal) and may not name a typed field.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct SourceParams {
+    pub name: String,
+    pub kind: String,
+    /// A reference: `env:NAME` or `file:/path`. A literal is refused before anything is sent.
+    pub connection: String,
+    pub tenant: String,
+    pub database: String,
+    pub expected_version: Option<u64>,
+    /// Update only: sends `database: null`, which clears the stored database.
+    pub clear_database: bool,
+    pub options: serde_json::Map<String, Value>,
+}
+
+const SOURCE_TYPED: [&str; 7] = [
+    "name",
+    "kind",
+    "connection",
+    "tenant",
+    "database",
+    "expected_version",
+    "clear_database",
+];
+
+/// The tool and arguments a typed source call sends. A literal connection is refused
+/// INVALID_ARGUMENT before anything is sent, and the error does not repeat it. (corpus surface
+/// source_args)
+pub fn source_args(op: &str, p: &SourceParams) -> Result<(String, Value), McpError> {
+    let bad = |why: &str| McpError::invalid_argument(format!("source_{op}: {why}"));
+    if !["register", "update", "remove", "list"].contains(&op) {
+        return Err(bad("unknown operation"));
+    }
+    if op != "list" && p.name.is_empty() {
+        return Err(bad("name is required"));
+    }
+    if op == "register" && (p.kind.is_empty() || p.connection.is_empty()) {
+        return Err(bad("kind and connection are required"));
+    }
+    if !p.connection.is_empty()
+        && !p.connection.starts_with("env:")
+        && !p.connection.starts_with("file:")
+    {
+        return Err(bad(
+            "connection must be a reference, env:NAME or file:/path; a literal is not sent",
+        ));
+    }
+    if p.clear_database && op != "update" {
+        return Err(bad("clear_database is for update only"));
+    }
+    if p.clear_database && !p.database.is_empty() {
+        return Err(bad("set database or clear_database, not both"));
+    }
+    if !p.options.is_empty() && (op == "remove" || op == "list") {
+        return Err(bad("takes no options"));
+    }
+    if let Some(k) = p
+        .options
+        .keys()
+        .find(|k| SOURCE_TYPED.contains(&k.as_str()))
+    {
+        return Err(bad(&format!("options may not set {k}")));
+    }
+    let mut args = serde_json::Map::new();
+    let full = op == "register" || op == "update";
+    let mut put = |k: &str, v: &str, on: bool| {
+        if on && !v.is_empty() {
+            args.insert(k.into(), Value::String(v.into()));
+        }
+    };
+    put("name", &p.name, op != "list");
+    put("kind", &p.kind, full);
+    put("connection", &p.connection, full);
+    put("tenant", &p.tenant, true);
+    put("database", &p.database, full);
+    if p.clear_database {
+        args.insert("database".into(), Value::Null);
+    }
+    if let (true, Some(v)) = (op == "update", p.expected_version) {
+        args.insert("expected_version".into(), Value::from(v));
+    }
+    args.extend(p.options.clone());
+    Ok((format!("source_{op}"), Value::Object(args)))
+}
+
 /// The names in `required` that `listed` lacks, in the order given, each once. (corpus surface
 /// preflight)
 pub fn missing_tools(listed: &[ToolInfo], required: &[&str]) -> Vec<String> {

@@ -1,0 +1,8 @@
+{
+  "id": "pr16-review-omitted-evidence",
+  "pre_fix_commit": "f41632a1",
+  "command": "cargo test -p aikoql --test pr16_redteam_public -- --nocapture",
+  "captured_at": "2026-12-16T20:36:01Z",
+  "captured_head": "f41632a1f2df95a294abd2a9f25beedc0413348e",
+  "exit_code": 101
+}

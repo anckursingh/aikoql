@@ -156,15 +156,24 @@ fn the_base_fixture_decodes() {
 #[test]
 fn max_count_reads_back_exactly_every_u32_and_refuses_anything_else() {
     let rel = ["relationships", "0", "max_count"];
-    for n in [0i64, 1, 3, u32::MAX as i64] {
-        let d = decode_with(&rel, Some(Value::Int(n)))
-            .unwrap_or_else(|e| panic!("max_count {n}: {e:?}"));
+    for n in [1i64, 3, u32::MAX as i64] {
+        let mut m = base();
+        if let Some(Value::List(rels)) = m.get_mut("relationships") {
+            if let Some(Value::Map(r)) = rels.get_mut(0) {
+                r.remove("cardinality");
+                r.insert("max_count".into(), Value::Int(n));
+            }
+        }
+        let d =
+            OntologyDef::from_property_map(&m).unwrap_or_else(|e| panic!("max_count {n}: {e:?}"));
         assert_eq!(
             d.relationships_named("uses").next().unwrap().max_count,
             Some(n as u32),
             "max_count {n} changed"
         );
     }
+    // P1-2 ONT-REL-006: max_count == 0 is refused.
+    refused_naming(&rel, Value::Int(0), &["ONT-REL-006"]);
     assert_eq!(
         decode_with(&rel, None)
             .unwrap()
@@ -228,8 +237,15 @@ fn an_unknown_cardinality_is_refused_not_dropped() {
         ("N:1", Cardinality::ManyToOne),
         ("N:M", Cardinality::ManyToMany),
     ] {
+        let mut m = base();
+        if let Some(Value::List(rels)) = m.get_mut("relationships") {
+            if let Some(Value::Map(r)) = rels.get_mut(0) {
+                r.remove("max_count");
+                r.insert("cardinality".into(), t(s));
+            }
+        }
         assert_eq!(
-            decode_with(&card, Some(t(s)))
+            OntologyDef::from_property_map(&m)
                 .unwrap()
                 .relationships_named("uses")
                 .next()

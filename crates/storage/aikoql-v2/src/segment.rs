@@ -1354,6 +1354,37 @@ impl SegmentReader {
         Ok(out)
     }
 
+    /// Return one key at or before `at`. The block index lands at the end
+    /// of the requested range; only candidate blocks are decoded.
+    pub fn predecessor_key(
+        &self,
+        prefix: &[u8],
+        at: &[u8],
+        inclusive: bool,
+    ) -> Result<Option<Vec<u8>>, FormatError> {
+        if at < prefix {
+            return Ok(None);
+        }
+        let mut block = self.data.partition_point(|b| {
+            let first = self.block_key(&b.first);
+            first < at || (inclusive && first == at)
+        });
+        while block > 0 {
+            block -= 1;
+            let meta = &self.data[block];
+            if self.block_key(&meta.last) < prefix {
+                break;
+            }
+            if let Some(entry) = self.block_entries(block)?.into_iter().rev().find(|entry| {
+                entry.key.starts_with(prefix)
+                    && (entry.key.as_slice() < at || (inclusive && entry.key.as_slice() == at))
+            }) {
+                return Ok(Some(entry.key));
+            }
+        }
+        Ok(None)
+    }
+
     /// First block whose key range covers `key`, if any.
     fn locate(&self, key: &[u8]) -> Option<usize> {
         let i = self.data.partition_point(|b| self.block_key(&b.last) < key);

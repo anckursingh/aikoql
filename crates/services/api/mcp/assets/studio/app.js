@@ -4,6 +4,7 @@
 // State
 // ═══════════════════════════════════════════
 let authToken = null, currentUser = null;
+let authEpoch = 0;
 let activePanel = 'query';
 let explorerData = null;       // cached schema for explorer tree
 let graphNetwork = null;
@@ -51,38 +52,47 @@ window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', ()
 // Auth
 // ═══════════════════════════════════════════
 function showLogin() {
+  authEpoch++;
   document.getElementById('login-overlay').style.display = 'flex';
   document.getElementById('app').style.display = 'none';
+  document.getElementById('login-user').value = '';
+  document.getElementById('login-pass').value = '';
   authToken = null; currentUser = null;
+  clearFabricWorkspace();
 }
 async function doLogin() {
+  const epoch = ++authEpoch;
   const u = document.getElementById('login-user').value.trim();
   const p = document.getElementById('login-pass').value.trim();
   try {
     const res = await fetch('/api/login', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({username:u, password:p}) });
     const data = await res.json();
+    if (epoch !== authEpoch) return;
     if (data.token) {
-      currentUser = u; // the session itself is the HttpOnly cookie the login set
-      document.getElementById('login-overlay').style.display = 'none';
-      document.getElementById('app').style.display = 'flex';
-      document.getElementById('user-badge').textContent = u + (u==='admin'?' (admin)':'');
-      initApp();
+      // The HttpOnly cookie is set. Bootstrap a fresh page from /api/session so
+      // no prior user's DOM, exports or pending callbacks survive this login.
+      document.getElementById('login-pass').value = '';
+      location.reload();
     } else { document.getElementById('login-error').textContent = data.error || 'Login failed'; }
-  } catch(e) { document.getElementById('login-error').textContent = 'Connection error: ' + e.message; }
+  } catch(e) { if (epoch === authEpoch) document.getElementById('login-error').textContent = 'Connection error: ' + e.message; }
 }
 function logout() {
+  const headers = authHeaders();
+  showLogin();
   if (graphNetwork) { graphNetwork.destroy(); graphNetwork = null; }
-  fetch('/api/logout', {method: 'POST', headers: authHeaders()}).catch(() => {}).finally(showLogin);
+  fetch('/api/logout', {method: 'POST', headers}).catch(() => {}).finally(() => location.reload());
 }
 document.getElementById('login-pass').addEventListener('keydown', e => { if(e.key==='Enter') doLogin(); });
 // Resume after a reload: the HttpOnly cookie is still valid, so ask the server
 // who it is instead of showing the sign-in form again.
 window.addEventListener('load', async () => {
+  const epoch = authEpoch;
   if (new URLSearchParams(location.hash ? location.hash.slice(1) : location.search).has('token')) return; // SSO hand-off owns this
   try {
     const res = await fetch('/api/session', {headers: authHeaders()});
     if (!res.ok) return;
     const me = await res.json();
+    if (epoch !== authEpoch) return;
     currentUser = me.username;
     document.getElementById('login-overlay').style.display = 'none';
     document.getElementById('app').style.display = 'flex';
@@ -206,7 +216,7 @@ function switchPanel(name, fromRoute) {
   document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
   const panel = document.getElementById('panel-' + name);
   if (panel) panel.classList.add('active');
-  const titles = { query:'Query Editor', graph:'Knowledge Graph', explorer:'Knowledge Explorer', schema:'Schema Explorer', ontology:'Ontology', inspector:'KO Inspector', admin:'Administration', timeline:'Timeline', provenance:'Provenance', debugger:'Program Debugger', benchmarks:'Benchmark Center', profiler:'Query Profiler', providers:'Provider Manager', documents:'Document Explorer', ask:'Ask', sources:'Data Sources' };
+  const titles = { query:'Query Editor', graph:'Knowledge Graph', explorer:'Knowledge Explorer', schema:'Schema Explorer', ontology:'Ontology', inspector:'KO Inspector', admin:'Administration', timeline:'Timeline', provenance:'Provenance', debugger:'Program Debugger', benchmarks:'Benchmark Center', profiler:'Query Profiler', providers:'Provider Manager', documents:'Document Explorer', ask:'Chat', sources:'Data Sources', fabric:'Fabric Catalog', 'fabric-query':'Governed Query' };
   document.getElementById('panel-title').textContent = titles[name] || name;
   document.title = (titles[name] || name) + ' · Aikoql Studio';
   document.getElementById('panel-breadcrumb').textContent = '';
@@ -221,6 +231,8 @@ function switchPanel(name, fromRoute) {
   if (name === 'documents') loadDocuments();
   if (name === 'sources') loadSourcesPanel();
   if (name === 'ask') loadAskPanel();
+  if (name === 'fabric') loadFabricCatalog();
+  if (name === 'fabric-query') loadFabricQueryPanel();
 }
 document.querySelectorAll('#sidebar nav button').forEach(b => {
   b.addEventListener('click', () => switchPanel(b.dataset.panel));
@@ -263,23 +275,75 @@ function initApp() {
 // (the graph's tenant) must never silently change where another panel's writes land.
 const TENANT_SELECTS = ['query-tenant', 'ontology-tenant', 'sources-tenant', 'ask-tenant', 'graph-tenant'];
 let tenantContext = '';
-function applyTenantContext() {
+function applyTenantContext(preserve = null, previous = null) {
+  const before = id => previous?.get(id) ?? document.getElementById(id)?.value;
+  const sourceBefore = before('sources-tenant');
+  const ontologyBefore = before('ontology-tenant');
+  const queryBefore = before('query-tenant');
+  const graphBefore = before('graph-tenant');
+  const askBefore = before('ask-tenant');
   TENANT_SELECTS.forEach(id => {
     const sel = document.getElementById(id);
-    if (sel && sel.value !== tenantContext) sel.value = tenantContext;
+    if (sel && sel.value !== tenantContext && !preserve?.has(id)) sel.value = tenantContext;
   });
+  const sourceAfter = document.getElementById('sources-tenant')?.value;
+  if (sourceBefore !== sourceAfter) resetSourceScope(sourceAfter);
+  if (queryBefore !== document.getElementById('query-tenant')?.value) invalidateQueryContext();
+  if (graphBefore !== document.getElementById('graph-tenant')?.value) {
+    graphDocView = null;
+    invalidateGraphContext();
+  }
+  if (askBefore !== document.getElementById('ask-tenant')?.value) invalidateAskContext();
+  const ontologyAfter = document.getElementById('ontology-tenant')?.value;
+  if (ontologyBefore !== ontologyAfter) {
+    ontologyEpoch++;
+    ontologyLoadedScope = null;
+    governanceEpoch = -1;
+    ontologyVersion = null; ontologySource = null; ontologyKoid = null; ontologyProps = {};
+    resetReviewScope(ontologyAfter);
+    playgroundScope = ontologyAfter;
+    playgroundEpoch++;
+    document.getElementById('semantic-playground-result').textContent = '';
+    invalidateInterchangePreview();
+    advancedState.stale = true;
+    advancedState.epoch++;
+    document.getElementById('ontology-advanced-save').disabled = true;
+    document.getElementById('ontology-save-msg').textContent = '';
+    document.getElementById('ontology-write-status').textContent = '';
+    editorState.epoch++;
+    editorState.draft = null;
+    document.getElementById('ontology-edit-publish').disabled = true;
+    document.getElementById('ontology-edit-result').textContent = editorState.dirty
+      ? 'Draft preserved; reload this ontology before checking or publishing it.' : '';
+    document.getElementById('ontology-status').innerHTML = '<div class="loading">Load this tenant’s ontology…</div>';
+    for (const id of ['ontology-classes', 'ontology-relationships', 'ontology-mappings', 'ontology-definitions',
+      'ontology-history', 'ontology-history-detail', 'ontology-certifications', 'cert-msg', 'ontology-check',
+      'reconcile-result', 'metric-ask-result']) document.getElementById(id).textContent = '';
+    document.getElementById('cert-element').replaceChildren();
+    document.querySelector('[data-click="certifyElement"]').disabled = true;
+    fillReconcileClasses([]);
+    fillAskMetrics({});
+    if (!editorState.dirty) {
+      document.getElementById('ontology-edit-fields').textContent = '';
+      editorState.base = null;
+    }
+  }
   const g = document.getElementById('tenant-context');
   if (g && g.value !== tenantContext) g.value = tenantContext;
 }
 function setTenantContext(el) {
+  if (tenantContext !== el.value) clearFabricWorkspace();
   tenantContext = el.value;
   store.set('tenant', tenantContext);
   applyTenantContext();
+  if (activePanel === 'fabric') loadFabricCatalog();
+  if (activePanel === 'fabric-query') loadFabricQueryPanel();
   // the panel on screen re-reads its data under the new tenant
   const sel = document.getElementById(activePanel + '-tenant');
   if (sel) sel.dispatchEvent(new Event('change', {bubbles: true}));
 }
 function loadTenants() {
+  const startedSelections = new Map(TENANT_SELECTS.map(id => [id, document.getElementById(id)?.value]));
   api('/api/schema').then(async d => {
     if (!d.schema) return;
     // Populate dynamic type names for CodeMirror autocomplete.
@@ -288,10 +352,14 @@ function loadTenants() {
     Object.values(d.schema).forEach(i => (i.properties||[]).forEach(p => propNames.add(p)));
     window.__schemaProps = [...propNames];
     // the tenants the server lets this user name: an admin every tenant, anyone else their own
-    const tl = await api('/api/v1/tenants').catch(() => null);
+    const tl = await api('/api/v1/tenants');
+    const changedDuringLoad = new Set(TENANT_SELECTS.filter(id => document.getElementById(id)?.value !== startedSelections.get(id)));
+    const beforeRebuild = new Map(TENANT_SELECTS.map(id => [id, document.getElementById(id)?.value]));
     const tenants = new Set((tl && tl.data && tl.data.tenants) || []);
     const opts = '<option value="">Default tenant</option>' + [...tenants].map(t => '<option value="'+esc(t)+'">'+esc(t)+'</option>').join('');
+    const qt = document.getElementById('query-tenant'), queryCur = qt.value;
     document.getElementById('query-tenant').innerHTML = opts;
+    qt.value = queryCur;
     const ot = document.getElementById('ontology-tenant'), cur = ot.value;
     ot.innerHTML = '<option value="">Global</option>' + [...tenants].map(t => '<option value="'+esc(t)+'">'+esc(t)+'</option>').join('');
     ot.value = cur;
@@ -303,9 +371,21 @@ function loadTenants() {
     at.value = askCur;
     const gctx = document.getElementById('tenant-context');
     gctx.innerHTML = '<option value="">Each panel’s default</option>' + [...tenants].map(t => '<option value="'+esc(t)+'">'+esc(t)+'</option>').join('');
+    const fabricTenantBeforeLoad = tenantContext;
     tenantContext = store.get('tenant', '');
-    document.getElementById('graph-tenant').innerHTML = '<option value="">All tenants</option>' + [...tenants].map(t => '<option>'+esc(t)+'</option>').join('');
-    applyTenantContext();
+    const gt = document.getElementById('graph-tenant'), graphCur = gt.value;
+    gt.innerHTML = '<option value="">All tenants</option>' + [...tenants].map(t => '<option>'+esc(t)+'</option>').join('');
+    gt.value = graphCur;
+    applyTenantContext(changedDuringLoad, beforeRebuild);
+    if (fabricTenantBeforeLoad !== tenantContext) {
+      clearFabricWorkspace();
+      if (activePanel === 'fabric') loadFabricCatalog();
+      if (activePanel === 'fabric-query') loadFabricQueryPanel();
+    }
+    // The active panel may already have loaded under its initial selector.
+    // Applying a remembered tenant programmatically does not fire change.
+    if (activePanel === 'ontology' && ot.value !== cur) ot.dispatchEvent(new Event('change', {bubbles: true}));
+    if (activePanel === 'sources' && st.value !== srcCur) st.dispatchEvent(new Event('change', {bubbles: true}));
   }).catch(() => {});
 }
 
@@ -313,6 +393,12 @@ function loadTenants() {
 // Panel: Query Editor
 // ═══════════════════════════════════════════
 // The query panel's request: its tenant, and raw names when asked for.
+let queryEpoch = 0;
+function invalidateQueryContext() {
+  queryEpoch++;
+  lastResult = null;
+  document.getElementById('query-results').textContent = '';
+}
 function queryUrl(path, query) {
   let url = path + '?query=' + encodeURIComponent(query);
   const tenant = document.getElementById('query-tenant').value;
@@ -331,37 +417,56 @@ function queryErrorHtml(msg) {
 function warningsHtml(warnings) {
   return (warnings || []).map(w => '<div class="error-text" style="color:var(--muted);">'+esc(w.code)+': '+esc(w.message)+'</div>').join('');
 }
+function createdQueryHtml(data) {
+  return '<div class="card"><span class="badge badge-green">Created</span> '+esc(data.created)+' v'+esc(data.version)+'</div>';
+}
+function acknowledgeStaleQueryWrite(data, query, tenant) {
+  pushHistory(query, true);
+  toast('success', 'Created ' + data.created + ' v' + data.version + ' in ' + (tenant || 'default') + ' tenant from the earlier query.');
+}
 async function runQuery() {
   const query = window.__cmGetValue().trim();
   if (!query) return;
+  invalidateQueryContext();
+  const epoch = queryEpoch;
+  const session = authEpoch;
+  const requestTenant = document.getElementById('query-tenant').value;
   const resDiv = document.getElementById('query-results');
   resDiv.innerHTML = '<div class="loading">Running...</div>';
   const url = queryUrl('/api/aikoql', query);
   const started = performance.now();
   try {
     const data = await api(url);
+    if (session !== authEpoch) return;
+    if (epoch !== queryEpoch) {
+      if (data.created) acknowledgeStaleQueryWrite(data, query, requestTenant);
+      return;
+    }
     pushHistory(query, !data.error);
     if (data.error) {
       resDiv.innerHTML = queryErrorHtml(data.error);
       return;
     }
-    if (data.created) { resDiv.innerHTML = '<div class="card"><span class="badge badge-green">Created</span> '+esc(data.created)+' v'+esc(data.version)+'</div>'; return; }
+    if (data.created) { resDiv.innerHTML = createdQueryHtml(data); return; }
     if (data.results && data.results.length > 0) {
       renderResults(resDiv, data.results, Math.round(performance.now() - started));
     } else { resDiv.innerHTML = '<div class="empty-state">Query returned 0 results.</div>'; }
     if (data.warnings && data.warnings.length) resDiv.insertAdjacentHTML('afterbegin', warningsHtml(data.warnings));
     // a policy hid some properties of what this answer read: the rows are partial, not complete
     if (data.masked) resDiv.insertAdjacentHTML('afterbegin', '<div class="error-text" style="color:var(--orange);"><span class="badge badge-orange">partial</span> Policy hid some properties of '+esc(data.masked.toLocaleString())+' objects this query read. Their hidden columns are left out.</div>');
-  } catch(e) { pushHistory(query, false); resDiv.innerHTML = queryErrorHtml(e.message); }
+  } catch(e) { if (epoch === queryEpoch) { pushHistory(query, false); resDiv.innerHTML = queryErrorHtml(e.message); } }
 }
 window.runQuery = runQuery;
 async function explainQuery() {
   const query = window.__cmGetValue().trim();
   if (!query) return;
+  invalidateQueryContext();
+  const epoch = queryEpoch;
   const resDiv = document.getElementById('query-results');
   resDiv.innerHTML = '<div class="loading">Explaining...</div>';
   try {
     const data = await api(queryUrl('/api/explain', query));
+    if (epoch !== queryEpoch) return;
     if (data.error) { resDiv.innerHTML = '<div class="error-text">'+esc(data.error)+'</div>'; return; }
     // what the ontology made of the query first: it is what a reader of a class query needs
     let html = semanticPlanHtml(data.semantic);
@@ -373,7 +478,7 @@ async function explainQuery() {
     (data.operators||[]).forEach((op,i) => { html += '<tr><td style="color:var(--muted);">'+esc(i+1)+'</td><td class="mono">'+esc(op)+'</td></tr>'; });
     html += '</tbody></table></div>';
     resDiv.innerHTML = html;
-  } catch(e) { resDiv.innerHTML = '<div class="error-text">'+esc(e.message)+'</div>'; }
+  } catch(e) { if (epoch === queryEpoch) resDiv.innerHTML = '<div class="error-text">'+esc(e.message)+'</div>'; }
 }
 // What explain says about the ontology: its version, the class named, and the mapping each plan reads.
 function semanticPlanHtml(sem) {
@@ -502,6 +607,7 @@ function exportPayload(kind) {
 async function copyResults(el) {
   if (!lastResult) return;
   const p = exportPayload(el.dataset.kind);
+  const count = lastResult.rows.length, epoch = queryEpoch;
   try {
     await navigator.clipboard.writeText(p.text);
   } catch (_) {
@@ -511,9 +617,9 @@ async function copyResults(el) {
     let ok = false;
     try { ok = document.execCommand('copy'); } catch (__) { ok = false; }
     ta.remove();
-    if (!ok) { toast('error', 'Could not copy — use Download instead.'); return; }
+    if (!ok) { if (epoch === queryEpoch) toast('error', 'Could not copy — use Download instead.'); return; }
   }
-  toast('success', 'Copied ' + lastResult.rows.length + ' row' + (lastResult.rows.length !== 1 ? 's' : '') + ' as ' + p.what + '.');
+  if (epoch === queryEpoch) toast('success', 'Copied ' + count + ' row' + (count !== 1 ? 's' : '') + ' as ' + p.what + '.');
 }
 function downloadResults(el) {
   if (!lastResult) return;
@@ -529,6 +635,10 @@ function downloadResults(el) {
 async function streamQuery() {
   const query = window.__cmGetValue().trim();
   if (!query) return;
+  invalidateQueryContext();
+  const epoch = queryEpoch;
+  const session = authEpoch;
+  const requestTenant = document.getElementById('query-tenant').value;
   const resDiv = document.getElementById('query-results');
   resDiv.innerHTML = '<div class="loading">Running; rows will be shown in chunks of 100 (client-side)...</div>';
   let chunks = [];
@@ -537,7 +647,13 @@ async function streamQuery() {
   // For now: run the query and chunk the results client-side.
   try {
     const data = await api(queryUrl('/api/aikoql', query));
+    if (session !== authEpoch) return;
+    if (epoch !== queryEpoch) {
+      if (data.created) acknowledgeStaleQueryWrite(data, query, requestTenant);
+      return;
+    }
     if (data.error) { resDiv.innerHTML = '<div class="error-text">'+esc(data.error)+'</div>'; return; }
+    if (data.created) { pushHistory(query, true); resDiv.innerHTML = createdQueryHtml(data); return; }
     if (!data.results || data.results.length === 0) { resDiv.innerHTML = '<div class="empty-state">0 results.</div>'; return; }
     const all = data.results;
     const CHUNK = 100;
@@ -552,7 +668,7 @@ async function streamQuery() {
     });
     html += '<div style="font-size:10px;color:var(--muted);margin-top:4px;">'+esc(all.length)+' total rows in '+esc(chunks.length)+' chunk'+esc(chunks.length!==1?'s':'')+'</div>';
     resDiv.innerHTML = html;
-  } catch(e) { resDiv.innerHTML = '<div class="error-text">'+esc(e.message)+'</div>'; }
+  } catch(e) { if (epoch === queryEpoch) resDiv.innerHTML = '<div class="error-text">'+esc(e.message)+'</div>'; }
 }
 // Workspace memory: what a person typed, saved and ran survives a reload. Browser
 // storage can be absent, blocked or full, so every access is guarded and a failed
@@ -572,6 +688,7 @@ function wireDraft() {
     draftWired = true;
     const ed = document.getElementById('query-editor');
     ['keyup', 'input'].forEach(ev => ed.addEventListener(ev, persistDraft));
+    ed.addEventListener('input', invalidateQueryContext);
     window.addEventListener('pagehide', () => store.set('draft', window.__cmGetValue()));
   }
   const d = store.get('draft', '');
@@ -616,6 +733,7 @@ function loadQuery(el) {
   const list = store.get(el.dataset.kind === 'saved' ? 'saved' : 'history', []);
   const entry = list[Number(el.dataset.index)];
   if (!entry) return;
+  invalidateQueryContext();
   window.__cmSetValue(entry.q);
   persistDraft();
 }
@@ -664,7 +782,7 @@ function paletteCommands() {
   });
   ['auto', 'light', 'dark'].forEach(m => cmds.push({label: 'Theme: ' + m, hint: 'Appearance', run: () => applyTheme(m)}));
   cmds.push({label: 'Sign out', hint: 'Session', risky: true, run: logout});
-  const load = q => () => { switchPanel('query'); window.__cmSetValue(q); persistDraft(); };
+  const load = q => () => { switchPanel('query'); invalidateQueryContext(); window.__cmSetValue(q); persistDraft(); };
   store.get('saved', []).forEach(s => cmds.push({label: 'Load saved: ' + s.name, hint: firstLine(s.q), run: load(s.q)}));
   store.get('history', []).slice(0, 10).forEach(h => cmds.push({label: 'Recent: ' + firstLine(h.q), hint: h.ok ? 'ok' : 'error', run: load(h.q)}));
   return cmds;
@@ -754,18 +872,41 @@ function initGraph() {
   graphNetwork.on('hoverNode', p => showGraphTooltip(p.node));
   graphNetwork.on('blurNode', () => { const tt = document.getElementById('graph-tooltip'); if(tt) tt.style.display='none'; });
 }
+let graphEpoch = 0;
+function invalidateGraphContext() {
+  graphEpoch++;
+  graphRawData = null;
+  if (graphNodes) graphNodes.clear();
+  if (graphEdges) graphEdges.clear();
+  for (const id of ['graph-banner', 'legend', 'status-center', 'graph-document'])
+    document.getElementById(id).textContent = '';
+  for (const id of ['graph-tooltip', 'graph-detail-card']) document.getElementById(id)?.remove();
+}
+function graphTenantChanged() { graphDocView = null; return loadGraph(); }
 function loadGraphAll() { graphDocView = null; document.getElementById('graph-search').value=''; document.getElementById('graph-tenant').value=''; loadGraph(); }
 // One saved document drawn a page at a time (the knowledge base holds all of it; a browser draws a page).
 let graphDocView = null;
-function viewDocumentGraph(koid) {
+function viewDocumentGraph(koid, tenant) {
+  if (tenant !== undefined) {
+    const selector = document.getElementById('graph-tenant');
+    // Documents can open before the tenant-list request finishes. Keep the
+    // document's real tenant visible and use it in the Graph request.
+    if (tenant && ![...selector.options].some(option => option.value === tenant))
+      selector.add(new Option(tenant, tenant));
+    selector.value = tenant;
+  }
   graphDocView = {koid: koid, kind: 'entity', offset: 0, size: 200};
   switchPanel('graph');
   return loadGraph();
 }
 function graphKind(kind) { if (graphDocView) { graphDocView.kind = kind; graphDocView.offset = 0; return loadGraph(); } }
 function graphPage(dir) { if (graphDocView) { graphDocView.offset = Math.max(0, graphDocView.offset + dir * graphDocView.size); return loadGraph(); } }
-async function graphPickDocument(koid) { if (!koid) { graphDocView = null; return loadGraph(); } return viewDocumentGraph(koid); }
-async function renderGraphBanner(data) {
+async function graphPickDocument(koid) {
+  if (!koid) { graphDocView = null; return loadGraph(); }
+  const tenant = document.getElementById('graph-document').selectedOptions[0]?.dataset.tenant;
+  return viewDocumentGraph(koid, tenant);
+}
+async function renderGraphBanner(data, epoch) {
   const el = document.getElementById('graph-banner');
   let h = '';
   if (data.view) {
@@ -783,17 +924,23 @@ async function renderGraphBanner(data) {
   const sel = document.getElementById('graph-document');
   try {
     const listed = await api('/api/v1/list-documents');
-    const docs = (listed.documents || (listed.data || {}).documents || []).filter(d => d.graph && d.graph.status === 'saved');
+    if (epoch !== graphEpoch) return;
+    const tenant = document.getElementById('graph-tenant').value;
+    const docs = (listed.documents || (listed.data || {}).documents || []).filter(d =>
+      d.graph && d.graph.status === 'saved' && (!tenant || d.tenant === tenant));
     let o = '<option value="">All objects (documents hidden)</option>';
-    docs.forEach(d => { o += '<option value="'+esc(d.koid)+'"'+esc(graphDocView && graphDocView.koid === d.koid ? ' selected' : '')+'>'+esc(d.filename)+'</option>'; });
+    docs.forEach(d => { o += '<option value="'+esc(d.koid)+'" data-tenant="'+esc(d.tenant || '')+'"'+esc(graphDocView && graphDocView.koid === d.koid ? ' selected' : '')+'>'+esc(d.filename)+esc(d.tenant ? ' @'+d.tenant : '')+'</option>'; });
     sel.innerHTML = o;
     sel.style.display = docs.length ? '' : 'none';
-  } catch(_) {}
+  } catch(_) { if (epoch !== graphEpoch) return; }
+  if (epoch !== graphEpoch) return;
   el.innerHTML = h;
   el.style.display = h ? '' : 'none';
 }
 async function loadGraph() {
   initGraph();
+  invalidateGraphContext();
+  const epoch = graphEpoch;
   const koid = document.getElementById('graph-search').value.trim();
   const tenant = document.getElementById('graph-tenant').value;
   let url = '/api/graph';
@@ -801,6 +948,7 @@ async function loadGraph() {
   params.push('detail=1'); // S-1/S-2 (POC-4): extensions drive epistemic styling + virtual retraction edges
   if (graphDocView) {
     params.push('document='+encodeURIComponent(graphDocView.koid), 'kind='+encodeURIComponent(graphDocView.kind), 'offset='+graphDocView.offset, 'limit='+graphDocView.size);
+    if (tenant) params.push('tenant='+encodeURIComponent(tenant));
   } else {
     if (koid) params.push('koid='+encodeURIComponent(koid));
     if (tenant) params.push('tenant='+encodeURIComponent(tenant));
@@ -808,6 +956,7 @@ async function loadGraph() {
   if (params.length) url += '?'+params.join('&');
   try {
     const data = await api(url);
+    if (epoch !== graphEpoch || tenant !== document.getElementById('graph-tenant').value) return;
     graphRawData = data;
     typeColors={}; colorIdx=0;
     graphNodes.clear(); graphEdges.clear();
@@ -859,9 +1008,9 @@ async function loadGraph() {
     for (const [t,c] of Object.entries(typeColors)) { const cnt = data.nodes.filter(n=>n.type_name===t).length; lh += '<div class="legend-item"><div class="legend-dot" style="background:'+esc(c)+'"></div>'+esc(t)+' ('+esc(cnt)+')</div>'; }
     document.getElementById('legend').innerHTML = lh||'<div style="color:var(--muted)">No types</div>';
     document.getElementById('status-center').textContent = data.nodes.length+' objects, '+edges.length+' relationships';
-    renderGraphBanner(data);
-    setTimeout(() => { if(graphNetwork&&nodes.length>0) graphNetwork.fit({animation:{duration:400}}); }, 200);
-  } catch(e) { document.getElementById('status-center').textContent = 'Error: '+e.message; }
+    renderGraphBanner(data, epoch);
+    setTimeout(() => { if(epoch === graphEpoch && graphNetwork && nodes.length>0) graphNetwork.fit({animation:{duration:400}}); }, 200);
+  } catch(e) { if (epoch === graphEpoch) document.getElementById('status-center').textContent = 'Error: '+e.message; }
 }
 function showGraphTooltip(nodeId) {
   if (!graphRawData) return;
@@ -885,8 +1034,10 @@ function showGraphTooltip(nodeId) {
   tt.innerHTML = h;
 }
 async function inspectNode(koid) {
+  const epoch = graphEpoch;
   try {
     const data = await api('/api/graph?koid='+encodeURIComponent(koid)+'&detail=1');
+    if (epoch !== graphEpoch) return;
     const node = data.nodes.find(n => n.koid === koid);
     if (!node) return;
     let h = renderNodeDetail(node);
@@ -1152,15 +1303,156 @@ async function inspectorLoadKOID(koid) {
 // ═══════════════════════════════════════════
 // The ontology the compiler uses (GET /api/v1/ontology) — never an arbitrary
 // row. Its version and source are kept for saveOntology's CAS.
-let ontologyVersion = null, ontologySource = null;
+let ontologyVersion = null, ontologySource = null, ontologyKoid = null;
+const advancedState = {scope: null, version: null, koid: null, source: null, dirty: false, stale: true, saving: false, epoch: 0};
+function advancedEditorChanged() {
+  advancedState.dirty = true;
+  advancedState.epoch++;
+}
+function adoptAdvancedSnapshot(scope, ko, fill) {
+  const editor = document.getElementById('ontology-yaml-input');
+  const save = document.getElementById('ontology-advanced-save');
+  const version = ko?.version ?? null, koid = ko?.koid ?? null, source = ko?.source ?? null;
+  const same = advancedState.scope === scope && advancedState.version === version
+    && advancedState.koid === koid && advancedState.source === source;
+  if (same && !fill) { advancedState.stale = false; save.disabled = advancedState.saving; return; }
+  if (advancedState.dirty && !window.confirm('Discard unpublished Advanced JSON edits?')) {
+    advancedState.stale = true;
+    save.disabled = true;
+    document.getElementById('ontology-save-msg').textContent = 'This Advanced draft belongs to another ontology context. Return to it or reload to replace the draft.';
+    return;
+  }
+  Object.assign(advancedState, {scope, version, koid, source, dirty: false, stale: false, epoch: advancedState.epoch + 1});
+  editor.value = ko ? JSON.stringify(ko.properties || {}, null, 2) : '';
+  save.disabled = advancedState.saving;
+}
+const reviewState = {scope: null, epoch: 0, listEpoch: 0, run: null, offset: 0, proposal: null, detail: null, evidence: []};
+let ontologyEpoch = 0, ontologyLoadedScope = null, governanceEpoch = -1;
+let certificationEpoch = 0, metricEpoch = 0, reconcileEpoch = 0, checkEpoch = 0, discoverEpoch = 0, interchangeEpoch = 0;
+function invalidateLoadedOntologyAfterWrite() {
+  ontologyLoadedScope = null;
+  governanceEpoch = -1;
+  ontologyEpoch++;
+  certificationEpoch++; metricEpoch++; reconcileEpoch++; checkEpoch++;
+  playgroundEpoch++;
+  ontologyHistory = [];
+  ontologyVersion = null; ontologySource = null; ontologyKoid = null; ontologyProps = {};
+  window.__ontologyClasses = [];
+  for (const id of ['ontology-history', 'ontology-history-detail', 'ontology-certifications', 'cert-msg',
+    'ontology-check', 'reconcile-result', 'metric-ask-result', 'semantic-playground-result',
+    'ontology-classes', 'ontology-relationships', 'ontology-mappings', 'ontology-definitions'])
+    document.getElementById(id).textContent = '';
+  document.getElementById('ontology-status').textContent = 'Ontology changed. Reload to view the current revision.';
+  document.getElementById('cert-element').replaceChildren();
+  document.querySelector('[data-click="certifyElement"]').disabled = true;
+  fillReconcileClasses([]);
+  fillAskMetrics({});
+  resetReviewScope(document.getElementById('ontology-tenant').value);
+  invalidateInterchangePreview();
+  advancedState.stale = true;
+  advancedState.epoch++;
+  document.getElementById('ontology-advanced-save').disabled = true;
+  editorState.epoch++;
+  editorState.draft = null;
+  document.getElementById('ontology-edit-publish').disabled = true;
+  document.getElementById('ontology-edit-result').textContent = 'Ontology changed. Reload to validate this draft against the current revision.';
+}
+function ontologyWriteCommitted(scope, message, session) {
+  if (session !== authEpoch) return;
+  const notice = message + ' in ' + (scope || 'default') + ' tenant.';
+  toast('success', notice, 15000);
+  if (document.getElementById('ontology-tenant').value === scope)
+    document.getElementById('ontology-write-status').textContent = notice;
+  const selected = document.getElementById('ontology-tenant').value;
+  if (ontologyLoadedScope !== scope && selected !== scope) return;
+  invalidateLoadedOntologyAfterWrite();
+  if (selected === scope) {
+    const refresh = loadOntologyPanel(true, true);
+    const refreshEpoch = ontologyEpoch;
+    return Promise.resolve(refresh).then(() => {
+      if (session === authEpoch && ontologyEpoch === refreshEpoch
+          && document.getElementById('ontology-tenant').value === scope)
+        document.getElementById('ontology-write-status').textContent = notice;
+    });
+  }
+}
+function currentOntologyContext() {
+  const tenant = document.getElementById('ontology-tenant').value;
+  if (ontologyLoadedScope !== tenant || ontologyVersion === null) return null;
+  return {epoch: ontologyEpoch, tenant, version: ontologyVersion, koid: ontologyKoid};
+}
+function ontologyContextStillCurrent(c) {
+  return !!c && c.epoch === ontologyEpoch && c.tenant === ontologyLoadedScope
+    && c.tenant === document.getElementById('ontology-tenant').value
+    && c.version === ontologyVersion && c.koid === ontologyKoid;
+}
+function ontologyReadStillCurrent(epoch, tenant) {
+  return epoch === ontologyEpoch && tenant === ontologyLoadedScope
+    && tenant === document.getElementById('ontology-tenant').value;
+}
+function resetReviewScope(scope) {
+  reviewState.scope = scope;
+  reviewState.epoch++;
+  reviewState.listEpoch++;
+  reviewState.run = null;
+  reviewState.offset = 0;
+  reviewState.proposal = null;
+  reviewState.detail = null;
+  reviewState.evidence = [];
+  document.getElementById('ontology-review-run').value = '';
+  document.getElementById('ontology-review-status').textContent = '';
+  document.getElementById('ontology-review-list').innerHTML = '';
+  document.getElementById('ontology-review-detail').innerHTML = '';
+}
 // fill = true also loads the active definition into the editor (empty when the
 // scope has none): after a tenant switch or a save, never leave another
 // scope's text there to be saved over this one.
-async function loadOntologyPanel(fill) {
-  const editor = document.getElementById('ontology-yaml-input');
+let playgroundScope = null, playgroundEpoch = 0;
+async function loadOntologyPanel(fill, preserveWriteNotice) {
+  let requestEpoch;
   try {
     const tenant = document.getElementById('ontology-tenant').value;
+    if (editorState.dirty && (editorState.scope !== tenant || fill)) {
+      if (!window.confirm('Discard unpublished ontology edits?')) {
+        document.getElementById('ontology-tenant').value = editorState.scope || '';
+        return;
+      }
+      editorState.dirty = false;
+    }
+    editorState.epoch++;
+    if (!preserveWriteNotice) document.getElementById('ontology-write-status').textContent = '';
+    editorState.draft = null;
+    document.getElementById('ontology-edit-publish').disabled = true;
+    ontologyLoadedScope = null;
+    governanceEpoch = -1;
+    ontologyHistory = [];
+    for (const id of ['ontology-history', 'ontology-history-detail', 'ontology-certifications', 'cert-msg',
+      'ontology-check', 'reconcile-result', 'metric-ask-result']) document.getElementById(id).textContent = '';
+    document.getElementById('cert-element').replaceChildren();
+    document.querySelector('[data-click="certifyElement"]').disabled = true;
+    document.getElementById('ontology-save-msg').textContent = '';
+    document.getElementById('ontology-edit-result').textContent = '';
+    advancedState.stale = true;
+    advancedState.epoch++;
+    document.getElementById('ontology-advanced-save').disabled = true;
+    playgroundScope = tenant;
+    playgroundEpoch++;
+    document.getElementById('semantic-playground-result').textContent = '';
+    ontologyVersion = null; ontologySource = null; ontologyKoid = null; ontologyProps = {};
+    document.getElementById('ontology-status').innerHTML = '<div class="loading">Loading this tenant’s ontology…</div>';
+    for (const id of ['ontology-classes', 'ontology-relationships', 'ontology-mappings', 'ontology-definitions'])
+      document.getElementById(id).textContent = '';
+    fillReconcileClasses([]);
+    fillAskMetrics({});
+    if (!editorState.dirty) {
+      document.getElementById('ontology-edit-fields').innerHTML = '<div class="loading">Loading this tenant’s ontology…</div>';
+      editorState.base = null;
+    }
+    resetReviewScope(tenant);
+    const epoch = ++ontologyEpoch;
+    requestEpoch = epoch;
     const raw = await api('/api/v1/ontology' + (tenant ? '?tenant=' + encodeURIComponent(tenant) : ''));
+    if (epoch !== ontologyEpoch || tenant !== document.getElementById('ontology-tenant').value) return;
     const data = {results: (raw.data || raw).properties ? [raw.data || raw] : []};
     const statusDiv = document.getElementById('ontology-status');
     const classesDiv = document.getElementById('ontology-classes');
@@ -1168,19 +1460,22 @@ async function loadOntologyPanel(fill) {
     const mapsDiv = document.getElementById('ontology-mappings');
 
     if (!data.results || data.results.length === 0) {
-      ontologyVersion = null; ontologySource = null;
-      if (fill) editor.value = '';
+      ontologyVersion = null; ontologySource = null; ontologyKoid = null;
+      ontologyLoadedScope = tenant;
+      adoptAdvancedSnapshot(tenant, null, fill);
       statusDiv.innerHTML = '<div class="empty-state">No ontology defined yet. Use the form below to create one.</div>';
       classesDiv.innerHTML = ''; relsDiv.innerHTML = ''; mapsDiv.innerHTML = ''; document.getElementById('ontology-definitions').innerHTML = '';
       fillReconcileClasses([]);
       fillAskMetrics({});
       ontologyProps = {};
+      startOntologyEditor({}, tenant, fill);
       loadGovernance();
       return;
     }
     const ko = data.results[0];
-    ontologyVersion = ko.version; ontologySource = ko.source;
-    if (fill) editor.value = JSON.stringify(ko.properties || {}, null, 2);
+    ontologyVersion = ko.version; ontologySource = ko.source; ontologyKoid = ko.koid;
+    ontologyLoadedScope = tenant;
+    adoptAdvancedSnapshot(tenant, ko, fill);
     window.__ontologyClasses = ((ko.properties||{}).classes||[]).map(c => c && c.name).filter(Boolean);
     fillReconcileClasses((ko.properties || {}).mappings || []);
     const props = ko.properties || {};
@@ -1238,14 +1533,474 @@ async function loadOntologyPanel(fill) {
     document.getElementById('ontology-definitions').innerHTML = renderDefinitions(props);
     fillAskMetrics(props);
     ontologyProps = props;
+    startOntologyEditor(props, tenant, fill);
     loadGovernance();
   } catch(e) {
+    if (requestEpoch !== ontologyEpoch) return;
     document.getElementById('ontology-status').innerHTML = '<div class="error-text">'+esc(e.message)+'</div>';
   }
 }
 
+async function semanticPlayground(explain) {
+  const query = document.getElementById('semantic-playground-query').value.trim();
+  const out = document.getElementById('semantic-playground-result');
+  if (!query) { out.innerHTML = '<div role="alert" class="error-text">Enter a query first.</div>'; return; }
+  const tenant = document.getElementById('ontology-tenant').value;
+  const raw = document.getElementById('semantic-playground-raw').checked;
+  const epoch = ++playgroundEpoch;
+  const session = authEpoch;
+  out.textContent = explain ? 'Explaining mappings…' : 'Running query…';
+  let url = (explain ? '/api/explain' : '/api/aikoql') + '?query=' + encodeURIComponent(query);
+  if (tenant) url += '&tenant=' + encodeURIComponent(tenant);
+  if (raw) url += '&mode=raw';
+  try {
+    const data = await api(url);
+    if (session !== authEpoch) return;
+    if (epoch !== playgroundEpoch) {
+      if (!explain && data.created) toast('success', 'Created ' + data.created + ' v' + data.version
+        + ' from Semantic Playground in ' + (tenant || 'default') + ' tenant.');
+      return;
+    }
+    if (data.error) { out.innerHTML = queryErrorHtml(data.error); return; }
+    if (!explain && data.created) { out.innerHTML = createdQueryHtml(data); return; }
+    const executedOntology = explain ? data.semantic?.ontology : data.provenance?.ontology;
+    let h = '<div class="mono">'+esc(raw ? 'Raw physical names' : 'Semantic names')+' · '+esc(tenant || 'Global')
+      +' · ontology revision '+esc(executedOntology?.version ?? 'none')+'</div>';
+    if (explain) {
+      h += semanticPlanHtml(data.semantic) || '<div class="empty-state">No ontology mapping was reported for this query.</div>';
+    } else {
+      const rows = Array.isArray(data.results) ? data.results : [];
+      h += '<div>'+esc(rows.length)+' rows'+esc(rows.length > 20 ? ' (first 20 shown)' : '')+'</div>';
+      h += '<pre class="review-json">'+esc(JSON.stringify(rows.slice(0, 20), null, 2))+'</pre>';
+      h += warningsHtml(data.warnings);
+    }
+    out.innerHTML = h;
+  } catch (e) { if (epoch === playgroundEpoch) out.innerHTML = queryErrorHtml(e.message); }
+}
+function invalidateSemanticPlayground() {
+  playgroundEpoch++;
+  document.getElementById('semantic-playground-result').textContent = '';
+}
+document.getElementById('semantic-playground-query').addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); semanticPlayground(false); }
+});
+
+function reviewBody(extra) {
+  return reviewState.scope ? Object.assign({tenant: reviewState.scope}, extra) : extra;
+}
+function reviewStatus(message, bad) {
+  const status = document.getElementById('ontology-review-status');
+  if (bad) status.innerHTML = '<div role="alert" class="error-text">'+esc(message)+'</div>';
+  else status.innerHTML = '<div role="status">'+esc(message)+'</div>';
+}
+function reviewRunInputChanged() {
+  reviewState.epoch++;
+  reviewState.listEpoch++;
+  reviewState.run = null;
+  reviewState.offset = 0;
+  reviewState.proposal = null;
+  reviewState.detail = null;
+  reviewState.evidence = [];
+  document.getElementById('ontology-review-list').textContent = '';
+  document.getElementById('ontology-review-detail').textContent = '';
+  reviewStatus('Load this run to inspect its proposals.');
+}
+function renderReviewRunPage(r, run, page) {
+  let h = '<h4>'+esc(r.total)+' proposals in this run</h4>';
+  if (!r.total) h += '<div class="empty-state">This run recorded no proposals.</div>';
+  else {
+    h += '<table><thead><tr><th>Kind</th><th>State</th><th>Score</th><th>Evidence</th><th></th></tr></thead><tbody>';
+    (r.proposals || []).forEach(p => {
+      h += '<tr><td>'+esc(p.kind);
+      if (p.current_run !== run) h += ' <span class="badge badge-orange">updated later</span>';
+      h += '</td><td>'+esc(p.state)+'</td><td>'+esc(p.score == null ? '—' : Number(p.score).toFixed(2))+'</td><td>'+esc(p.evidence_total)+'</td>'
+        + '<td><button class="btn btn-sec btn-sm" data-click="viewReviewProposal" data-koid="'+esc(p.koid)+'">Inspect</button></td></tr>';
+    });
+    h += '</tbody></table>';
+    if (page > 0) h += '<button class="btn btn-sec btn-sm" data-click="reviewRunPage" data-offset="'+esc(Math.max(0, page-20))+'">Previous</button> ';
+    if (r.next_offset !== null) h += '<button class="btn btn-sec btn-sm" data-click="reviewRunPage" data-offset="'+esc(r.next_offset)+'">Next</button>';
+  }
+  document.getElementById('ontology-review-list').innerHTML = h;
+}
+async function loadReviewRun(offset) {
+  const scope = document.getElementById('ontology-tenant').value;
+  if (reviewState.scope !== scope) resetReviewScope(scope);
+  const run = document.getElementById('ontology-review-run').value.trim();
+  const epoch = ++reviewState.epoch;
+  const listEpoch = ++reviewState.listEpoch;
+  if (reviewState.run !== run) {
+    reviewState.run = run;
+    reviewState.offset = 0;
+  }
+  reviewState.proposal = null;
+  reviewState.detail = null;
+  reviewState.evidence = [];
+  document.getElementById('ontology-review-list').textContent = '';
+  document.getElementById('ontology-review-detail').textContent = '';
+  if (!run) { reviewStatus('Enter a discovery run ID.', true); return; }
+  const page = Number.isSafeInteger(offset) && offset >= 0 ? offset : 0;
+  reviewStatus('Loading proposals…');
+  try {
+    const r = (await apiPost('/api/v1/ontology/review-run', reviewBody({run, offset: page, limit: 20}))).data;
+    if (epoch !== reviewState.epoch || listEpoch !== reviewState.listEpoch || reviewState.run !== run) return;
+    reviewState.offset = page;
+    renderReviewRunPage(r, run, page);
+    reviewStatus('Showing '+esc((r.proposals || []).length)+' proposals from this run.');
+  } catch (e) {
+    if (epoch === reviewState.epoch) reviewStatus(e.message, true);
+  }
+}
+async function viewReviewProposal(id) {
+  if (!reviewState.run) { reviewStatus('Load a discovery run first.', true); return; }
+  const epoch = ++reviewState.epoch;
+  reviewState.proposal = id;
+  reviewState.detail = null;
+  reviewState.evidence = [];
+  document.getElementById('ontology-review-detail').innerHTML = '<div class="loading">Loading proposal and evidence…</div>';
+  try {
+    const r = (await apiPost('/api/v1/ontology/review-run', reviewBody({run: reviewState.run, proposal: id, offset: 0, limit: 20}))).data;
+    if (epoch !== reviewState.epoch || reviewState.proposal !== id) return;
+    reviewState.detail = r;
+    reviewState.evidence = r.evidence || [];
+    renderReviewProposal();
+  } catch (e) {
+    if (epoch === reviewState.epoch) document.getElementById('ontology-review-detail').innerHTML = '<div class="error-text" role="alert">'+esc(e.message)+'</div>';
+  }
+}
+function renderReviewProposal() {
+  const r = reviewState.detail;
+  if (!r) return;
+  const p = r.proposal.properties || {};
+  const c = p.candidate_definition || {};
+  const candidateName = c.name || c.id || c.class || c.physical_type || '(unnamed)';
+  const score = p.score == null ? '' : ' · score '+Number(p.score).toFixed(2);
+  let h = '<h4>'+esc(p.kind || 'Proposal')+' · '+esc(r.state)+' · revision '+esc(r.proposal.version)+'</h4>'
+    + '<div style="font-size:11px;color:var(--muted);">'+esc(r.proposal.koid)+' · '+esc(p.inference_method || '')+' '+esc(p.method_version || '')+'</div>'
+    + '<p>Proposes '+esc(p.kind || 'definition')+' <b>'+esc(candidateName)+'</b> · '+esc(p.compatibility_impact || 'impact unknown')
+    +' · '+esc(p.basis || 'basis unknown')+esc(score)+'</p>'
+    + '<h4>Candidate</h4><pre class="review-json">'+esc(JSON.stringify(p.candidate_definition, null, 2))+'</pre>';
+  if (p.discovery_run_id && p.discovery_run_id !== r.run) h += '<div class="error-text" style="color:var(--orange);">This proposal was updated in another run. The current candidate and evidence are shown.</div>';
+  if ((p.warnings || []).length) h += '<div role="status">Warnings: '+esc(p.warnings.join('; '))+'</div>';
+  h += '<h4>Evidence ('+esc(reviewState.evidence.length)+' of '+esc(r.evidence_total)+')</h4>';
+  reviewState.evidence.forEach(e => {
+    const x = e.properties || {};
+    h += '<details class="card"><summary>'+esc(x.subject || e.koid)+' · revision '+esc(e.version)+'</summary>'
+      + '<pre class="review-json">'+esc(JSON.stringify(x, null, 2))+'</pre></details>';
+  });
+  if (r.evidence_total > reviewState.evidence.length) h += '<button class="btn btn-sec btn-sm" data-click="loadReviewEvidence">Load more evidence</button>';
+  h += '<label>Reason <input id="review-rationale" size="44" aria-label="Review reason"></label> ';
+  if (r.next_offset !== null || r.evidence_total !== reviewState.evidence.length) {
+    h += '<button class="btn btn-sec btn-sm" data-click="decideReviewProposal" data-kind="request_review" disabled title="Load all evidence before deciding">Request review</button> ';
+    h += '<button class="btn btn-pri btn-sm" data-click="decideReviewProposal" data-kind="approve" disabled title="Load all evidence before approval">Approve</button> ';
+    h += '<button class="btn btn-sec btn-sm" data-click="decideReviewProposal" data-kind="reject" disabled title="Load all evidence before deciding">Reject</button>';
+  } else {
+    h += '<button class="btn btn-sec btn-sm" data-click="decideReviewProposal" data-kind="request_review">Request review</button> ';
+    h += '<button class="btn btn-pri btn-sm" data-click="decideReviewProposal" data-kind="approve">Approve</button> ';
+    h += '<button class="btn btn-sec btn-sm" data-click="decideReviewProposal" data-kind="reject">Reject</button>';
+  }
+  if (r.state === 'approved') h += '<p>Approval is recorded. Publication is a separate step: preview and publish source mappings in Data Sources, or adopt other proposal kinds through the ontology adoption API.</p>'
+    + '<button class="btn btn-sec btn-sm" data-click="openSourcesFromReview">Open Data Sources</button>';
+  document.getElementById('ontology-review-detail').innerHTML = h;
+}
+function openSourcesFromReview() { switchPanel('sources'); }
+async function loadReviewEvidence() {
+  const r = reviewState.detail;
+  if (!r || r.next_offset === null) return;
+  const epoch = ++reviewState.epoch;
+  try {
+    const next = (await apiPost('/api/v1/ontology/review-run', reviewBody({run: reviewState.run, proposal: reviewState.proposal, offset: r.next_offset, limit: 20}))).data;
+    if (epoch !== reviewState.epoch || reviewState.proposal !== next.proposal.koid) return;
+    if (next.proposal.version !== r.proposal.version || next.evidence_total !== r.evidence_total) {
+      reviewStatus('The proposal changed while loading evidence. Inspect it again.', true);
+      return;
+    }
+    const rationale = document.getElementById('review-rationale').value;
+    reviewState.evidence.push(...(next.evidence || []));
+    r.next_offset = next.next_offset;
+    renderReviewProposal();
+    document.getElementById('review-rationale').value = rationale;
+  } catch (e) { if (epoch === reviewState.epoch) reviewStatus(e.message, true); }
+}
+async function decideReviewProposal(kind) {
+  const r = reviewState.detail;
+  if (!r) return;
+  if (r.next_offset !== null || r.evidence_total !== reviewState.evidence.length) { reviewStatus('Load all evidence before recording a decision.', true); return; }
+  const evidence = reviewState.evidence.map(e => e.koid);
+  const expected_evidence_versions = Object.fromEntries(reviewState.evidence.map(e => [e.koid, e.version]));
+  const rationale = document.getElementById('review-rationale').value.trim();
+  const epoch = reviewState.epoch;
+  const session = authEpoch, scope = reviewState.scope, run = reviewState.run, page = reviewState.offset;
+  reviewStatus('Recording '+kind+'…');
+  try {
+    const decision = (await apiPost('/api/v1/ontology/review', reviewBody({proposal: r.proposal.koid, kind, rationale,
+      expected_target_version: r.proposal.version, evidence, expected_evidence_versions}))).data;
+    if (session !== authEpoch) return;
+    toast('success', 'Decision '+decision.state+' recorded for proposal '+r.proposal.koid+' in '+(scope || 'default')+' tenant.', 15000);
+    if (reviewState.scope !== scope || reviewState.run !== run || reviewState.offset !== page) return;
+    reviewState.listEpoch++;
+    document.getElementById('ontology-review-list').textContent = '';
+    if (reviewState.proposal !== r.proposal.koid) return;
+    const refresh = viewReviewProposal(r.proposal.koid);
+    const refreshEpoch = reviewState.epoch;
+    await refresh;
+    if (reviewState.epoch !== refreshEpoch) return;
+    if (session !== authEpoch || reviewState.scope !== scope || reviewState.run !== run || reviewState.offset !== page || reviewState.proposal !== r.proposal.koid) return;
+    const listEpoch = ++reviewState.listEpoch;
+    try {
+      const body = Object.assign(scope ? {tenant: scope} : {}, {run, offset: page, limit: 20});
+      const updated = (await apiPost('/api/v1/ontology/review-run', body)).data;
+      if (session !== authEpoch || reviewState.scope !== scope || reviewState.run !== run || reviewState.proposal !== r.proposal.koid || listEpoch !== reviewState.listEpoch) return;
+      renderReviewRunPage(updated, run, page);
+      reviewStatus('Decision recorded: '+decision.state+'.');
+    } catch (e) {
+      if (session === authEpoch && reviewState.scope === scope && reviewState.run === run && reviewState.proposal === r.proposal.koid && listEpoch === reviewState.listEpoch)
+        reviewStatus('Decision recorded. Reload this run to see its current rows.', true);
+    }
+  } catch (e) { if (epoch === reviewState.epoch) reviewStatus(e.message, true); }
+}
+
 // ---- history, impact, certification, rollback ----
 let ontologyProps = {}, ontologyHistory = [];
+const editorState = {scope: null, version: null, koid: null, source: null, base: null, section: 'classes', item: 'new', draft: null, dirty: false, epoch: 0};
+// One pending write per ontology tenant. A held write in one tenant must not
+// block a different tenant's editor, and an old completion must not unlock it.
+const editorPublishFlights = new Set();
+const EDIT_LABELS = {classes: 'Class', relationships: 'Relationship', mappings: 'Mapping', metrics: 'Metric'};
+function editorItems() {
+  return Array.isArray(editorState.base && editorState.base[editorState.section]) ? editorState.base[editorState.section] : [];
+}
+function editorItemLabel(item) {
+  if (editorState.section === 'mappings') return (item.source || '?')+'.'+(item.physical_type || '?')+' → '+(item.class || '?');
+  return item.name || item.id || '(unnamed)';
+}
+function startOntologyEditor(props, scope, force) {
+  if (!force && editorState.base && editorState.scope === scope && editorState.version === ontologyVersion && editorState.koid === ontologyKoid) {
+    document.getElementById('ontology-edit-validate').disabled = editorPublishFlights.has(scope);
+    return;
+  }
+  if (editorState.dirty && !window.confirm('Discard unpublished ontology edits?')) {
+    editorState.epoch++;
+    editorState.draft = null;
+    document.getElementById('ontology-edit-publish').disabled = true;
+    document.getElementById('ontology-edit-result').textContent = 'Your draft is preserved in the form. It belongs to an older ontology revision; copy it or reload this panel to discard it.';
+    return;
+  }
+  Object.assign(editorState, {scope, version: ontologyVersion, koid: ontologyKoid, source: ontologySource,
+    base: JSON.parse(JSON.stringify(props || {})), section: 'classes', item: 'new', draft: null, dirty: false, epoch: editorState.epoch + 1});
+  document.getElementById('ontology-edit-validate').disabled = editorPublishFlights.has(scope);
+  document.getElementById('ontology-edit-section').value = 'classes';
+  document.getElementById('ontology-edit-namespace').value = props.namespace || '';
+  document.getElementById('ontology-edit-version').value = props.version || '1';
+  document.getElementById('ontology-edit-result').textContent = '';
+  document.getElementById('ontology-edit-publish').disabled = true;
+  renderOntologyEditorItems();
+}
+function renderOntologyEditorItems() {
+  const items = editorItems();
+  const sel = document.getElementById('ontology-edit-item');
+  sel.innerHTML = '<option value="new">New '+esc(EDIT_LABELS[editorState.section])+'</option>'
+    + items.map((item, i) => '<option value="'+esc(i)+'">'+esc(editorItemLabel(item || {}))+'</option>').join('');
+  if (editorState.item !== 'new' && Number(editorState.item) >= items.length) editorState.item = 'new';
+  sel.value = editorState.item;
+  renderOntologyEditorFields();
+}
+function editorField(id, label, value, options) {
+  const o = options || {};
+  const field = document.createElement('label');
+  if (o.wide) field.classList.add('wide');
+  field.append(document.createTextNode(label));
+  const control = document.createElement(o.multiline ? 'textarea' : 'input');
+  control.id = id;
+  control.setAttribute('data-input', 'ontologyEditorChanged');
+  control.value = value == null ? '' : String(value);
+  if (o.multiline) control.rows = o.rows || 3;
+  else control.autocomplete = 'off';
+  control.disabled = !!o.disabled;
+  field.append(control);
+  return field;
+}
+function editorSelect(id, label, value, choices) {
+  const field = document.createElement('label');
+  field.append(document.createTextNode(label));
+  const select = document.createElement('select');
+  select.id = id;
+  select.setAttribute('data-change', 'ontologyEditorChanged');
+  choices.forEach(([v, name]) => select.add(new Option(String(name), String(v))));
+  select.value = value;
+  field.append(select);
+  return field;
+}
+function renderOntologyEditorFields() {
+  editorState.epoch++;
+  const old = editorState.item === 'new' ? {} : (editorItems()[Number(editorState.item)] || {});
+  const j = value => JSON.stringify(value, null, 2);
+  const fields = document.getElementById('ontology-edit-fields');
+  fields.replaceChildren();
+  switch (editorState.section) {
+    case 'classes':
+      fields.append(editorField('ontology-edit-class-name', 'Permanent class name', old.name, {disabled: editorState.item !== 'new'}));
+      fields.append(editorField('ontology-edit-class-parent', 'Parent class', old.parent));
+      fields.append(editorField('ontology-edit-class-description', 'Description', old.description, {wide: true}));
+      fields.append(editorField('ontology-edit-class-properties', 'Declared properties (comma-separated names)', (old.properties || []).join(', '), {wide: true}));
+      break;
+    case 'relationships':
+      fields.append(editorField('ontology-edit-relationship-name', 'Relationship name', old.name));
+      fields.append(editorField('ontology-edit-relationship-domain', 'From class', old.domain));
+      fields.append(editorField('ontology-edit-relationship-range', 'To class', old.range));
+      fields.append(editorSelect('ontology-edit-relationship-cardinality', 'Cardinality', old.cardinality || '', [['', 'Unspecified'], ['1:1', '1:1'], ['1:N', '1:N'], ['N:1', 'N:1'], ['N:M', 'N:M']]));
+      break;
+    case 'mappings':
+      fields.append(editorField('ontology-edit-mapping-source', 'Source', old.source));
+      fields.append(editorField('ontology-edit-mapping-physical', 'Physical type', old.physical_type));
+      fields.append(editorField('ontology-edit-mapping-class', 'Canonical class', old.class));
+      fields.append(editorField('ontology-edit-mapping-identity', 'Identity columns (comma-separated)', (old.identity || []).join(', ')));
+      fields.append(editorField('ontology-edit-mapping-properties', 'Physical column → canonical property (JSON object)', j(old.property_map || {}), {wide: true, multiline: true, rows: 4}));
+      break;
+    case 'metrics':
+      fields.append(editorField('ontology-edit-metric-id', 'Permanent metric ID', old.id, {disabled: editorState.item !== 'new'}));
+      fields.append(editorField('ontology-edit-metric-name', 'Metric name', old.name));
+      fields.append(editorSelect('ontology-edit-metric-status', 'Status', old.status || 'draft', ['discovered','draft','review_required','approved','certified','published','deprecated'].map(x => [x, x])));
+      fields.append(editorField('ontology-edit-metric-dimensions', 'Dimensions (comma-separated IDs)', (old.dimensions || []).join(', ')));
+      fields.append(editorField('ontology-edit-metric-expression', 'Typed expression (JSON)', j(old.expression || {op: 'count', arg: {op: 'property', class: '', property: ''}}), {wide: true, multiline: true, rows: 6}));
+      fields.append(editorField('ontology-edit-metric-grain', 'Grain (JSON array)', j(old.grain || []), {wide: true, multiline: true}));
+      fields.append(editorField('ontology-edit-metric-aggregation', 'Aggregation (JSON object)', j(old.aggregation || {class: 'additive'}), {wide: true, multiline: true}));
+      fields.append(editorField('ontology-edit-metric-empty', 'When no rows contribute', old.on_empty || 'zero'));
+      break;
+  }
+  editorState.dirty = false;
+  editorState.draft = null;
+  document.getElementById('ontology-edit-publish').disabled = true;
+  document.getElementById('ontology-edit-result').textContent = '';
+}
+function ontologyEditorSectionChanged() {
+  if (editorState.dirty && !window.confirm('Discard unpublished ontology edits?')) {
+    document.getElementById('ontology-edit-section').value = editorState.section;
+    return;
+  }
+  if (editorState.dirty) restoreOntologyEditorSharedFields();
+  editorState.section = document.getElementById('ontology-edit-section').value;
+  editorState.item = 'new';
+  renderOntologyEditorItems();
+}
+function ontologyEditorItemChanged() {
+  if (editorState.dirty && !window.confirm('Discard unpublished ontology edits?')) {
+    document.getElementById('ontology-edit-item').value = editorState.item;
+    return;
+  }
+  if (editorState.dirty) restoreOntologyEditorSharedFields();
+  editorState.item = document.getElementById('ontology-edit-item').value;
+  renderOntologyEditorFields();
+}
+function restoreOntologyEditorSharedFields() {
+  document.getElementById('ontology-edit-namespace').value = editorState.base?.namespace || '';
+  document.getElementById('ontology-edit-version').value = editorState.base?.version || '1';
+}
+function ontologyEditorChanged() {
+  editorState.epoch++;
+  editorState.draft = null;
+  editorState.dirty = true;
+  document.getElementById('ontology-edit-publish').disabled = true;
+  document.getElementById('ontology-edit-result').textContent = '';
+}
+function ontologyEditorDraft() {
+  if (!editorState.base || editorState.scope !== document.getElementById('ontology-tenant').value
+      || editorState.version !== ontologyVersion || editorState.koid !== ontologyKoid || editorState.source !== ontologySource)
+    throw new Error('Reload this ontology before checking the draft; its tenant or revision changed.');
+  const v = id => document.getElementById(id).value.trim();
+  const list = id => v(id).split(',').map(s => s.trim()).filter(Boolean);
+  const draft = JSON.parse(JSON.stringify(editorState.base));
+  draft.namespace = v('ontology-edit-namespace');
+  draft.version = v('ontology-edit-version');
+  const section = editorState.section, items = Array.isArray(draft[section]) ? draft[section] : [];
+  const old = editorState.item === 'new' ? {} : (items[Number(editorState.item)] || {});
+  const item = JSON.parse(JSON.stringify(old));
+  const optional = (key, value) => { if (value) item[key] = value; else delete item[key]; };
+  if (section === 'classes') {
+    item.name = editorState.item === 'new' ? v('ontology-edit-class-name') : old.name;
+    optional('parent', v('ontology-edit-class-parent'));
+    optional('description', v('ontology-edit-class-description'));
+    item.properties = list('ontology-edit-class-properties');
+  } else if (section === 'relationships') {
+    item.name = v('ontology-edit-relationship-name');
+    optional('domain', v('ontology-edit-relationship-domain'));
+    optional('range', v('ontology-edit-relationship-range'));
+    optional('cardinality', v('ontology-edit-relationship-cardinality'));
+  } else if (section === 'mappings') {
+    item.source = v('ontology-edit-mapping-source');
+    item.physical_type = v('ontology-edit-mapping-physical');
+    item.class = v('ontology-edit-mapping-class');
+    item.identity = list('ontology-edit-mapping-identity');
+    item.property_map = JSON.parse(v('ontology-edit-mapping-properties'));
+  } else if (section === 'metrics') {
+    item.id = editorState.item === 'new' ? v('ontology-edit-metric-id') : old.id;
+    item.name = v('ontology-edit-metric-name');
+    item.status = v('ontology-edit-metric-status');
+    item.dimensions = list('ontology-edit-metric-dimensions');
+    item.expression = JSON.parse(v('ontology-edit-metric-expression'));
+    item.grain = JSON.parse(v('ontology-edit-metric-grain'));
+    item.aggregation = JSON.parse(v('ontology-edit-metric-aggregation'));
+    item.on_empty = v('ontology-edit-metric-empty');
+  }
+  if (editorState.item === 'new') items.push(item); else items[Number(editorState.item)] = item;
+  draft[section] = items;
+  return draft;
+}
+async function validateOntologyDraft() {
+  if (editorPublishFlights.has(editorState.scope)) return;
+  const out = document.getElementById('ontology-edit-result');
+  editorState.epoch++;
+  editorState.draft = null;
+  document.getElementById('ontology-edit-publish').disabled = true;
+  let draft;
+  try { draft = ontologyEditorDraft(); }
+  catch (e) { out.innerHTML = '<div role="alert" class="error-text">'+esc(e.message)+'</div>'; return; }
+  const epoch = editorState.epoch;
+  out.textContent = 'Checking with the server…';
+  try {
+    const r = (await apiPost('/api/v1/ontology/validate', editorState.scope ? {tenant: editorState.scope, definition: draft} : {definition: draft})).data;
+    if (epoch !== editorState.epoch) return;
+    const findings = r.diagnostics || [];
+    let h = r.valid ? '<div>Valid draft</div>' : '<div class="error-text">Draft has errors</div>';
+    if (findings.length) h += '<ul>'+findings.map(d => '<li>'+esc(d.code)+' · '+esc(d.remediation || d.message || '')+'</li>').join('')+'</ul>';
+    out.innerHTML = h;
+    if (r.valid) { editorState.draft = draft; document.getElementById('ontology-edit-publish').disabled = false; }
+  } catch (e) { if (epoch === editorState.epoch) out.innerHTML = '<div role="alert" class="error-text">'+esc(e.message)+'</div>'; }
+}
+async function publishOntologyDraft() {
+  if (editorPublishFlights.has(editorState.scope) || !editorState.draft) return;
+  const out = document.getElementById('ontology-edit-result');
+  if (!editorState.base || editorState.scope !== document.getElementById('ontology-tenant').value
+      || editorState.version !== ontologyVersion || editorState.koid !== ontologyKoid || editorState.source !== ontologySource) {
+    out.textContent = 'Reload this ontology before publishing; its tenant or revision changed.';
+    document.getElementById('ontology-edit-publish').disabled = true;
+    return;
+  }
+  const epoch = editorState.epoch;
+  const scope = editorState.scope;
+  const session = authEpoch;
+  const body = {definition: editorState.draft};
+  if (editorState.scope) body.tenant = editorState.scope;
+  body.expected_active_version = editorState.version || 0;
+  body.expected_active_koid = editorState.koid;
+  if (editorState.source === 'manual') body.expected_version = editorState.version;
+  editorPublishFlights.add(scope);
+  document.getElementById('ontology-edit-publish').disabled = true;
+  document.getElementById('ontology-edit-validate').disabled = true;
+  out.textContent = 'Publishing checked draft…';
+  try {
+    const r = (await apiPost('/api/v1/ontology', body)).data;
+    if (epoch === editorState.epoch) {
+      out.innerHTML = '<div style="color:var(--green);">Published revision '+esc(r.version)+'.</div>';
+      editorState.dirty = false;
+    }
+    ontologyWriteCommitted(scope, 'Structured draft published revision '+r.version, session);
+  } catch (e) {
+    if (epoch === editorState.epoch) out.innerHTML = '<div role="alert" class="error-text">'+esc(e.message)+' — reload this panel if the ontology changed.</div>';
+  } finally {
+    editorPublishFlights.delete(scope);
+    document.getElementById('ontology-edit-validate').disabled = editorPublishFlights.has(editorState.scope);
+  }
+}
 // an element's identity, as the server's impact reports and certifications name it
 const CERT_KEYS = {classes: ['name'], relationships: ['name', 'domain'], metrics: ['id'], dimensions: ['id'], terms: ['id']};
 function elementIds(props, section) {
@@ -1262,6 +2017,7 @@ function elementIds(props, section) {
 function certSectionChanged() {
   const ids = elementIds(ontologyProps, document.getElementById('cert-section').value);
   document.getElementById('cert-element').innerHTML = ids.map(i => '<option value="'+esc(i)+'">'+esc(i)+'</option>').join('');
+  document.querySelector('[data-click="certifyElement"]').disabled = !currentOntologyContext() || !ids.length;
 }
 // the request body for the scope the panel shows
 function ontologyScope(extra) {
@@ -1272,8 +2028,9 @@ function ontologyScope(extra) {
 }
 async function loadGovernance() {
   const hist = document.getElementById('ontology-history');
+  const context = currentOntologyContext();
   certSectionChanged();
-  if (ontologyVersion === null) {
+  if (!context) {
     ontologyHistory = [];
     hist.innerHTML = '<div class="empty-state">No revisions yet.</div>';
     document.getElementById('ontology-certifications').innerHTML = '';
@@ -1281,7 +2038,9 @@ async function loadGovernance() {
   }
   try {
     const h = (await apiPost('/api/v1/ontology/history', ontologyScope({limit: 50}))).data;
+    if (!ontologyContextStillCurrent(context)) return;
     ontologyHistory = h.versions || [];
+    governanceEpoch = context.epoch;
     let t = '<table><thead><tr><th>Revision</th><th>Version</th><th>Change</th><th>Decision</th><th>By</th><th>When</th><th>Breaks</th><th></th></tr></thead><tbody>';
     ontologyHistory.forEach(v => {
       const im = v.impact || {}, d = v.decision || {};
@@ -1297,13 +2056,17 @@ async function loadGovernance() {
     t += '</tbody></table>';
     if (h.more) t += '<div style="font-size:10px;color:var(--muted);">Showing the newest 50 revisions.</div>';
     hist.innerHTML = t;
-  } catch (e) { hist.innerHTML = '<div class="error-text">'+esc(e.message)+'</div>'; }
-  loadCertifications();
+  } catch (e) { if (ontologyContextStillCurrent(context)) hist.innerHTML = '<div class="error-text">'+esc(e.message)+'</div>'; }
+  if (ontologyContextStillCurrent(context)) loadCertifications();
 }
 async function loadCertifications() {
   const out = document.getElementById('ontology-certifications');
+  const context = currentOntologyContext();
+  if (!context) return;
+  const serial = ++certificationEpoch;
   try {
     const list = ((await apiPost('/api/v1/ontology/certification', ontologyScope({}))).data || {}).certifications || [];
+    if (!ontologyContextStillCurrent(context) || serial !== certificationEpoch) return;
     if (!list.length) { out.innerHTML = '<div class="empty-state">No element is certified yet.</div>'; return; }
     let t = '<table><thead><tr><th>Section</th><th>Element</th><th>State</th><th>Level</th><th>Certified at revision</th><th>Expires</th></tr></thead><tbody>';
     list.forEach(c => {
@@ -1314,11 +2077,12 @@ async function loadCertifications() {
     });
     t += '</tbody></table>';
     out.innerHTML = t;
-  } catch (e) { out.innerHTML = '<div class="error-text">'+esc(e.message)+'</div>'; }
+  } catch (e) { if (ontologyContextStillCurrent(context) && serial === certificationEpoch) out.innerHTML = '<div class="error-text">'+esc(e.message)+'</div>'; }
 }
 // one revision's impact report: what changed, at what level, and what it breaks
 function ontologyHistoryDetail(el) {
   const out = document.getElementById('ontology-history-detail');
+  if (!currentOntologyContext() || governanceEpoch !== ontologyEpoch) return;
   const v = ontologyHistory.find(x => String(x.version) === el.dataset.version);
   if (!v) return;
   const im = v.impact || {}, d = v.decision || {};
@@ -1351,16 +2115,25 @@ function ontologyHistoryDetail(el) {
 }
 async function rollbackOntology(el) {
   const to = Number(el.dataset.version);
+  const context = currentOntologyContext();
+  const session = authEpoch;
+  if (!context || governanceEpoch !== context.epoch || !ontologyHistory.some(v => v.version === to)) return;
   if (!window.confirm('Publish the content of revision '+to+' as the next revision?\n\nEvery earlier revision stays as it is.')) return;
   const out = document.getElementById('ontology-history-detail');
   try {
     const r = (await apiPost('/api/v1/ontology/rollback', ontologyScope({to_version: to, expected_version: ontologyVersion}))).data;
-    out.innerHTML = '<span style="color:var(--green);">Revision '+esc(r.version)+' published ('+esc(r.semantic_version)+').</span>';
-    await loadOntologyPanel(true);
-  } catch (e) { out.innerHTML = '<span class="error-text">'+esc(e.message)+'</span>'; }
+    if (ontologyContextStillCurrent(context)) out.innerHTML = '<span style="color:var(--green);">Revision '+esc(r.version)+' published ('+esc(r.semantic_version)+').</span>';
+    ontologyWriteCommitted(context.tenant, 'Rollback published revision '+r.version, session);
+  } catch (e) { if (ontologyContextStillCurrent(context)) out.innerHTML = '<span class="error-text">'+esc(e.message)+'</span>'; }
 }
 async function certifyElement() {
   const msg = document.getElementById('cert-msg');
+  const context = currentOntologyContext();
+  const selected = document.getElementById('cert-element').value;
+  if (!context || !elementIds(ontologyProps, document.getElementById('cert-section').value).includes(selected)) {
+    msg.textContent = 'Load this tenant’s ontology before certifying an element.';
+    return;
+  }
   const kind = document.getElementById('cert-kind').value;
   const body = ontologyScope({section: document.getElementById('cert-section').value, element: document.getElementById('cert-element').value, kind});
   if (kind !== 'revoke') {
@@ -1370,9 +2143,10 @@ async function certifyElement() {
   msg.innerHTML = '<span style="color:var(--muted);">Recording...</span>';
   try {
     const r = (await apiPost('/api/v1/ontology/certify', body)).data;
+    if (!ontologyContextStillCurrent(context)) return;
     msg.innerHTML = '<span style="color:var(--green);">'+esc(r.status.element)+': '+esc(r.status.state)+'</span>';
-  } catch (e) { msg.innerHTML = '<span class="error-text">'+esc(e.message)+'</span>'; }
-  loadCertifications();
+  } catch (e) { if (ontologyContextStillCurrent(context)) msg.innerHTML = '<span class="error-text">'+esc(e.message)+'</span>'; }
+  if (ontologyContextStillCurrent(context)) loadCertifications();
 }
 
 // Terms, metrics, dimensions, rules and constraints, read only: they are edited in the raw
@@ -1409,14 +2183,20 @@ function fillAskMetrics(props) {
   askMetricChanged();
 }
 function askMetricChanged() {
+  invalidateMetricResult();
   const id = document.getElementById('metric-ask-metric').value;
   const m = (Array.isArray(askProps.metrics) ? askProps.metrics : []).find(x => x && x.id === id) || {};
   const dims = Array.isArray(m.dimensions) ? m.dimensions : [];
   document.getElementById('metric-ask-group').innerHTML = dims.map(d => '<option value="'+esc(d)+'">'+esc(d)+'</option>').join('');
 }
+function invalidateMetricResult() {
+  metricEpoch++;
+  document.getElementById('metric-ask-result').textContent = '';
+}
 // One question: the answer as a table with its provenance, or why it cannot be answered.
 async function askMetric(answerableOnly) {
   const out = document.getElementById('metric-ask-result');
+  const serial = ++metricEpoch;
   const metric = document.getElementById('metric-ask-metric').value;
   if (!metric) { out.innerHTML = '<div class="empty-state">Publish a metric first.</div>'; return; }
   const body = {metric: metric, group_by: [...document.getElementById('metric-ask-group').selectedOptions].map(o => o.value)};
@@ -1428,12 +2208,14 @@ async function askMetric(answerableOnly) {
     if (grain) body.time.grain = grain;
   }
   const tenant = document.getElementById('ontology-tenant').value;
+  const epoch = ontologyEpoch;
   if (tenant) body.tenant = tenant;
   out.innerHTML = '<div class="loading">'+esc(answerableOnly ? 'Checking...' : 'Asking...')+'</div>';
   try {
     const r = (await apiPost(answerableOnly ? '/api/v1/metrics/answerable' : '/api/v1/metrics/query', body)).data;
+    if (!ontologyReadStillCurrent(epoch, tenant) || serial !== metricEpoch) return;
     out.innerHTML = renderAnswer(r);
-  } catch (e) { out.innerHTML = '<span class="error-text">'+esc(e.message)+'</span>'; }
+  } catch (e) { if (ontologyReadStillCurrent(epoch, tenant) && serial === metricEpoch) out.innerHTML = '<span class="error-text">'+esc(e.message)+'</span>'; }
 }
 function renderAnswer(r) {
   let h;
@@ -1480,10 +2262,13 @@ function renderAnswer(r) {
 // Validate the active ontology without saving: every finding, with what to do about it.
 async function checkOntology() {
   const out = document.getElementById('ontology-check');
+  const serial = ++checkEpoch;
   const tenant = document.getElementById('ontology-tenant').value;
+  const epoch = ontologyEpoch;
   out.innerHTML = '<span style="color:var(--muted);">Checking...</span>';
   try {
     const data = await apiPost('/api/v1/ontology/validate', tenant ? {tenant} : {});
+    if (!ontologyReadStillCurrent(epoch, tenant) || serial !== checkEpoch) return;
     const r = data.data || data;
     if (r.active === null) { out.innerHTML = '<span style="color:var(--muted);">No ontology to check.</span>'; return; }
     const ds = r.diagnostics || [];
@@ -1501,7 +2286,7 @@ async function checkOntology() {
     }
     out.innerHTML = h;
   } catch(e) {
-    out.innerHTML = '<span class="error-text">'+esc(e.message)+'</span>';
+    if (ontologyReadStillCurrent(epoch, tenant) && serial === checkEpoch) out.innerHTML = '<span class="error-text">'+esc(e.message)+'</span>';
   }
 }
 // The classes some mapping asserts properties of: the ones that can be reconciled.
@@ -1510,22 +2295,30 @@ function fillReconcileClasses(mappings) {
   const list = Array.isArray(mappings) ? mappings : [];
   const names = [...new Set(list.flatMap(m => (m && Array.isArray(m.asserts) ? m.asserts : []).map(a => a && a.class).filter(Boolean)))];
   sel.innerHTML = names.length ? names.map(n => '<option value="'+esc(n)+'">'+esc(n)+'</option>').join('') : '<option value="">(no authority declared yet)</option>';
-  document.getElementById('reconcile-run').disabled = !names.length;
+  document.getElementById('reconcile-run').style.display = names.length ? '' : 'none';
+}
+function invalidateReconcileResult() {
+  reconcileEpoch++;
+  document.getElementById('reconcile-result').textContent = '';
 }
 // Resolve one class, then show what the sources disagree about and who wins.
 async function resolveClass() {
+  const serial = ++reconcileEpoch;
   const cls = document.getElementById('reconcile-class').value;
   const out = document.getElementById('reconcile-result');
   if (!cls) { out.innerHTML = '<div class="empty-state">Declare authority first: Data Sources → Preview → Authority.</div>'; return; }
   const tenant = document.getElementById('ontology-tenant').value;
+  const epoch = ontologyEpoch;
   if (/["\\]/.test(cls)) { out.innerHTML = '<div class="error-text">Class names with quotes or backslashes cannot be reconciled from Studio.</div>'; return; }
   out.innerHTML = '<div class="loading">Resolving...</div>';
   try {
     const body = tenant ? {class: cls, tenant: tenant} : {class: cls};
     const r = (await apiPost('/api/v1/sources/resolve', body)).data;
+    if (!ontologyReadStillCurrent(epoch, tenant) || serial !== reconcileEpoch) return;
     let url = '/api/aikoql?query=' + encodeURIComponent('MATCH aikoql:contradiction WHERE class == "' + cls + '" RETURN *');
     if (tenant) url += '&tenant=' + encodeURIComponent(tenant);
     const found = await api(url);
+    if (!ontologyReadStillCurrent(epoch, tenant) || serial !== reconcileEpoch) return;
     const list = found.results || [];
     let h = '<div style="font-size:12px;margin:8px 0;"><b>'+esc(r.entities)+'</b> entities from <b>'+esc(r.claims)+'</b> claims · '
       + '<b>'+esc(r.contradictions.resolved)+'</b> disagreements settled by authority, <b>'+esc(r.contradictions.open)+'</b> open';
@@ -1550,7 +2343,7 @@ async function resolveClass() {
     }
     out.innerHTML = h;
   } catch (e) {
-    out.innerHTML = '<div class="error-text">'+esc(e.message)+'</div>';
+    if (ontologyReadStillCurrent(epoch, tenant) && serial === reconcileEpoch) out.innerHTML = '<div class="error-text">'+esc(e.message)+'</div>';
   }
 }
 
@@ -1558,23 +2351,43 @@ async function resolveClass() {
 // Save button it offers calls again with save=true.
 async function discoverOntology(save) {
   const msg = document.getElementById('ontology-save-msg');
+  const serial = ++discoverEpoch;
+  const epoch = ontologyEpoch, tenant = document.getElementById('ontology-tenant').value;
+  const session = authEpoch;
   msg.innerHTML = '<span style="color:var(--muted);">Discovering from stored KOs...</span>';
   try {
-    const data = await apiPost('/api/v1/discover-ontology', {preview: !save});
+    const data = await apiPost('/api/v1/discover-ontology', tenant ? {preview: !save, tenant} : {preview: !save});
     const d = data.data || data;
     const html = esc(d.classes)+' classes, '+esc(d.relationships)+' relationships, '+esc(d.mappings)+' mappings from '+esc((d.types_discovered||[]).length)+' types';
+    const current = ontologyReadStillCurrent(epoch, tenant) && serial === discoverEpoch;
     if (save) {
-      msg.innerHTML = '<span style="color:var(--green);">✓ Saved: '+html+esc(d.changed===false?' (unchanged)':'')+'.</span>';
-      loadOntologyPanel(true);
-    } else {
+      const saved = '<span style="color:var(--green);">✓ Saved: '+html+esc(d.changed===false?' (unchanged)':'')+'.</span>';
+      if (current) msg.innerHTML = saved;
+      const refresh = ontologyWriteCommitted(tenant, 'Discovered ontology saved', session);
+      const refreshEpoch = ontologyEpoch;
+      await refresh;
+      if (current && serial === discoverEpoch && ontologyEpoch === refreshEpoch
+        && document.getElementById('ontology-tenant').value === tenant) msg.innerHTML = saved;
+    } else if (current) {
       msg.innerHTML = '<span style="color:var(--accent);">Proposal: '+html+' — not saved yet.</span> <button class="btn btn-pri btn-sm" data-click="discoverOntologySave">Save discovered ontology</button>';
     }
-  } catch(e) { msg.innerHTML = '<span style="color:var(--red);">'+esc(e.message)+'</span>'; }
+  } catch(e) { if (ontologyReadStillCurrent(epoch, tenant) && serial === discoverEpoch) msg.innerHTML = '<span style="color:var(--red);">'+esc(e.message)+'</span>'; }
 }
 
 async function saveOntology() {
+  if (advancedState.saving) return;
   const msg = document.getElementById('ontology-save-msg');
+  const save = document.getElementById('ontology-advanced-save');
   const tenant = document.getElementById('ontology-tenant').value;
+  if (advancedState.stale || advancedState.scope !== tenant || advancedState.version !== ontologyVersion
+    || advancedState.koid !== ontologyKoid || advancedState.source !== ontologySource) {
+    document.getElementById('ontology-advanced-save').disabled = true;
+    msg.textContent = 'Reload this tenant’s Advanced draft before saving.';
+    return;
+  }
+  const epoch = advancedState.epoch;
+  const session = authEpoch;
+  let sent = false;
   msg.innerHTML = '<span style="color:var(--muted);">Saving...</span>';
   try {
     const raw = document.getElementById('ontology-yaml-input').value.trim();
@@ -1587,13 +2400,31 @@ async function saveOntology() {
     // identity comes from the bearer token, not from this body.
     const payload = {definition: def};
     if (tenant) payload.tenant = tenant;
-    if (ontologySource === 'manual') payload.expected_version = ontologyVersion;
+    payload.expected_active_version = advancedState.version || 0;
+    payload.expected_active_koid = advancedState.koid;
+    if (advancedState.source === 'manual') payload.expected_version = advancedState.version;
+    advancedState.saving = true;
+    save.disabled = true;
+    sent = true;
     const r = await apiPost('/api/v1/ontology', payload);
+    if (epoch !== advancedState.epoch) { await ontologyWriteCommitted(tenant, 'Advanced ontology saved', session); return; }
     const d = r.data || r;
-    msg.innerHTML = '<span style="color:var(--green);">✓ Ontology saved (revision '+esc(d.version)+').</span>';
-    loadOntologyPanel(true);
+    const saved = '<span style="color:var(--green);">✓ Ontology saved (revision '+esc(d.version)+').</span>';
+    advancedState.dirty = false;
+    const refresh = ontologyWriteCommitted(tenant, 'Advanced ontology saved at revision '+d.version, session);
+    const refreshEpoch = ontologyEpoch;
+    await refresh;
+    if (ontologyEpoch === refreshEpoch && tenant === document.getElementById('ontology-tenant').value)
+      msg.innerHTML = saved;
   } catch(e) {
-    msg.innerHTML = '<span style="color:var(--red);">'+esc(e.message)+' — reload the panel if the ontology changed since you opened it.</span>';
+    if (epoch === advancedState.epoch) msg.innerHTML = '<span style="color:var(--red);">'+esc(e.message)+' — reload the panel if the ontology changed since you opened it.</span>';
+  } finally {
+    if (sent) {
+      advancedState.saving = false;
+      save.disabled = advancedState.stale || advancedState.scope !== document.getElementById('ontology-tenant').value
+        || advancedState.version !== ontologyVersion || advancedState.koid !== ontologyKoid
+        || advancedState.source !== ontologySource;
+    }
   }
 }
 
@@ -1642,6 +2473,7 @@ async function loadAdminPanel() {
     }
     // Backups card (upgraded: actions + correct columns)
     html += '<div class="card"><h3>Backups & Recovery</h3>';
+    html += '<div style="font-size:11px;color:var(--muted);margin-bottom:8px;">To restore, stop the server and run <code>aikoql restore &lt;backup-dir&gt; &lt;db-path&gt;</code> on the host. Start the server after the command succeeds.</div>';
     html += '<div style="display:flex;gap:8px;margin-bottom:10px;">';
     html += '<button class="btn btn-pri btn-sm" data-click="adminCreateBackup">Create Backup</button>';
     html += '</div>';
@@ -1654,7 +2486,6 @@ async function loadAdminPanel() {
         html += '<tr><td class="mono" style="font-size:10px;">'+esc(b.name)+'</td><td>'+esc(meta.object_count||'?')+'</td><td>'+esc(meta.journal_seq||'?')+'</td>';
         html += '<td>';
         html += '<button class="btn btn-sec btn-sm" data-name="'+esc(b.name)+'" data-click="adminVerifyBackup" style="margin-right:4px;">Verify</button>';
-        html += '<button class="btn btn-sec btn-sm" data-name="'+esc(b.name)+'" data-click="adminRestoreBackup">Restore</button>';
         html += '</td></tr>';
       });
       html += '</tbody></table>';
@@ -1783,16 +2614,6 @@ async function adminVerifyBackup(name) {
     const data = await apiPost('/api/v1/verify-backup', {backup: name});
     const d = data.data || data;
     adminMsg('<span style="color:'+esc(d.verified?'var(--green)':'var(--red)')+';">Backup '+esc(name)+': '+esc(d.verified?'Verified':'Invalid')+' (seq '+esc(d.expected_journal_seq)+')</span>');
-  } catch(e) { adminMsg('<span style="color:var(--red);">'+esc(e.message)+'</span>'); }
-}
-async function adminRestoreBackup(name) {
-  if (!confirm('Restore backup "'+name+'"? This will replace the current database.')) return;
-  adminMsg('<span style="color:var(--orange);">Restoring from '+esc(name)+'... server may restart.</span>');
-  try {
-    const data = await apiPost('/api/v1/restore', {backup: name});
-    const d = data.data || data;
-    adminMsg('<span style="color:var(--green);">Restored from '+esc(name)+'. Recovery point: seq '+esc(d.recovery_point?.journal_seq||'?')+'</span>');
-    setTimeout(() => loadAdminPanel(), 2000);
   } catch(e) { adminMsg('<span style="color:var(--red);">'+esc(e.message)+'</span>'); }
 }
 async function loadAuditReport() {
@@ -2172,7 +2993,7 @@ function kbCell(doc) {
     (m.gaps || []).forEach(gap => { h += '<div style="font-size:10px;color:var(--orange);">'+esc(gap)+'</div>'; });
     if ((m.supplemented_pages || []).length) h += '<div style="font-size:10px;color:var(--muted);">The compiler made no chunk for page '+esc(m.supplemented_pages.join(', '))+' (image text); one was added so its text is searchable.</div>';
     h += '<div style="margin-top:4px;">'
-      + '<button class="btn btn-sec btn-sm" data-click="viewDocumentGraph" data-koid="'+esc(doc.koid)+'">View graph</button> '
+      + '<button class="btn btn-sec btn-sm" data-click="viewDocumentGraph" data-koid="'+esc(doc.koid)+'" data-tenant="'+esc(doc.tenant || '')+'">View graph</button> '
       + '<button class="btn btn-sec btn-sm" data-click="browseDocument" data-koid="'+esc(doc.koid)+'">Browse all</button> '
       + '<button class="btn btn-sec btn-sm" data-click="removeDocumentKnowledge" data-koid="'+esc(doc.koid)+'" title="Remove its knowledge from the knowledge base (the document stays ingested)">Remove</button></div>';
   } else if (g.status === 'failed' || g.status === 'interrupted') {
@@ -2555,8 +3376,22 @@ document.addEventListener('DOMContentLoaded', () => {
 // ═══════════════════════════════════════════
 // Panel: Data Sources (/api/v1/sources*)
 // ═══════════════════════════════════════════
-const sourcesState = { merges: [], names: [], fingerprints: null, activeVersion: null, suggestions: [],
-  identities: {}, links: [], assertions: [] };
+const sourcesState = { scope: null, epoch: 0, merges: [], names: [], fingerprints: null, activeVersion: null, suggestions: [],
+  identities: {}, links: [], assertions: [], listEpoch: 0, resultEpoch: 0, recordEpoch: 0, recordRequestSerial: 0, previewEpoch: 0, draftEpoch: 0, publishEpoch: 0 };
+function resetSourceScope(scope) {
+  Object.assign(sourcesState, {scope, epoch: sourcesState.epoch + 1, merges: [], names: [], fingerprints: null,
+    activeVersion: null, suggestions: [], lastPreview: null, identities: {}, links: [], assertions: [],
+    listEpoch: sourcesState.listEpoch + 1, resultEpoch: sourcesState.resultEpoch + 1,
+    recordEpoch: sourcesState.recordEpoch + 1, previewEpoch: sourcesState.previewEpoch + 1,
+    draftEpoch: sourcesState.draftEpoch + 1, publishEpoch: sourcesState.publishEpoch + 1});
+  document.getElementById('sources-preview').textContent = '';
+  document.getElementById('sources-list').innerHTML = '<div class="loading">Loading this tenant’s sources…</div>';
+  document.getElementById('sources-result').textContent = '';
+  document.getElementById('sources-schema-history').style.display = 'none';
+  document.getElementById('sources-schema-history').textContent = '';
+  document.getElementById('sources-history-source').value = '';
+  sourcesMsg('');
+}
 // What the owner has accepted in the preview: keys, links and assertions ride along with
 // every preview and publish, so the draft the reviewer sees is the draft that is saved.
 // Only declarations about the sources being previewed are sent: a leftover about another source
@@ -2580,6 +3415,21 @@ function sourcesBody(extra) {
   return Object.assign(t ? {tenant: t} : {}, extra);
 }
 function sourcesMsg(text) { document.getElementById('sources-msg').textContent = text; }
+function selectedSourceNames() { return [...document.querySelectorAll('.src-pick:checked')].map(e => e.dataset.name); }
+function sourceSelectionChanged() {
+  sourcesState.recordEpoch++;
+  sourcesState.previewEpoch++;
+  sourcesState.draftEpoch++;
+  sourcesState.fingerprints = null;
+  sourcesState.lastPreview = null;
+  sourcesState.suggestions = [];
+  document.getElementById('sources-preview').textContent = '';
+  sourcesMsg('Selection changed — preview again.');
+}
+function sourceModeChanged() {
+  sourcesState.resultEpoch++;
+  document.getElementById('sources-result').textContent = '';
+}
 function describeDiff(d) {
   const parts = [];
   if ((d.added_containers || []).length) parts.push('added ' + d.added_containers.join(', '));
@@ -2595,28 +3445,211 @@ function describeDiff(d) {
 function renderSourceCard(s) {
   const last = s.last;
   const names = last ? (last.container_names || []).slice(0, 100) : [];
-  return '<div class="card" style="margin-bottom:10px;">'
-    + '<label style="float:right;font-size:11px;"><input type="checkbox" class="src-pick" data-name="'+esc(s.name)+'"> include in ontology</label>'
+  return '<div class="card source-card" style="margin-bottom:10px;">'
+    + '<label style="float:right;font-size:11px;"><input type="checkbox" class="src-pick" data-change="sourceSelectionChanged" data-name="'+esc(s.name)+'"> Preview / record this source</label>'
     + '<h4>'+esc(s.name)+' <span class="badge badge-cyan">'+esc(s.kind)+'</span> <span style="font-size:11px;color:var(--muted);">'+esc(s.tenant ? '@' + s.tenant : '')+'</span></h4>'
     + '<div style="font-size:11px;color:var(--muted);margin:4px 0;">'+esc(last ? last.containers + (last.containers === 1 ? ' container' : ' containers') + (last.truncated ? ' (truncated)' : '') + ' · schema ' + String(last.fingerprint).slice(0, 10) : 'not discovered yet')+'</div>'
     + sourceWarnings(last ? last.warnings : [])
-    + '<button class="btn btn-pri btn-sm" data-click="discoverSource" data-name="'+esc(s.name)+'">Discover</button> '
-    + '<button class="btn btn-sec btn-sm" data-click="discoverSource" data-name="'+esc(s.name)+'" data-mode="profile" title="Read a bounded sample of each table and keep a value profile">Profile</button>'
+    + '<label style="font-size:11px;">Next action <select class="source-mode" data-change="sourceModeChanged" data-name="'+esc(s.name)+'" aria-label="Action for '+esc(s.name)+'">'
+    + '<option value="schema">Schema only (no rows)</option><option value="sample">Bounded sample and profile</option><option value="ingest">Import checked tables</option></select></label> '
+    + '<button class="btn btn-pri btn-sm" data-click="runSourceMode" data-name="'+esc(s.name)+'">Run selected action</button>'
+    + ' <button class="btn btn-sec btn-sm" data-click="listSourceSchemaTables" data-source="'+esc(s.name)+'">Recorded table history</button>'
+    + ' <button class="btn btn-sec btn-sm" data-click="listSourceSchemaTables" data-source="'+esc(s.name)+'" data-legacy="true">Legacy unverified history</button>'
+    + '<div style="font-size:11px;color:var(--muted);">Schema and sample use this source. Table checks below apply only to Import.</div>'
+    + (last && last.containers === 0 ? '<div class="empty-state">No tables to import yet. Add a table to this source, then discover again.</div>' : '')
     + '<div style="margin:8px 0;font-size:11px;">'
-    + names.map(n => '<label style="display:inline-block;margin-right:12px;"><input type="checkbox" class="imp-pick" data-source="'+esc(s.name)+'" data-name="'+esc(n)+'"> '+esc(n)+'</label>').join('')
+    + names.map(n => {
+      let h = '<span style="display:inline-block;margin-right:12px;"><label><input type="checkbox" class="imp-pick" data-source="'+esc(s.name)+'" data-name="'+esc(n)+'"> '+esc(n)+'</label>';
+      const schemaId = (last.container_ids || {})[n];
+      if (schemaId) h += ' <button class="btn btn-sec btn-sm" data-click="showSourceSchemaHistory" data-koid="'+esc(schemaId)+'" data-name="'+esc(n)+'">History</button>';
+      return h+'</span>';
+    }).join('')
     + '</div>'
-    + '<button class="btn btn-sec btn-sm" data-click="importSource" data-name="'+esc(s.name)+'">Import checked tables</button>'
     + '</div>';
 }
-async function loadSourcesPanel() {
+async function loadSourcesPanel({preserveResult = false} = {}) {
   const list = document.getElementById('sources-list');
+  const t = document.getElementById('sources-tenant').value;
+  if (sourcesState.scope !== t) {
+    resetSourceScope(t);
+    list.innerHTML = '<div class="loading">Loading this tenant’s sources…</div>';
+  } else if (!preserveResult) {
+    ++sourcesState.resultEpoch;
+    document.getElementById('sources-result').textContent = '';
+  }
+  ++sourcesState.previewEpoch;
+  sourcesState.fingerprints = null;
+  sourcesState.lastPreview = null;
+  sourcesState.suggestions = [];
+  sourcesState.names = [];
+  sourcesState.merges = [];
+  sourcesState.activeVersion = null;
+  document.getElementById('sources-preview').textContent = '';
+  const epoch = sourcesState.epoch;
+  const serial = ++sourcesState.listEpoch;
   try {
-    const t = document.getElementById('sources-tenant').value;
     const rows = (await api('/api/v1/sources' + (t ? '?tenant=' + encodeURIComponent(t) : ''))).data || [];
+    if (sourcesState.epoch !== epoch || serial !== sourcesState.listEpoch) return;
     list.innerHTML = rows.length ? rows.map(renderSourceCard).join('') : '<div class="empty-state">No sources configured — see docs/SOURCES.md</div>';
   } catch (e) {
+    if (sourcesState.epoch !== epoch || serial !== sourcesState.listEpoch) return;
     list.innerHTML = '<div class="card" style="border-color:var(--red);">'+esc(e.message)+'</div>';
   }
+}
+function runSourceMode(el) {
+  const mode = el.closest('.source-card').querySelector('.source-mode').value;
+  if (mode === 'schema') return discoverSource(el.dataset.name);
+  if (mode === 'sample') return discoverSource(el.dataset.name, 'profile');
+  if (mode === 'ingest') return importSource(el.dataset.name);
+  sourcesMsg('Choose a source action first.');
+}
+const schemaHistoryState = {koid: null, name: null, legacy: false, pageEpoch: 0, revisionEpoch: 0};
+function sourceHistoryInputChanged() {
+  schemaHistoryState.koid = null;
+  schemaHistoryState.name = null;
+  ++schemaHistoryState.pageEpoch;
+  ++schemaHistoryState.revisionEpoch;
+  const out = document.getElementById('sources-schema-history');
+  out.style.display = 'none';
+  out.textContent = '';
+}
+function lookupSourceSchemaTables(el) {
+  const source = document.getElementById('sources-history-source').value.trim();
+  if (!source) {
+    sourcesMsg('Enter a source name to look up its recorded history.');
+    return;
+  }
+  sourcesMsg('');
+  return listSourceSchemaTables({dataset: {source, legacy: el.dataset.legacy || 'false'}});
+}
+async function listSourceSchemaTables(el, after) {
+  const source = el.dataset.source;
+  const legacy = el.dataset.legacy === 'true';
+  schemaHistoryState.koid = null;
+  schemaHistoryState.name = null;
+  schemaHistoryState.legacy = legacy;
+  const pageEpoch = ++schemaHistoryState.pageEpoch;
+  ++schemaHistoryState.revisionEpoch;
+  const epoch = sourcesState.epoch;
+  const out = document.getElementById('sources-schema-history');
+  out.style.display = '';
+  out.innerHTML = '<div class="loading">Loading recorded tables…</div>';
+  try {
+    const body = sourcesBody({source, limit: 20});
+    if (legacy) body.legacy = true;
+    if (after) body.after = after;
+    const r = (await apiPost('/api/v1/sources/schema-tables', body)).data;
+    if (epoch !== sourcesState.epoch || pageEpoch !== schemaHistoryState.pageEpoch || legacy !== schemaHistoryState.legacy) return;
+    let h = '<h3>'+esc(legacy ? 'Legacy unverified history' : 'Recorded table history')+': '+esc(source)+'</h3>';
+    if (legacy) h += '<p>Read-only records from before connector provenance was recorded. Their origin is unverified. Discover again to create new trusted records.</p>';
+    if (!r.tables.length) h += '<div class="empty-state">No tables for this source on this page.</div>';
+    r.tables.forEach(t => {
+      h += '<div>'+esc(t.name);
+      if (t.deleted) h += ' <span class="badge">Dropped</span>';
+      h += ' <button class="btn btn-sec btn-sm" data-click="showSourceSchemaHistory" data-koid="'+esc(t.koid)+'" data-name="'+esc(t.name)+'" data-legacy="'+esc(legacy)+'">History</button></div>';
+    });
+    if (r.next_after) h += '<button class="btn btn-sec btn-sm" data-click="sourceSchemaTablesPage" data-source="'+esc(source)+'" data-after="'+esc(r.next_after)+'" data-legacy="'+esc(legacy)+'">Next tables</button>';
+    out.innerHTML = h;
+  } catch (e) { if (epoch === sourcesState.epoch && pageEpoch === schemaHistoryState.pageEpoch) out.innerHTML = '<div role="alert" class="error-text">'+esc(e.message)+'</div>'; }
+}
+async function showSourceSchemaHistory(el, before) {
+  const koid = el.dataset.koid, name = el.dataset.name;
+  const legacy = el.dataset.legacy === 'true';
+  schemaHistoryState.koid = koid;
+  schemaHistoryState.name = name;
+  schemaHistoryState.legacy = legacy;
+  const pageEpoch = ++schemaHistoryState.pageEpoch;
+  ++schemaHistoryState.revisionEpoch;
+  const epoch = sourcesState.epoch;
+  const out = document.getElementById('sources-schema-history');
+  out.style.display = '';
+  out.innerHTML = '<div class="loading">Loading schema history…</div>';
+  try {
+    const body = sourcesBody({koid, limit: 20});
+    if (legacy) body.legacy = true;
+    if (before) body.before = before;
+    const r = (await apiPost('/api/v1/sources/schema-history', body)).data;
+    if (epoch !== sourcesState.epoch || schemaHistoryState.koid !== koid || pageEpoch !== schemaHistoryState.pageEpoch || legacy !== schemaHistoryState.legacy) return;
+    let h = '<h3>'+esc(legacy ? 'Legacy unverified schema history' : 'Schema history')+': '+esc(name)+'</h3>';
+    if (legacy) h += '<p>Read-only history; connector provenance has not been verified.</p>';
+    if (!r.versions.length) h += '<div class="empty-state">No readable revisions on this page.</div>';
+    else {
+      h += '<table><thead><tr><th>Revision</th><th>Recorded</th><th>Fingerprint</th><th></th></tr></thead><tbody>';
+      r.versions.forEach(v => {
+        const when = new Date(Number(BigInt(v.commit_ts) >> 16n)).toLocaleString();
+        h += '<tr><td>'+esc(v.version)+'</td><td>'+esc(when)+'</td><td class="mono">'+esc(String(v.hash || '').slice(0, 12))+'</td>'
+          + '<td><button class="btn btn-sec btn-sm" data-click="viewSourceSchemaVersion" data-koid="'+esc(koid)+'" data-at="'+esc(v.commit_ts)+'" data-legacy="'+esc(legacy)+'">View</button></td></tr>';
+      });
+      h += '</tbody></table>';
+    }
+    if (r.next_before) h += '<button class="btn btn-sec btn-sm" data-click="sourceSchemaHistoryPage" data-koid="'+esc(koid)+'" data-name="'+esc(name)+'" data-before="'+esc(r.next_before)+'" data-legacy="'+esc(legacy)+'">Older revisions</button>';
+    h += '<div id="sources-schema-version" role="status" aria-live="polite"></div>';
+    out.innerHTML = h;
+  } catch (e) { if (epoch === sourcesState.epoch && pageEpoch === schemaHistoryState.pageEpoch) out.innerHTML = '<div role="alert" class="error-text">'+esc(e.message)+'</div>'; }
+}
+async function viewSourceSchemaVersion(el) {
+  const epoch = sourcesState.epoch, koid = el.dataset.koid;
+  const legacy = el.dataset.legacy === 'true';
+  const pageEpoch = schemaHistoryState.pageEpoch, revisionEpoch = ++schemaHistoryState.revisionEpoch;
+  const out = document.getElementById('sources-schema-version');
+  out.innerHTML = '<div class="loading">Loading revision…</div>';
+  try {
+    const body = sourcesBody({koid, at: el.dataset.at});
+    if (legacy) body.legacy = true;
+    const r = (await apiPost('/api/v1/sources/schema-history', body)).data;
+    if (epoch !== sourcesState.epoch || schemaHistoryState.koid !== koid || pageEpoch !== schemaHistoryState.pageEpoch || revisionEpoch !== schemaHistoryState.revisionEpoch || legacy !== schemaHistoryState.legacy) return;
+    out.innerHTML = '<h4>Revision '+esc(r.object.version)+esc(legacy ? ' · legacy unverified' : '')+'</h4><pre class="review-json">'+esc(JSON.stringify((r.object.properties || {}).container, null, 2))+'</pre>';
+  } catch (e) { if (epoch === sourcesState.epoch && pageEpoch === schemaHistoryState.pageEpoch && revisionEpoch === schemaHistoryState.revisionEpoch) out.innerHTML = '<div role="alert" class="error-text">'+esc(e.message)+'</div>'; }
+}
+async function recordSourceProposals() {
+  const names = selectedSourceNames();
+  if (!names.length) { sourcesMsg('Check at least one source before recording proposals.'); return; }
+  const session = authEpoch, requestSerial = ++sourcesState.recordRequestSerial, reviewEpoch = reviewState.epoch;
+  const epoch = sourcesState.epoch;
+  const serial = ++sourcesState.recordEpoch;
+  const scope = document.getElementById('sources-tenant').value;
+  sourcesMsg('Recording proposals…');
+  try {
+    const r = (await apiPost('/api/v1/sources/proposals', sourcesBody({sources: names}))).data;
+    if (session !== authEpoch) return;
+    toast('success', 'Recorded '+r.proposals+' proposals in run '+r.run+' for '+(scope || 'default')+' tenant.', 15000);
+    if (scope !== document.getElementById('sources-tenant').value || epoch !== sourcesState.epoch
+      || requestSerial !== sourcesState.recordRequestSerial) return;
+    const sameSelection = serial === sourcesState.recordEpoch && JSON.stringify(names) === JSON.stringify(selectedSourceNames());
+    if (sameSelection && reviewEpoch === reviewState.epoch) {
+      const target = document.getElementById('ontology-tenant');
+      target.value = scope;
+      advancedState.epoch++;
+      advancedState.stale = true;
+      document.getElementById('ontology-advanced-save').disabled = true;
+      editorState.epoch++;
+      editorState.draft = null;
+      document.getElementById('ontology-edit-publish').disabled = true;
+      document.getElementById('ontology-review-run').value = r.run;
+      reviewRunInputChanged();
+    }
+    sourcesMsg('Recorded '+r.proposals+' proposals in '+(sameSelection ? 'run ' : 'the previous selection’s run ')+r.run+'.');
+    document.getElementById('sources-msg').insertAdjacentHTML('beforeend', ' <button class="btn btn-pri btn-sm" data-click="openRecordedReview" data-run="'+esc(r.run)+'" data-tenant="'+esc(scope)+'">Open review</button>');
+  } catch (e) { if (epoch === sourcesState.epoch && serial === sourcesState.recordEpoch && scope === document.getElementById('sources-tenant').value) sourcesMsg(e.message); }
+}
+async function openRecordedReview(el) {
+  const run = el.dataset.run, scope = el.dataset.tenant || '';
+  if (!run) return;
+  if (editorState.dirty && editorState.scope !== scope) {
+    if (!window.confirm('Discard unpublished ontology edits?')) {
+      document.getElementById('ontology-tenant').value = editorState.scope || '';
+      return;
+    }
+    editorState.dirty = false;
+  }
+  document.getElementById('ontology-tenant').value = scope;
+  switchPanel('ontology');
+  document.getElementById('ontology-review-run').value = run;
+  reviewRunInputChanged();
+  await loadReviewRun();
+  const list = document.getElementById('ontology-review-list');
+  list.setAttribute('tabindex', '-1');
+  list.focus();
 }
 // What a discovery could not see; every line is the server's text, shown as text.
 function sourceWarnings(list) {
@@ -2662,20 +3695,34 @@ function renderProfiles(profiles) {
 }
 async function discoverSource(name, mode) {
   const out = document.getElementById('sources-result');
+  const epoch = sourcesState.epoch;
+  const session = authEpoch;
+  const scope = document.getElementById('sources-tenant').value;
+  const serial = ++sourcesState.resultEpoch;
   const busy = mode === 'profile' ? 'Reading the schema and profiling the values...' : 'Reading the schema...';
   out.innerHTML = '<div class="loading">' + esc(busy) + '</div>';
   try {
     const d = (await apiPost('/api/v1/sources/discover', sourcesBody(mode ? {source: name, mode: mode} : {source: name}))).data;
+    if (session !== authEpoch) return;
+    if (!d || typeof d.source !== 'string' || !Number.isSafeInteger(d.containers)
+      || !Number.isSafeInteger(d.references) || !Array.isArray(d.warnings)) throw new Error('Malformed discovery response.');
+    toast('success', (mode === 'profile' ? 'Schema and profile discovery finished' : 'Schema discovery finished')
+      + ' for '+name+' in '+(scope || 'default')+' tenant.', 15000);
+    if (scope === document.getElementById('sources-tenant').value && sourcesState.scope === scope) {
+      loadSourcesPanel({preserveResult: true});
+    }
+    if (sourcesState.epoch !== epoch || serial !== sourcesState.resultEpoch) return;
     let h = '<div class="card">'+esc(d.source + ': ' + d.containers + (d.containers === 1 ? ' container, ' : ' containers, ') + d.references + (d.references === 1 ? ' reference' : ' references') + (d.truncated ? ' (truncated)' : '') + (d.changed ? ' — schema changed since the last run' : ' — unchanged'))+'<div style="font-size:11px;color:var(--muted);">'+esc(describeDiff(d.diff))+'</div>'
       + sourceWarnings(d.warnings);
     if (mode === 'profile') {
       h += '<div style="font-size:11px;margin-top:4px;">'+esc(d.profiled + ' tables profiled · ' + d.rows_read + ' rows read · ' + d.bytes_read + ' bytes · ' + d.duration_ms + ' ms')+'</div>';
       const p = (await apiPost('/api/v1/sources/profiles', sourcesBody({source: name}))).data;
+      if (sourcesState.epoch !== epoch || serial !== sourcesState.resultEpoch) return;
       h += renderProfiles(p.profiles);
     }
     out.innerHTML = h + '</div>';
-    loadSourcesPanel();
   } catch (e) {
+    if (sourcesState.epoch !== epoch || serial !== sourcesState.resultEpoch) return;
     out.innerHTML = '<div class="card" style="border-color:var(--red);">'+esc(e.message)+'</div>';
   }
 }
@@ -2788,11 +3835,13 @@ function addAssertion() {
     sourcesMsg('An assertion needs a key column (source.container.column), a class, at least one column=property pair, and a whole-number rank.');
     return;
   }
-  sourcesState.assertions.push({from: v('as-from'), class: v('as-class'), properties: props, rank: rank});
-  return previewSources().then(() => {
+  const assertion = {from: v('as-from'), class: v('as-class'), properties: props, rank: rank};
+  sourcesState.assertions.push(assertion);
+  return previewSources().then(p => {
+    if (!p || !sourcesState.assertions.includes(assertion)) return;
     // the server ignores what it cannot honour: do not keep showing it as declared
-    const why = ((sourcesState.lastPreview || {}).warnings || []).find(w => /assertion ignored/.test(w));
-    if (why) sourcesState.assertions.pop();
+    const why = (p.warnings || []).find(w => /assertion ignored/.test(w));
+    if (why) sourcesState.assertions.splice(sourcesState.assertions.indexOf(assertion), 1);
     if (why) return previewSources().then(() => { sourcesMsg(why); });
   });
 }
@@ -2818,20 +3867,29 @@ function renderSourcesPreview(p) {
     + '</div>';
 }
 async function previewSources() {
-  const names = [...document.querySelectorAll('.src-pick:checked')].map(e => e.dataset.name);
+  const epoch = sourcesState.epoch;
+  const serial = ++sourcesState.previewEpoch;
+  const names = selectedSourceNames();
   if (!names.length) { sourcesMsg('Check at least one source first.'); return; }
   const out = document.getElementById('sources-preview');
+  sourcesState.fingerprints = null;
+  sourcesState.lastPreview = null;
+  sourcesState.suggestions = [];
+  sourcesMsg('Checking selected sources…');
   // a re-preview redraws the section: keep what the owner was in the middle of typing or picking
-  const typed = Object.fromEntries(['as-from', 'as-class', 'as-props', 'as-rank'].map(id => [id, (document.getElementById(id) || {}).value]));
-  const picked = [...document.querySelectorAll('.cls-pick:checked')].map(e => e.dataset.class);
   try {
     const p = (await apiPost('/api/v1/sources/ontology', sourcesBody(Object.assign({sources: names, merges: sourcesState.merges, preview: true}, declaredBody(names))))).data;
+    if (sourcesState.epoch !== epoch || serial !== sourcesState.previewEpoch || JSON.stringify(names) !== JSON.stringify(selectedSourceNames())) return;
+    const typed = Object.fromEntries(['as-from', 'as-class', 'as-props', 'as-rank'].map(id => [id, (document.getElementById(id) || {}).value]));
+    const picked = [...document.querySelectorAll('.cls-pick:checked')].map(e => e.dataset.class);
     Object.assign(sourcesState, {names: names, fingerprints: p.fingerprints, activeVersion: p.active_version, suggestions: p.suggestions || [], lastPreview: p});
     out.innerHTML = renderSourcesPreview(p);
     Object.entries(typed).forEach(([id, v]) => { const e = document.getElementById(id); if (e && v !== undefined && v !== '' && id !== 'as-rank') e.value = v; });
     document.querySelectorAll('.cls-pick').forEach(e => { if (picked.includes(e.dataset.class)) e.checked = true; });
     sourcesMsg('Preview ready — nothing has been written.');
+    return p;
   } catch (e) {
+    if (sourcesState.epoch !== epoch || serial !== sourcesState.previewEpoch) return;
     out.innerHTML = '';
     sourcesMsg(e.message);
   }
@@ -2849,33 +3907,63 @@ function applySuggestion(index) {
   return previewSources();
 }
 async function applySourceOntology() {
+  if (sourcesState.scope !== document.getElementById('sources-tenant').value) {
+    resetSourceScope(document.getElementById('sources-tenant').value);
+    sourcesMsg('The tenant changed — preview again.');
+    return;
+  }
   if (!sourcesState.fingerprints) { sourcesMsg('Preview first.'); return; }
+  if (JSON.stringify(sourcesState.names) !== JSON.stringify(selectedSourceNames())) { sourceSelectionChanged(); return; }
+  const epoch = sourcesState.epoch;
+  const session = authEpoch;
+  const previewSerial = sourcesState.previewEpoch;
+  const draftSerial = sourcesState.draftEpoch;
+  const publishSerial = ++sourcesState.publishEpoch;
   const body = sourcesBody(Object.assign({sources: sourcesState.names, merges: sourcesState.merges, preview: false, fingerprints: sourcesState.fingerprints}, declaredBody(sourcesState.names)));
   if (sourcesState.activeVersion !== null && sourcesState.activeVersion !== undefined) body.expected_version = sourcesState.activeVersion;
+  sourcesState.fingerprints = null;
   try {
     const r = (await apiPost('/api/v1/sources/ontology', body)).data;
+    if (r.saved) ontologyWriteCommitted(body.tenant || '', 'Source ontology published at revision '+r.version, session);
+    if (sourcesState.epoch !== epoch || publishSerial !== sourcesState.publishEpoch) return;
+    if (draftSerial !== sourcesState.draftEpoch || previewSerial !== sourcesState.previewEpoch) {
+      sourcesState.fingerprints = null;
+      sourcesMsg('Published the previous preview. Newer edits need another preview.');
+      return;
+    }
     sourcesMsg(r.saved ? 'Published — ontology version ' + r.version + '.' : 'Nothing to change — the ontology already matches.');
     sourcesState.merges = [];
     sourcesState.fingerprints = null;
     // what was just published is now the ontology's, not pending: the next preview reports it
     if (r.saved) { sourcesState.identities = {}; sourcesState.links = []; sourcesState.assertions = []; }
-    if (r.saved && document.getElementById('panel-ontology')) loadOntologyPanel(true);
   } catch (e) {
+    if (sourcesState.epoch !== epoch || publishSerial !== sourcesState.publishEpoch) return;
     sourcesMsg(/schema changed/.test(e.message) ? 'The schema changed since the preview — preview again.' : e.message);
   }
 }
 async function importSource(name) {
+  const epoch = sourcesState.epoch;
+  const session = authEpoch;
+  const scope = document.getElementById('sources-tenant').value;
+  const serial = ++sourcesState.resultEpoch;
   const picked = [...document.querySelectorAll('.imp-pick:checked')].filter(e => e.dataset.source === name).map(e => e.dataset.name);
   if (!picked.length) { sourcesMsg('Check at least one table to import.'); return; }
   const out = document.getElementById('sources-result');
   out.innerHTML = '<div class="loading">Importing...</div>';
   try {
     const r = (await apiPost('/api/v1/sources/import', sourcesBody({source: name, containers: picked}))).data;
+    if (session !== authEpoch) return;
+    if (!r || !r.imported || typeof r.imported !== 'object' || Array.isArray(r.imported)
+      || !r.unchanged || typeof r.unchanged !== 'object' || Array.isArray(r.unchanged)
+      || !Array.isArray(r.truncated) || !Array.isArray(r.skipped)) throw new Error('Malformed import response.');
+    toast('success', 'Import finished for '+name+' in '+(scope || 'default')+' tenant.', 15000);
+    if (sourcesState.epoch !== epoch || serial !== sourcesState.resultEpoch) return;
     const lines = Object.keys(r.imported).map(c => c + ': ' + r.imported[c] + ' written, ' + r.unchanged[c] + ' unchanged' + (r.truncated.indexOf(c) >= 0 ? ' (row cap reached)' : ''));
     r.skipped.forEach(s => lines.push(s.container + ': skipped — ' + s.reason));
     out.innerHTML = '<div class="card">'+lines.map(l => '<div>'+esc(l)+'</div>').join('')+'</div>';
     sourcesMsg('Import finished.');
   } catch (e) {
+    if (sourcesState.epoch !== epoch || serial !== sourcesState.resultEpoch) return;
     out.innerHTML = '<div class="card" style="border-color:var(--red);">'+esc(e.message)+'</div>';
   }
 }
@@ -2905,22 +3993,31 @@ function renderAskResult(r) {
     + (r.retrieved || []).map((koid, i) => '<tr><td class="mono" style="padding:2px 8px 2px 0;"><a href="#" data-koid="'+esc(koid)+'" data-click="openInInspector" style="color:var(--accent);">'+esc(koid.substring(0, 16))+'...</a></td><td>'+esc((r.statements || [])[i])+'</td></tr>').join('')
     + '</table></details></div>';
 }
+let askEpoch = 0;
+function invalidateAskContext() {
+  askEpoch++;
+  document.getElementById('ask-result').textContent = '';
+  document.getElementById('ask-submit').disabled = false;
+}
 async function askQuestion() {
   const box = document.getElementById('ask-question'), btn = document.getElementById('ask-submit'), out = document.getElementById('ask-result');
   if (btn.disabled) return;
   const question = box.value.trim();
   if (!question) { out.innerHTML = '<div class="empty-state">Type a question first.</div>'; return; }
+  const epoch = ++askEpoch;
   const tenant = document.getElementById('ask-tenant').value;
   btn.disabled = true;
   out.innerHTML = '<div class="loading">Thinking...</div>';
   try {
     const r = (await apiPost('/api/v1/chat', tenant ? {question, tenant} : {question})).data;
+    if (epoch !== askEpoch || tenant !== document.getElementById('ask-tenant').value) return;
     out.innerHTML = renderAskResult(r);
   } catch (e) {
+    if (epoch !== askEpoch) return;
     const msg = e.message === 'Failed to fetch' ? 'Could not reach the server.' : e.message;
     out.innerHTML = '<div class="card" style="border-color:var(--red);">'+esc(msg)+'</div>';
   } finally {
-    btn.disabled = false;
+    if (epoch === askEpoch) btn.disabled = false;
   }
 }
 document.getElementById('ask-question').addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') askQuestion(); });
@@ -2965,6 +4062,7 @@ function interchangeLossPage(el) {
   renderInterchangeLossReport();
 }
 async function interchangePreview() {
+  const serial = ++interchangeEpoch;
   const out = document.getElementById('interchange-report');
   document.getElementById('interchange-loss-detail').textContent = '';
   interchangeLosses = [];
@@ -2988,14 +4086,23 @@ async function interchangePreview() {
     const res = await fetch('/api/v1/ontology/interchange/import', {
       method: 'POST', headers: authHeaders({'Content-Type': 'application/json'}), body: JSON.stringify(body),
     });
+    if (serial !== interchangeEpoch) return;
     if (res.status === 401) { showLogin(); out.textContent = 'Session expired — sign in again'; return; }
     const reply = await res.json();
+    if (serial !== interchangeEpoch) return;
     interchangeLosses = ((reply.report || (reply.data || {}).report || {}).losses || []);
     interchangeLossIntro = res.ok ? 'Preview complete. Nothing published.' : ((reply.error || {}).message || 'Preview refused.');
     renderInterchangeLossReport();
   } catch (e) {
-    out.textContent = e.message === 'Failed to fetch' ? 'Could not reach the server.' : e.message;
+    if (serial === interchangeEpoch) out.textContent = e.message === 'Failed to fetch' ? 'Could not reach the server.' : e.message;
   }
+}
+function invalidateInterchangePreview() {
+  interchangeEpoch++;
+  interchangeLosses = [];
+  interchangeLossPageIndex = 0;
+  document.getElementById('interchange-report').textContent = '';
+  document.getElementById('interchange-loss-detail').textContent = '';
 }
 function interchangeLossDetail(el) {
   const loss = interchangeLosses[Number(el.dataset.index)];
@@ -3016,6 +4123,10 @@ const ACTIONS = Object.assign(Object.create(null), {
   closeNav: el => closeNav(),
   cycleTheme: el => cycleTheme(),
   setTenantContext: el => setTenantContext(el),
+  invalidateQueryContext: el => invalidateQueryContext(),
+  invalidateAskContext: el => invalidateAskContext(),
+  invalidateGraphContext: el => invalidateGraphContext(),
+  graphTenantChanged: el => graphTenantChanged(),
   closePalette: el => closePalette(),
   paletteRun: el => runPaletteItem(Number(el.dataset.index)),
   sortResults: el => sortResults(el),
@@ -3035,20 +4146,40 @@ const ACTIONS = Object.assign(Object.create(null), {
   loadGraphAll: el => loadGraphAll(),
   renderExplorerTree: el => renderExplorerTree(),
   saveOntology: el => saveOntology(),
+  advancedEditorChanged: el => advancedEditorChanged(),
   loadOntologyPanel: el => loadOntologyPanel(true),
+  runSemanticPlayground: el => semanticPlayground(false),
+  explainSemanticPlayground: el => semanticPlayground(true),
+  invalidateSemanticPlayground: el => invalidateSemanticPlayground(),
+  reviewRunInputChanged: el => reviewRunInputChanged(),
+  ontologyEditorSectionChanged: el => ontologyEditorSectionChanged(),
+  ontologyEditorItemChanged: el => ontologyEditorItemChanged(),
+  ontologyEditorChanged: el => ontologyEditorChanged(),
+  validateOntologyDraft: el => validateOntologyDraft(),
+  publishOntologyDraft: el => publishOntologyDraft(),
   discoverOntology: el => discoverOntology(),
   discoverOntologySave: el => discoverOntology(true),
   checkOntology: el => checkOntology(),
   interchangePreview: el => interchangePreview(),
+  invalidateInterchangePreview: el => invalidateInterchangePreview(),
   interchangeLossDetail: el => interchangeLossDetail(el),
   interchangeLossPage: el => interchangeLossPage(el),
   askMetric: el => askMetric(false),
   askAnswerable: el => askMetric(true),
   askMetricChanged: el => askMetricChanged(),
+  invalidateMetricResult: el => invalidateMetricResult(),
+  invalidateReconcileResult: el => invalidateReconcileResult(),
   ontologyHistoryDetail: el => ontologyHistoryDetail(el),
   rollbackOntology: el => rollbackOntology(el),
   certifyElement: el => certifyElement(),
   certSectionChanged: el => certSectionChanged(),
+  loadReviewRun: el => loadReviewRun(),
+  openRecordedReview: el => openRecordedReview(el),
+  reviewRunPage: el => loadReviewRun(Number(el.dataset.offset)),
+  viewReviewProposal: el => viewReviewProposal(el.dataset.koid),
+  openSourcesFromReview: el => openSourcesFromReview(),
+  loadReviewEvidence: el => loadReviewEvidence(),
+  decideReviewProposal: el => decideReviewProposal(el.dataset.kind),
   inspectorSearch: el => inspectorSearch(),
   profileRun: el => profileRun(),
   profileExplain: el => profileExplain(),
@@ -3072,7 +4203,6 @@ const ACTIONS = Object.assign(Object.create(null), {
   openInInspector: el => openInInspector(el.dataset.koid),
   inspectorLoadKOID: el => inspectorLoadKOID(el.dataset.koid),
   adminVerifyBackup: el => adminVerifyBackup(el.dataset.name),
-  adminRestoreBackup: el => adminRestoreBackup(el.dataset.name),
   setUserRoles: el => setUserRoles(el.dataset.sub),
   setUserTenants: el => setUserTenants(el.dataset.sub),
   loadProgramDeps: el => loadProgramDeps(el.dataset.koid),
@@ -3080,7 +4210,7 @@ const ACTIONS = Object.assign(Object.create(null), {
   compileDocument: el => compileDocument(el.dataset.koid),
   saveDocument: el => saveDocument(el.dataset.koid),
   removeDocumentKnowledge: el => removeDocumentKnowledge(el.dataset.koid),
-  viewDocumentGraph: el => viewDocumentGraph(el.dataset.koid),
+  viewDocumentGraph: el => viewDocumentGraph(el.dataset.koid, el.dataset.tenant),
   graphKind: el => graphKind(el.dataset.kind),
   graphPage: el => graphPage(Number(el.dataset.dir)),
   graphPickDocument: el => graphPickDocument(el.value),
@@ -3090,8 +4220,18 @@ const ACTIONS = Object.assign(Object.create(null), {
   browsePage: el => browsePage(Number(el.dataset.dir)),
   browseClose: el => { browse.koid = null; return renderBrowse(); },
   loadSourcesPanel: el => loadSourcesPanel(),
-  discoverSource: el => discoverSource(el.dataset.name, el.dataset.mode),
+  sourceSelectionChanged: el => sourceSelectionChanged(),
+  sourceModeChanged: el => sourceModeChanged(),
+  runSourceMode: el => runSourceMode(el),
+  showSourceSchemaHistory: el => showSourceSchemaHistory(el),
+  listSourceSchemaTables: el => listSourceSchemaTables(el),
+  lookupSourceSchemaTables: el => lookupSourceSchemaTables(el),
+  sourceHistoryInputChanged: el => sourceHistoryInputChanged(),
+  sourceSchemaTablesPage: el => listSourceSchemaTables(el, el.dataset.after),
+  sourceSchemaHistoryPage: el => showSourceSchemaHistory(el, el.dataset.before),
+  viewSourceSchemaVersion: el => viewSourceSchemaVersion(el),
   previewSourceOntology: el => previewSources(),
+  recordSourceProposals: el => recordSourceProposals(),
   mergeSelectedClasses: el => mergeSelectedClasses(),
   applySuggestion: el => applySuggestion(Number(el.dataset.index)),
   toggleIdentity: el => toggleIdentity(el),
@@ -3103,6 +4243,11 @@ const ACTIONS = Object.assign(Object.create(null), {
   applySourceOntology: el => applySourceOntology(),
   importSource: el => importSource(el.dataset.name),
   askQuestion: el => askQuestion(),
+  fabricLoadCatalog: el => loadFabricCatalog(),
+  fabricOpen: el => openFabricDataset(el.dataset.source),
+  fabricPreview: el => previewFabricDataset(el.dataset.source),
+  fabricRunQuery: el => runFabricQuery(),
+  fabricInvalidateQuery: el => invalidateFabricQuery(),
   signInSso: el => location.href = '/api/login/sso',
 });
 function dispatchAction(attr, ev) {
@@ -3125,6 +4270,12 @@ window.addEventListener('load', () => {
   const q = new URLSearchParams(location.hash ? location.hash.slice(1) : location.search);
   const t = q.get('token');
   if (!t) return;
+  // Keep the hand-off credential only in memory. A later sign-out reload must
+  // never replay the fragment and silently restore the old SSO session.
+  const clean = new URL(location.href);
+  clean.searchParams.delete('token');
+  clean.searchParams.delete('user');
+  history.replaceState(null, '', clean.pathname + clean.search + '#/query');
   authToken = t;
   currentUser = q.get('user') || 'sso';
   document.getElementById('user-badge').textContent = currentUser + (currentUser === 'admin' ? ' (admin)' : '');

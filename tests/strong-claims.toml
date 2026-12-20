@@ -65,43 +65,49 @@ evidence = "idx5_001_caught_up_rebuild_is_a_noop_stale_still_rebuilds"
 
 [[claim]]
 file = "crates/kernel/src/knowledge/ontology.rs"
-line = 1360
+line = 1569
 text = "/// Audit counter: one increment per physical-type resolution. Pins O(1):"
 evidence = "comp001_physical_type_index_answers_in_one_probe"
 
 [[claim]]
 file = "crates/kernel/src/knowledge/ontology.rs"
-line = 1556
+line = 1765
 text = "/// TDD-COMP-001 (P4-M7): O(1) via the `by_physical_type` index — one hash"
 evidence = "comp001_physical_type_index_answers_in_one_probe"
 
 [[claim]]
 file = "crates/kernel/src/knowledge/ontology.rs"
-line = 1571
+line = 1780
 text = "/// for O(1) average resolution."
 evidence = "comp001_physical_type_index_answers_in_one_probe"
 
 [[claim]]
 file = "crates/kernel/src/knowledge/ontology.rs"
-line = 2546
+line = 2755
 text = "// TDD-COMP-001 (P4-M7): physical-type index — O(1) resolution"
 evidence = "comp001_physical_type_index_answers_in_one_probe"
 
 [[claim]]
 file = "crates/kernel/src/knowledge/ontology.rs"
-line = 2551
+line = 2760
 text = "// The probe counter pins O(1) average: each lookup costs exactly ONE"
 evidence = "comp001_physical_type_index_answers_in_one_probe"
 
 [[claim]]
 file = "crates/kernel/src/storage/repository.rs"
-line = 977
+line = 530
+text = "    /// the first index layout removes its keys in bounded pages. Historical actor names are"
+evidence = "encrypted_source_identity_requires_rediscovery_after_index_upgrade"
+
+[[claim]]
+file = "crates/kernel/src/storage/repository.rs"
+line = 1344
 text = "/// P4-M4 — bounded predecessor lookup (TDD-KERNEL-002): the newest"
 evidence = "ker002_version_count_sweep_latency_cell"
 
 [[claim]]
 file = "crates/kernel/src/storage/repository.rs"
-line = 1157
+line = 1529
 text = "/// the first seq past `after_seq` — no whole-journal scan, bounded by"
 evidence = "ker003_event_replay_cell"
 
@@ -137,19 +143,19 @@ evidence = "t06_idempotent_retry_commits_exactly_once"
 
 [[claim]]
 file = "crates/kernel/tests/conformance.rs"
-line = 1559
+line = 1595
 text = "// regression) and every write must land exactly once."
 evidence = "t25b_concurrent_readers_and_writers_see_only_committed_state"
 
 [[claim]]
 file = "crates/kernel/tests/conformance.rs"
-line = 1615
+line = 1651
 text = "// Every write landed exactly once: 1 seed + WRITERS×UPDATES entries,"
 evidence = "t25b_concurrent_readers_and_writers_see_only_committed_state"
 
 [[claim]]
 file = "crates/kernel/tests/conformance.rs"
-line = 4322
+line = 4358
 text = "// Wait for completion (bounded poll — the wait itself never journals)."
 evidence = "t11_class_b_admission_is_audited_and_out_of_the_class_a_stream"
 
@@ -185,7 +191,7 @@ evidence = "w2_conc_005_concurrent_overlapping_temporal_updates_keep_one_head"
 
 [[claim]]
 file = "crates/kernel/tests/transactions.rs"
-line = 893
+line = 948
 text = "// B appears exactly once and is stamped exactly once (one version bump)."
 evidence = "sweep_collapses_duplicate_edges_to_one_stamp"
 
@@ -341,31 +347,31 @@ evidence = "m42_batch_sweep_cells"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/db.rs"
-line = 2466
+line = 2498
 text = "// authoritative backlog (O(flushed), never O(all segments))."
 evidence = "lba002_authoritative_counters_match_scan_l0_after_every_change"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/db.rs"
-line = 3115
+line = 3147
 text = "// P5-M40 — recompute the authoritative backlog (O(segments) once per"
 evidence = "lba002_authoritative_counters_match_scan_l0_after_every_change"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/db.rs"
-line = 3180
+line = 3212
 text = "/// write trigger reads the authoritative State counters in O(1) — this"
 evidence = "lba001_write_trigger_never_rescans_l0"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/db.rs"
-line = 3538
+line = 3570
 text = "/// The committer: drain the queue into groups bounded by the caps and"
 evidence = "group_commit_coalesces_batches_into_one_fsync"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/db.rs"
-line = 3559
+line = 3591
 text = "// O(g²) fold (P1-02), the seqs buffer is cleared and reused (P1-03)."
 evidence = "per_group_allocations_drop_with_the_hoisted_seqs_buffer"
 
@@ -407,13 +413,13 @@ evidence = "sequential_cold_read_parses_once_then_reuses"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/segment.rs"
-line = 1457
+line = 1488
 text = "/// of `key` whose replica_id matches, decoding the same bounded"
 evidence = "block_v3_lookup_with_rid_filter_is_bounded"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/segment.rs"
-line = 1477
+line = 1508
 text = "// get_entry_at, O(RESTART_INTERVAL)); it still walks the"
 evidence = "pd001_tail_replica_decodes_bounded"
 
@@ -876,7 +882,7 @@ evidence = "a_question_with_more_dimensions_or_filters_than_the_cap_is_invalid_b
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/db.rs"
-line = 2152
+line = 2184
 text = "/// so a page's work is bounded by its rows plus the tombstones it skips,"
 evidence = "sp001_a_page_decodes_no_row_past_its_limit"
 
@@ -903,3 +909,15 @@ file = "crates/kernel/src/knowledge/proposal.rs"
 line = 766
 text = "/// What a run skipped and why (bounded, no source values)."
 evidence = "run_warnings_ride_the_record_but_never_its_id"
+
+[[claim]]
+file = "crates/kernel/src/transaction/kernel.rs"
+line = 6711
+text = "    /// A bounded page of source-table schema revisions. Discovery writes these with one fixed"
+evidence = "source_schema_page_seeks_and_crosses_tombstones"
+
+[[claim]]
+file = "crates/kernel/src/transaction/kernel.rs"
+line = 7207
+text = "    /// An exact tenant/type page with a KOID cursor, for bounded read-only"
+evidence = "legacy_catalog_pages_past_other_sources_without_cross_tenant_rows"

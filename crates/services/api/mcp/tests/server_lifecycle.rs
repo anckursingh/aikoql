@@ -879,7 +879,7 @@ fn sv010b_a_network_token_cannot_reach_server_paths_outside_its_directories() {
         );
     }
     // the backup tools act on the whole store: the tenant-scoped token is refused outright, and the untenanted network admin token is held to the same
-    // directories
+    // directories. Live restore refuses before it examines a backup path.
     for tool in ["verify_backup", "restore"] {
         let args = json!({"backup": out_s});
         let r = c.call("tools/call", json!({"name": tool, "arguments": args}));
@@ -888,7 +888,12 @@ fn sv010b_a_network_token_cannot_reach_server_paths_outside_its_directories() {
             "{tool} must refuse a tenant token: {r}"
         );
         let r = op.call("tools/call", json!({"name": tool, "arguments": args}));
-        assert!(r.to_string().contains("outside"), "{tool} must refuse: {r}");
+        let expected = if tool == "restore" {
+            "live restore is unavailable"
+        } else {
+            "outside"
+        };
+        assert!(r.to_string().contains(expected), "{tool} must refuse: {r}");
     }
     // nothing was written, changed or deleted out there
     assert!(!out.join("pwned.md").exists());

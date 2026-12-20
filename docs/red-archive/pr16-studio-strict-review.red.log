@@ -1,0 +1,8 @@
+FAIL - all decisions require every evidence page
+FAIL - loading another run clears the prior proposal even if loading fails
+FAIL - semantic playground labels the executed ontology revision
+FAIL - all decisions require every evidence page 
+FAIL - loading another run clears the prior proposal even if loading fails 
+FAIL - semantic playground labels the executed ontology revision 
+247/250 passed
+EXIT=1

@@ -1633,19 +1633,18 @@ fn mvp_rec_002_backup_destroy_restore_round_trip() {
     }
     assert!(removed, "destroy: database file must be removable");
 
-    // Phase 4: fresh server on the same path (empty DB), then restore.
-    let mut c = McpClient::start(&db);
-    let restored = c.call(
-        "restore",
-        &json!({"subject": "admin", "roles": ["admin"], "backup": &backup_dir}),
-    );
-    assert_eq!(
-        restored["restored"], true,
-        "restore must succeed: {restored}"
+    // Phase 4: restore with the server stopped, then open the restored image.
+    let restored = Command::new(env!("CARGO_BIN_EXE_aikoql"))
+        .args(["restore", &backup_dir, &db])
+        .output()
+        .unwrap();
+    assert!(
+        restored.status.success(),
+        "offline restore must succeed: {}",
+        String::from_utf8_lossy(&restored.stderr)
     );
 
-    // Phase 5: the restored file lands on reopen — restart the server.
-    drop(c);
+    // Phase 5: the new server opens the restored image.
     let mut c = McpClient::start(&db);
 
     // Phase 6: equivalent knowledge — same KOID, same content.
@@ -1687,10 +1686,37 @@ fn mvp_rec_002_backup_destroy_restore_round_trip() {
     let _ = std::fs::remove_dir_all(&db);
 }
 
-// P3-M3 bkp005 — MCP backup/restore take the engine-native snapshot
+#[test]
+fn live_mcp_restore_requires_offline_cli_before_it_changes_rows() {
+    let db = tmp_db("restore-live-refused");
+    let mut c = McpClient::start(&db);
+    let note = c.call(
+        "remember",
+        &json!({"subject": "admin", "roles": ["admin"], "type_name": "note",
+            "properties": {"body": "must survive refused restore"}}),
+    );
+    let id = note["koid"].as_str().unwrap();
+    let backup = c.call("backup", &json!({"subject": "admin", "roles": ["admin"]}));
+    let out = c.call_raw(
+        "restore",
+        &json!({"subject": "admin", "roles": ["admin"], "backup": backup["backup"]}),
+    );
+    assert!(
+        out.to_string()
+            .contains("stop the server and use `aikoql restore`"),
+        "live restore was not refused: {out}"
+    );
+    let kept = c.call(
+        "get",
+        &json!({"subject": "admin", "roles": ["admin"], "koid": id}),
+    );
+    assert_eq!(kept["properties"]["body"], "must survive refused restore");
+}
+
+// P3-M3 bkp005 — MCP backup and offline CLI restore use the engine-native snapshot
 // (§58–60): the backup dir holds the manifest + segments + logs +
 // torn-safe WAL and exactly one SNAPSHOT-{gen} marker (the commit point),
-// and restore verifies then swaps rows through the live kernel.
+// and the offline command verifies and installs it before a fresh server opens.
 #[test]
 fn p3m3_bkp005_backup_restore_route_by_backend() {
     // ── v2 leg (the production default): engine-native snapshot ──────────
@@ -1743,7 +1769,7 @@ fn p3m3_bkp005_backup_restore_route_by_backend() {
         "verify_backup must accept the marker: {v}"
     );
 
-    // destroy → fresh v2 server → restore → restart → knowledge is back.
+    // destroy → offline restore → fresh v2 server → knowledge is back.
     drop(c);
     let mut removed = false;
     for _ in 0..20 {
@@ -1755,21 +1781,15 @@ fn p3m3_bkp005_backup_restore_route_by_backend() {
     }
     assert!(removed, "destroy: v2 database dir must be removable");
 
-    let mut c = McpClient::start(&db);
-    let restored = c.call(
-        "restore",
-        &json!({"subject": "admin", "roles": ["admin"], "backup": backup_dir.to_str().unwrap()}),
-    );
-    assert_eq!(restored["restored"], true, "v2 native restore: {restored}");
-    assert_eq!(
-        restored["engine"], "aikoql-v2",
-        "restore routed engine-native: {restored}"
-    );
+    let restored = Command::new(env!("CARGO_BIN_EXE_aikoql"))
+        .args(["restore", backup_dir.to_str().unwrap(), &db])
+        .output()
+        .unwrap();
     assert!(
-        restored["rows_restored"].as_u64().unwrap() >= 1,
-        "restore must report rows: {restored}"
+        restored.status.success(),
+        "v2 native offline restore: {}",
+        String::from_utf8_lossy(&restored.stderr)
     );
-    drop(c);
     let mut c = McpClient::start(&db);
     let fetched = c.call(
         "get",
@@ -1783,11 +1803,9 @@ fn p3m3_bkp005_backup_restore_route_by_backend() {
 }
 
 #[test]
-fn p3_006_backup_tools_accept_list_backups_name() {
-    // P3-006: `backup` returns the path, `list_backups` returns entry
-    // names — but verify_backup/restore accepted only the path, so a
-    // listed name failed with "not a valid backup: os error 3". Both
-    // tools must accept the listed name too (resolved next to the db).
+fn p3_006_verify_backup_accepts_list_name_and_cli_restores_the_image() {
+    // P3-006: verify_backup accepts a listed name; the offline restore CLI
+    // consumes the full backup directory while the server is stopped.
     let db = tmp_db("p3-006");
     let _ = std::fs::remove_dir_all(&db);
 
@@ -1828,7 +1846,7 @@ fn p3_006_backup_tools_accept_list_backups_name() {
         "verify_backup must accept the listed name: {v}"
     );
 
-    // destroy → fresh server → restore BY NAME → restart → knowledge back.
+    // destroy → offline CLI restore by the verified backup path → fresh server.
     drop(c);
     let mut removed = false;
     for _ in 0..20 {
@@ -1840,16 +1858,15 @@ fn p3_006_backup_tools_accept_list_backups_name() {
     }
     assert!(removed, "destroy: db dir must be removable");
 
-    let mut c = McpClient::start(&db);
-    let restored = c.call(
-        "restore",
-        &json!({"subject": "admin", "roles": ["admin"], "backup": &name}),
+    let restored = Command::new(env!("CARGO_BIN_EXE_aikoql"))
+        .args(["restore", &backup_dir, &db])
+        .output()
+        .unwrap();
+    assert!(
+        restored.status.success(),
+        "offline restore must succeed: {}",
+        String::from_utf8_lossy(&restored.stderr)
     );
-    assert_eq!(
-        restored["restored"], true,
-        "restore must accept the listed name: {restored}"
-    );
-    drop(c);
     let mut c = McpClient::start(&db);
     let fetched = c.call(
         "get",

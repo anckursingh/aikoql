@@ -1,0 +1,9 @@
+{
+  "id": "pr90-error-classification",
+  "pre_fix_commit": "598f385c79e087590495b58e69243bafb9f0db38",
+  "command": "CARGO_INCREMENTAL=0 cargo test -p aikoql --bin aikoql error_codes::tests -- --nocapture",
+  "captured_at": "2026-12-17T12:07:06Z",
+  "captured_head": "598f385c79e087590495b58e69243bafb9f0db38",
+  "exit_code": 101,
+  "note": "RED through the real MCP tool dispatcher: malformed CREATE is RATE_LIMITED and a valid non-document KOID in filter_secrets is INTERNAL. Two existing error-code tests pass."
+}

@@ -702,6 +702,38 @@ if has '<publishingType>' "$JPOM" || ! has '<autoPublish>true</autoPublish>' "$J
   echo "ARCH: the Java SDK's Central publishing must use <autoPublish>true</autoPublish> (publishingType is ignored, D-18)" >&2
   fail=1
 fi
+# A publishing extension in the default model must resolve before `mvn test`
+# can read the project at all. CI tests must stay independent of the Portal
+# plugin; the release job opts into it only for `deploy`.
+if ! python3 - "$JPOM" "$REL" <<'PY'
+import re
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+root = ET.parse(sys.argv[1]).getroot()
+ns = {'m': 'http://maven.apache.org/POM/4.0.0'}
+artifact = lambda plugin: plugin.findtext('m:artifactId', namespaces=ns)
+default = root.findall('m:build/m:plugins/m:plugin', ns)
+profiles = root.findall('m:profiles/m:profile', ns)
+release = next((p for p in profiles if p.findtext('m:id', namespaces=ns) == 'central-publish'), None)
+plugins = [] if release is None else release.findall('m:build/m:plugins/m:plugin', ns)
+portal = next((p for p in plugins if artifact(p) == 'central-publishing-maven-plugin'), None)
+workflow = Path(sys.argv[2]).read_text()
+job = re.search(r'(?ms)^  maven-central-publish:.*?(?=^  [a-z][a-z0-9_-]*:|\Z)', workflow)
+release_only = {'central-publishing-maven-plugin', 'maven-source-plugin', 'maven-javadoc-plugin', 'maven-gpg-plugin'}
+if any(artifact(p) in release_only for p in default):
+    sys.exit('ARCH: Maven Central packaging plugin loads during Java SDK tests')
+if not release_only.issubset({artifact(p) for p in plugins}):
+    sys.exit('ARCH: central-publish profile lost a required packaging or signing plugin')
+if portal is None or portal.findtext('m:extensions', namespaces=ns) != 'true':
+    sys.exit('ARCH: central-publish profile lost the Portal build extension')
+if job is None or 'mvn -B -Pcentral-publish -DskipTests clean deploy' not in job.group():
+    sys.exit('ARCH: Java release deploy does not activate the Central publishing profile')
+PY
+then
+  fail=1
+fi
 # test 22e — crates.io refuses API requests without a User-Agent, so the
 # already-published probe always failed and cargo then answered "already
 # exists" ten times (v0.2.4 run 41079954289 on aikoql-native).

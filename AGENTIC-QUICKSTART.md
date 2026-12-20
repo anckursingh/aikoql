@@ -334,7 +334,7 @@ Known gotchas (all confirmed, not folklore):
 
 ## Ops
 
-- Backups: `backup` → `verify_backup` → `restore`; `list_backups`
+- Backups: `backup` → `verify_backup`; `list_backups`. Stop the server and use `aikoql restore` to restore.
 - Storage: `storage_stats` (write-path, segments, cache), `storage_compact`,
   `storage_checkpoint`
 - Observability: `--metrics-addr 127.0.0.1:9091` → `GET /metrics`

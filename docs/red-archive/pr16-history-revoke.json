@@ -1,0 +1,8 @@
+{
+  "id": "pr16-history-revoke",
+  "pre_fix_commit": "db6c4b79",
+  "command": "cargo test -p aikoql-kernel --test conformance history_refuses_versions_after_current_head_revokes_reader -- --exact",
+  "captured_at": "2026-12-17T01:28:57.051496+00:00",
+  "captured_head": "db6c4b79",
+  "exit_code": 101
+}

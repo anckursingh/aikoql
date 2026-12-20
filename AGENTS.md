@@ -101,30 +101,105 @@ claim and no boundary. When in doubt, run the stages.
 Answer each item for the change, with the test that pins the answer:
 
 1. **Forgery.** Can a caller build or call any public type, function, field, endpoint or config
-   value with values nothing validated? Is a caller-built object trusted later?
+   value with values nothing validated? Is a caller-built object trusted later? When a request
+   supplies IDs or version pins, is completeness checked against the stored authoritative set
+   rather than against another caller-supplied list? A conditional review that pins evidence
+   must also pin its target; otherwise a concurrent target update can change that evidence set.
+   An audit actor name is caller-chosen data, never proof that a reserved writer ran; gate
+   creation, update, retype, lifecycle and deletion at the shared kernel write boundary.
+   Prior-release actor and owner fields cannot retroactively prove writer provenance; keep
+   legacy records out of trusted views until a real writer re-records them. A public privileged
+   writer that accepts caller-built properties must validate the complete record shape and
+   cross-field identity before stamping it trusted; test the writer directly.
 2. **Enforcement layer.** Is each rule enforced at the lowest layer that every path goes through,
-   or only in one front end that another path skips?
+   or only in one front end that another path skips? Preflight every protected input of a
+   composite operation before its first persistent write, including both sides of a conflict.
+   When adding a shared resource reservation, enumerate every public creator of that resource
+   (CLI, REST/MCP, shell and background paths) and prove they use the same atomic boundary.
 3. **Production entry point.** Does every test enter through the real entry point (config loader,
    public API, network handler, CLI), never through hand-built internal state production can't reach?
+   Keep hand-built records used at a public writer's boundary aligned with its current validated
+   format; test the accepted writer path as well as refusal paths.
 4. **Upgrade and restart.** Start from data and config written by the previous release, load them
    with the supported new configuration, read them through the normal path, then restart and repeat
-   any rotation or migration. When adding a field to an idempotency record, retry an unchanged
+   any rotation or migration. If a trust migration removes old objects from operational indexes,
+   test the historical read path after restart, label unverified data as such, and prove it cannot
+   re-enter trusted operations. A read-only catalog must advance past stale index entries left by
+   pre-upgrade retypes without making its page unavailable. When adding a field to an idempotency
+   record, retry an unchanged
    previous-release record through its normal entry point; missing new fields must not break that
    supported retry. A newly required seal field must have a verified recovery path for an older
    run that is adopted after restart, not only for an unchanged retry. If a test edits a checked-in text fixture, run its mutation against both LF
    and CRLF or assert that the replacement actually changed the fixture on every platform.
+   Build filesystem fixtures from native absolute paths and serialize them into TOML instead of
+   interpolating paths into quoted strings; exercise a Windows drive path containing `@` through
+   the public source-registration path. Compare configured and canonical paths by native
+   components after normalizing accepted separator forms, including ordinary and verbatim
+   Windows spellings of the same absolute path. Apply equivalent spellings to canonical
+   allow-list targets too, including a configured directory that resolves through a junction.
+   If a new index uses a field that a previous release could encrypt, ensure migration never
+   exposes its plaintext and fail closed for unverified legacy rows. An in-place restore must
+   refresh any store-derived cached secret or index state before serving reads or writes.
+   Re-seed the live journal sequence, audit hash, authorization and derived counters from the
+   restored store before replaying legal erasures; replay must use the authorized writer for
+   protected records. Test a backup with a different journal head, then write and restart.
+   Before a restore replaces durable rows, persist any legal-erasure replay intent outside the
+   replaced image and sync it. Interrupt immediately after the swap in a CLI test, restart through
+   the real server entry point, and prove no erased record is served. If a separate marker says
+   bytes were already purged, invalidate and sync that marker before consuming replay intent;
+   interrupt after replay too and prove restored bytes are physically purged on restart.
+   Test a valid snapshot from before the first journal event as the empty timeline prefix,
+   then restore it after an erasure and verify the restarted server still excludes that record.
+   Keep the target's exclusive writer lock from reading its erasure set through durable
+   replay-intent staging and row swap; a held restore must refuse a competing opener.
+   Compare the exact stored journal event bytes for ancestry while holding that lock;
+   an audit hash alone does not bind every event field.
+   An archive restore that crashes before writing replay intent must leave a durable external
+   lock that server startup checks before opening the target. A fenced standby with pending
+   erasures must refuse service until a writable recovery path has consumed them. Sync the lock
+   file and parent before materialization, resolve final-component path aliases, and check the
+   lock in the shared CLI/server opener. Never delete an error target that another writer may
+   have claimed while the restore was in progress.
+   A live restore needs a server-wide admission barrier and a cold rebuild of every store-derived
+   runtime component, including encryption keys, authorization, indexes, jobs and ID generation.
+   Until that exists, REST/MCP restore must refuse before any row swap; verify the offline CLI path.
+   An index key must not expose the plaintext of a field whose encryption policy permits it.
+   Exercise insertion, update, and hard erasure with that encrypted identity.
+   Maintenance rotations must not create operator-visible domain revisions when the domain
+   writer did not run; retain old decrypt keys where needed and verify the revision after restart.
 5. **Bounded before budget.** Is any work, allocation or I/O proportional to data the caller does
-   not own, or done before a limit is checked?
+   not own, or done before a limit is checked? A named lookup should use a point read; a tenant
+   list must walk that tenant's index, not materialize all tenants before filtering. Repeat the
+   check inside commit locks, where a global scan also stalls unrelated writes.
 6. **Cross-tenant signals.** Can errors, counts, sizes, budgets, ordering or timing reveal another
-   tenant's data or existence?
+   tenant's data or existence, or reveal an unreadable object within the same tenant? Preflight
+   a type-wide Read Deny before walking an index, including for an empty result. Authorize the
+   lookahead before emitting any page cursor; never turn a denied row into a successful empty page.
+   A history cursor must not expose an unreadable revision or its
+   timestamp. Test an object with one readable version against one with a hidden older version.
+   A UI session change must discard the prior user's DOM results, exports and pending callbacks
+   before the next user sees the app; test sign-out and sign-in in the same tab. Consume SSO
+   hand-off credentials from the URL before showing the app so a reload cannot replay them.
 7. **Consistency.** Is every read in one answer taken at the snapshot or version the docs promise,
    including index walks and metadata reads? If a historical/activated version is selected,
    re-read that exact version for the caller while applying current-head access revocations.
+   Apply authorization, decryption, then masking on every scan and history path, including
+   streaming scans and the public unpaged history method.
 8. **Error classification.** Can a failed lookup or a permission error silently become a different
    action (skip, fallback, retry, default)? When a new guard also matches an older invalid record,
-   keep the documented error precedence; run the previous-release record tests.
+   keep the documented error precedence; run the previous-release record tests. If an operation
+   classifies an object before acting, authorize that classification for the action it will take:
+   a Read Deny must not block a permitted Delete, and a Delete Deny must not be bypassed.
+   For text-based error classification, match explicit codes or phrases, not fragments that can
+   occur in another message or its hint. Pin both the intended error and a nearby false match
+   through the public tool and REST entry points, including retryability. Structured parser codes
+   take precedence over quoted caller words; a directory or index read error must not become an
+   empty registry, and an upstream service 401 must not be presented as a local session expiry.
 9. **Feature interaction.** When branches merge, do the claims each branch makes still hold in the
-   merged code?
+   merged code? When one mode of a shared endpoint gains an access guard, test the other mode and
+   an empty result under the same policy. When a public tool changes, regenerate its committed
+   protocol/SDK registry and check the REST OpenAPI summary and user-facing Studio action for
+   the same claim.
 10. **No shortcuts on boundaries.** A known limit on a security, tenant, resource or network boundary
     is a blocker. Fix it, or get the owner's explicit yes before handing over.
 11. **Post-transition lifecycle.** After a new import, migration or state transition, exercise the
@@ -168,8 +243,103 @@ Answer each item for the change, with the test that pins the answer:
     The adoption seal must reject missing pins as well as changed pinned versions. A new run that
     reuses a content-derived evidence ID must compare the existing reviewer-facing record before
     recording anything; apply the same comparison on its immediate retry.
+16. **Interactive context and attribution.** For every asynchronous UI action, does changing
+    tenant, run, selection, or query invalidate pending work and clear the previous detail before
+    a failed or successful new load? Typing a new run/query or toggling a mode must invalidate
+    immediately on input/change, before the next Load/Run click; release a held old response
+    after the edit in the browser test. Programmatic selector or run changes need the same
+    invalidation as user events, including during startup on every panel with a tenant-attributed
+    read; check both the active panel's loaded content and its selector. Version each request when a user
+    selects a different page or revision of the same record; a matching ID alone does not
+    identify the current selection. Clear old detail and decision controls before loading
+    another page of the same run, even if that load fails. Test both response orders with held browser requests.
+    If an action submits a version-pinned set from paged data,
+    keep every decision unavailable until all pages are loaded and recheck completeness in its
+    handler. Bind each editable draft to its own scope and base revision; a delayed validation
+    cannot enable publishing after a selection change. Before a reload replaces dirty form
+    fields, ask whether to discard them; if the user declines after a newer head arrives,
+    keep the text visible and block validation and publication under the changed base.
+    Programmatically opening another scope must clear that scope's ontology display before
+    a failed or delayed load. Every reload clears the previous ontology details and disables
+    its actions before the request, including a failed reload for the same tenant; preserve
+    unsaved draft text only as an invalidated, unsaveable form. After an awaited follow-up read, recheck context again before
+    reporting success; the read may have discarded its stale response while the caller continues.
+    On a scope change, clear every tenant-attributed detail, history, status and action selector,
+    then reject late responses from the previous scope. Check pending actions while their panel
+    is hidden: a header change can alter that panel's selector without advancing its own request
+    epoch. Invalidate every hidden panel when its selector changes programmatically, and bind
+    each response to the scope captured when its request started. Give each result
+    surface, including Query exports, Graph nodes/tooltips and Ask answers, a clear-on-change
+    path and a post-await generation check. Test direct panel selectors and header propagation
+    with a held response; re-enable controls whose previous request was invalidated. Two requests
+    for the same tenant, run, or source can finish in reverse order. A changed checkbox,
+    declaration, or editor field invalidates a
+    preview and its publish pins immediately; a successful write invalidates the old loaded
+    revision even when the owner declines to discard another form's unsaved draft. Treat a
+    confirmed server write separately from stale UI rendering: a newer input or request may
+    suppress an old success message, but must never suppress revision invalidation. Successful
+    query writes also need an origin-labelled acknowledgement if their result panel
+    was invalidated. Check every action sharing a write-capable route, including alternate
+    result views, for both immediate and delayed write acknowledgements. A same-tenant ontology
+    reload invalidates semantic playground answers. Refreshing a catalog invalidates every
+    dependent selection, detail, preview and held query before replacing its entries.
+    After a confirmed ontology write, clear every display derived from the prior revision even
+    when a dirty draft makes the user decline the refresh; preserve the draft text but disable
+    its publish action. A history control must enumerate persisted records independently of
+    truncated live summaries, including deleted heads, with bounded pages. Index such pages by
+    every selection key (tenant and source here), and prove their provenance before indexing:
+    historical reads must remain available after the live registration is removed, with read
+    failures kept distinct from a genuinely absent historical record. Keep a direct UI history
+    lookup reachable after the source leaves the active list. Caller-created records must not hide
+    another source's history. Clear preview and Publish pins when a source list reload removes
+    their source. A refresh
+    triggered by a successful Discover/Profile action must preserve that action's result while
+    still invalidating an older preview. A held Discover or Import that commits after a list reload
+    must acknowledge its original source and tenant; Discover must refresh the list again after
+    the commit, even if a later profile read fails. Clean old index keys on upgrade in bounded pages and
+    fail closed on a standby until its marker arrives. Background writers
+    must skip records whose version is an operator-visible schema revision. A successful decision,
+    proposal recording or publication remains acknowledged with its original scope and ID when
+    the selected item changes, and any old summary row is refreshed or cleared. After a decision
+    refresh awaits a detail read, recheck the selected page before replacing its rows.
+    A write completion shown inside a selected detail must also match that exact item; preserve
+    an origin-labelled notice elsewhere if the selection changed while the write was pending.
+    After a committed decision, invalidate any in-flight list read started before that commit;
+    otherwise an older pending row can return after the list was cleared.
+    Graph document pickers and document views must honor the selected tenant, including entry
+    from another panel. When setting a select before its options load, ensure the selected value
+    can actually be represented before deriving a request filter from the control. Rebuilding
+    tenant selectors after an asynchronous list response must
+    preserve local choices made while that response was pending. Serialize repeat Publish and Save
+    clicks while a write is in flight, including after validation and while a panel reloads.
+    Scope the flight guard to the write's tenant: a held write must not block another tenant's
+    editor, and an old completion must not unlock that tenant's pending write. Capture
+    input values just before replacing their controls after an awaited preview. Include the
+    selected tenant explicitly in every write or discovery body, including previews.
+    Label results with the version in the
+    response that produced them, never a cached panel version. Exercise these cases through the
+    real browser; the Studio Chrome suite runs in `scripts/prepush.sh` for every feature.
+17. **Build-stage isolation.** Does a test or local build load publishing-only extensions or
+    plugins while reading its project model? Keep packaging and signing tools in an explicit
+    release profile, and pin both the ordinary build and release activation in a local gate.
+    Fuzz target assertions must use the public decoder's contract for malformed field types;
+    add each minimized crash input as a deterministic seed so a short smoke catches it.
 
-Items 11–15 are required review gates for every feature, including adapters, migrations and
+18. **Public names and retries.** Does every externally promised tool name appear in `tools/list`
+    and reach the same authorized dispatcher path? For register or create calls that clients may
+    retry, send the exact request twice through that path and assert stable identity and version;
+    change one field and require an explicit update or conflict. Check audit and external effects
+    as well as the response, and repeat after restart when the registration is durable.
+
+19. **Cross-service identity and response state.** Before relaying a request, bind the asserted
+    tenant and roles to live server-side grants; refuse deleted users, failed grant reads, URL
+    credentials and upstream redirects. A browser panel must invalidate held responses when its
+    session, tenant, selection or input changes, refuse malformed success bodies, and cap work
+    before building DOM. Test a real relay and held browser responses.
+    For cookie writes, exempt a URL credential from CSRF only after parsing an exact credential
+    key and proving that credential is the one used. Never use substring matches on raw paths.
+
+Items 11–19 are required review gates for every feature, including adapters, migrations and
 governed writes. The reviewer records the public test or concrete counterexample for each item.
 
 Docs, config and release changes use the same list. For example: does the doc claim more than the

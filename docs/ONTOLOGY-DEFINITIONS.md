@@ -218,8 +218,21 @@ a draft sent as `definition`. It writes nothing. A read-scoped token may call it
 
 A save returns the same findings as `warnings`.
 
-Studio's Ontology panel lists each section read-only. **Check** runs the validator on the active
-ontology and lists every finding with what to do about it.
+Studio's Ontology panel shows the tenant scope before its review and edit actions. Its structured
+editor changes one class, relationship, physical mapping, or metric in a copy of the active
+definition. Existing class names and metric IDs are permanent. **Check draft** calls the server
+validator; **Publish checked draft** is enabled only for the checked content. Changing a field
+invalidates that check. Switching section or element with unpublished edits asks before discarding
+them. The server checks the active object ID and revision under the save lock, including the first
+manual edit of an auto-discovered ontology; a stale draft receives `409` and must be reloaded.
+The full JSON editor remains under **Advanced**. Typed metric expressions, grain, aggregation, and
+the physical-to-canonical property map are JSON fields within the structured form.
+
+**Check** runs the validator on the active ontology and lists every finding with what to do about
+it. **Try a semantic query** runs or explains a class query in the selected ontology tenant; its
+raw toggle returns physical names. The result names the ontology revision, and Explain shows the
+class and source mappings used. **Ask a metric** has a separate answerability check that reads no
+rows.
 
 ## Asking a metric question
 

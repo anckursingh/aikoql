@@ -1059,7 +1059,11 @@ fn a_compiled_query_keeps_its_ontology_version() {
         &k,
         &compiled,
         Mode::Semantic,
-        crate::semantic_query::Shape { extensions: false },
+        crate::semantic_query::Shape {
+            extensions: false,
+            per_row_provenance: false,
+        },
+        None,
     )
     .unwrap()
     .to_json();
@@ -1522,7 +1526,11 @@ fn explain_and_the_ordinary_response_agree_and_unmapped_surfaces_carry_none() {
             &k,
             &c,
             Mode::Semantic,
-            crate::semantic_query::Shape { extensions: false },
+            crate::semantic_query::Shape {
+                extensions: false,
+                per_row_provenance: false,
+            },
+            None,
         )
         .map(|a| a.to_json())
     })
@@ -1661,4 +1669,359 @@ fn a_tenant_without_its_own_ontology_names_the_global_one() {
         "the global ontology: {prov}"
     );
     assert_eq!(prov["mappings"][0]["class"], json!("Customer"), "{prov}");
+}
+
+/// P1-3 (AIKOQL-002): opt-in `provenance: "row"` carries each mapped row's source mapping and
+/// source row id; the ordinary answer stays exactly as it was, and the row-set provenance block
+/// is untouched.
+#[test]
+fn per_row_provenance_carries_source_mapping_and_row_id() {
+    let _serial = crate::http::ontology_serial();
+    let k = crate::tests::m2_kernel("per-row-provenance");
+    crate::tools::tool_save_ontology(
+        &k,
+        &json!({"subject": "admin", "roles": ["admin"], "definition": {
+            "namespace": "global", "version": "1",
+            "classes": [{"name": "Customer", "properties": ["key", "email"]}],
+            "property_defs": [
+                {"name": "key", "type": "Text"},
+                {"name": "email", "type": "Text"},
+            ],
+            "mappings": [
+                {"source": "kernel", "physical_type": "crm_customers", "class": "Customer",
+                 "property_map": {"cust_id": "key", "email_address": "email"},
+                 "identity": ["cust_id"]},
+            ],
+        }}),
+    )
+    .expect("ontology");
+    for (id, email) in [("c1", "ann@crm.io"), ("c2", "bob@crm.io")] {
+        crate::tools::tool_remember(
+            &k,
+            &json!({"subject": "admin", "roles": ["admin"], "type_name": "crm_customers",
+                    "properties": {"cust_id": id, "email_address": email}}),
+        )
+        .expect("remember");
+    }
+
+    let plain = crate::tools::query::tool_aikoql(
+        &k,
+        &json!({"query": "MATCH Customer RETURN *", "subject": "admin", "roles": ["admin"]}),
+    )
+    .unwrap();
+    for r in plain["results"].as_array().unwrap() {
+        assert!(
+            r.get("source_mapping").is_none(),
+            "plain row must stay bare: {r}"
+        );
+        assert!(
+            r.get("source_row_id").is_none(),
+            "plain row must stay bare: {r}"
+        );
+    }
+
+    let rowed = crate::tools::query::tool_aikoql(
+        &k,
+        &json!({"query": "MATCH Customer RETURN *", "subject": "admin", "roles": ["admin"],
+                "provenance": "row"}),
+    )
+    .unwrap();
+    let rows = rowed["results"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{rowed}");
+    for r in rows {
+        assert_eq!(
+            r["source_mapping"],
+            json!({"source": "kernel", "physical_type": "crm_customers", "class": "Customer"}),
+            "{r}"
+        );
+        assert!(
+            r.get("source_row_id").is_some(),
+            "a row with an identity key names it: {r}"
+        );
+    }
+    let ids: Vec<String> = rows
+        .iter()
+        .map(|r| r["source_row_id"].as_str().unwrap().to_string())
+        .collect();
+    assert!(ids.contains(&"c1".into()), "{ids:?}");
+    assert!(ids.contains(&"c2".into()), "{ids:?}");
+    // the row-set provenance block is still present and unchanged by the opt-in
+    assert_eq!(
+        rowed["provenance"]["mappings"][0]["class"],
+        json!("Customer"),
+        "{rowed}"
+    );
+}
+
+/// P1-1 (storage mode): a mapping's declared `storage` mode is named in the row-set
+/// provenance block (and defaults to `materialized` when undeclared).
+#[test]
+fn a_mapping_storage_mode_is_named_in_row_set_provenance() {
+    let _serial = crate::http::ontology_serial();
+    let k = crate::tests::m2_kernel("storage-provenance");
+    crate::tools::tool_save_ontology(
+        &k,
+        &json!({"subject": "admin", "roles": ["admin"], "definition": {
+            "namespace": "global", "version": "1",
+            "classes": [{"name": "Customer", "properties": ["key"]}],
+            "property_defs": [{"name": "key", "type": "Text"}],
+            "mappings": [
+                {"source": "kernel", "physical_type": "crm_customers", "class": "Customer",
+                 "property_map": {"cust_id": "key"}, "storage": "federated"},
+            ],
+        }}),
+    )
+    .expect("ontology");
+    crate::tools::tool_remember(
+        &k,
+        &json!({"subject": "admin", "roles": ["admin"], "type_name": "crm_customers",
+                "properties": {"cust_id": "c1"}}),
+    )
+    .expect("row");
+
+    let answer = crate::tools::query::tool_aikoql(
+        &k,
+        &json!({"query": "MATCH Customer RETURN *", "subject": "admin", "roles": ["admin"]}),
+    )
+    .unwrap();
+    assert_eq!(
+        answer["provenance"]["mappings"][0]["storage"],
+        json!("federated"),
+        "{answer}"
+    );
+
+    // the default remains materialized when the mapping declares nothing
+    let plain = crate::tools::query::tool_aikoql(
+        &crate::semantic_query_tests::two_source_store("storage-default"),
+        &json!({"query": "MATCH Customer RETURN *", "subject": "admin", "roles": ["admin"]}),
+    )
+    .unwrap();
+    assert_eq!(
+        plain["provenance"]["mappings"][0]["storage"],
+        json!("materialized"),
+        "{plain}"
+    );
+}
+
+// ---- P1-3 / P1-1 red-team: adversarial tests that try to break the new surfaces. ----
+
+/// An unknown `provenance` value is refused, never silently treated as "no per-row
+/// provenance" (a typo like "rows" must not vanish without a trace).
+#[test]
+fn red_team_provenance_unknown_value_is_refused() {
+    let _serial = crate::http::ontology_serial();
+    let k = crate::tests::m2_kernel("rt-provenance-arg");
+    let err = crate::tools::query::tool_aikoql(
+        &k,
+        &json!({"query": "MATCH Customer RETURN *", "subject": "admin", "roles": ["admin"],
+                "provenance": "rows"}),
+    )
+    .unwrap_err();
+    assert!(err.contains("provenance"), "{err}");
+    let err = crate::tools::query::tool_aikoql(
+        &k,
+        &json!({"query": "MATCH Customer RETURN *", "subject": "admin", "roles": ["admin"],
+                "provenance": 7}),
+    )
+    .unwrap_err();
+    assert!(err.contains("provenance"), "{err}");
+}
+
+/// `provenance: "row"` never fabricates per-row fields on a raw query: the raw surface
+/// stays exactly as it always was.
+#[test]
+fn red_team_provenance_row_never_leaks_into_raw_mode() {
+    let _serial = crate::http::ontology_serial();
+    let k = crate::semantic_query_tests::two_source_store("rt-raw");
+    let raw = crate::tools::query::tool_aikoql(
+        &k,
+        &json!({"query": "MATCH crm_customers RETURN *", "mode": "raw", "provenance": "row",
+                "subject": "admin", "roles": ["admin"]}),
+    )
+    .unwrap();
+    for r in raw["results"].as_array().unwrap() {
+        assert!(
+            r.get("source_mapping").is_none(),
+            "raw row must stay bare: {r}"
+        );
+        assert!(
+            r.get("source_row_id").is_none(),
+            "raw row must stay bare: {r}"
+        );
+    }
+}
+
+/// A composite identity is emitted only when every declared column is present and non-null:
+/// a partial row id is not a row id (it can collide), so it is omitted, never guessed.
+#[test]
+fn red_team_per_row_composite_identity_omits_incomplete_rows() {
+    let _serial = crate::http::ontology_serial();
+    let k = crate::tests::m2_kernel("rt-composite-identity");
+    crate::tools::tool_save_ontology(
+        &k,
+        &json!({"subject": "admin", "roles": ["admin"], "definition": {
+            "namespace": "global", "version": "1",
+            "classes": [{"name": "Customer", "properties": ["key", "region"]}],
+            "property_defs": [
+                {"name": "key", "type": "Text"},
+                {"name": "region", "type": "Text"},
+            ],
+            "mappings": [
+                {"source": "kernel", "physical_type": "crm_customers", "class": "Customer",
+                 "property_map": {"cust_id": "key", "region": "region"},
+                 "identity": ["cust_id", "region"]},
+            ],
+        }}),
+    )
+    .expect("ontology");
+    crate::tools::tool_remember(
+        &k,
+        &json!({"subject": "admin", "roles": ["admin"], "type_name": "crm_customers",
+                "properties": {"cust_id": "c1", "region": "north"}}),
+    )
+    .expect("complete row");
+    crate::tools::tool_remember(
+        &k,
+        &json!({"subject": "admin", "roles": ["admin"], "type_name": "crm_customers",
+                "properties": {"cust_id": "c2"}}),
+    )
+    .expect("row missing a composite part");
+
+    let rowed = crate::tools::query::tool_aikoql(
+        &k,
+        &json!({"query": "MATCH Customer RETURN *", "subject": "admin", "roles": ["admin"],
+                "provenance": "row"}),
+    )
+    .unwrap();
+    let rows = rowed["results"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{rowed}");
+    let ids: Vec<Option<String>> = rows
+        .iter()
+        .map(|r| {
+            r.get("source_row_id")
+                .and_then(|v| v.as_str())
+                .map(String::from)
+        })
+        .collect();
+    // the complete row names both parts in key order; the incomplete row omits the id
+    assert!(ids.contains(&Some("c1|north".into())), "{ids:?}");
+    assert!(
+        ids.contains(&None),
+        "an incomplete identity must omit source_row_id: {ids:?}"
+    );
+}
+
+/// P1-1: a mapping's recorded import freshness is named in the row-set provenance block.
+#[test]
+fn a_mapping_freshness_is_named_in_row_set_provenance() {
+    use aikoql_kernel::Value;
+    use std::collections::BTreeMap;
+    let _serial = crate::http::ontology_serial();
+    let k = crate::tests::m2_kernel("freshness-provenance");
+    crate::tools::tool_save_ontology(
+        &k,
+        &json!({"subject": "admin", "roles": ["admin"], "definition": {
+            "namespace": "global", "version": "1",
+            "classes": [{"name": "Item", "properties": ["id"]}],
+            "property_defs": [{"name": "id", "type": "Text"}],
+            "mappings": [
+                {"source": "crm", "physical_type": "crm:items", "class": "Item", "property_map": {}},
+            ],
+        }}),
+    )
+    .expect("ontology");
+    crate::tools::tool_remember(
+        &k,
+        &json!({"subject": "admin", "roles": ["admin"], "type_name": "crm:items",
+                "properties": {"id": "1"}}),
+    )
+    .expect("row");
+    let subject = crate::Subject::with_roles("admin", &["admin"]).internal();
+    let mut props = BTreeMap::new();
+    props.insert("source".into(), Value::Text("crm".into()));
+    props.insert("physical_type".into(), Value::Text("crm:items".into()));
+    props.insert("run_id".into(), Value::Text("r1".into()));
+    props.insert("truncated".into(), Value::Bool(true));
+    props.insert("imported".into(), Value::Int(3));
+    props.insert("as_of_ms".into(), Value::Int(123));
+    k.write_source_freshness(&subject, "crm", "crm:items", props)
+        .unwrap();
+
+    let answer = crate::tools::query::tool_aikoql(
+        &k,
+        &json!({"query": "MATCH Item RETURN *", "subject": "admin", "roles": ["admin"]}),
+    )
+    .unwrap();
+    assert_eq!(
+        answer["provenance"]["mappings"][0]["freshness"]["run_id"],
+        json!("r1"),
+        "{answer}"
+    );
+    assert_eq!(
+        answer["provenance"]["mappings"][0]["freshness"]["truncated"],
+        json!(true),
+        "{answer}"
+    );
+}
+
+/// P1-1: a `cached` mapping past its TTL is reported stale in the query-provenance block.
+#[test]
+fn a_cached_mapping_past_its_ttl_is_stale_in_provenance() {
+    use aikoql_kernel::Value;
+    use std::collections::BTreeMap;
+    let _serial = crate::http::ontology_serial();
+    let k = crate::tests::m2_kernel("stale-provenance");
+    crate::tools::tool_save_ontology(
+        &k,
+        &json!({"subject": "admin", "roles": ["admin"], "definition": {
+            "namespace": "global", "version": "1",
+            "classes": [{"name": "Item", "properties": ["id"]}],
+            "property_defs": [{"name": "id", "type": "Text"}],
+            "mappings": [
+                {"source": "crm", "physical_type": "crm:items", "class": "Item",
+                 "property_map": {}, "storage": "cached", "ttl_secs": 1, "watermark": "updated_at"},
+            ],
+        }}),
+    )
+    .expect("ontology");
+    crate::tools::tool_remember(
+        &k,
+        &json!({"subject": "admin", "roles": ["admin"], "type_name": "crm:items",
+                "properties": {"id": "1"}}),
+    )
+    .expect("row");
+    let subject = crate::Subject::with_roles("admin", &["admin"]).internal();
+    let mut props = BTreeMap::new();
+    props.insert("source".into(), Value::Text("crm".into()));
+    props.insert("physical_type".into(), Value::Text("crm:items".into()));
+    props.insert("run_id".into(), Value::Text("r1".into()));
+    props.insert("truncated".into(), Value::Bool(false));
+    props.insert("imported".into(), Value::Int(3));
+    props.insert(
+        "as_of_ms".into(),
+        Value::Int(crate::sources::import::now_ms() - 10_000),
+    );
+    k.write_source_freshness(&subject, "crm", "crm:items", props)
+        .unwrap();
+
+    let answer = crate::tools::query::tool_aikoql(
+        &k,
+        &json!({"query": "MATCH Item RETURN *", "subject": "admin", "roles": ["admin"]}),
+    )
+    .unwrap();
+    assert_eq!(
+        answer["provenance"]["mappings"][0]["ttl_secs"],
+        json!(1),
+        "{answer}"
+    );
+    assert_eq!(
+        answer["provenance"]["mappings"][0]["watermark"],
+        json!("updated_at"),
+        "{answer}"
+    );
+    assert_eq!(
+        answer["provenance"]["mappings"][0]["freshness"]["stale"],
+        json!(true),
+        "{answer}"
+    );
 }

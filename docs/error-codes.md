@@ -133,13 +133,14 @@ clients and duplicates `next`.
 | ACCESS_DENIED | no | "access denied", "unauthorized", "login required" | ACL refusal (sv-suite) |
 | VERSION_CONFLICT | yes | "version conflict", "conflict" | OCC write at a stale version (sv-suite) |
 | NOT_FOUND | no | "not_found", "not found", "notfound" | get of an unknown KOID (cl01f) |
-| VALIDATION_ERROR | no | "missing", "invalid", "bad" | get without a koid (cl01f) |
-| RATE_LIMITED | yes | "rate", "too many" | rate-limit refusal |
+| VALIDATION_ERROR | no | "missing", "invalid", "bad" | get without a koid; `filter_secrets` on a KO that is not a document or direct knowledge object |
+| RATE_LIMITED | yes | "rate limit" or "too many requests" | actual rate-limit refusal; words such as "separate" in a parser hint do not make a compile error retryable |
 | TIMEOUT | yes | "timeout", "timed out" | operation timeout |
 | RETRYABLE | yes | "retryable" | kernel retryable error (e.g. similarity during enrichment catch-up) |
 | INTERNAL | no | fallthrough | txn_commit of a never-opened txn (cl01f) |
 | NOT_A_PROGRAM | no | "not a program" | program tool on a non-program KOID |
-| COMPILE_ERROR | no | "compile", "parse", "syntax", "aikoql1" | aikoql parse errors, `AIKOQL1xxx` prefix (cl01f) |
+| COMPILE_ERROR | no | "compile", "parse", "syntax", "aikoql1" | aikoql parse errors, `AIKOQL1xxx` prefix (cl01f); REST `/api/v1/aikoql` returns 400 for these diagnostics |
+| FAILED_PRECONDITION | no | the prefix `FAILED_PRECONDITION` (checked first, like UNKNOWN_ONTOLOGY_CONCEPT) | the request is well formed but the current state refuses it: removing a source an ontology still maps, registering a changed descriptor under an existing name, or changing a source in the server's file (AIKOQL-001, `sources/registry.rs`); REST `409` |
 | NOT_LEADER | yes | "not leader" (checked first) | a write to a node fenced by a newer replication term (MRFC-0080 R4d); carries `leader` — the newer leader's client address — when known (replication_failover.rs) |
 
 RATE_LIMITED, TIMEOUT, VERSION_CONFLICT, RETRYABLE and NOT_A_PROGRAM have

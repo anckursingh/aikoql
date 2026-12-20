@@ -19,7 +19,9 @@ public final class FuzzParseMcpError {
             // The frozen Java truth (the TS SDK agrees): getMessage() carries
             // the [code] decoration itself, where the Go/Python SDKs keep the
             // message raw — a documented divergence for the §16 corpus.
-            String want = Json.jsonStr(o.fields.get("message"));
+            // A malformed non-string message is mapped to the empty message,
+            // never coerced to its JSON number or boolean text.
+            String want = o.fields.get("message") instanceof Json.Str m ? m.v() : "";
             if (!me.getMessage().equals("[" + me.getCode() + "] " + want)) {
                 throw new AssertionError("message altered: " + me.getMessage()
                         + " vs [" + me.getCode() + "] " + want);

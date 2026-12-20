@@ -1,0 +1,8 @@
+{
+  "id": "pr16-schema-history",
+  "pre_fix_commit": "65789bf2",
+  "command": "cargo test -p aikoql --bin aikoql pr16_history_tests -- --nocapture",
+  "captured_at": "2026-12-16T19:53:33Z",
+  "captured_head": "65789bf286572e76674408a4f0ae72d940cf9d22",
+  "exit_code": 101
+}

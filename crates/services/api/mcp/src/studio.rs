@@ -151,6 +151,10 @@ body { font-family: var(--font); background: var(--bg); color: var(--text); heig
 #sidebar:hover nav button .lbl, #sidebar:has(:focus-visible) nav button .lbl { opacity: 1; }
 #sidebar .nav-group { display: none; font-size: 11px; font-weight: 600; letter-spacing: 0.6px; text-transform: uppercase; color: var(--muted); padding: 10px 12px 2px; white-space: nowrap; }
 #sidebar:hover .nav-group, #sidebar:has(:focus-visible) .nav-group { display: block; }
+/* Applications: an application name, then its panels, indented under it. */
+#sidebar .nav-subgroup { display: none; font-size: 10px; font-weight: 600; letter-spacing: 0.5px; text-transform: uppercase; color: var(--muted); padding: 7px 12px 2px 26px; white-space: nowrap; }
+#sidebar:hover .nav-subgroup, #sidebar:has(:focus-visible) .nav-subgroup { display: block; }
+#sidebar nav button.nav-child { padding-left: 24px; }
 #sidebar .user-area { padding: 10px 0; border-top: 1px solid var(--border); width: 100%; text-align: center; flex-shrink: 0; }
 #sidebar .user-badge { font-size: 11px; color: var(--muted); cursor: pointer; white-space: nowrap; }
 #sidebar:hover .user-badge, #sidebar:has(:focus-visible) .user-badge { font-size: 12px; }
@@ -170,6 +174,14 @@ body { font-family: var(--font); background: var(--bg); color: var(--text); heig
 .panel { display: none; }
 .panel.active { display: block; }
 .card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin-bottom: 12px; }
+.review-json { max-height: 320px; max-width: 100%; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; padding: 10px; background: var(--bg); border: 1px solid var(--border); border-radius: 5px; font-size: 11px; }
+#ontology-review input { max-width: 100%; padding: 7px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 5px; }
+.ontology-edit-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 10px; margin: 10px 0; }
+.ontology-edit-grid label { display: block; min-width: 0; font-size: 11px; color: var(--muted); }
+.ontology-edit-grid input, .ontology-edit-grid select, .ontology-edit-grid textarea { display: block; width: 100%; min-width: 0; margin-top: 4px; padding: 7px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 5px; font: 12px var(--font); }
+.ontology-edit-grid textarea { min-height: 84px; font-family: var(--font-mono); }
+.ontology-edit-grid .wide { grid-column: 1 / -1; }
+.ontology-edit-grid input:disabled { color: var(--muted); }
 .card h3 { font-size: 12px; font-weight: 600; color: var(--text); margin-bottom: 10px; }
 .input-row { display: flex; gap: 6px; margin-bottom: 8px; }
 .input-row input, .input-row select { flex: 1; padding: 7px 10px; background: var(--bg); border: 1px solid var(--border); color: var(--text); border-radius: 5px; font-size: 12px; font-family: var(--font); }
@@ -318,8 +330,8 @@ td a:hover { text-decoration: underline; }
 @media (min-width: 1100px) {
   #sidebar { width: 200px; min-width: 200px; align-items: stretch; }
   #sidebar .logo { padding-left: 14px; }
-  #sidebar .logo-text, #sidebar .nav-group { display: inline-block; margin-left: 10px; }
-  #sidebar .nav-group { display: block; margin-left: 0; }
+  #sidebar .logo-text, #sidebar .nav-group, #sidebar .nav-subgroup { display: inline-block; margin-left: 10px; }
+  #sidebar .nav-group, #sidebar .nav-subgroup { display: block; margin-left: 0; }
   #sidebar nav button .lbl { opacity: 1; }
   #sidebar .user-badge { font-size: 12px; }
 }
@@ -334,7 +346,7 @@ td a:hover { text-decoration: underline; }
   #app.nav-open #sidebar { transform: none; visibility: visible; transition: transform 0.18s; }
   #sidebar .logo { padding-left: 14px; }
   #sidebar .logo-text { display: inline-block; margin-left: 10px; }
-  #sidebar .nav-group { display: block; margin-left: 0; }
+  #sidebar .nav-group, #sidebar .nav-subgroup { display: block; margin-left: 0; }
   #sidebar nav button .lbl { opacity: 1; }
   #sidebar .user-badge { font-size: 12px; }
   #nav-backdrop { position: fixed; inset: 0; background: var(--scrim); z-index: 225; }
@@ -389,6 +401,18 @@ td a:hover { text-decoration: underline; }
   <div id="sidebar">
     <div class="logo"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color:var(--accent);vertical-align:middle"><circle cx="6" cy="7" r="2.5"/><circle cx="18" cy="7" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.5 7h7M7.3 9.2l3.4 6.6M16.7 9.2l-3.4 6.6"/></svg><span class="logo-text">aikoql</span></div>
     <nav aria-label="Main" role="navigation">
+      <div class="nav-group" role="presentation">Applications</div>
+      <div class="nav-subgroup" role="presentation">Chat</div>
+      <button class="nav-child" data-panel="ask" title="Chat — grounded answers from your knowledge">
+        <span class="ico"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg></span><span class="lbl">Chat</span>
+      </button>
+      <div class="nav-subgroup" role="presentation">Fabric</div>
+      <button class="nav-child" data-panel="fabric" title="Fabric Catalog — governed data products">
+        <span class="ico"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h9"/><circle cx="18" cy="18" r="2"/></svg></span><span class="lbl">Fabric Catalog</span>
+      </button>
+      <button class="nav-child" data-panel="fabric-query" title="Governed Query — structured request through the fabric">
+        <span class="ico"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h5M8 16h3"/></svg></span><span class="lbl">Governed Query</span>
+      </button>
       <div class="nav-group" role="presentation">Work</div>
       <button class="active" data-panel="query" title="Query Editor">
         <span class="ico"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/></svg></span><span class="lbl">Query Editor</span>
@@ -413,9 +437,6 @@ td a:hover { text-decoration: underline; }
       </button>
       <button data-panel="documents" title="Document Explorer">
         <span class="ico"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M9 12h6M9 16h6"/></svg></span><span class="lbl">Documents</span>
-      </button>
-      <button data-panel="ask" title="Ask — grounded answers from your knowledge">
-        <span class="ico"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg></span><span class="lbl">Ask</span>
       </button>
       <div class="nav-group" role="presentation">Govern</div>
       <button data-panel="timeline" title="Timeline — MVCC time travel">
@@ -469,10 +490,10 @@ td a:hover { text-decoration: underline; }
             <button class="btn btn-pri" data-click="runQuery">▶ Run</button>
             <button class="btn btn-sec" data-click="explainQuery">Explain Plan</button>
             <button class="btn btn-sec btn-sm" data-click="streamQuery" title="Runs the query, then shows the rows in chunks of 100 — paged in the browser (client-side), not a server stream">Chunked</button>
-            <select id="query-tenant" style="padding:5px 8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:11px;font-family:var(--font);">
+            <select id="query-tenant" data-change="invalidateQueryContext" style="padding:5px 8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:11px;font-family:var(--font);">
               <option value="">Default tenant</option>
             </select>
-            <label class="tenant-ctx" title="Show each source's own column names instead of the ontology's"><input type="checkbox" id="query-raw"> Raw names</label>
+            <label class="tenant-ctx" title="Show each source's own column names instead of the ontology's"><input type="checkbox" id="query-raw" data-change="invalidateQueryContext"> Raw names</label>
           </div>
         </div>
         <div id="query-results"></div>
@@ -492,8 +513,8 @@ td a:hover { text-decoration: underline; }
       <div class="panel" id="panel-graph">
         <div id="graph-area">
           <div class="graph-toolbar">
-            <input type="text" id="graph-search" placeholder="KOID hex or type name..." />
-            <select id="graph-tenant" data-change="loadGraph"><option value="">All tenants</option></select>
+            <input type="text" id="graph-search" data-input="invalidateGraphContext" placeholder="KOID hex or type name..." />
+            <select id="graph-tenant" data-change="graphTenantChanged"><option value="">All tenants</option></select>
             <button class="btn btn-pri btn-sm" data-click="loadGraph">Search</button>
             <button class="btn btn-sec btn-sm" data-click="loadGraphAll">View All</button>
             <select id="graph-document" data-change="graphPickDocument" aria-label="Show one saved document" style="display:none;"></select>
@@ -524,12 +545,41 @@ td a:hover { text-decoration: underline; }
 
       <!-- ── Ontology ── -->
       <div class="panel" id="panel-ontology">
+        <div class="card" id="ontology-scope">
+          <label>Ontology tenant <select id="ontology-tenant" data-change="loadOntologyPanel"><option value="">Global</option></select></label>
+          <p style="font-size:11px;color:var(--muted);">Review, edit, publish, and inspect this tenant's ontology below.</p>
+          <div id="ontology-status"><div class="loading">Loading ontology...</div></div>
+          <div id="ontology-write-status" role="status" aria-live="polite"></div>
+        </div>
+        <div class="card" id="ontology-review">
+          <h3>Review discovery evidence</h3>
+          <p style="font-size:11px;color:var(--muted);">Open a recorded discovery run, inspect each proposed definition and its evidence, then request review or decide. A changed proposal or evidence is refused at decision time.</p>
+          <label>Run ID <input id="ontology-review-run" class="mono" data-input="reviewRunInputChanged" aria-label="Discovery run ID" size="42" autocomplete="off"></label>
+          <button class="btn btn-sec btn-sm" data-click="loadReviewRun">Load run</button>
+          <div id="ontology-review-status" role="status" aria-live="polite"></div>
+          <div id="ontology-review-list" role="region" aria-label="Run proposals"></div>
+          <div id="ontology-review-detail" role="region" aria-label="Proposal and evidence"></div>
+        </div>
+        <div class="card" id="ontology-editor">
+          <h3>Edit ontology</h3>
+          <p style="font-size:11px;color:var(--muted);">Choose one class, relationship, mapping or metric. Check the draft with the server, then publish it against the revision shown above. The full JSON editor is under Advanced.</p>
+          <div class="ontology-edit-grid">
+            <label>Section <select id="ontology-edit-section" data-change="ontologyEditorSectionChanged"><option value="classes">Classes</option><option value="relationships">Relationships</option><option value="mappings">Mappings</option><option value="metrics">Metrics</option></select></label>
+            <label>Element <select id="ontology-edit-item" data-change="ontologyEditorItemChanged"></select></label>
+            <label>Namespace <input id="ontology-edit-namespace" data-input="ontologyEditorChanged" autocomplete="off"></label>
+            <label>Semantic version <input id="ontology-edit-version" data-input="ontologyEditorChanged" autocomplete="off"></label>
+          </div>
+          <div id="ontology-edit-fields" class="ontology-edit-grid"></div>
+          <button class="btn btn-sec btn-sm" id="ontology-edit-validate" data-click="validateOntologyDraft">Check draft</button>
+          <button class="btn btn-pri btn-sm" id="ontology-edit-publish" data-click="publishOntologyDraft" disabled>Publish checked draft</button>
+          <div id="ontology-edit-result" role="status" aria-live="polite"></div>
+        </div>
         <div class="card" id="ontology-interchange">
           <h3>Import preview</h3>
           <p style="font-size:11px;color:var(--muted);">Inspect an Ossie or dbt declaration and its conversion losses. Preview does not publish an ontology.</p>
-          <label>Format <select id="interchange-format"><option value="ossie_0_3">Ossie 0.3.0.dev0</option><option value="dbt_1_12">dbt Core 1.12</option></select></label>
-          <label>Source bindings (JSON object) <textarea id="interchange-bindings" rows="2" aria-label="Source bindings">{}</textarea></label>
-          <label>Declaration <textarea id="interchange-document" rows="8" aria-label="Interchange declaration"></textarea></label>
+          <label>Format <select id="interchange-format" data-change="invalidateInterchangePreview"><option value="ossie_0_3">Ossie 0.3.0.dev0</option><option value="dbt_1_12">dbt Core 1.12</option></select></label>
+          <label>Source bindings (JSON object) <textarea id="interchange-bindings" data-input="invalidateInterchangePreview" rows="2" aria-label="Source bindings">{}</textarea></label>
+          <label>Declaration <textarea id="interchange-document" data-input="invalidateInterchangePreview" rows="8" aria-label="Interchange declaration"></textarea></label>
           <button class="btn btn-pri btn-sm" data-click="interchangePreview">Preview</button>
           <div id="interchange-report" role="status" aria-live="polite"></div>
           <div id="interchange-loss-detail" role="status" aria-live="polite"></div>
@@ -537,8 +587,6 @@ td a:hover { text-decoration: underline; }
         <div class="card">
           <h3>Ontology Definition</h3>
           <p style="font-size:11px;color:var(--muted);margin-bottom:12px;">Each ontology defines classes, relationships, property types, and source mappings for semantic querying across PostgreSQL, Neo4j, MongoDB, and Knowledge Objects.</p>
-          <label style="font-size:11px;color:var(--muted);">Tenant <select id="ontology-tenant" data-change="loadOntologyPanel"><option value="">Global</option></select></label>
-          <div id="ontology-status"><div class="loading">Loading ontology...</div></div>
           <div id="ontology-classes"></div>
           <div id="ontology-relationships"></div>
           <div id="ontology-mappings"></div>
@@ -546,14 +594,24 @@ td a:hover { text-decoration: underline; }
           <button class="btn btn-sm" data-click="checkOntology">Check</button>
           <div id="ontology-check" role="status" aria-live="polite"></div>
         </div>
+        <div class="card" id="semantic-playground">
+          <h3>Try a semantic query</h3>
+          <p style="font-size:11px;color:var(--muted);">Use the ontology tenant selected above. Semantic mode resolves class and canonical property names through the published mappings. Raw mode shows each source's physical names. Ctrl/Cmd+Enter runs the query.</p>
+          <label for="semantic-playground-query">Query</label>
+          <textarea id="semantic-playground-query" data-input="invalidateSemanticPlayground" rows="3" placeholder="MATCH Customer RETURN *" spellcheck="false"></textarea>
+          <label><input id="semantic-playground-raw" data-change="invalidateSemanticPlayground" type="checkbox"> Use raw physical names</label>
+          <button class="btn btn-pri btn-sm" data-click="runSemanticPlayground">Run</button>
+          <button class="btn btn-sec btn-sm" data-click="explainSemanticPlayground">Explain mappings</button>
+          <div id="semantic-playground-result" role="status" aria-live="polite"></div>
+        </div>
         <div class="card" id="ontology-ask">
           <h3>Ask a metric</h3>
           <p style="font-size:11px;color:var(--muted);margin-bottom:8px;">Answers one question over the published ontology, reading rows as you. A question it cannot answer says why, with every reason that applies; <b>Answerable?</b> decides that without reading a row.</p>
           <label style="font-size:11px;color:var(--muted);">Metric <select id="metric-ask-metric" data-change="askMetricChanged" aria-label="Metric to ask"></select></label>
-          <label style="font-size:11px;color:var(--muted);">Group by <select id="metric-ask-group" multiple size="3" aria-label="Dimensions to group by"></select></label>
-          <label style="font-size:11px;color:var(--muted);">From <input id="metric-ask-from" type="date" aria-label="From date (inclusive)"></label>
-          <label style="font-size:11px;color:var(--muted);">To <input id="metric-ask-to" type="date" aria-label="To date (exclusive)"></label>
-          <label style="font-size:11px;color:var(--muted);">Grain <select id="metric-ask-grain" aria-label="Time grain"><option value="">none</option><option>day</option><option>week</option><option>month</option><option>quarter</option><option>year</option><option>hour</option></select></label>
+          <label style="font-size:11px;color:var(--muted);">Group by <select id="metric-ask-group" data-change="invalidateMetricResult" multiple size="3" aria-label="Dimensions to group by"></select></label>
+          <label style="font-size:11px;color:var(--muted);">From <input id="metric-ask-from" data-input="invalidateMetricResult" type="date" aria-label="From date (inclusive)"></label>
+          <label style="font-size:11px;color:var(--muted);">To <input id="metric-ask-to" data-input="invalidateMetricResult" type="date" aria-label="To date (exclusive)"></label>
+          <label style="font-size:11px;color:var(--muted);">Grain <select id="metric-ask-grain" data-change="invalidateMetricResult" aria-label="Time grain"><option value="">none</option><option>day</option><option>week</option><option>month</option><option>quarter</option><option>year</option><option>hour</option></select></label>
           <button class="btn btn-pri btn-sm" data-click="askMetric">Ask</button>
           <button class="btn btn-sm" data-click="askAnswerable">Answerable?</button>
           <div id="metric-ask-result" role="status" aria-live="polite"></div>
@@ -577,14 +635,14 @@ td a:hover { text-decoration: underline; }
         <div class="card" id="ontology-reconcile">
           <h3>Reconcile sources</h3>
           <p style="font-size:11px;color:var(--muted);margin-bottom:8px;">When several sources describe the same thing, <b>Resolve</b> merges rows with an exactly equal key into one entity, records where the sources disagree, and settles each disagreement by the authority you declared (Data Sources → Preview → Authority). Nothing is merged on a near match.</p>
-          <label style="font-size:11px;color:var(--muted);">Class <select id="reconcile-class" aria-label="Class to reconcile"></select></label>
+          <label style="font-size:11px;color:var(--muted);">Class <select id="reconcile-class" data-change="invalidateReconcileResult" aria-label="Class to reconcile"></select></label>
           <button class="btn btn-pri btn-sm" id="reconcile-run" data-click="resolveClass">Resolve</button>
           <div id="reconcile-result" role="status" aria-live="polite"></div>
         </div>
         <details class="card">
           <summary><b>Advanced: Create / Replace Ontology</b> <span style="font-size:11px;color:var(--muted);">(raw definition)</span></summary>
           <p style="font-size:11px;color:var(--muted);margin-bottom:8px;">Paste an ontology definition as YAML-like JSON. Saves to the tenant chosen above (Global by default); an existing ontology there is replaced.</p>
-          <textarea id="ontology-yaml-input" style="width:100%;min-height:240px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:5px;padding:10px;font-size:11px;font-family:'JetBrains Mono',monospace;" placeholder='{
+          <textarea id="ontology-yaml-input" data-input="advancedEditorChanged" style="width:100%;min-height:240px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:5px;padding:10px;font-size:11px;font-family:'JetBrains Mono',monospace;" placeholder='{
   "namespace": "enterprise",
   "version": "1.0",
   "classes": [
@@ -604,7 +662,7 @@ td a:hover { text-decoration: underline; }
     {"source": "mongodb", "physical_type": "employee", "class": "Employee", "property_map": {"emp_name": "name", "dept_name": "dept"}}
   ]
 }'></textarea>
-          <button class="btn btn-pri" data-click="saveOntology" style="margin-top:8px;">Save Ontology</button>
+          <button class="btn btn-pri" id="ontology-advanced-save" data-click="saveOntology" style="margin-top:8px;" disabled>Save Ontology</button>
           <button class="btn btn-sec" data-click="discoverOntology" style="margin-top:8px;margin-left:4px;">Auto-Discover</button>
           <span id="ontology-save-msg" style="margin-left:12px;font-size:11px;"></span>
         </details>
@@ -686,11 +744,21 @@ td a:hover { text-decoration: underline; }
         </div>
         <div id="sources-list"><div class="loading">Loading sources...</div></div>
         <div class="card" style="margin:12px 0;">
+          <h4>Recorded schema history</h4>
+          <p style="font-size:11px;color:var(--muted);">Look up history by source name, including a source that is no longer configured.</p>
+          <label for="sources-history-source">Source name</label>
+          <input id="sources-history-source" maxlength="128" data-input="sourceHistoryInputChanged" autocomplete="off" placeholder="Source name">
+          <button class="btn btn-sec btn-sm" data-click="lookupSourceSchemaTables">Recorded tables</button>
+          <button class="btn btn-sec btn-sm" data-click="lookupSourceSchemaTables" data-legacy="true">Legacy unverified</button>
+        </div>
+        <div class="card" style="margin:12px 0;">
           <button class="btn btn-sec btn-sm" data-click="previewSourceOntology">Preview ontology for the checked sources</button>
+          <button class="btn btn-sec btn-sm" data-click="recordSourceProposals">Record proposals for review</button>
           <div id="sources-msg" style="margin-top:8px;font-size:12px;" role="status"></div>
         </div>
         <div id="sources-result"></div>
         <div id="sources-preview"></div>
+        <div class="card" id="sources-schema-history" role="region" aria-label="Source schema history" style="display:none;"></div>
       </div>
 
       <!-- ── Ask ── -->
@@ -702,11 +770,52 @@ td a:hover { text-decoration: underline; }
           <div id="ask-model" style="font-size:11px;color:var(--muted);"></div>
         </div>
         <div class="card" id="ask-form" style="margin-bottom:12px;">
-          <label style="font-size:11px;color:var(--muted);">Tenant <select id="ask-tenant"><option value="">All tenants</option></select></label>
-          <textarea id="ask-question" rows="3" maxlength="2000" placeholder="Ask a question… (Ctrl/Cmd+Enter to send)" style="width:100%;margin-top:8px;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:12px;box-sizing:border-box;"></textarea>
+          <label style="font-size:11px;color:var(--muted);">Tenant <select id="ask-tenant" data-change="invalidateAskContext"><option value="">All tenants</option></select></label>
+          <textarea id="ask-question" data-input="invalidateAskContext" rows="3" maxlength="2000" placeholder="Ask a question… (Ctrl/Cmd+Enter to send)" style="width:100%;margin-top:8px;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:12px;box-sizing:border-box;"></textarea>
           <div style="margin-top:8px;"><button class="btn btn-pri btn-sm" id="ask-submit" data-click="askQuestion">Ask</button></div>
         </div>
         <div id="ask-result"></div>
+      </div>
+
+      <!-- ── Fabric Catalog (ADR-0008: the fabric mount at /fabric) ── -->
+      <div class="panel" id="panel-fabric">
+        <div class="card" style="margin-bottom:12px;">
+          <h3>Fabric Catalog</h3>
+          <p style="font-size:11px;color:var(--muted);">Governed data products from the fabric service mounted at <code>/fabric</code>. Visibility here is not permission: every query is authorised by the fabric. The signed-in Studio user is the fabric principal for every request in this panel, so the same login works for both products. Requires <code>AIKOQL_FABRIC_URL</code> and <code>AIKOQL_FABRIC_TOKEN</code> (the bridge token) on the server.</p>
+          <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;align-items:center;">
+            <button class="btn btn-pri btn-sm" data-click="fabricLoadCatalog">Refresh catalog</button>
+            <span id="fabric-msg" style="font-size:11px;color:var(--muted);" role="status"></span>
+          </div>
+        </div>
+        <div id="fabric-catalog"><div class="loading">Loading the fabric catalog...</div></div>
+        <div id="fabric-detail" style="margin-top:12px;"></div>
+      </div>
+
+      <!-- ── Governed Query (structured request; no free text reaches the fabric) ── -->
+      <div class="panel" id="panel-fabric-query">
+        <div class="card" style="margin-bottom:12px;">
+          <h3>Governed Query</h3>
+          <p style="font-size:11px;color:var(--muted);">A structured request to the fabric: policy decides first, then the plan's dataset scope is proven, then it executes. The decision shows every control the authorizer did not check, and the compiled plan is returned so you can see exactly what ran. This is not the free-text Query Editor above, and it is not AIKOQL's own permission model.</p>
+        </div>
+        <div class="card" style="margin-bottom:12px;">
+          <label style="font-size:11px;color:var(--muted);">Entity (published class)
+            <input id="fabric-entity" type="text" placeholder="District" autocomplete="off" data-input="fabricInvalidateQuery" style="width:100%;margin-top:4px;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:12px;font-family:var(--font-mono);" />
+          </label>
+          <label style="font-size:11px;color:var(--muted);display:block;margin-top:8px;">Datasets (every dataset the plan may read)
+            <select id="fabric-datasets" multiple size="6" data-change="fabricInvalidateQuery" style="width:100%;margin-top:4px;padding:6px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:12px;font-family:var(--font-mono);"></select>
+          </label>
+          <label style="font-size:11px;color:var(--muted);display:block;margin-top:8px;">Limit
+            <input id="fabric-limit" type="number" min="1" value="100" data-input="fabricInvalidateQuery" style="width:120px;margin-top:4px;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;" />
+          </label>
+          <div style="margin-top:10px;"><button class="btn btn-pri btn-sm" data-click="fabricRunQuery">Run governed query</button>
+            <span id="fabric-query-msg" style="margin-left:8px;font-size:11px;color:var(--muted);" role="status"></span></div>
+        </div>
+        <div class="card" style="margin-bottom:12px;">
+          <div id="fabric-trace" style="font-size:11px;color:var(--muted);">No request yet.</div>
+          <p style="font-size:11px;color:var(--muted);margin-top:8px;">Only reaching <b>Provenance</b> means the query executed. A policy denial stops at the policy step; an unproven dataset scope stops before execution.</p>
+        </div>
+        <div id="fabric-result"></div>
+        <pre id="fabric-plan" class="pre-box" style="margin-top:12px;">The compiled plan appears here after an allowed query.</pre>
       </div>
 
       <!-- ── Administration ── -->
@@ -805,6 +914,7 @@ td a:hover { text-decoration: underline; }
 </div>
 
 <script src="/studio/assets/app.js"></script>
+<script src="/studio/assets/fabric.js"></script>
 </body>
 </html>"##;
 
@@ -813,6 +923,9 @@ td a:hover { text-decoration: underline; }
 pub(crate) const APP_JS: &str = include_str!("../assets/studio/app.js");
 pub(crate) const EDITOR_JS: &str = include_str!("../assets/studio/editor.js");
 pub(crate) const VIS_JS: &str = include_str!("../assets/studio/vis-network.js");
+/// The fabric panel's script (ADR-0008 in the fabric repository): served to the same origin by
+/// http.rs, CSP-safe (no inline handlers; every server value through textContent).
+pub(crate) const FABRIC_JS: &str = include_str!("../assets/studio/fabric.js");
 
 /// Headers for the Studio page itself (`GET /` and `/studio`). Everything the
 /// page loads is same-origin (vendored scripts, `/api/*`), so scripts and
@@ -911,7 +1024,16 @@ const SSO_LOGIN_HTML: &str =
 #[cfg(test)]
 pub(crate) fn page_for_tests() -> &'static str {
     static PAGE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    PAGE.get_or_init(|| [STUDIO_HTML, APP_JS, SSO_LOGIN_HTML, AUDIT_EXPORT_HTML].join("\n"))
+    PAGE.get_or_init(|| {
+        [
+            STUDIO_HTML,
+            APP_JS,
+            FABRIC_JS,
+            SSO_LOGIN_HTML,
+            AUDIT_EXPORT_HTML,
+        ]
+        .join("\n")
+    })
 }
 
 #[cfg(test)]
@@ -1389,10 +1511,17 @@ mod tests {
             !page_for_tests().contains("MATCH%20Ontology"),
             "the panel must not pick an arbitrary Ontology row"
         );
-        let a = page_for_tests()
+        // Git's Windows checkout may give the embedded app.js CRLF line endings.
+        let page = page_for_tests().replace("\r\n", "\n");
+        let a = page
             .find("async function saveOntology()")
             .expect("saveOntology");
-        let body = &page_for_tests()[a..a + 1800];
+        let end = page[a..]
+            .find("\n}\n\n// ═")
+            .expect("saveOntology section end")
+            + a
+            + 2;
+        let body = &page[a..end];
         assert!(body.contains("/api/v1/ontology"), "{body}");
         assert!(body.contains("expected_version"), "{body}");
         assert!(!body.contains("/api/v1/remember"), "{body}");
@@ -1528,6 +1657,26 @@ mod tests {
         assert!(
             !page_for_tests().contains("https://") && !page_for_tests().contains("http://"),
             "the page references an external origin"
+        );
+        let sources: Vec<_> = STUDIO_HTML
+            .split("<script")
+            .skip(1)
+            .map(|script| {
+                let tag = script.split('>').next().unwrap();
+                tag.split_once(" src=\"")
+                    .and_then(|(_, tail)| tail.split_once('\"'))
+                    .expect("a Studio script has a quoted src")
+                    .0
+            })
+            .collect();
+        assert_eq!(
+            sources,
+            [
+                "/studio/assets/vis-network.js",
+                "/studio/assets/editor.js",
+                "/studio/assets/app.js",
+                "/studio/assets/fabric.js"
+            ]
         );
         for asset in ["/studio/assets/editor.js", "/studio/assets/vis-network.js"] {
             assert!(page_for_tests().contains(asset), "{asset} not referenced");
@@ -1860,6 +2009,48 @@ mod tests {
     }
 
     #[test]
+    fn applications_group_nests_chat_and_fabric() {
+        let page = page_for_tests();
+        let start = page.find("<nav").expect("nav");
+        let nav = &page[start..start + page[start..].find("</nav>").expect("nav close")];
+        let apps = nav.find(">Applications<").expect("Applications group");
+        let work = nav.find(">Work<").expect("Work group");
+        assert!(apps < work, "Applications must be the first product group");
+
+        let chat = nav.find(">Chat<").expect("Chat application");
+        let ask = nav.find("data-panel=\"ask\"").expect("Chat panel");
+        assert!(
+            chat < ask && ask < work,
+            "Chat must sit under Applications and above Work"
+        );
+
+        let fabric = nav.find(">Fabric<").expect("Fabric application");
+        let catalog = nav.find("data-panel=\"fabric\"").expect("Fabric Catalog");
+        let query = nav
+            .find("data-panel=\"fabric-query\"")
+            .expect("Governed Query");
+        assert!(
+            chat < fabric && fabric < catalog && catalog < query && query < work,
+            "the Fabric panels must sit under the Fabric application"
+        );
+
+        // The old placement must be gone: Work no longer lists Chat.
+        let govern = nav.find(">Govern<").expect("Govern group");
+        let work_segment = &nav[work..govern];
+        assert!(
+            !work_segment.contains("data-panel=\"ask\""),
+            "Chat is still listed under Work"
+        );
+
+        // The hierarchy is visible, not only semantic: application names and indented children.
+        assert!(
+            page.contains("#sidebar .nav-subgroup"),
+            "no application name style"
+        );
+        assert!(page.contains("button.nav-child"), "no nested-panel style");
+    }
+
+    #[test]
     fn the_page_is_keyboard_and_motion_friendly() {
         let page = page_for_tests();
         assert!(page.contains(":focus-visible"), "a visible focus ring");
@@ -1887,6 +2078,52 @@ mod tests {
         assert!(
             page.contains("^#\\/") || page.contains("startsWith('#/')"),
             "the router must only claim #/panel hashes"
+        );
+    }
+
+    #[test]
+    fn the_fabric_panel_is_mounted_same_origin_and_csp_safe() {
+        let page = page_for_tests();
+        for needle in [
+            "data-panel=\"fabric\"",
+            "data-panel=\"fabric-query\"",
+            "id=\"panel-fabric\"",
+            "id=\"panel-fabric-query\"",
+            "/studio/assets/fabric.js",
+        ] {
+            assert!(
+                page.contains(needle),
+                "fabric panel piece missing: {needle}"
+            );
+        }
+        // The panel must use the same-origin mount, never a cross-origin URL: the Studio CSP
+        // (connect-src 'self') is not relaxed for it.
+        assert!(
+            !FABRIC_JS.contains("http://") && !FABRIC_JS.contains("https://"),
+            "the fabric panel references an external origin"
+        );
+        // Every server value goes through textContent; markup string building would need esc()
+        // and a lint the panel does not have.
+        assert!(
+            !FABRIC_JS.contains("innerHTML") && !FABRIC_JS.contains("document.write"),
+            "the fabric panel builds markup from strings"
+        );
+        assert!(
+            FABRIC_JS.contains("textContent"),
+            "the fabric panel does not use textContent"
+        );
+        // The decision must stay visible at the one place a reader looks for it.
+        assert!(
+            FABRIC_JS.contains("Controls NOT checked") && FABRIC_JS.contains("provenance_gap"),
+            "the panel does not surface unenforced controls and the provenance gap"
+        );
+        assert!(
+            FABRIC_JS.contains("source_preview"),
+            "the preview is not labelled as raw rows"
+        );
+        assert!(
+            FABRIC_JS.contains("SOURCE_DB_UNAVAILABLE"),
+            "the panel does not explain a stopped source database"
         );
     }
 
@@ -2529,6 +2766,23 @@ mod tests {
             depths.len(),
             1,
             "panels open at different nesting depths: {depths:?}"
+        );
+    }
+
+    #[test]
+    fn served_studio_exposes_the_fabric_application() {
+        let page = page_for_tests();
+        assert!(
+            page.contains("data-panel=\"fabric\""),
+            "Fabric must be in Studio navigation"
+        );
+        assert!(
+            page.contains("id=\"panel-fabric\""),
+            "the Fabric panel must be served"
+        );
+        assert!(
+            page.contains("/studio/assets/fabric.js"),
+            "the panel script must be served from this origin"
         );
     }
 }

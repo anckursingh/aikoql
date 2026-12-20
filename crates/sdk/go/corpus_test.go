@@ -46,6 +46,10 @@ var corpusCaseIDs = []string{
 	"corp-v01", "corp-v02", "corp-v03", "corp-v04", "corp-v05", "corp-w01",
 	"corp-w02", "corp-w03", "corp-w04", "corp-w05", "corp-w06", "corp-w07",
 	"corp-w08", "corp-w09", "corp-w10", "corp-w11", "corp-w12",
+	"corp-g01", "corp-g02", "corp-g03", "corp-g04", "corp-g05", "corp-g06",
+	"corp-g07", "corp-g08", "corp-g09", "corp-g10", "corp-g11", "corp-g12",
+	"corp-g13", "corp-g14", "corp-g15", "corp-g16", "corp-g17", "corp-g18",
+	"corp-g19",
 }
 
 // The frozen §16 surfaces.
@@ -55,6 +59,7 @@ var corpusSurfaces = map[string]bool{
 	"tool_envelope": true, "rpc_codes": true, "identity": true,
 	"tools_page": true, "preflight": true, "schema_profile": true,
 	"query_args": true, "stream_rows": true,
+	"source_args": true,
 }
 
 // The §16 stream the notify verdicts run against (the Go loop's
@@ -175,6 +180,25 @@ func corpusEvaluate(surface string, input json.RawMessage) (string, error) {
 			nextV = next
 		}
 		out, err := json.Marshal(map[string]any{"names": names, "next": nextV, "schemas": schemas})
+		return string(out), err
+	case "source_args":
+		var in struct {
+			Op     string       `json:"op"`
+			Fields SourceParams `json:"fields"`
+		}
+		if err := json.Unmarshal(input, &in); err != nil {
+			return "", err
+		}
+		tool, args, err := sourceArgs(in.Op, in.Fields)
+		if err != nil {
+			var me *McpError
+			if !errors.As(err, &me) {
+				return "", err
+			}
+			out, err := json.Marshal(map[string]string{"error": me.Code})
+			return string(out), err
+		}
+		out, err := json.Marshal(map[string]any{"tool": tool, "arguments": args})
 		return string(out), err
 	case "preflight":
 		var in struct {

@@ -18,7 +18,7 @@ pub mod tx;
 pub use client::{Client, SessionParams, Tls, MIN_SERVER_VERSION};
 pub use embedded::Embedded;
 pub use error::{codes, Error, McpError};
-pub use fuzz::{SessionIdentity, ToolInfo};
+pub use fuzz::{SessionIdentity, SourceParams, ToolInfo};
 pub use tools::{
     decode_schema_profile, decode_stream_chunk, query_args, FindSimilarParams, KnowledgeObject,
     Metrics, QueryMode, QueryParams, RememberParams, Remembered, SchemaProfile, SchemaTypeInfo,

@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { classifyID, decodeSessionIdentity, decodeToolEnvelope, decodeToolsPage, missingTools, parseVersion, parseWire, rpcError, streamNotify } from "../src/client.ts";
+import { classifyID, decodeSessionIdentity, decodeToolEnvelope, decodeToolsPage, missingTools, parseVersion, parseWire, rpcError, sourceArgs, streamNotify } from "../src/client.ts";
 import { McpError } from "../src/error.ts";
 import { decodeSchemaProfile } from "../src/schema.ts";
 import { buildQueryArgs, type QueryParams } from "../src/query.ts";
@@ -47,8 +47,12 @@ const CASE_IDS = [
   "corp-v01", "corp-v02", "corp-v03", "corp-v04", "corp-v05", "corp-w01",
   "corp-w02", "corp-w03", "corp-w04", "corp-w05", "corp-w06", "corp-w07",
   "corp-w08", "corp-w09", "corp-w10", "corp-w11", "corp-w12",
-];;
-const SURFACES = ["version", "rpc_error", "response_id", "nonfinite", "notify", "correlation", "tool_envelope", "rpc_codes", "identity", "tools_page", "preflight", "schema_profile", "query_args"];
+  "corp-g01", "corp-g02", "corp-g03", "corp-g04", "corp-g05", "corp-g06",
+  "corp-g07", "corp-g08", "corp-g09", "corp-g10", "corp-g11", "corp-g12",
+  "corp-g13", "corp-g14", "corp-g15", "corp-g16", "corp-g17", "corp-g18",
+  "corp-g19",
+];
+const SURFACES = ["version", "rpc_error", "response_id", "nonfinite", "notify", "correlation", "tool_envelope", "rpc_codes", "identity", "tools_page", "preflight", "schema_profile", "query_args", "stream_rows", "source_args"];
 
 function load(): { cases: Array<{ id: string; surface: string; input: unknown; expected: Record<string, unknown> }> } {
   let raw: string;
@@ -105,6 +109,17 @@ function classify(surface: string, input: unknown): unknown {
         return { names: tools.map((t) => t.name), next, schemas: tools.map((t) => t.inputSchema) };
       } catch (e) {
         if (e instanceof McpError) return "malformed";
+        throw e;
+      }
+    }
+    case "source_args": {
+      // sourceArgs (client.ts) — what the typed source* methods send
+      const p = input as { op: string; fields: Record<string, unknown> };
+      try {
+        const [tool, args] = sourceArgs(p.op, p.fields);
+        return { tool, arguments: args };
+      } catch (e) {
+        if (e instanceof McpError) return { error: e.code };
         throw e;
       }
     }
@@ -182,5 +197,28 @@ test("the §16 corpus pin", () => {
     const got = classify(c.surface, c.input);
     const want = c.expected.typescript;
     assert.deepEqual(got, want, `case ${c.id} (${c.surface}): typescript column drift — got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
+  }
+});
+
+test("sourceArgs seeded fuzz: a refusal never repeats the connection; a call sends only a reference (AIKOQL-001)", () => {
+  let seed = 1;
+  const next = () => (seed = (seed * 1103515245 + 12345) % 2147483648);
+  const pick = <T,>(xs: T[]): T => xs[next() % xs.length]!;
+  const ops = ["register", "update", "remove", "list", "drop", ""];
+  const conns = ["", "env:X", "file:/s/x", "postgres://u:SECRETCANARY@h/x", "password=SECRETCANARY", " env:X", "ENV:X", "env:", "SECRETCANARY", undefined];
+  for (let i = 0; i < 5000; i++) {
+    const op = pick(ops);
+    const p: Record<string, unknown> = { name: pick(["", "crm", undefined]), kind: pick(["", "sqlite"]), connection: pick(conns), tenant: pick([undefined, "acme"]) };
+    if (next() % 3 === 0) p.options = { [pick(["sample_limit", "connection", "name", "x"])]: next() % 9 };
+    let out: [string, Record<string, unknown>];
+    try {
+      out = sourceArgs(op, p);
+    } catch (e) {
+      assert.ok(e instanceof McpError && e.code === "INVALID_ARGUMENT" && !e.message.includes("SECRETCANARY"), `${op} ${JSON.stringify(p)}`);
+      continue;
+    }
+    assert.equal(out[0], `source_${op}`);
+    const c = out[1].connection;
+    assert.ok(c === undefined || (typeof c === "string" && (c.startsWith("env:") || c.startsWith("file:"))), String(c));
   }
 });

@@ -6,6 +6,13 @@ snapshot_redesign.rs (snp000). Two protocol generations are documented:
 the shipped P3-M3 protocol and the M33 redesign. The RED tests for M33
 cite the sections below.
 
+Public CLI, REST/MCP and shell backups reserve a new destination directory
+atomically before calling `snapshot_to`. The first backup in a second uses
+`<db>.backup.<seconds>`; another backup in that second receives a numeric
+suffix. An explicit shell backup destination must be new. The engine accepts
+an already-created empty directory so the reserving caller owns the snapshot
+path throughout copy and marker publication.
+
 ## Old protocol (P3-M3, PR6-007 matrix)
 
 `snapshot_to` held the state READ lock and the wal mutex across the
