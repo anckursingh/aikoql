@@ -941,13 +941,22 @@ pub(crate) fn document_graph(
     k: &Kernel,
     subject: &Subject,
     doc_hex: &str,
+    expected_tenant: Option<&str>,
     kind: &str,
     offset: usize,
     limit: usize,
 ) -> Result<String, String> {
     let koid = KOID::from_hex(doc_hex).map_err(|e| format!("bad koid: {e}"))?;
     let ctx = KnowledgeContext::from(subject.clone());
-    let doc_ko = k.get(ctx, &koid).map_err(|e| e.to_string())?;
+    let doc_ko = k.get(ctx, &koid).map_err(|e| match e {
+        aikoql_kernel::KError::NotFound(_) | aikoql_kernel::KError::AccessDenied { .. } => {
+            "document not found in selected tenant".to_string()
+        }
+        other => other.to_string(),
+    })?;
+    if expected_tenant.is_some_and(|tenant| doc_ko.metadata.tenant.as_deref() != Some(tenant)) {
+        return Err("document not found in selected tenant".into());
+    }
     sha_of(&doc_ko)?; // a document, not any object
     let tenant = tenant_of(&doc_ko);
     let ty = match kind {
@@ -1730,7 +1739,7 @@ mod tests {
         let (mut seen, mut offset) = (std::collections::BTreeSet::new(), 0usize);
         loop {
             let v: J = serde_json::from_str(
-                &document_graph(&k, &admin, &ko.koid.to_hex(), "entity", offset, 3).unwrap(),
+                &document_graph(&k, &admin, &ko.koid.to_hex(), None, "entity", offset, 3).unwrap(),
             )
             .unwrap();
             assert_eq!(v["view"]["total"], total_entities, "{v}");
@@ -1765,8 +1774,21 @@ mod tests {
             }
         }
         assert_eq!(seen.len(), total_entities, "paging reaches every entity");
+        assert!(
+            document_graph(
+                &k,
+                &admin,
+                &ko.koid.to_hex(),
+                Some("different-tenant"),
+                "entity",
+                0,
+                3
+            )
+            .is_err(),
+            "a document view must honor the selected tenant before reading its graph"
+        );
         let v: J = serde_json::from_str(
-            &document_graph(&k, &admin, &ko.koid.to_hex(), "page", 0, 100).unwrap(),
+            &document_graph(&k, &admin, &ko.koid.to_hex(), None, "page", 0, 100).unwrap(),
         )
         .unwrap();
         assert_eq!(v["view"]["total"], PAGES);
@@ -2066,7 +2088,9 @@ mod tests {
         let r = tool_document_uncommit(&k, &args).map(|j| j.to_string());
         assert!(refused(r.clone()), "{r:?}");
         assert!(refused(list_objects(&k, &args).map(|j| j.to_string())));
-        assert!(refused(document_graph(&k, &admin, &stray, "page", 0, 10)));
+        assert!(refused(document_graph(
+            &k, &admin, &stray, None, "page", 0, 10
+        )));
         let after = k
             .get(
                 KnowledgeContext::from(admin),

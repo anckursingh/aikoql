@@ -1,0 +1,25 @@
+PASS - Resolve is offered for the class that has authority 
+PASS - Resolve reports entities and claims 
+PASS - the disagreement is a row naming both values, the winner and the rule 
+PASS - Inspect opens the contradiction in the Inspector 
+PASS - a reload of the preview reports published keys and authority as published, with no Remove 
+PASS - a preview over hostile names shows them as text 
+PASS - hostile table and column names are rendered inertly 
+PASS - no CSP violation and no console error on the Data Sources panel 
+PASS - changing source tenant clears the pending preview and its Publish action 
+PASS - the discovered, reviewed and published Customer class can be certified 
+PASS - the full lifecycle ends in a new rollback revision 
+PASS - Resolve is hidden when the rolled-back ontology declares no authority 
+PASS - Ontology offers structured class, relationship, mapping and metric editors 
+PASS - the editor covers all four semantic sections 
+PASS - an existing class keeps its permanent name 
+PASS - a structured class edit receives server validation before saving 
+PASS - the class edit saves under the loaded revision 
+PASS - structured publish keeps a committed-write acknowledgement after its refresh 
+FAIL - Check draft stays disabled during a structured publish 
+FAIL - a pending structured publish cannot be resubmitted after validation 
+HARNESS ERROR: page.waitForFunction: Timeout 10000ms exceeded.
+    at main (/Users/pukku/coding/aikoql/.claude/worktrees/feature+enterprise-tiers/tests/e2e/studio/run.js:1454:18) {
+  log: [],
+  name: 'TimeoutError'
+}

@@ -46,3 +46,33 @@ test = "sfm009_large_wal_snapshot_has_bounded_rss"
 reason = "whole-process RSS cell — sibling tests in the same binary perturb the peak on CI runners; stays in the local suite (RED archived: docs/red-archive/sfm009.red.log, exit 101)"
 ungated_by = "none"
 verified_at = "8c60d74"
+
+[[gated]]
+test = "interchange_bird_card_games_schema_imports_as_untrusted_proposals"
+reason = "reads prepared CC BY-SA BIRD dev SQLite schema in place; corpus is not checked into the repository"
+ungated_by = "PR 15 local prepared BIRD run"
+verified_at = "2026-12-16 local prepared BIRD dev"
+
+[[gated]]
+test = "interchange_spider_coffee_shop_schema_imports_as_untrusted_proposals"
+reason = "reads prepared Spider SQLite schema in place; corpus is not checked into the repository"
+ungated_by = "PR 15 local prepared Spider run"
+verified_at = "2026-12-16 local prepared Spider"
+
+[[gated]]
+test = "interchange_million_row_source_is_never_read"
+reason = "million-row SQLite source fixture checks proposal creation while source reads are blocked"
+ungated_by = "PR 15 dedicated Linux CI zero-source-read gate"
+verified_at = "2026-12-16 local; CI gate pending"
+
+[[gated]]
+test = "interchange_sqlite_100k_rows_import_after_reviewed_adoption"
+reason = "100k-row source import is a load gate and is too large for the quick laptop test cell"
+ungated_by = "scripts/pr15-interchange-load.sh with isolated AIKOQL_PR15_PG_DSN"
+verified_at = "2026-12-16 local 416.01s"
+
+[[gated]]
+test = "interchange_postgres_100k_rows_and_disconnected_concurrent_retry"
+reason = "requires isolated live PostgreSQL DSN and 100k-row load"
+ungated_by = "scripts/pr15-interchange-load.sh with isolated AIKOQL_PR15_PG_DSN"
+verified_at = "2026-12-16 local 406.48s"

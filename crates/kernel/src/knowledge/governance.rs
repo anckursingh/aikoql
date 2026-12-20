@@ -31,8 +31,41 @@ pub const GOVERNANCE_POLICY_TYPE: &str = "aikoql:governance-policy";
 /// ontology), moved only by publication. Its history is the ontology's activation log.
 pub const ACTIVE_ONTOLOGY_TYPE: &str = "aikoql:active-ontology";
 
+/// A runtime source registration (AIKOQL-001): one record per (tenant, source name), written only
+/// by [`crate::Kernel::write_source_registration`]. It names its connection by reference, never by
+/// value; removal is a new version, so its history is the registration's audit trail.
+pub const SOURCE_REGISTRATION_TYPE: &str = "aikoql:source-registration";
+
+/// A per-container import-freshness record (AIKOQL P1-1): one record per (tenant, source,
+/// physical_type), written by the import path after a successful run, recording the run id,
+/// whether the container was truncated, the row count and the wall-clock time. The record is
+/// rewritten in place on each import, so its history is the container's freshness log.
+pub const SOURCE_FRESHNESS_TYPE: &str = "aikoql:source-freshness";
+
+/// The id of the freshness record for `source.physical_type` in `tenant`: deterministic, so the
+/// next import meets the previous record at the kernel's version check and rewrites it.
+pub fn source_freshness_koid(tenant: Option<&str>, source: &str, physical_type: &str) -> KOID {
+    super::proposal::content_koid(
+        "aikoql:source-freshness/1",
+        &[
+            &super::proposal::tenant_bytes(tenant),
+            source.as_bytes(),
+            physical_type.as_bytes(),
+        ],
+    )
+}
+
+/// The id of the registration of source `name` in `tenant`: one per name and scope, so a second
+/// registration of a name meets the first at the kernel's version check.
+pub fn source_registration_koid(tenant: Option<&str>, name: &str) -> KOID {
+    super::proposal::content_koid(
+        "aikoql:source-registration/1",
+        &[&super::proposal::tenant_bytes(tenant), name.as_bytes()],
+    )
+}
+
 /// Whether objects of `ty` are written only by publication (or, for governance policies, only by
-/// the kernel's policy operations).
+/// the kernel's policy operations, and for source registrations only by the source registry).
 pub fn is_governed_type(ty: &str) -> bool {
     matches!(
         ty,
@@ -42,6 +75,8 @@ pub fn is_governed_type(ty: &str) -> bool {
             | CERTIFICATION_TYPE
             | GOVERNANCE_POLICY_TYPE
             | ACTIVE_ONTOLOGY_TYPE
+            | SOURCE_REGISTRATION_TYPE
+            | SOURCE_FRESHNESS_TYPE
     )
 }
 
@@ -364,6 +399,18 @@ pub struct Adoption {
     pub rationale: Option<String>,
 }
 
+/// Publish a reviewed set of imported declarations as one ontology version.
+#[derive(Clone, Debug)]
+pub struct ImportBatchAdoption {
+    pub context: KnowledgeContext,
+    pub ontology: Option<KOID>,
+    pub expected_version: u64,
+    pub namespace: String,
+    pub version: String,
+    pub proposals: Vec<KOID>,
+    pub rationale: Option<String>,
+}
+
 /// The definition id of a discovered term: lower case, every run of other characters one `_`,
 /// starting with a letter.
 pub fn term_id(term: &str) -> String {
@@ -649,6 +696,11 @@ pub(crate) fn seal(
 
     // the change, from the head read under the write lock
     let mut new = OntologyDef::from_property_map(batch[o].props)?;
+    if matches!(new.origin, Some(super::ontology::OntologyOrigin::Imported))
+        && text(batch[d].props, "kind").as_deref() != Some("import_batch")
+    {
+        return Err(diagnostic_at("ONT-GOV-008", Some(&batch[o].koid), "record"));
+    }
     // the canonical identity is tenant + namespace + ontology: one active-version record each
     let namespace = new.namespace.clone();
     if batch[a].koid != active_pointer_koid(batch[o].tenant, &namespace, &koid)
@@ -837,6 +889,48 @@ fn evidence_ids(props: &PropertyMap, koid: &KOID) -> KResult<Vec<String>> {
     Ok(ids)
 }
 
+/// Entries for the review-state index. Only decisions that the existing review-state reader
+/// recognizes are indexed; unrelated `DECIDES` edges cannot displace a valid decision.
+pub(crate) fn review_decision_index_entries(ko: &KnowledgeObject) -> Option<(i64, Vec<KOID>)> {
+    if ko.metadata.type_name != DECISION_TYPE {
+        return None;
+    }
+    let at = match ko.properties.get("decided_at") {
+        Some(Value::Int(at)) => *at,
+        _ => return None,
+    };
+    let kind = text(&ko.properties, "kind");
+    let batch_evidence: Option<std::collections::HashSet<&str>> =
+        (kind.as_deref() == Some("import_batch")).then(|| match ko.properties.get("evidence") {
+            Some(Value::List(ids)) => ids
+                .iter()
+                .filter_map(|id| match id {
+                    Value::Text(id) => Some(id.as_str()),
+                    _ => None,
+                })
+                .collect(),
+            _ => std::collections::HashSet::new(),
+        });
+    let mut targets = Vec::new();
+    for rel in &ko.relationships {
+        if rel.rel_type != DECIDES || rel.direction != crate::Direction::Outbound {
+            continue;
+        }
+        let hex = rel.target.to_hex();
+        let valid = (kind.as_deref() == Some(ADOPT)
+            && text(&ko.properties, "proposal").as_deref() == Some(hex.as_str()))
+            || batch_evidence
+                .as_ref()
+                .is_some_and(|ids| ids.contains(hex.as_str()))
+            || (text(&ko.properties, "policy").as_deref() == Some(REVIEW_POLICY)
+                && text(&ko.properties, "target").as_deref() == Some(hex.as_str()));
+        if valid {
+            targets.push(rel.target);
+        }
+    }
+    (!targets.is_empty()).then_some((at, targets))
+}
+
 /// A proposal's review state and, while a review is pending, who asked for it: from its newest
 /// review decision.
 pub(crate) fn review_state(reads: &dyn SealReads, target: &KOID) -> KResult<ReviewState> {
@@ -849,9 +943,12 @@ pub(crate) fn review_state(reads: &dyn SealReads, target: &KOID) -> KResult<Revi
         }
         // an adoption is a decision too: a review decided after it is the newer state, so a
         // removal and a re-approval can re-adopt
-        if text(&ko.properties, "kind").as_deref() == Some(ADOPT)
-            && text(&ko.properties, "proposal").as_deref() == Some(&target.to_hex())
-        {
+        let kind = text(&ko.properties, "kind");
+        let adopted_here = (kind.as_deref() == Some(ADOPT)
+            && text(&ko.properties, "proposal").as_deref() == Some(&target.to_hex()))
+            || (kind.as_deref() == Some("import_batch")
+                && matches!(ko.properties.get("evidence"), Some(Value::List(ids)) if ids.contains(&Value::Text(target.to_hex()))));
+        if adopted_here {
             let at = match ko.properties.get("decided_at") {
                 Some(Value::Int(i)) => *i,
                 _ => continue,
@@ -923,6 +1020,9 @@ fn check_adoption(
     evolution: Option<&super::evolution::Evolution>,
     reads: &dyn SealReads,
 ) -> KResult<()> {
+    if text(batch[d].props, "kind").as_deref() == Some("import_batch") {
+        return check_import_batch(batch, (o, d), new, reads);
+    }
     let gov = || diagnostic_at("ONT-GOV-008", Some(&batch[o].koid), "record");
     // what the new version adds to crosswalks, order-free (PR 12): a crosswalk enters only
     // through the adoption of the approved identity proposal whose pair it is
@@ -996,9 +1096,28 @@ fn check_adoption(
                 return Err(gov());
             }
             let id = term_id(&term);
+            let imported_to_hybrid = batch[o].head.is_some_and(|head| {
+                text(&head.properties, "origin").as_deref() == Some("imported")
+                    && new.origin == Some(super::ontology::OntologyOrigin::Hybrid)
+            });
             let only_the_term = evolution.is_some_and(|e| {
-                matches!(e.changes.as_slice(), [c]
-                    if c.section == "terms" && c.element == id && c.kind == ChangeKind::Added)
+                e.changes
+                    .iter()
+                    .filter(|change| {
+                        change.section == "terms"
+                            && change.element == id
+                            && change.kind == ChangeKind::Added
+                    })
+                    .count()
+                    == 1
+                    && e.changes.iter().all(|change| {
+                        (change.section == "terms"
+                            && change.element == id
+                            && change.kind == ChangeKind::Added)
+                            || (imported_to_hybrid
+                                && change.section == "origin"
+                                && change.kind == ChangeKind::Changed)
+                    })
             });
             if !only_the_term {
                 return Err(gov());
@@ -1042,6 +1161,460 @@ fn check_adoption(
     Ok(())
 }
 
+/// Seal an imported batch against the exact approved candidates while the
+/// publication write lock is held. Direct publication cannot forge this kind.
+fn check_import_batch(
+    batch: &[Sealing<'_>],
+    (o, d): (usize, usize),
+    new: &OntologyDef,
+    reads: &dyn SealReads,
+) -> KResult<()> {
+    use super::proposal::{
+        legacy_import_rank, Basis, EvidenceDef, ProposalDef, ProposalKind, RunDef, EVIDENCE_TYPE,
+        PROPOSAL_TYPE, RUN_TYPE,
+    };
+    use std::collections::BTreeSet;
+    let gov = || diagnostic_at("ONT-GOV-008", Some(&batch[o].koid), "record");
+    if text(batch[d].props, "policy").as_deref() != Some(REVIEW_POLICY) {
+        return Err(gov());
+    }
+    let Some(Value::List(ids)) = batch[d].props.get("evidence") else {
+        return Err(gov());
+    };
+    if ids.is_empty() || ids.len() > 10_000 {
+        return Err(gov());
+    }
+    let previous = if let Some(head) = batch[o].head {
+        if head.metadata.type_name != ONTOLOGY_TYPE {
+            return Err(gov());
+        }
+        OntologyDef::from_property_map(&head.properties).map_err(|_| gov())?
+    } else {
+        OntologyDef {
+            namespace: new.namespace.clone(),
+            version: new.version.clone(),
+            ..OntologyDef::default()
+        }
+    };
+    let mut proposals = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut run = None;
+    let policy = policy_in_force(reads, batch[o].tenant, REVIEW_POLICY).map_err(|_| gov())?;
+    for value in ids {
+        let Value::Text(hex) = value else {
+            return Err(gov());
+        };
+        let id = KOID::from_hex(hex).map_err(|_| gov())?;
+        if !seen.insert(id) {
+            return Err(gov());
+        }
+        let head = reads.head(&id)?.ok_or_else(gov)?;
+        if head.metadata.type_name != PROPOSAL_TYPE
+            || head.metadata.tenant.as_deref() != batch[o].tenant
+        {
+            return Err(gov());
+        }
+        let proposal = ProposalDef::from_property_map(&head.properties).map_err(|_| gov())?;
+        if proposal.id(batch[o].tenant).map_err(|_| gov())? != id
+            || proposal.namespace != new.namespace
+            || proposal.basis != Basis::ImportedDeclaration
+            || !matches!(
+                proposal.method.as_str(),
+                "ossie_0_3_import" | "dbt_1_12_import"
+            )
+        {
+            return Err(gov());
+        }
+        let review = review_state(reads, &id)?;
+        let Some(approval_id) = review.decision.filter(|_| review.state == "approved") else {
+            return Err(gov());
+        };
+        let approval = reads.head(&approval_id)?.ok_or_else(gov)?;
+        if approval.metadata.type_name != DECISION_TYPE
+            || approval.metadata.tenant.as_deref() != batch[o].tenant
+            || approval.properties.get("policy_generation")
+                != Some(&Value::Int(policy.generation as i64))
+            || !matches!(approval.properties.get("target_version"),
+                Some(Value::Int(version)) if *version >= 0 && *version as u64 == head.version)
+        {
+            return Err(gov());
+        }
+        if let Some(Value::Map(pins)) = approval.properties.get("evidence_versions") {
+            for (hex, version) in pins {
+                let id = KOID::from_hex(hex).map_err(|_| gov())?;
+                let Some(evidence) = reads.head(&id)? else {
+                    return Err(gov());
+                };
+                if evidence.metadata.tenant.as_deref() != batch[o].tenant
+                    || !matches!(version, Value::Int(want) if *want >= 0 && evidence.version == *want as u64)
+                {
+                    return Err(gov());
+                }
+            }
+            if proposal
+                .evidence_refs
+                .iter()
+                .any(|id| !pins.contains_key(&id.to_hex()))
+            {
+                return Err(gov());
+            }
+        } else {
+            return Err(gov());
+        }
+        if run.is_some_and(|prior| prior != proposal.run) {
+            return Err(gov());
+        }
+        run = Some(proposal.run);
+        match proposal.kind {
+            ProposalKind::Class => "classes",
+            ProposalKind::Property => "property_defs",
+            ProposalKind::Mapping => "mappings",
+            ProposalKind::Relationship => "relationships",
+            ProposalKind::Dimension => "dimensions",
+            ProposalKind::Metric => "metrics",
+            ProposalKind::Term => "terms",
+            ProposalKind::Rule => "rules",
+            ProposalKind::Constraint => "constraints",
+            ProposalKind::Identity => "crosswalks",
+            ProposalKind::OntologyMetadata => "ontology_metadata",
+            _ => return Err(gov()),
+        };
+        if !matches!(proposal.candidate, Value::Map(_)) {
+            return Err(gov());
+        }
+        if proposal.kind == ProposalKind::Identity {
+            let Value::Map(candidate) = &proposal.candidate else {
+                return Err(gov());
+            };
+            for side in ["a", "b"] {
+                let Some(Value::Map(endpoint)) = candidate.get(side) else {
+                    return Err(gov());
+                };
+                let (Some(Value::Text(source)), Some(Value::Text(container))) =
+                    (endpoint.get("source"), endpoint.get("container"))
+                else {
+                    return Err(gov());
+                };
+                if !proposal.source_refs.iter().any(|reference| {
+                    reference.source == *source
+                        && reference.container.as_deref() == Some(container.as_str())
+                }) {
+                    return Err(gov());
+                }
+            }
+        }
+        proposals.push(proposal);
+    }
+    let run_id = run.ok_or_else(gov)?;
+    let run_head = reads.head(&run_id)?.ok_or_else(gov)?;
+    if run_head.metadata.type_name != RUN_TYPE
+        || run_head.metadata.tenant.as_deref() != batch[o].tenant
+    {
+        return Err(gov());
+    }
+    let run_def = RunDef::from_property_map(&run_head.properties).map_err(|_| gov())?;
+    let recorded: BTreeSet<_> = run_def.proposal_ids.iter().copied().collect();
+    let order: Vec<_> = proposals
+        .iter()
+        .map(|proposal| proposal.id(batch[o].tenant).map_err(|_| gov()))
+        .collect::<KResult<_>>()?;
+    let legacy_order_valid = if run_def.proposal_order.is_empty() {
+        let mut last = None;
+        let mut valid = true;
+        for proposal in &proposals {
+            let Some(evidence_id) = proposal
+                .evidence_refs
+                .first()
+                .filter(|_| proposal.evidence_refs.len() == 1)
+            else {
+                valid = false;
+                break;
+            };
+            let Some(evidence_head) = reads.head(evidence_id)? else {
+                valid = false;
+                break;
+            };
+            if evidence_head.metadata.type_name != EVIDENCE_TYPE
+                || evidence_head.metadata.tenant.as_deref() != batch[o].tenant
+            {
+                valid = false;
+                break;
+            }
+            let evidence =
+                EvidenceDef::from_property_map(&evidence_head.properties).map_err(|_| gov())?;
+            let Some(rank) = legacy_import_rank(&proposal.kind, &evidence.subject) else {
+                valid = false;
+                break;
+            };
+            if last.is_some_and(|previous| previous >= rank) {
+                valid = false;
+                break;
+            }
+            last = Some(rank);
+        }
+        valid
+    } else {
+        false
+    };
+    if run_def.id(batch[o].tenant) != run_id
+        || run_def.proposal_count != ids.len() as u64
+        || recorded.len() != run_def.proposal_ids.len()
+        || recorded != seen
+        || if run_def.proposal_order.is_empty() {
+            !legacy_order_valid
+        } else {
+            run_def.proposal_order != order
+        }
+    {
+        return Err(gov());
+    }
+    let ordered_pair = |a: (String, String, String), b: (String, String, String)| {
+        if a <= b {
+            (a, b)
+        } else {
+            (b, a)
+        }
+    };
+    let endpoint_key = |endpoint: &super::ontology::CrosswalkEndpoint| {
+        (
+            endpoint.source.clone(),
+            endpoint.container.clone(),
+            endpoint.field.clone(),
+        )
+    };
+    let prior_pairs: BTreeSet<_> = previous
+        .crosswalks
+        .iter()
+        .map(|crosswalk| ordered_pair(endpoint_key(&crosswalk.a), endpoint_key(&crosswalk.b)))
+        .collect();
+    let new_pairs: BTreeSet<_> = new
+        .crosswalks
+        .iter()
+        .map(|crosswalk| ordered_pair(endpoint_key(&crosswalk.a), endpoint_key(&crosswalk.b)))
+        .collect();
+    if new_pairs.len() != new.crosswalks.len() {
+        return Err(gov());
+    }
+    let mut identities = BTreeSet::new();
+    for proposal in &proposals {
+        if proposal.kind != ProposalKind::Identity {
+            continue;
+        }
+        let Value::Map(candidate) = &proposal.candidate else {
+            return Err(gov());
+        };
+        let endpoint = |side| -> Option<(String, String, String)> {
+            let Value::Map(part) = candidate.get(side)? else {
+                return None;
+            };
+            let field = |key| match part.get(key) {
+                Some(Value::Text(value)) => Some(value.clone()),
+                _ => None,
+            };
+            Some((field("source")?, field("container")?, field("field")?))
+        };
+        let pair = ordered_pair(
+            endpoint("a").ok_or_else(gov)?,
+            endpoint("b").ok_or_else(gov)?,
+        );
+        if !identities.insert(pair.clone())
+            || prior_pairs.contains(&pair)
+            || !new_pairs.contains(&pair)
+        {
+            return Err(gov());
+        }
+    }
+    if new_pairs.difference(&prior_pairs).count() != identities.len() {
+        return Err(gov());
+    }
+    let expected =
+        import_batch_definition(previous, &proposals, &new.version, batch[o].head.is_some())
+            .map_err(|_| gov())?;
+    if &expected != new {
+        return Err(gov());
+    }
+    Ok(())
+}
+
+/// Build the only ontology shape an imported proposal batch may publish.
+pub(crate) fn import_batch_definition(
+    mut base: OntologyDef,
+    proposals: &[super::proposal::ProposalDef],
+    version: &str,
+    extending: bool,
+) -> KResult<OntologyDef> {
+    use super::ontology::{OntologyOrigin, SCHEMA_VERSION, TOP_KEYS};
+    use super::proposal::ProposalKind;
+    use std::collections::BTreeSet;
+    fn identity(section: &str, item: &Value) -> KResult<Vec<Option<String>>> {
+        let fields: &[&str] = match section {
+            "classes" | "property_defs" => &["name"],
+            "relationships" => &["name", "domain"],
+            // OntologyRegistry resolves this pair with last-write-wins.
+            "mappings" => &["source", "physical_type"],
+            "terms" | "metrics" | "dimensions" | "rules" | "constraints" => &["id"],
+            _ => return Err(KError::InvalidObject("unsupported import section".into())),
+        };
+        let Value::Map(map) = item else {
+            return Err(KError::InvalidObject(
+                "import candidate is malformed".into(),
+            ));
+        };
+        fields
+            .iter()
+            .map(|field| match map.get(*field) {
+                Some(Value::Text(value)) => Ok(Some(value.clone())),
+                None if *field == "domain" => Ok(None),
+                _ => Err(KError::InvalidObject(
+                    "import candidate identity is malformed".into(),
+                )),
+            })
+            .collect()
+    }
+    base.version = version.into();
+    base.origin = Some(if extending {
+        OntologyOrigin::Hybrid
+    } else {
+        OntologyOrigin::Imported
+    });
+    base.origin_inferred = Some(false);
+    let mut properties = base.to_property_map();
+    let mut metadata_seen = false;
+    let mut identities: BTreeMap<&str, BTreeSet<Vec<Option<String>>>> = BTreeMap::new();
+    for proposal in proposals {
+        let section = match proposal.kind {
+            ProposalKind::Class => "classes",
+            ProposalKind::Property => "property_defs",
+            ProposalKind::Mapping => "mappings",
+            ProposalKind::Relationship => "relationships",
+            ProposalKind::Dimension => "dimensions",
+            ProposalKind::Metric => "metrics",
+            ProposalKind::Term => "terms",
+            ProposalKind::Rule => "rules",
+            ProposalKind::Constraint => "constraints",
+            ProposalKind::Identity => "crosswalks",
+            ProposalKind::OntologyMetadata => {
+                if metadata_seen {
+                    return Err(KError::InvalidObject("duplicate import metadata".into()));
+                }
+                metadata_seen = true;
+                let Value::Map(metadata) = &proposal.candidate else {
+                    return Err(KError::InvalidObject("invalid import metadata".into()));
+                };
+                if metadata
+                    .keys()
+                    .any(|key| key != "schema_version" && key != "extra")
+                {
+                    return Err(KError::InvalidObject("invalid import metadata".into()));
+                }
+                if let Some(schema) = metadata.get("schema_version") {
+                    let Value::Int(version) = schema else {
+                        return Err(KError::InvalidObject(
+                            "invalid import schema version".into(),
+                        ));
+                    };
+                    if *version < i64::from(base.effective_schema_version())
+                        || *version > i64::from(SCHEMA_VERSION)
+                    {
+                        return Err(KError::InvalidObject(
+                            "invalid import schema version".into(),
+                        ));
+                    }
+                    properties.insert("schema_version".into(), schema.clone());
+                }
+                if let Some(extra) = metadata.get("extra") {
+                    let Value::Map(extra) = extra else {
+                        return Err(KError::InvalidObject("invalid import metadata".into()));
+                    };
+                    for (key, value) in extra {
+                        if !key.starts_with("x_")
+                            || TOP_KEYS.contains(&key.as_str())
+                            || properties
+                                .get(key)
+                                .is_some_and(|existing| existing != value)
+                        {
+                            return Err(KError::InvalidObject(
+                                "invalid import extension key".into(),
+                            ));
+                        }
+                        properties.insert(key.clone(), value.clone());
+                    }
+                }
+                continue;
+            }
+            _ => {
+                return Err(KError::InvalidObject(
+                    "unsupported imported proposal kind".into(),
+                ))
+            }
+        };
+        if section != "crosswalks" {
+            if !identities.contains_key(section) {
+                let mut held = BTreeSet::new();
+                if let Some(value) = properties.get(section) {
+                    let Value::List(items) = value else {
+                        return Err(KError::InvalidObject(
+                            "ontology section is malformed".into(),
+                        ));
+                    };
+                    for item in items {
+                        if !held.insert(identity(section, item)?) {
+                            return Err(KError::InvalidObject(
+                                "duplicate ontology identity".into(),
+                            ));
+                        }
+                    }
+                }
+                identities.insert(section, held);
+            }
+            if !identities
+                .get_mut(section)
+                .expect("section initialized above")
+                .insert(identity(section, &proposal.candidate)?)
+            {
+                return Err(KError::InvalidObject(
+                    "import candidate collides with an existing declaration".into(),
+                ));
+            }
+        }
+        let Value::List(items) = properties
+            .entry(section.into())
+            .or_insert_with(|| Value::List(Vec::new()))
+        else {
+            return Err(KError::InvalidObject(
+                "ontology section is malformed".into(),
+            ));
+        };
+        items.push(proposal.candidate.clone());
+    }
+    let definition = OntologyDef::from_property_map(&properties)?;
+    let mapped: BTreeSet<_> = definition
+        .mappings
+        .iter()
+        .map(|mapping| {
+            (
+                mapping.source.clone(),
+                mapping.physical_type.clone(),
+                mapping.class.clone(),
+            )
+        })
+        .collect();
+    for crosswalk in &definition.crosswalks {
+        for endpoint in [&crosswalk.a, &crosswalk.b] {
+            if !mapped.contains(&(
+                endpoint.source.clone(),
+                endpoint.container.clone(),
+                endpoint.class.clone(),
+            )) {
+                return Err(KError::InvalidObject(
+                    "imported crosswalk endpoint has no mapped source".into(),
+                ));
+            }
+        }
+    }
+    Ok(definition)
+}
+
 /// A proposal's review state, who asked for a pending review, and the decision that set it.
 pub(crate) struct ReviewState {
     pub state: String,
@@ -1069,6 +1642,11 @@ fn seal_review(d: &mut Sealing<'_>, now_millis: u64, reads: &dyn SealReads) -> K
         .head(&target)?
         .filter(|h| h.metadata.type_name == super::proposal::PROPOSAL_TYPE)
         .ok_or_else(|| gov("ONT-GOV-008"))?;
+    match d.props.get("expected_target_version") {
+        None => {}
+        Some(Value::Int(expected)) if *expected >= 0 && proposal.version == *expected as u64 => {}
+        _ => return Err(gov("ONT-GOV-010")),
+    }
     let kind = text(d.props, "kind")
         .and_then(|k| ReviewKind::from_text(&k))
         .ok_or_else(|| gov("ONT-GOV-008"))?;
@@ -1367,9 +1945,56 @@ fn seal_certification(c: &mut Sealing<'_>, now_millis: u64, reads: &dyn SealRead
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::knowledge::ontology::{ClassDef, MappingEntry};
+    use crate::knowledge::proposal::{ProposalDef, ProposalKind};
     use crate::{Metadata, SecurityDescriptor};
     use std::cell::Cell;
     use std::collections::HashMap;
+
+    #[test]
+    fn imported_mapping_cannot_redirect_a_registered_source_key() {
+        let mut base = OntologyDef {
+            namespace: "shop".into(),
+            version: "1".into(),
+            ..Default::default()
+        };
+        for class in ["Order", "ArchivedOrder"] {
+            base.classes.insert(
+                class.into(),
+                ClassDef {
+                    name: class.into(),
+                    ..Default::default()
+                },
+            );
+        }
+        base.mappings.push(MappingEntry {
+            source: "crm".into(),
+            physical_type: "orders".into(),
+            class: "Order".into(),
+            ..Default::default()
+        });
+        let mut candidate = base.clone();
+        candidate.mappings.clear();
+        candidate.mappings.push(MappingEntry {
+            source: "crm".into(),
+            physical_type: "orders".into(),
+            class: "ArchivedOrder".into(),
+            ..Default::default()
+        });
+        let proposal = ProposalDef {
+            kind: ProposalKind::Mapping,
+            candidate: candidate
+                .to_property_map()
+                .get("mappings")
+                .and_then(|value| match value {
+                    Value::List(items) => items.first().cloned(),
+                    _ => None,
+                })
+                .unwrap(),
+            ..Default::default()
+        };
+        assert!(import_batch_definition(base, &[proposal], "2", true).is_err());
+    }
 
     /// Reads from a map, counting every head read.
     struct Counting {
@@ -1405,6 +2030,39 @@ mod tests {
         );
         ko.properties = props;
         ko
+    }
+
+    #[test]
+    fn import_batch_index_handles_maximum_evidence_without_rescanning_each_target() {
+        const N: u32 = 10_000;
+        let decision_id = KOID::from_bytes([0x55; 16]);
+        let mut props = PropertyMap::new();
+        props.insert("kind".into(), Value::Text("import_batch".into()));
+        props.insert("decided_at".into(), Value::Int(123));
+        let mut decision = ko(decision_id, DECISION_TYPE, props);
+        let mut evidence = Vec::with_capacity(N as usize);
+        for i in 0..N {
+            let mut bytes = [0; 16];
+            bytes[12..].copy_from_slice(&i.to_be_bytes());
+            let target = KOID::from_bytes(bytes);
+            evidence.push(Value::Text(target.to_hex()));
+            decision.relationships.push(crate::RelationshipRef {
+                rel_type: DECIDES.into(),
+                target,
+                direction: crate::Direction::Outbound,
+            });
+        }
+        decision
+            .properties
+            .insert("evidence".into(), Value::List(evidence));
+        let (at, targets) = review_decision_index_entries(&decision).unwrap();
+        assert_eq!(at, 123);
+        assert_eq!(targets.len(), N as usize);
+        assert_eq!(targets[0], decision.relationships[0].target);
+        assert_eq!(
+            targets[N as usize - 1],
+            decision.relationships[N as usize - 1].target
+        );
     }
 
     /// Listing every certification of an ontology reads each record once, however many

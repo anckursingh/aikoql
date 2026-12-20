@@ -100,6 +100,9 @@ fn not_computed(ont: &OntologyRegistry, error: &str) -> Option<(&'static str, St
 pub(crate) struct Shape {
     /// The epistemic extensions of each object row (MCP and its stream).
     pub extensions: bool,
+    /// Opt-in per-row provenance: each mapped object row also carries its
+    /// source mapping and source row id (AIKOQL-002, P1-3).
+    pub per_row_provenance: bool,
 }
 
 /// A query's rows and what its author should know.
@@ -139,6 +142,16 @@ pub(crate) fn compile(
     fallback: &OntologyRegistry,
 ) -> Result<SemanticCompile, String> {
     let hot = crate::http::registry_for(subject.tenant.as_deref().or(tenant));
+    compile_with_registry(query, subject, tenant, hot, fallback)
+}
+
+pub(crate) fn compile_with_registry(
+    query: &str,
+    subject: &Subject,
+    _tenant: Option<&str>,
+    hot: Option<std::sync::Arc<OntologyRegistry>>,
+    fallback: &OntologyRegistry,
+) -> Result<SemanticCompile, String> {
     let ont = hot.as_deref().unwrap_or(fallback);
     compile_at(query, subject, ont)
 }
@@ -179,6 +192,8 @@ pub(crate) fn compile_at(
                     mapping: None,
                     joined: vec![],
                     join: None,
+                    traverses: vec![],
+                    properties: vec![],
                 }],
                 class: None,
                 warnings: vec![],
@@ -224,8 +239,9 @@ pub(crate) fn run(
     c: &SemanticCompile,
     mode: Mode,
     shape: Shape,
+    tenant: Option<&str>,
 ) -> Result<Answer, String> {
-    run_inner(k, c, mode, shape, None)
+    run_inner(k, c, mode, shape, tenant, None)
 }
 
 pub(crate) fn run_bounded_read(
@@ -241,7 +257,11 @@ pub(crate) fn run_bounded_read(
         k,
         c,
         Mode::Semantic,
-        Shape { extensions: false },
+        Shape {
+            extensions: false,
+            per_row_provenance: false,
+        },
+        None,
         Some((candidates, deadline)),
     )
 }
@@ -251,29 +271,129 @@ fn run_inner(
     c: &SemanticCompile,
     mode: Mode,
     shape: Shape,
+    tenant: Option<&str>,
     budget: Option<(usize, std::time::Instant)>,
 ) -> Result<Answer, String> {
+    let started = std::time::Instant::now();
+    let mut has_join = c.plans.iter().any(|p| p.join.is_some());
     let mut answer = Answer {
         rows: vec![],
         warnings: c.warnings.clone(),
         provenance: row_set_provenance(c, mode),
     };
+    // P1-1: attach each mapping's recorded import freshness to the row-set provenance block,
+    // when a source import recorded one — never invented.
+    if let Some(block) = answer.provenance.as_mut() {
+        enrich_provenance_freshness(k, tenant, block);
+    }
     // (row, its values in canonical names for the merge)
     let mut rows: Vec<(J, PropertyMap)> = vec![];
     let mut shadowed: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
         Default::default();
-    for p in &c.plans {
+    let mut mapping_idx: usize = 0;
+    for p in c.plans.iter() {
         let plan = aikoql_compiler::planner::Planner::optimize(&p.plan);
-        let result = {
+        let cur_mapping_idx = p.mapping.as_ref().map(|_| {
+            let i = mapping_idx;
+            mapping_idx += 1;
+            i
+        });
+        let is_ext_fed = |m: &MappingUsed| {
+            m.storage == "federated" && m.source != "kernel" && m.source != "native"
+        };
+        let is_external_federated = p.mapping.as_ref().is_some_and(is_ext_fed);
+        let has_federated_right = p.joined.iter().any(is_ext_fed);
+        let result = if is_external_federated || has_federated_right {
+            let Some(m) = p.mapping.as_ref() else {
+                crate::observability::record_semantic_query(true, started.elapsed(), 0);
+                return Err("federated join requires a left mapping".into());
+            };
+            let outcome = {
+                let _span = tracing::info_span!("aikoql.federated").entered();
+                match crate::sources::federated::execute_pipeline(k, m, &p.joined, &plan, tenant) {
+                    Ok(o) => o,
+                    Err(e) => {
+                        crate::observability::record_semantic_query(
+                            has_join || p.join.is_some(),
+                            started.elapsed(),
+                            0,
+                        );
+                        return Err(e);
+                    }
+                }
+            };
+            if let Some(block) = answer.provenance.as_mut() {
+                if let Some(mi) = cur_mapping_idx {
+                    if let Some(arr) = block.get_mut("mappings").and_then(J::as_array_mut) {
+                        if let Some(entry) = arr.get_mut(mi) {
+                            if is_external_federated {
+                                entry["execution"] = json!("federated");
+                            }
+                            if let Some(d) = outcome.left_dialect {
+                                entry["dialect"] = json!(d);
+                            }
+                            if let Some(t) = outcome.left_table {
+                                entry["table"] = json!(t);
+                            }
+                            entry["truncated"] = json!(outcome.left_truncated);
+                            entry["row_count"] = json!(outcome.left_rows);
+                            if let Some(je) = outcome.join_execution {
+                                entry["join_execution"] = json!(je);
+                            }
+                            if let Some(ae) = outcome.aggregate_execution {
+                                entry["aggregate_execution"] = json!(ae);
+                            }
+                        }
+                    }
+                }
+                if !outcome.right_executions.is_empty() {
+                    if let Some(joins) = block.get_mut("joins").and_then(J::as_array_mut) {
+                        for join_entry in joins {
+                            if let Some(joined_arr) =
+                                join_entry.get_mut("joined").and_then(J::as_array_mut)
+                            {
+                                for jm in joined_arr {
+                                    if let Some((_, dialect, _, table, rows)) = outcome
+                                        .right_executions
+                                        .iter()
+                                        .find(|(src, _, pt, _, _)| {
+                                            jm.get("source").and_then(J::as_str)
+                                                == Some(src.as_str())
+                                                && jm.get("physical_type").and_then(J::as_str)
+                                                    == Some(pt.as_str())
+                                        })
+                                    {
+                                        jm["execution"] = json!("federated");
+                                        jm["dialect"] = json!(dialect);
+                                        jm["table"] = json!(table);
+                                        jm["row_count"] = json!(rows);
+                                        jm["truncated"] = json!(false);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            outcome.row_set
+        } else {
             let _span = tracing::info_span!("aikoql.execute").entered();
-            match budget {
+            match match budget {
                 Some((candidates, deadline)) => aikoql_runtime::Interpreter::execute_bounded_read(
                     k, &plan, candidates, deadline,
                 ),
                 None => aikoql_runtime::Interpreter::execute(k, &plan),
+            } {
+                Ok(r) => r,
+                Err(e) => {
+                    crate::observability::record_semantic_query(has_join, started.elapsed(), 0);
+                    return Err(e.to_string());
+                }
             }
-            .map_err(|e| e.to_string())?
         };
+        if matches!(result, aikoql_runtime::RowSet::Joined(_)) {
+            has_join = true;
+        }
         let mut object = |ko: &KnowledgeObject, mapping: Option<&MappingUsed>, tenant: bool| {
             let (row, key, hidden) = object_row(ko, mapping, mode, shape, tenant);
             if let (Some(m), false) = (mapping, hidden.is_empty()) {
@@ -351,6 +471,11 @@ fn run_inner(
         });
     }
     answer.rows = rows.into_iter().map(|(row, _)| row).collect();
+    crate::observability::record_semantic_query(
+        has_join,
+        started.elapsed(),
+        answer.rows.len() as u64,
+    );
     Ok(answer)
 }
 
@@ -398,6 +523,40 @@ fn object_row(
     }
     if shape.extensions {
         row.insert("extensions".into(), props_json(&ko.extensions));
+    }
+    if shape.per_row_provenance {
+        if let (Mode::Semantic, Some(m)) = (mode, mapping) {
+            row.insert(
+                "source_mapping".into(),
+                json!({"source": m.source, "physical_type": m.physical_type, "class": m.class}),
+            );
+            // Every declared identity column must be present and non-null: a partial
+            // row id is not a row id (it can collide), so a missing part omits the id.
+            let mut id_parts: Vec<String> = Vec::with_capacity(m.identity.len());
+            let mut complete = true;
+            for c in &m.identity {
+                match ko.properties.get(c) {
+                    Some(v) => {
+                        let j = value_to_json(v);
+                        if j.is_null() {
+                            complete = false;
+                            break;
+                        }
+                        id_parts.push(match j {
+                            J::String(s) => s,
+                            j => j.to_string(),
+                        });
+                    }
+                    None => {
+                        complete = false;
+                        break;
+                    }
+                }
+            }
+            if complete && !id_parts.is_empty() {
+                row.insert("source_row_id".into(), json!(id_parts.join("|")));
+            }
+        }
     }
     (J::Object(row), canonical, hidden)
 }
@@ -492,23 +651,133 @@ fn row_set_provenance(c: &SemanticCompile, mode: Mode) -> Option<J> {
 }
 
 fn mapping_json(m: &MappingUsed) -> J {
-    json!({
+    let mut j = json!({
         "source": m.source,
         "physical_type": m.physical_type,
         "class": m.class,
         "names": m.physical_of,
-    })
+        "storage": m.storage,
+    });
+    if let Some(ttl) = m.ttl_secs {
+        j["ttl_secs"] = json!(ttl);
+    }
+    if let Some(w) = &m.watermark {
+        j["watermark"] = json!(w);
+    }
+    if let Some(d) = &m.domain {
+        j["domain"] = json!(d);
+    }
+    if let Some(c) = &m.classification {
+        j["classification"] = json!(c);
+    }
+    if let Some(s) = &m.sensitivity {
+        j["sensitivity"] = json!(s);
+    }
+    if let Some(a) = &m.authority {
+        j["authority"] = json!(a);
+    }
+    j
+}
+
+/// P1-1: enrich a provenance block's `mappings` (and each join's `joined` mappings) with their
+/// recorded import freshness, where a source import recorded one.
+fn enrich_provenance_freshness(k: &Kernel, tenant: Option<&str>, block: &mut J) {
+    for m in block
+        .get_mut("mappings")
+        .and_then(|m| m.as_array_mut())
+        .into_iter()
+        .flatten()
+    {
+        attach_freshness(k, tenant, m);
+    }
+    if let Some(joins) = block.get_mut("joins").and_then(|j| j.as_array_mut()) {
+        for join in joins {
+            if let Some(joined) = join.get_mut("joined").and_then(|j| j.as_array_mut()) {
+                for m in joined {
+                    attach_freshness(k, tenant, m);
+                }
+            }
+        }
+    }
+}
+
+/// Attach a mapping's recorded freshness (and a `stale` flag when it is `cached` and past its
+/// TTL) to one provenance mapping entry.
+fn attach_freshness(k: &Kernel, tenant: Option<&str>, m: &mut J) {
+    let (Some(source), Some(pt)) = (
+        m.get("source").and_then(|s| s.as_str()),
+        m.get("physical_type").and_then(|p| p.as_str()),
+    ) else {
+        return;
+    };
+    let Some(mut fresh) =
+        crate::sources::import::container_freshness(k, &read_subject(tenant), source, pt)
+    else {
+        return;
+    };
+    let ttl = m.get("ttl_secs").and_then(|v| v.as_u64());
+    if m.get("storage").and_then(|s| s.as_str()) == Some("cached")
+        && crate::sources::import::freshness_is_stale(&fresh, ttl, crate::sources::import::now_ms())
+    {
+        fresh["stale"] = json!(true);
+    }
+    m["freshness"] = fresh;
+}
+
+/// The internal reader subject `enrich_provenance_freshness` uses to read a freshness record.
+fn read_subject(tenant: Option<&str>) -> Subject {
+    let s = Subject::with_roles("provenance", &["admin"]).internal();
+    match tenant {
+        Some(t) => s.in_tenant(t),
+        None => s,
+    }
 }
 
 /// What a compile resolved, for explain: the ontology version, the class, each plan's source
-/// and operators, the sources a JOIN reads, the merge and the warnings.
+/// and operators, the sources a JOIN or TRAVERSE reads, referenced properties, aggregated scope
+/// metadata for composed PDPs, the merge and the warnings.
 pub(crate) fn explain(c: &SemanticCompile) -> J {
+    let mut scope_sources = std::collections::BTreeSet::new();
+    let mut scope_physical = std::collections::BTreeSet::new();
+    let mut scope_classes = std::collections::BTreeSet::new();
+    let mut scope_props = std::collections::BTreeSet::new();
+    let mut scope_domains = std::collections::BTreeSet::new();
+    let mut scope_classifications = std::collections::BTreeSet::new();
+    let mut scope_sensitivities = std::collections::BTreeSet::new();
+    let mut record = |m: &MappingUsed| {
+        scope_sources.insert(m.source.clone());
+        scope_physical.insert(m.physical_type.clone());
+        scope_classes.insert(m.class.clone());
+        if let Some(d) = &m.domain {
+            scope_domains.insert(d.clone());
+        }
+        if let Some(cl) = &m.classification {
+            scope_classifications.insert(cl.clone());
+        }
+        if let Some(s) = &m.sensitivity {
+            scope_sensitivities.insert(s.clone());
+        }
+    };
     let plans: Vec<J> = c
         .plans
         .iter()
         .map(|p| {
             let optimized = aikoql_compiler::planner::Planner::optimize(&p.plan);
             let mut j = p.mapping.as_ref().map_or_else(|| json!({}), mapping_json);
+            if let Some(m) = &p.mapping {
+                record(m);
+            }
+            for jm in &p.joined {
+                record(jm);
+            }
+            for t in &p.traverses {
+                for tm in &t.targets {
+                    record(tm);
+                }
+            }
+            for prop in &p.properties {
+                scope_props.insert(prop.clone());
+            }
             j["description"] = json!(p.plan.description);
             j["operators"] = json!(aikoql_compiler::planner::Planner::physicalize(&optimized)
                 .operators
@@ -516,6 +785,44 @@ pub(crate) fn explain(c: &SemanticCompile) -> J {
                 .map(|po| format!("{:?}", po.op))
                 .collect::<Vec<_>>());
             j["joined"] = p.joined.iter().map(mapping_json).collect();
+            j["properties"] = json!(p.properties);
+            let is_ext_fed = |m: &MappingUsed| {
+                m.storage == "federated" && m.source != "kernel" && m.source != "native"
+            };
+            if p.mapping.as_ref().is_some_and(is_ext_fed) || p.joined.iter().any(is_ext_fed) {
+                if p.mapping.as_ref().is_some_and(is_ext_fed) {
+                    j["execution"] = json!("federated");
+                }
+                match crate::sources::federated::is_pipeline_eligible(&optimized) {
+                    Ok(mode) => {
+                        j["pushdown_eligible"] = json!(true);
+                        j["federated_mode"] = json!(mode);
+                    }
+                    Err(e) => {
+                        j["pushdown_eligible"] = json!(false);
+                        j["pushdown_error"] = json!(e);
+                    }
+                }
+            }
+            if let Some(join) = &p.join {
+                j["join"] = json!({
+                    "kind": format!("{:?}", join.kind),
+                    "on_left": join.on_left,
+                    "on_right": join.on_right,
+                });
+            }
+            if !p.traverses.is_empty() {
+                j["traverses"] = json!(p
+                    .traverses
+                    .iter()
+                    .map(|t| json!({
+                        "rel_type": t.rel_type,
+                        "depth": t.depth,
+                        "target_class": t.target_class,
+                        "targets": t.targets.iter().map(mapping_json).collect::<Vec<_>>(),
+                    }))
+                    .collect::<Vec<_>>());
+            }
             j
         })
         .collect();
@@ -527,6 +834,15 @@ pub(crate) fn explain(c: &SemanticCompile) -> J {
         })),
         "class": c.class,
         "plans": plans,
+        "scope": {
+            "sources": scope_sources.into_iter().collect::<Vec<_>>(),
+            "physical_types": scope_physical.into_iter().collect::<Vec<_>>(),
+            "classes": scope_classes.into_iter().collect::<Vec<_>>(),
+            "properties": scope_props.into_iter().collect::<Vec<_>>(),
+            "domains": scope_domains.into_iter().collect::<Vec<_>>(),
+            "classifications": scope_classifications.into_iter().collect::<Vec<_>>(),
+            "sensitivities": scope_sensitivities.into_iter().collect::<Vec<_>>(),
+        },
         "merge": c.merge.as_ref().map(|m| json!({
             "order": m.order.iter().map(|k| json!({"field": k.field, "desc": k.desc})).collect::<Vec<_>>(),
             "offset": m.offset,
@@ -562,6 +878,14 @@ mod provenance_fuzz_tests {
             physical_type: format!("t{}", r.next() % 5),
             class: format!("c{}", r.next() % 4),
             physical_of: BTreeMap::new(),
+            identity: vec![],
+            storage: "materialized".into(),
+            ttl_secs: None,
+            watermark: None,
+            domain: None,
+            classification: None,
+            sensitivity: None,
+            authority: None,
         }
     }
 
@@ -591,6 +915,8 @@ mod provenance_fuzz_tests {
                     }),
                     // the resolver's invariant: a joined list rides a join clause only
                     joined: Vec::new(),
+                    traverses: Vec::new(),
+                    properties: Vec::new(),
                 })
                 .collect::<Vec<_>>();
             let plans = plans

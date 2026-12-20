@@ -1,0 +1,9 @@
+{
+  "id": "pr89-ossie-alias-overwrite",
+  "pre_fix_commit": "d3a6ff2f2acfeba672f62bd49d44e809d529dd0e",
+  "command": "cargo test -p aikoql interchange_ossie_duplicate_physical_alias_is_refused_in_both_orders --bin aikoql -- --nocapture",
+  "captured_at": "2026-12-16T11:03:06.425174+00:00",
+  "captured_head": "d3a6ff2f2acfeba672f62bd49d44e809d529dd0e",
+  "exit_code": 101,
+  "note": "Two aliases of one physical column silently overwrite the first mapping."
+}

@@ -1,0 +1,9 @@
+{
+  "id": "aikoql-001-runtime-registration",
+  "pre_fix_commit": "0d334bf6",
+  "command": "bash -c cargo test -p aikoql --bin aikoql sources::registry_tests",
+  "captured_at": "2026-12-12T07:34:38Z",
+  "captured_head": "0d334bf60aa907d2ee060e2d38b9a05379b49c5d",
+  "exit_code": 101,
+  "note": "RED: every tool call by name (source_register/update/remove/list) was an unknown tool; the RED commit carried only a test-only stub, set_test_registration_policy, that stored the allow-list nowhere it was read. GREEN: sources/registry.rs adds the four tools (admin only, tenant from the session), secrets by env:/file: reference inside the [source_registration] allow-list for the caller's scope, literal secrets refused in every field without echo, a schema read as the connection test before any write, storage through Kernel::write_source_registration, removal refused with FAILED_PRECONDITION while an ontology of the scope maps the source; sources::configured(k) now reads the registrations from the store on every call, so discover/import see them with no restart and after one."
+}

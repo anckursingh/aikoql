@@ -55,12 +55,16 @@ class CorpusPinTest {
             "corp-t31", "corp-t32", "corp-t33", "corp-t34", "corp-t35", "corp-t36",
             "corp-v01", "corp-v02", "corp-v03", "corp-v04", "corp-v05", "corp-w01",
             "corp-w02", "corp-w03", "corp-w04", "corp-w05", "corp-w06", "corp-w07",
-            "corp-w08", "corp-w09", "corp-w10", "corp-w11", "corp-w12");
+            "corp-w08", "corp-w09", "corp-w10", "corp-w11", "corp-w12",
+    "corp-g01", "corp-g02", "corp-g03", "corp-g04", "corp-g05", "corp-g06",
+    "corp-g07", "corp-g08", "corp-g09", "corp-g10", "corp-g11", "corp-g12",
+    "corp-g13", "corp-g14", "corp-g15", "corp-g16", "corp-g17", "corp-g18",
+    "corp-g19");
 
     private static final Set<String> SURFACES = Set.of(
             "version", "rpc_error", "response_id", "nonfinite", "notify", "correlation",
             "tool_envelope", "rpc_codes", "identity",
-            "tools_page", "preflight", "schema_profile", "query_args", "stream_rows");
+            "tools_page", "preflight", "schema_profile", "query_args", "stream_rows", "source_args");
 
     private static Path repoRoot() {
         Path dir = Path.of(System.getProperty("user.dir")).toAbsolutePath();
@@ -155,6 +159,20 @@ class CorpusPinTest {
                     return m;
                 } catch (AikoqlException e) {
                     return "malformed";
+                }
+            }
+            case "source_args" -> {
+                // Connection.sourceArgs — what the typed source* methods send
+                try {
+                    Connection.SourceCall call = Connection.sourceArgs(
+                            Json.jsonStr(Json.dotGet(input, "op")),
+                            SourceParams.fromJson(Json.dotGet(input, "fields")));
+                    Map<String, Object> m = new java.util.LinkedHashMap<>();
+                    m.put("tool", call.tool());
+                    m.put("arguments", call.arguments());
+                    return m;
+                } catch (AikoqlException e) {
+                    return Map.of("error", e.getCode());
                 }
             }
             case "preflight" -> {
@@ -333,6 +351,35 @@ class CorpusPinTest {
             Object got = evaluate(surface, input);
             assertEquals(Json.stringify(want), Json.stringify(Json.from(got)),
                     "case " + id + " (" + surface + "): java column drift");
+        }
+    }
+
+    /** AIKOQL-001 seeded fuzz: sourceArgs either refuses INVALID_ARGUMENT without repeating the
+     * connection, or sends source_<op> with a reference connection. */
+    @org.junit.jupiter.api.Test
+    void sourceArgsSeededFuzz() {
+        java.util.Random r = new java.util.Random(1);
+        String[] ops = {"register", "update", "remove", "list", "drop", ""};
+        String[] conns = {"", "env:X", "file:/s/x", "postgres://u:SECRETCANARY@h/x", "password=SECRETCANARY",
+                " env:X", "ENV:X", "env:", "SECRETCANARY", null};
+        String[] names = {"", "crm", null};
+        String[] keys = {"sample_limit", "connection", "name", "x"};
+        for (int i = 0; i < 5000; i++) {
+            String op = ops[r.nextInt(ops.length)];
+            SourceParams p = new SourceParams().name(names[r.nextInt(3)]).kind(r.nextBoolean() ? "sqlite" : "")
+                    .connection(conns[r.nextInt(conns.length)]).tenant(r.nextBoolean() ? "acme" : null);
+            if (r.nextInt(3) == 0) p.option(keys[r.nextInt(keys.length)], r.nextInt(9));
+            Connection.SourceCall call;
+            try {
+                call = Connection.sourceArgs(op, p);
+            } catch (AikoqlException e) {
+                assertEquals("INVALID_ARGUMENT", e.getCode());
+                assertTrue(!e.getMessage().contains("SECRETCANARY"), e.getMessage());
+                continue;
+            }
+            assertEquals("source_" + op, call.tool());
+            Object c = call.arguments().get("connection");
+            assertTrue(c == null || ((String) c).startsWith("env:") || ((String) c).startsWith("file:"), String.valueOf(c));
         }
     }
 }

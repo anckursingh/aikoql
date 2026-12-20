@@ -1,0 +1,8 @@
+{
+  "id": "pr16-studio-gate",
+  "pre_fix_commit": "a30c23cb",
+  "command": "cargo test --workspace -- $(bash scripts/skip-list.sh)",
+  "captured_at": "2026-12-16T21:15:21Z",
+  "captured_head": "a30c23cb4e88f7e4beceb5c8f05f03ef76d1af8c",
+  "exit_code": 101
+}

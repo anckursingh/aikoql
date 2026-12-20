@@ -1,0 +1,9 @@
+{
+  "id": "aikoql-001-review-2",
+  "pre_fix_commit": "cb555a75",
+  "command": "bash -c cargo test -p aikoql --bin aikoql sources::registry_tests",
+  "captured_at": "2026-12-12T09:44:14Z",
+  "captured_head": "cb555a754fa26decca2fe250d0eec56a2c2c5424",
+  "exit_code": 101,
+  "note": "RED (independent review 2): 8 tests fail. (1) a tenant env prefix is a plain starts_with, so tenant a names AIKOQL_SRC_a_b_PG of tenant a_b (an_env_reference_names_only_its_own_tenants_variables, env_tenant_boundary_fuzz), and the policy accepts prefixes that can't tell tenants apart (a_tenant_env_prefix_must_tell_tenants_apart). (2) a secret-shaped name is echoed by validate and the raw name/tenant/subject reach the audit line (secrets_are_references_and_never_leave_the_server). (3) a stored env: reference outside the current allow-list is read: HOME from a forged record, PATH after restart under a narrowed list. (4) file: answers 'not in the allow-list' for an existing outside path and \"can't be read\" for a missing one. (6) an inactive auto-discovered ontology mapping the source blocks removal."
+}

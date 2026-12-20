@@ -14,10 +14,26 @@
 
 var fabricCatalog = null;
 var fabricSession = 0;
+var fabricCatalogRequest = 0;
+var fabricQueryRequest = 0;
+var fabricPreviewRequest = 0;
+var fabricDesiredDatasets = {};
+
+function invalidateFabricQuery() {
+  fabricQueryRequest++;
+  for (var id of ["fabric-result", "fabric-plan", "fabric-trace", "fabric-query-msg"]) {
+    var el = document.getElementById(id);
+    if (el) el.textContent = "";
+  }
+}
 
 function clearFabricWorkspace() {
   fabricSession++;
+  fabricCatalogRequest++;
+  fabricPreviewRequest++;
+  invalidateFabricQuery();
   fabricCatalog = null;
+  fabricDesiredDatasets = {};
   ["fabric-catalog", "fabric-detail", "fabric-preview", "fabric-result",
    "fabric-plan", "fabric-trace", "fabric-msg", "fabric-query-msg"].forEach(function (id) {
     var element = document.getElementById(id);
@@ -30,7 +46,7 @@ function clearFabricWorkspace() {
 function fabricEl(tag, cls, text) {
   var n = document.createElement(tag);
   if (cls) n.className = cls;
-  if (text !== undefined && text !== null) n.textContent = String(text);
+  if (text !== undefined && text !== null) n.textContent = String(text).slice(0, 2048);
   return n;
 }
 
@@ -58,10 +74,12 @@ function fabricWhen(ts) {
 async function fabricFetch(path, init) {
   var session = fabricSession;
   var opts = init || {};
-  opts.headers = authHeaders(opts.body ? { "Content-Type": "application/json" } : {});
+  var headers = opts.body ? { "Content-Type": "application/json" } : {};
+  if (tenantContext) headers["X-Aikoql-Tenant"] = tenantContext;
+  opts.headers = authHeaders(headers);
   var res = await fetch(path, opts);
   if (session !== fabricSession) throw new Error("session changed");
-  if (res.status === 401) {
+  if (res.status === 401 && res.headers.get("X-Aikoql-Fabric-Upstream") !== "1") {
     showLogin();
     var box = document.getElementById("login-error");
     if (box) box.textContent = "Session expired — sign in again";
@@ -70,7 +88,10 @@ async function fabricFetch(path, init) {
   var text = await res.text();
   if (session !== fabricSession) throw new Error("session changed");
   var data = {};
-  try { data = text ? JSON.parse(text) : {}; } catch (_) { data = { error: text || ("HTTP " + res.status) }; }
+  try { data = text ? JSON.parse(text) : {}; } catch (_) {
+    if (res.ok) throw new Error("Fabric returned malformed JSON");
+    data = { error: "Fabric returned a malformed error response" };
+  }
   if (!res.ok) {
     var msg = data.error || ("HTTP " + res.status);
     if (data.detail) msg += " — " + data.detail;
@@ -79,6 +100,7 @@ async function fabricFetch(path, init) {
     err.status = res.status;
     throw err;
   }
+  if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("Fabric returned malformed JSON");
   return data;
 }
 
@@ -86,16 +108,16 @@ function fabricTable(headers, rows) {
   var table = fabricEl("table");
   var thead = fabricEl("thead");
   var htr = fabricEl("tr");
-  headers.forEach(function (h) { htr.appendChild(fabricEl("th", null, h)); });
+  headers.slice(0, 100).forEach(function (h) { htr.appendChild(fabricEl("th", null, h)); });
   thead.appendChild(htr);
   table.appendChild(thead);
   var tbody = fabricEl("tbody");
-  rows.forEach(function (cells) {
+  rows.slice(0, 200).forEach(function (cells) {
     var tr = fabricEl("tr");
-    cells.forEach(function (cell) {
+    cells.slice(0, 100).forEach(function (cell) {
       var td = fabricEl("td");
       if (cell instanceof Node) td.appendChild(cell);
-      else td.textContent = cell === undefined || cell === null ? "" : String(cell);
+      else td.textContent = cell === undefined || cell === null ? "" : String(cell).slice(0, 2048);
       tr.appendChild(td);
     });
     tbody.appendChild(tr);
@@ -104,20 +126,34 @@ function fabricTable(headers, rows) {
   return table;
 }
 
+function fabricColumns(rows) {
+  var keys = [], seen = new Set();
+  for (var i = 0; i < rows.length && i < 200 && keys.length < 100; i++) {
+    var row = rows[i] || {};
+    for (var key in row) {
+      if (!Object.prototype.hasOwnProperty.call(row, key) || seen.has(key)) continue;
+      seen.add(key);
+      keys.push(key);
+      if (keys.length >= 100) break;
+    }
+  }
+  return keys;
+}
+
 function fabricSetMessage(id, text, isError) {
   var box = document.getElementById(id);
   if (!box) return;
-  box.textContent = text || "";
+  box.textContent = String(text || "").slice(0, 2048);
   box.className = isError ? "error-text" : "";
 }
 
-function fabricFillDatasets() {
+function fabricFillDatasets(previousSelection) {
   var select = document.getElementById("fabric-datasets");
   if (!select || !fabricCatalog) return;
-  var previous = {};
-  Array.prototype.forEach.call(select.options, function (o) { if (o.selected) previous[o.value] = true; });
+  var previous = previousSelection || {};
+  if (!previousSelection) Array.prototype.forEach.call(select.options, function (o) { if (o.selected) previous[o.value] = true; });
   select.textContent = "";
-  (fabricCatalog.datasets || []).forEach(function (d) {
+  (fabricCatalog.datasets || []).slice(0, 200).forEach(function (d) {
     var opt = document.createElement("option");
     opt.value = d.dataset_id;
     opt.textContent = d.dataset_id + " (" + d.manifest_status + ")";
@@ -127,18 +163,46 @@ function fabricFillDatasets() {
   });
 }
 
+function invalidateFabricCatalogDependents() {
+  fabricPreviewRequest++;
+  invalidateFabricQuery();
+  for (var id of ["fabric-detail", "fabric-preview"]) {
+    var el = document.getElementById(id);
+    if (el) el.textContent = "";
+  }
+}
+
 async function loadFabricCatalog() {
   var session = fabricSession;
+  var request = ++fabricCatalogRequest;
   var box = document.getElementById("fabric-catalog");
   if (!box) return;
+  var selected = fabricDesiredDatasets;
+  var datasetSelect = document.getElementById("fabric-datasets");
+  if (datasetSelect) {
+    if (datasetSelect.options.length) {
+      selected = {};
+      Array.prototype.forEach.call(datasetSelect.options, function (o) { if (o.selected) selected[o.value] = true; });
+      fabricDesiredDatasets = selected;
+    }
+    datasetSelect.replaceChildren();
+  }
+  fabricCatalog = null;
+  invalidateFabricCatalogDependents();
   fabricSetMessage("fabric-msg", "Loading…", false);
   box.textContent = "";
   box.appendChild(fabricEl("div", "loading", "Loading the fabric catalog…"));
   try {
     var data = await fabricFetch("/fabric/v1/catalog");
-    if (session !== fabricSession) return;
+    if (session !== fabricSession || request !== fabricCatalogRequest) return;
+    if (!Array.isArray(data.datasets) || !data.datasets.every(function (d) {
+      return d && typeof d.dataset_id === "string" && d.dataset_id.length > 0 && d.dataset_id.length <= 256
+        && typeof d.manifest_status === "string" && d.manifest_status.length <= 64
+        && typeof d.usable === "boolean";
+    })) throw new Error("Fabric returned a malformed catalog");
+    invalidateFabricCatalogDependents();
     fabricCatalog = data;
-    fabricFillDatasets();
+    fabricFillDatasets(selected);
     fabricSetMessage("fabric-msg", "Updated " + fabricWhen(data.generated_at), false);
     box.textContent = "";
 
@@ -155,7 +219,7 @@ async function loadFabricCatalog() {
     summary.appendChild(fabricEl("p", "muted", data.note || ""));
     box.appendChild(summary);
 
-    var rows = (data.datasets || []).map(function (d) {
+    var rows = data.datasets.slice(0, 200).map(function (d) {
       var open = fabricEl("button", "btn btn-sec btn-sm", "Open");
       open.dataset.click = "fabricOpen";
       open.dataset.source = d.dataset_id;
@@ -179,7 +243,9 @@ async function loadFabricCatalog() {
       ["Dataset", "Domain", "Publisher", "Status", "Rows", "Schema", ""], rows));
     box.appendChild(card);
   } catch (e) {
-    if (session !== fabricSession) return;
+    if (session !== fabricSession || request !== fabricCatalogRequest) return;
+    fabricCatalog = null;
+    if (datasetSelect) datasetSelect.replaceChildren();
     box.textContent = "";
     var card2 = fabricEl("div", "card");
     card2.appendChild(fabricEl("h3", null, "Fabric is not available"));
@@ -272,30 +338,55 @@ function openFabricDataset(id) {
 
 async function previewFabricDataset(id) {
   var session = fabricSession;
+  var request = ++fabricPreviewRequest;
   var box = document.getElementById("fabric-preview");
   if (!box) return;
   box.textContent = "";
   box.appendChild(fabricEl("div", "loading", "Reading rows…"));
   try {
     var res = await fetch("/fabric/v1/sources/" + encodeURIComponent(id) + "/rows/stream?limit=20",
-      { headers: authHeaders() });
-    if (session !== fabricSession) return;
-    if (res.status === 401) { showLogin(); throw new Error("session expired"); }
+      { headers: authHeaders(tenantContext ? { "X-Aikoql-Tenant": tenantContext } : {}) });
+    if (session !== fabricSession || request !== fabricPreviewRequest) return;
+    if (res.status === 401 && res.headers.get("X-Aikoql-Fabric-Upstream") !== "1") {
+      showLogin(); throw new Error("session expired");
+    }
     if (!res.ok) {
       var body = await res.text();
-      if (session !== fabricSession) return;
+      if (session !== fabricSession || request !== fabricPreviewRequest) return;
       throw new Error(body || ("HTTP " + res.status));
     }
-    var lines = (await res.text()).split("\n").filter(function (l) { return l.trim() !== ""; });
-    if (session !== fabricSession) return;
-    var meta = null, rows = [];
-    lines.forEach(function (line) {
+    var raw = await res.text();
+    if (session !== fabricSession || request !== fabricPreviewRequest) return;
+    var meta = null, failure = null, rows = [];
+    var malformed = false;
+    var pos = 0;
+    for (var scanned = 0; scanned < 100 && pos < raw.length && pos < 262144; scanned++) {
+      var end = raw.indexOf("\n", pos);
+      if (end < 0 || end > 262144) end = Math.min(raw.length, 262144);
+      var line = raw.slice(pos, end);
+      pos = end + 1;
+      if (!line.trim()) continue;
       var evt;
-      try { evt = JSON.parse(line); } catch (_) { return; }
-      if (evt.event === "source") meta = evt;
-      if (evt.event === "error") meta = evt;
-      if (evt.event === "row" && evt.row) rows.push(evt.row);
-    });
+      try { evt = JSON.parse(line); } catch (_) { malformed = true; break; }
+      if (!evt || typeof evt !== "object" || Array.isArray(evt)) { malformed = true; break; }
+      if (evt.event === "source") {
+        if (typeof evt.snapshot_id !== "string" || !evt.snapshot_id) { malformed = true; break; }
+        meta = evt;
+      }
+      if (evt.event === "error") failure = evt;
+      if (evt.event === "row") {
+        if (!evt.row || typeof evt.row !== "object" || Array.isArray(evt.row)) { malformed = true; break; }
+        if (rows.length < 20) rows.push(evt.row);
+      }
+    }
+    if (malformed) throw new Error("Fabric returned a malformed preview");
+    if (pos < raw.length) throw new Error("Fabric preview exceeded the display budget");
+    if (failure) {
+      meta = failure;
+      if (typeof meta.error !== "string" || !meta.error) meta.error = "Source preview refused";
+    }
+    if (!meta || (meta.event !== "source" && meta.event !== "error"))
+      throw new Error("Fabric returned a malformed preview");
     box.textContent = "";
     if (meta && meta.error) {
       if (meta.code === "SOURCE_DB_UNAVAILABLE") {
@@ -314,16 +405,15 @@ async function previewFabricDataset(id) {
     }
     box.appendChild(fabricEl("div", "muted",
       "source_preview · snapshot " + ((meta && meta.snapshot_id) || "—") + " · " + rows.length + " row(s)"));
-    var keys = [];
-    rows.forEach(function (r) { Object.keys(r || {}).forEach(function (k) { if (keys.indexOf(k) < 0) keys.push(k); }); });
-    box.appendChild(fabricTable(keys, rows.map(function (r) {
+    var keys = fabricColumns(rows.slice(0, 20));
+    box.appendChild(fabricTable(keys, rows.slice(0, 20).map(function (r) {
       return keys.map(function (k) {
         var v = r[k];
         return v !== null && typeof v === "object" ? JSON.stringify(v) : v;
       });
     })));
   } catch (e) {
-    if (session !== fabricSession) return;
+    if (session !== fabricSession || request !== fabricPreviewRequest) return;
     box.textContent = "";
     box.appendChild(fabricEl("p", "error-text", "Preview failed: " + e.message));
   }
@@ -356,11 +446,12 @@ function fabricError(box, payload, statusText) {
   if (payload && payload.code) card.appendChild(fabricEl("div", "muted", "code: " + payload.code));
   if (payload && payload.rule) card.appendChild(fabricEl("div", "muted", "rule: " + payload.rule));
   if (payload && Array.isArray(payload.reasons)) {
-    payload.reasons.forEach(function (r) { card.appendChild(fabricEl("div", "muted", "· " + r)); });
+    payload.reasons.slice(0, 40).forEach(function (r) { card.appendChild(fabricEl("div", "muted", "· " + r)); });
   }
   if (payload && payload.detail) card.appendChild(fabricEl("p", "muted", payload.detail));
   if (payload && Array.isArray(payload.unenforced) && payload.unenforced.length) {
-    card.appendChild(fabricEl("p", "error-text", "Controls NOT checked: " + payload.unenforced.join(", ")));
+    card.appendChild(fabricEl("p", "error-text", "Controls NOT checked: " +
+      payload.unenforced.slice(0, 40).map(function (v) { return String(v).slice(0, 128); }).join(", ")));
   }
   card.appendChild(fabricEl("p", "muted", "No rows were returned. This is a refusal, not an empty result."));
   box.appendChild(card);
@@ -368,12 +459,15 @@ function fabricError(box, payload, statusText) {
 
 async function runFabricQuery() {
   var session = fabricSession;
+  var request = ++fabricQueryRequest;
   var out = document.getElementById("fabric-result");
   var plan = document.getElementById("fabric-plan");
   if (!out || !plan) return;
   out.textContent = "";
   plan.textContent = "";
   fabricSetMessage("fabric-query-msg", "", false);
+
+  if (!fabricCatalog) { fabricSetMessage("fabric-query-msg", "Load the Fabric catalog first.", true); return; }
 
   var entity = (document.getElementById("fabric-entity").value || "").trim();
   if (!entity) { fabricSetMessage("fabric-query-msg", "Entity is required.", true); return; }
@@ -392,9 +486,16 @@ async function runFabricQuery() {
   var data;
   try {
     data = await fabricFetch("/fabric/v1/query", { method: "POST", body: JSON.stringify(body) });
-    if (session !== fabricSession) return;
+    if (session !== fabricSession || request !== fabricQueryRequest) return;
+    if (!data.plan || typeof data.plan !== "object" || Array.isArray(data.plan)
+        || !data.result || typeof data.result !== "object" || Array.isArray(data.result)
+        || !Array.isArray(data.result.results)
+        || !data.result.results.every(function (r) {
+          return r && typeof r === "object" && !Array.isArray(r);
+        }) || !Array.isArray(data.unenforced || []))
+      throw new Error("Fabric returned a malformed query response");
   } catch (e) {
-    if (session !== fabricSession) return;
+    if (session !== fabricSession || request !== fabricQueryRequest) return;
     var payload = e.payload || { error: e.message };
     var states = { request: "done", policy: "done" };
     if (e.status === 403 || e.status === 401) states = { request: "done", policy: "fail" };
@@ -408,7 +509,7 @@ async function runFabricQuery() {
 
   fabricTrace({ request: "done", policy: "done", scope: "done", executed: "done", provenance: "done" });
   fabricSetMessage("fabric-query-msg", "Executed", false);
-  plan.textContent = (data.plan && data.plan.text) || "";
+  plan.textContent = String((data.plan && data.plan.text) || "").slice(0, 8192);
 
   var meta = fabricEl("div", "card");
   meta.appendChild(fabricEl("div", null, "Allowed by " + (data.policy || "policy")));
@@ -417,7 +518,8 @@ async function runFabricQuery() {
     ((data.plan && data.plan.ontology_version) || "not established")));
   var un = data.unenforced || [];
   if (un.length) {
-    meta.appendChild(fabricEl("div", "error-text", "Controls NOT checked on this request: " + un.join(", ")));
+    meta.appendChild(fabricEl("div", "error-text", "Controls NOT checked on this request: " +
+      un.slice(0, 40).map(function (v) { return String(v).slice(0, 128); }).join(", ")));
   } else {
     meta.appendChild(fabricEl("div", "muted", "Every control this authorizer knows was evaluated."));
   }
@@ -427,9 +529,8 @@ async function runFabricQuery() {
   }
   out.appendChild(meta);
 
-  var rows = (data.result && data.result.results) || [];
-  var keys = [];
-  rows.forEach(function (r) { Object.keys(r || {}).forEach(function (k) { if (keys.indexOf(k) < 0) keys.push(k); }); });
+  var rows = data.result.results;
+  var keys = fabricColumns(rows.slice(0, 200));
   var card = fabricEl("div", "card");
   card.appendChild(fabricEl("h3", null, rows.length + " row(s)"));
   if (!rows.length) {

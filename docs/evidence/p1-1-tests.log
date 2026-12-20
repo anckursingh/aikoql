@@ -1,0 +1,27 @@
+P1-1 per-container storage mode (materialized|federated|cached) — RED-first evidence
+=====================================================================================
+
+RED-first tests:
+  kernel: knowledge::ontology::tests::a_mapping_storage_mode_defaults_materialized_and_round_trips
+  mcp:    semantic_query_tests::a_mapping_storage_mode_is_named_in_row_set_provenance
+          tools::agent_knowledge::ontology_context_tests::describe_class_reports_properties_identity_and_relationships
+          (the describe_class test now pins storage:"cached" on the mapping)
+
+GREEN:
+
+$ cargo test -p aikoql-kernel a_mapping_storage_mode_defaults_materialized_and_round_trips
+  knowledge::ontology::tests::a_mapping_storage_mode_defaults_materialized_and_round_trips ... ok
+  test result: ok. 1 passed; 0 failed
+
+$ cargo test -p aikoql --bin aikoql semantic_query_tests::
+  semantic_query_tests::a_mapping_storage_mode_is_named_in_row_set_provenance ... ok
+  (all 29) ... ok
+  test result: ok. 29 passed; 0 failed; 1042 filtered out
+
+$ cargo test -p aikoql --bin aikoql describe_class_reports
+  tools::agent_knowledge::ontology_context_tests::describe_class_reports_properties_identity_and_relationships ... ok
+  test result: ok. 1 passed; 0 failed
+
+$ cargo check -p aikoql-kernel -p aikoql-compiler   (green)
+$ cargo check -p aikoql --all-targets               (green)
+$ cargo fmt --check                                 (green)

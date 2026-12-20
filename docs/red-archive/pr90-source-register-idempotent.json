@@ -1,0 +1,9 @@
+{
+  "id": "pr90-source-register-idempotent",
+  "pre_fix_commit": "e0b99418aafa401de43089fed1b8fa48d98a308c",
+  "command": "CARGO_INCREMENTAL=0 cargo test -p aikoql --bin aikoql duplicate_update_and_remove_follow_the_documented_semantics -- --nocapture",
+  "captured_at": "2026-12-17T12:01:20Z",
+  "captured_head": "e0b99418aafa401de43089fed1b8fa48d98a308c",
+  "exit_code": 101,
+  "note": "RED: an exact source_register retry through the production dispatcher returns FAILED_PRECONDITION instead of the existing registration and version."
+}

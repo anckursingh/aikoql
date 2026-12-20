@@ -1,0 +1,10 @@
+test studio::tests::studio_js_escapes_untrusted_values_before_markup ... FAILED
+
+thread 'studio::tests::studio_js_escapes_untrusted_values_before_markup' panicked at crates/services/api/mcp/src/studio.rs:1250:9:
+1 operands concatenated into markup without esc(): [
+    "index",
+]
+
+test result: FAILED. 971 passed; 3 failed; 1 ignored
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

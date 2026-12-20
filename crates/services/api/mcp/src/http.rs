@@ -13,7 +13,42 @@ use crate::{
 };
 use std::net::IpAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::RwLock;
+use std::time::Duration;
+
+const MAX_ACTIVE_HTTP_CONNECTIONS: usize = 32;
+const HTTP_READ_TIMEOUT: Duration = Duration::from_secs(5);
+const HTTP_REQUEST_DEADLINE: Duration = Duration::from_secs(30);
+const HTTP_READ_CHUNK: usize = 8192;
+
+pub(crate) struct HttpConnectionPermit(Arc<AtomicUsize>);
+
+impl HttpConnectionPermit {
+    fn acquire(counter: &Arc<AtomicUsize>, limit: usize) -> Option<Self> {
+        let mut count = counter.load(Ordering::Acquire);
+        loop {
+            if count >= limit {
+                return None;
+            }
+            match counter.compare_exchange_weak(
+                count,
+                count + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Some(Self(counter.clone())),
+                Err(current) => count = current,
+            }
+        }
+    }
+}
+
+impl Drop for HttpConnectionPermit {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 use aikoql_kernel::metric_exec::{ExecError, IndexBudget};
 
@@ -131,6 +166,18 @@ pub(crate) fn registry_for(tenant: Option<&str>) -> Option<Arc<OntologyRegistry>
     current_ontology()
 }
 
+/// Strict tenant-scoped registry lookup (P1-5): returns `None` when `tenant`
+/// is `Some(t)` and `t` has no ontology of its own — never falls back to the
+/// global/untenanted ontology.
+pub(crate) fn registry_for_strict(tenant: Option<&str>) -> Option<Arc<OntologyRegistry>> {
+    match tenant {
+        Some(t) => TENANT_ONTOLOGIES
+            .get()
+            .and_then(|slot| slot.read().unwrap().get(t).cloned()), // justified: poison is unrecoverable
+        None => current_ontology(),
+    }
+}
+
 /// How many per-tenant registries are held (bounded by tenants that have an
 /// ontology — never by the tenant strings callers supply).
 #[cfg(test)]
@@ -153,10 +200,10 @@ pub(crate) fn active_ontology(k: &Kernel) -> Option<(KnowledgeObject, &'static s
 /// the exact version the kernel's active record names, never a later one written around it.
 /// A lookup that fails reads as no ontology here; a metric question uses
 /// [`active_ontology_bounded`], which reports it.
-pub(crate) fn active_ontology_for(
+pub(crate) fn active_ontology_result(
     k: &Kernel,
     tenant: Option<&str>,
-) -> Option<(KnowledgeObject, &'static str)> {
+) -> Result<Option<(KnowledgeObject, &'static str)>, String> {
     let subj = Subject::with_roles("system", &["admin"]).internal();
     let mut scan = |ty: &str| {
         Ok(k.scan_by_type(&subj, ty)
@@ -165,7 +212,14 @@ pub(crate) fn active_ontology_for(
             .filter(|ko| ko.metadata.tenant.as_deref() == tenant)
             .collect())
     };
-    select_in_scope(k, tenant, None, &mut scan).ok().flatten()
+    select_in_scope(k, tenant, None, &mut scan).map_err(|e| format!("{e:?}"))
+}
+
+pub(crate) fn active_ontology_for(
+    k: &Kernel,
+    tenant: Option<&str>,
+) -> Option<(KnowledgeObject, &'static str)> {
+    active_ontology_result(k, tenant).ok().flatten()
 }
 
 /// The scope's active ontology as of snapshot `snap` (now when none), with no limit on the
@@ -216,36 +270,49 @@ fn select_in_scope(
 ) -> Result<Option<(KnowledgeObject, &'static str)>, ExecError> {
     use aikoql_kernel::knowledge::governance::{ActiveOntology, ACTIVE_ONTOLOGY_TYPE};
     let subj = Subject::with_roles("system", &["admin"]).internal();
-    let records: Vec<ActiveOntology> = scan(ACTIVE_ONTOLOGY_TYPE)?
+    let records: Vec<(ActiveOntology, u64)> = scan(ACTIVE_ONTOLOGY_TYPE)?
         .iter()
-        .map(ActiveOntology::of)
+        .map(|record| ActiveOntology::of(record).map(|active| (active, record.commit_ts)))
         .collect::<Result<_, _>>()
         .map_err(ExecError::Kernel)?;
     // from the records, not from what loads: an activated ontology whose version is gone is left
     // out, never brought back at its head
-    let activated: std::collections::BTreeSet<KOID> = records.iter().map(|a| a.ontology).collect();
+    let activated: std::collections::BTreeSet<KOID> =
+        records.iter().map(|(active, _)| active.ontology).collect();
     let mut heads: std::collections::BTreeMap<KOID, KnowledgeObject> = scan(ONTOLOGY_TYPE)?
         .into_iter()
         .map(|ko| (ko.koid, ko))
         .collect();
     let mut kos: Vec<KnowledgeObject> = Vec::with_capacity(records.len());
     let mut lost = false;
-    for a in &records {
+    for (a, activated_at) in &records {
         let found = match heads.remove(&a.ontology) {
             // publication moves the record with every version, so the head is the usual answer
             Some(head) if head.version == a.version => Some(head),
-            _ => k
-                .history(subj.clone(), &a.ontology)
-                .map_err(ExecError::Kernel)?
-                .into_iter()
-                .filter(|(ts, _)| snap.is_none_or(|s| *ts <= s))
-                .map(|(_, ko)| ko)
-                .find(|ko| ko.version == a.version && ko.metadata.tenant.as_deref() == tenant),
+            // A restore or an older unactivated edit may leave the pointer
+            // behind the head. The activation commit pins one point read;
+            // history() would decode every version before selecting it.
+            _ => match k.get_at(subj.clone(), &a.ontology, *activated_at) {
+                Ok(ko)
+                    if ko.version == a.version
+                        && ko.metadata.tenant.as_deref() == tenant
+                        && snap.is_none_or(|s| ko.commit_ts <= s) =>
+                {
+                    Some(ko)
+                }
+                Ok(_) | Err(aikoql_kernel::KError::NotFound(_)) => None,
+                Err(error) => return Err(ExecError::Kernel(error)),
+            },
         };
         match found {
             Some(ko) => kos.push(ko),
             None => lost = true,
         }
+    }
+    if lost && kos.is_empty() {
+        return Err(ExecError::Kernel(aikoql_kernel::KError::Store(
+            "the active ontology version can't be read".into(),
+        )));
     }
     // an activated version that is gone is never stood in for by an ontology no publication
     // activated; a readable activated one (a later save) still serves the scope
@@ -360,9 +427,30 @@ pub(crate) fn serve_metrics(
     // in spawn_metrics precedes the bind, so it cannot gate a client.
     info!(addr = %addr, "metrics HTTP server listening");
     let sessions: Arc<Mutex<HashMap<String, HttpSession>>> = Arc::new(Mutex::new(HashMap::new()));
+    let active = Arc::new(AtomicUsize::new(0));
+    let active_streams = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
         match stream {
             Ok(mut s) => {
+                let Some(permit) =
+                    HttpConnectionPermit::acquire(&active, MAX_ACTIVE_HTTP_CONNECTIONS)
+                else {
+                    if tls.is_none() {
+                        let _ = s.set_write_timeout(Some(HTTP_READ_TIMEOUT));
+                        crate::mcp_http::write_reply(
+                            &mut s,
+                            (
+                                "503 Service Unavailable",
+                                vec![],
+                                "text/plain; charset=utf-8",
+                                "too many active HTTP connections".into(),
+                            ),
+                        );
+                    }
+                    continue;
+                };
+                let _ = s.set_read_timeout(Some(HTTP_READ_TIMEOUT));
+                let _ = s.set_write_timeout(Some(HTTP_READ_TIMEOUT));
                 let k = kernel.clone();
                 let sess = sessions.clone();
                 let db = db_path.clone();
@@ -372,31 +460,18 @@ pub(crate) fn serve_metrics(
                 let admin = admin.clone();
                 let tls = tls.clone();
                 let mcp = mcp.clone();
+                let stream_slots = active_streams.clone();
                 // AG-52: the peer for the login per-IP layer (before the
                 // TLS wrap consumes the stream).
                 let peer_ip = s
                     .peer_addr()
                     .map(|a| a.ip())
                     .unwrap_or(IpAddr::from([0, 0, 0, 0]));
-                std::thread::spawn(move || match tls {
-                    None => handle_http(
-                        &mut s,
-                        peer_ip,
-                        &k,
-                        &sess,
-                        &db,
-                        &ont,
-                        &rl,
-                        &auth,
-                        admin.as_deref(),
-                        mcp.as_deref(),
-                    ),
-                    Some(cfg) => {
-                        let Some(mut t) = https_accept(s, cfg) else {
-                            return;
-                        };
-                        handle_http(
-                            &mut t,
+                std::thread::spawn(move || {
+                    let mut permit = Some(permit);
+                    match tls {
+                        None => handle_http(
+                            &mut s,
                             peer_ip,
                             &k,
                             &sess,
@@ -406,9 +481,28 @@ pub(crate) fn serve_metrics(
                             &auth,
                             admin.as_deref(),
                             mcp.as_deref(),
-                        );
-                        t.conn.send_close_notify();
-                        let _ = t.flush();
+                            Some((&mut permit, &stream_slots)),
+                        ),
+                        Some(cfg) => {
+                            let Some(mut t) = https_accept(s, cfg) else {
+                                return;
+                            };
+                            handle_http(
+                                &mut t,
+                                peer_ip,
+                                &k,
+                                &sess,
+                                &db,
+                                &ont,
+                                &rl,
+                                &auth,
+                                admin.as_deref(),
+                                mcp.as_deref(),
+                                Some((&mut permit, &stream_slots)),
+                            );
+                            t.conn.send_close_notify();
+                            let _ = t.flush();
+                        }
                     }
                 });
             }
@@ -431,7 +525,11 @@ fn https_accept(
     let mut conn = rustls::ServerConnection::new(cfg).ok()?;
     let mut s = s;
     let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(10)));
+    let handshake_started = Instant::now();
     while conn.is_handshaking() {
+        if handshake_started.elapsed() >= HTTP_REQUEST_DEADLINE {
+            return None;
+        }
         if let Err(e) = conn.complete_io(&mut s) {
             if cfg!(debug_assertions) {
                 eprintln!("https handshake: {e}");
@@ -439,7 +537,7 @@ fn https_accept(
             return None;
         }
     }
-    let _ = s.set_read_timeout(None);
+    let _ = s.set_read_timeout(Some(HTTP_READ_TIMEOUT));
     Some(rustls::StreamOwned::new(conn, s))
 }
 
@@ -486,19 +584,24 @@ pub(crate) fn graph_api(k: &Kernel, path: &str, subject: &Subject) -> Result<Str
     // P3-M1 (auth006): the caller's session subject — never a hardcoded
     // admin. The tenant claim confines every kernel read/write.
     let browser_ctx = KnowledgeContext::from(subject.clone());
-    if let Some(doc) = &document {
-        return crate::tools::doc_graph::document_graph(
-            k, subject, doc, &doc_kind, doc_offset, doc_limit,
-        );
-    }
-
-    // Parse tenant filter from query string.
+    // The filter applies to document views as well as ordinary graph walks.
     let tenant_filter: Option<String> = path.split_once('?').and_then(|(_, qs)| {
         qs.split('&')
             .filter_map(|p| p.split_once('='))
             .find(|(k, _)| *k == "tenant")
             .map(|(_, v)| url_decode(v))
     });
+    if let Some(doc) = &document {
+        return crate::tools::doc_graph::document_graph(
+            k,
+            subject,
+            doc,
+            tenant_filter.as_deref(),
+            &doc_kind,
+            doc_offset,
+            doc_limit,
+        );
+    }
 
     let heads = k.scan_heads().map_err(|e| format!("scan: {}", e))?;
     let mut nodes: Vec<J> = Vec::new();
@@ -827,12 +930,8 @@ pub(crate) fn color_for_type(type_name: &str) -> &str {
 
 pub(crate) fn extract_token(path: &str, req: &str) -> Option<String> {
     // From query param: ?token=abc123
-    if let Some(qs) = path.split_once('?').map(|(_, q)| q) {
-        for pair in qs.split('&') {
-            if let Some(("token", v)) = pair.split_once('=') {
-                return Some(v.to_string());
-            }
-        }
+    if let Some(token) = query_token(path) {
+        return Some(token);
     }
     // From Authorization header: Bearer abc123 (name and scheme are
     // case-insensitive, RFC 9110 — browsers and proxies vary the casing)
@@ -849,6 +948,16 @@ pub(crate) fn extract_token(path: &str, req: &str) -> Option<String> {
         }
     }
     session_cookie(req)
+}
+
+fn query_token(path: &str) -> Option<String> {
+    path.split_once('?')
+        .map(|(_, q)| q)?
+        .split('&')
+        .find_map(|pair| {
+            let (key, value) = pair.split_once('=')?;
+            (key == "token").then(|| value.to_string())
+        })
 }
 
 /// Largest `POST /api/v1/documents` body (base64 JSON, so ~48 MiB of file).
@@ -884,7 +993,7 @@ fn cookie_write_without_csrf(method: &str, path: &str, req: &str) -> bool {
         // login is credential-based and ignores any cookie: a stale one must
         // not lock the sign-in form out
         && path.split('?').next() != Some("/api/login")
-        && !path.contains("token=")
+        && query_token(path).is_none()
         && !has_header(req, "authorization")
         && session_cookie(req).is_some()
         && !has_header(req, "x-aikoql-csrf")
@@ -1268,6 +1377,60 @@ pub(crate) fn validate_token(
     Some(subject)
 }
 
+/// Fabric assertions carry live roles and a server-checked tenant. A deleted enterprise user or
+/// failed store read must never fall back to the roles minted into an old Studio cookie.
+fn fabric_subject(
+    token: Option<&str>,
+    req: &str,
+    sessions: &Mutex<HashMap<String, HttpSession>>,
+    auth: &AuthResolver,
+) -> Result<Subject, (&'static str, &'static str)> {
+    let mut subject =
+        validate_token(token, sessions).ok_or(("401 Unauthorized", "login required"))?;
+    let selections: Vec<&str> = req
+        .lines()
+        .filter_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("x-aikoql-tenant")
+                .then_some(value.trim())
+        })
+        .collect();
+    if selections.len() > 1 || selections.first().is_some_and(|s| s.is_empty()) {
+        return Err(("400 Bad Request", "select one valid tenant"));
+    }
+    let mut grants = Vec::new();
+    let mut community = true;
+    if let Some(store) = crate::session::users() {
+        let guard = store
+            .lock()
+            .map_err(|_| ("503 Service Unavailable", "user directory unavailable"))?;
+        match (
+            guard.roles_of(&subject.name),
+            guard.tenants_of(&subject.name),
+        ) {
+            (Ok(Some(roles)), Ok(Some(tenants))) => {
+                subject.roles = roles;
+                grants = tenants;
+                community = false;
+            }
+            (Ok(None), Ok(None)) => {
+                subject.roles = auth
+                    .roles_of(&subject.name)
+                    .ok_or(("401 Unauthorized", "login revoked"))?;
+            }
+            _ => return Err(("503 Service Unavailable", "user directory unavailable")),
+        }
+    }
+    let configured = std::env::var("AIKOQL_FABRIC_TENANT").ok();
+    let is_admin = subject.roles.iter().any(|r| r == "admin");
+    let default = (community || is_admin).then(|| configured.as_deref().unwrap_or("local"));
+    subject.tenant = Some(
+        crate::fabric::select_org(selections.first().copied(), is_admin, &grants, default)
+            .map_err(|_| ("403 Forbidden", "tenant is not assigned to this user"))?,
+    );
+    Ok(subject)
+}
+
 /// Task 6: the session's live roles for the REST gate — the user store is
 /// authoritative when open (a revocation takes effect on the next call),
 /// exactly as validate_token resolves them, but WITHOUT the TTL check: the
@@ -1349,7 +1512,11 @@ pub(crate) fn aikoql_endpoint(
         k,
         &compiled,
         mode,
-        crate::semantic_query::Shape { extensions: false },
+        crate::semantic_query::Shape {
+            extensions: false,
+            per_row_provenance: false,
+        },
+        tenant,
     )?;
     if answer.rows.is_empty() {
         crate::semantic_query::check_known(k, &compiled, subject)?;
@@ -1511,6 +1678,22 @@ pub(crate) fn explain_endpoint(
     Ok(out.to_string())
 }
 
+fn write_incomplete_body(stream: &mut impl Write, timed_out: bool) {
+    crate::mcp_http::write_reply(
+        stream,
+        (
+            if timed_out {
+                "408 Request Timeout"
+            } else {
+                "400 Bad Request"
+            },
+            vec![],
+            "text/plain; charset=utf-8",
+            "incomplete request body".into(),
+        ),
+    );
+}
+
 pub(crate) fn handle_http(
     stream: &mut (impl Read + Write),
     peer_ip: IpAddr,
@@ -1522,13 +1705,18 @@ pub(crate) fn handle_http(
     auth: &AuthResolver,
     admin: Option<&dyn aikoql_storage_v2::engine::StorageAdminApi>,
     mcp: Option<&crate::mcp_http::McpHttp>,
+    stream_handoff: Option<(&mut Option<HttpConnectionPermit>, &Arc<AtomicUsize>)>,
 ) {
+    let request_started = Instant::now();
     // Headers can span reads (a slow client, or past one TCP segment): read
     // until the blank line. shortcut: headers past 64 KB are cut, raise the
     // buffer if a client ever needs more.
     let mut buf = [0u8; 65536];
     let mut n = 0;
     while n < buf.len() && !buf[..n].windows(4).any(|w| w == b"\r\n\r\n") {
+        if request_started.elapsed() >= HTTP_REQUEST_DEADLINE {
+            return;
+        }
         match stream.read(&mut buf[n..]) {
             Ok(0) | Err(_) if n == 0 => return,
             Ok(0) | Err(_) => break,
@@ -1541,7 +1729,10 @@ pub(crate) fn handle_http(
         }
     }
     // Read body remainder if Content-Length exceeds what we already got.
-    let req = String::from_utf8_lossy(&buf[..n]);
+    let Some(header_end) = buf[..n].windows(4).position(|w| w == b"\r\n\r\n") else {
+        return;
+    };
+    let req = String::from_utf8_lossy(&buf[..header_end + 4]);
     let first_line = req.lines().next().unwrap_or("");
     let parts: Vec<&str> = first_line.split_whitespace().collect();
     if parts.len() < 2 {
@@ -1550,7 +1741,7 @@ pub(crate) fn handle_http(
     let method = parts[0];
     let path = parts[1];
     let route = path.split('?').next().unwrap_or(path);
-    let mut body_str = req.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+    let mut body_bytes = buf[header_end + 4..n].to_vec();
     // If body truncated, read remainder.
     let hdr_part = req.split("\r\n\r\n").next().unwrap_or("");
     let mut content_len: Option<usize> = None;
@@ -1573,10 +1764,8 @@ pub(crate) fn handle_http(
         );
         return;
     }
-    // MCP over Streamable HTTP and its OAuth endpoints: bodies are capped
-    // before they are read
-    if (route == "/mcp" || route.starts_with("/oauth/"))
-        && content_len.is_some_and(|cl| cl > crate::mcp_http::MAX_BODY)
+    // OAuth bodies are capped before they are read.
+    if route.starts_with("/oauth/") && content_len.is_some_and(|cl| cl > crate::mcp_http::MAX_BODY)
     {
         crate::mcp_http::write_reply(
             stream,
@@ -1592,35 +1781,73 @@ pub(crate) fn handle_http(
         );
         return;
     }
-    // every other body is read whole into memory too: capped as MCP's is, before it is read
-    if route != "/api/v1/documents" && content_len.is_some_and(|cl| cl > crate::mcp_http::MAX_BODY)
-    {
+    // Interchange documents can be 1 MiB decoded but need more wire space for
+    // JSON escaping. MCP can carry the same tool, so its envelope shares the
+    // 8 MiB wire cap even for other tool calls. Other routes keep 1 MiB.
+    let body_limit = if route == "/api/v1/ontology/interchange/import" || route == "/mcp" {
+        aikoql_ingestion::interchange::MAX_REQUEST_BYTES
+    } else {
+        crate::mcp_http::MAX_BODY
+    };
+    if route != "/api/v1/documents" && content_len.is_some_and(|cl| cl > body_limit) {
         crate::mcp_http::write_reply(
             stream,
             (
                 "413 Payload Too Large",
                 vec![],
                 "text/plain; charset=utf-8",
-                format!(
-                    "a request body is at most {} bytes",
-                    crate::mcp_http::MAX_BODY
-                ),
+                format!("a request body is at most {} bytes", body_limit),
             ),
         );
         return;
     }
     if let Some(cl) = content_len {
-        while body_str.len() < cl {
-            let needed = cl - body_str.len();
-            let extra = needed.max(4096);
-            let mut rest = vec![0u8; extra];
-            match stream.read(&mut rest) {
-                Ok(0) => break,
-                Ok(n) => body_str.push_str(&String::from_utf8_lossy(&rest[..n])),
-                Err(_) => break,
+        let mut rest = [0u8; HTTP_READ_CHUNK];
+        while body_bytes.len() < cl {
+            if request_started.elapsed() >= HTTP_REQUEST_DEADLINE {
+                write_incomplete_body(stream, true);
+                return;
+            }
+            let extra = (cl - body_bytes.len()).min(rest.len());
+            match stream.read(&mut rest[..extra]) {
+                Ok(0) => {
+                    write_incomplete_body(stream, false);
+                    return;
+                }
+                Ok(n) => body_bytes.extend_from_slice(&rest[..n]),
+                Err(e) => {
+                    write_incomplete_body(
+                        stream,
+                        matches!(
+                            e.kind(),
+                            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                        ),
+                    );
+                    return;
+                }
             }
         }
+        if request_started.elapsed() >= HTTP_REQUEST_DEADLINE {
+            write_incomplete_body(stream, true);
+            return;
+        }
+        body_bytes.truncate(cl);
     }
+    let body_str = match String::from_utf8(body_bytes) {
+        Ok(body) => body,
+        Err(_) => {
+            crate::mcp_http::write_reply(
+                stream,
+                (
+                    "400 Bad Request",
+                    vec![],
+                    "text/plain; charset=utf-8",
+                    "request body is not UTF-8".into(),
+                ),
+            );
+            return;
+        }
+    };
 
     // AG-52: the client address for login-rate purposes — XFF only when
     // the peer is the configured trusted proxy (per-IP layer).
@@ -1636,6 +1863,25 @@ pub(crate) fn handle_http(
 
     if route == "/mcp" {
         if let (Some(m), "GET") = (mcp, method) {
+            if let Some((permit, stream_slots)) = stream_handoff {
+                let Some(stream_permit) =
+                    HttpConnectionPermit::acquire(stream_slots, crate::mcp_http::MAX_STREAMS)
+                else {
+                    crate::mcp_http::write_reply(
+                        stream,
+                        (
+                            "503 Service Unavailable",
+                            vec![],
+                            "text/plain; charset=utf-8",
+                            "too many MCP event streams".into(),
+                        ),
+                    );
+                    return;
+                };
+                // Only an authenticated long-lived event stream may retain this
+                // slot; ordinary HTTP capacity is released before it starts.
+                *permit = Some(stream_permit);
+            }
             m.stream(hdr_part, stream); // the session's event stream, held open
             return;
         }
@@ -1720,17 +1966,20 @@ pub(crate) fn handle_http(
     // browser calls /fabric/* and this server relays an allowlisted set of paths. A Studio
     // session is still required; the proxy forwards no Cookie and adds its own service token.
     if route.starts_with("/fabric/") {
-        let Some(subject) = validate_token(token.as_deref(), sessions) else {
-            crate::mcp_http::write_reply(
-                stream,
-                (
-                    "401 Unauthorized",
-                    Vec::new(),
-                    "application/json",
-                    json!({"error": "login required"}).to_string(),
-                ),
-            );
-            return;
+        let subject = match fabric_subject(token.as_deref(), &req, sessions, auth) {
+            Ok(subject) => subject,
+            Err((status, error)) => {
+                crate::mcp_http::write_reply(
+                    stream,
+                    (
+                        status,
+                        Vec::new(),
+                        "application/json",
+                        json!({"error": error}).to_string(),
+                    ),
+                );
+                return;
+            }
         };
         // The session's user is asserted to the fabric per request, so the same Studio login is
         // the fabric identity. No shared service credential speaks for everyone.
@@ -1948,6 +2197,11 @@ pub(crate) fn handle_http(
             match scoped(validate_token(token.as_deref(), sessions)) {
                 Some(s) => match graph_api(k, path, &s) {
                     Ok(b) => ("200 OK", "application/json", b),
+                    Err(e) if e == "document not found in selected tenant" => (
+                        "404 Not Found",
+                        "application/json",
+                        json!({"error": "document not found in selected tenant"}).to_string(),
+                    ),
                     Err(e) => ("500 Internal Server Error", "text/plain", e),
                 },
                 None => (
@@ -2262,6 +2516,21 @@ pub(crate) fn prometheus_metrics(
     }
     // PROD-5: the node's role and term, and the lease and archive it runs
     storage_metrics.push_str(&crate::node::DEPS.metrics(crate::node::state()));
+    // P1-6: active global ontology version gauge (0 when none is published; flags metrics_error on lookup failure)
+    let active_ont_version = match crate::http::active_ontology_result(k, None) {
+        Ok(Some((ko, _))) => ko.version,
+        Ok(None) => 0,
+        Err(e) => {
+            eprintln!("metrics: active_ontology: {}", e);
+            metrics_error = 1;
+            0
+        }
+    };
+    storage_metrics.push_str(&format!(
+        "# HELP aikoql_ontology_active_version Active global ontology version (0 if none).\n\
+         # TYPE aikoql_ontology_active_version gauge\n\
+         aikoql_ontology_active_version {active_ont_version}\n"
+    ));
 
     format!(
         "# HELP aikoql_journal_seq Monotonically increasing journal sequence number.\n\
@@ -2292,6 +2561,8 @@ pub(crate) fn prometheus_metrics(
         + &crate::observability::prometheus_ontology_metrics()
         + &crate::observability::prometheus_metric_query_metrics()
         + &crate::observability::prometheus_governance_metrics()
+        + &crate::observability::prometheus_import_metrics()
+        + &crate::observability::prometheus_semantic_query_metrics()
 }
 
 // ---------------------------------------------------------------------------

@@ -64,7 +64,15 @@ fn name_of(v: &J) -> String {
 /// Merge the discovered draft into the existing manual ontology: what a human
 /// wrote is never changed; discovered classes are added; classes that discovery
 /// itself wrote earlier are refreshed (properties unioned); existing mappings win.
-fn merge(existing: Option<&J>, draft: &J) -> Merged {
+/// Existing non-empty `identity`, `links`, and `asserts` are never silently
+/// overwritten unless explicitly named in the caller's override sets (P1-2).
+fn merge_with_overrides(
+    existing: Option<&J>,
+    draft: &J,
+    override_identities: &std::collections::HashSet<String>,
+    override_links: &std::collections::HashSet<(String, String)>,
+    override_asserts: &std::collections::HashSet<(String, String)>,
+) -> Merged {
     let mut warnings = Vec::new();
     let base = existing.cloned().unwrap_or_else(|| {
         json!({
@@ -164,21 +172,37 @@ fn merge(existing: Option<&J>, draft: &J) -> Merged {
                     && e["class"] == m["class"]
             }) {
                 if maps[i]["identity"] != want {
-                    let had = maps[i]["identity"]
-                        .as_array()
-                        .is_some_and(|a| !a.is_empty());
-                    let ours = classes
-                        .iter()
-                        .find(|c| c["name"] == maps[i]["class"])
-                        .is_some_and(|c| written_by_discovery(c, &maps));
-                    if !had || ours {
-                        maps[i]["identity"] = want;
-                    } else {
+                    if maps[i]["allow_duplicates"] == J::Bool(true) {
                         warnings.push(format!(
-                            "{} {} already has an identity key written by hand; kept as is",
+                            "{} {} has allow_duplicates enabled; skipped attaching identity key",
                             m["source"].as_str().unwrap_or(""),
                             m["physical_type"].as_str().unwrap_or("")
                         ));
+                    } else {
+                        let had = maps[i]["identity"]
+                            .as_array()
+                            .is_some_and(|a| !a.is_empty());
+                        let pt = m["physical_type"].as_str().unwrap_or("");
+                        let explicit = override_identities.contains(pt);
+                        let ours = classes
+                            .iter()
+                            .find(|c| c["name"] == maps[i]["class"])
+                            .is_some_and(|c| written_by_discovery(c, &maps));
+                        if !had || (ours && explicit) {
+                            maps[i]["identity"] = want;
+                        } else if had && ours {
+                            warnings.push(format!(
+                                "{} {} already has an identity key; kept as is (pass explicit identities override to change)",
+                                m["source"].as_str().unwrap_or(""),
+                                pt
+                            ));
+                        } else {
+                            warnings.push(format!(
+                                "{} {} already has an identity key written by hand; kept as is",
+                                m["source"].as_str().unwrap_or(""),
+                                pt
+                            ));
+                        }
                     }
                 }
             }
@@ -201,25 +225,49 @@ fn merge(existing: Option<&J>, draft: &J) -> Merged {
                 .iter()
                 .find(|c| c["name"] == maps[i]["class"])
                 .is_some_and(|c| written_by_discovery(c, &maps));
+            let pt = m["physical_type"].as_str().unwrap_or("");
             let mut have = maps[i][field].as_array().cloned().unwrap_or_default();
             let mut changed = false;
             for l in wanted {
+                let item_name = l[id].as_str().unwrap_or("");
+                let explicit = if field == "links" {
+                    override_links.contains(&(pt.to_string(), item_name.to_string()))
+                } else {
+                    override_asserts.contains(&(pt.to_string(), item_name.to_string()))
+                };
                 match have.iter().position(|e| e[id] == l[id]) {
                     None => {
                         have.push(l.clone());
                         changed = true;
                     }
                     Some(j) if have[j] == *l => {}
-                    Some(j) if ours => {
-                        have[j] = l.clone();
+                    Some(j) if ours && explicit => {
+                        let mut next = l.clone();
+                        if let (Some(old_o), Some(new_o)) =
+                            (have[j].as_object(), next.as_object_mut())
+                        {
+                            for (k, v) in old_o {
+                                if !new_o.contains_key(k) {
+                                    new_o.insert(k.clone(), v.clone());
+                                }
+                            }
+                        }
+                        have[j] = next;
                         changed = true;
                     }
+                    Some(_) if ours => warnings.push(format!(
+                        "{} {}: {} {} already exists; kept as is (pass explicit override to change)",
+                        m["source"].as_str().unwrap_or(""),
+                        pt,
+                        &field[..field.len() - 1],
+                        item_name
+                    )),
                     Some(_) => warnings.push(format!(
                         "{} {}: {} {} already points elsewhere and was written by hand; kept as is",
                         m["source"].as_str().unwrap_or(""),
-                        m["physical_type"].as_str().unwrap_or(""),
+                        pt,
                         &field[..field.len() - 1],
-                        l[id].as_str().unwrap_or("")
+                        item_name
                     )),
                 }
             }
@@ -462,7 +510,7 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
     unique.dedup();
     let mut snapshots = Vec::new();
     for n in &unique {
-        let src = find_source(n, tenant.as_deref())?;
+        let src = find_source(k, n, tenant.as_deref())?;
         let meta = store::latest_snapshot(k, &src)?
             .ok_or_else(|| format!("source {n} has {NO_SCHEMA} - discover it first"))?;
         snapshots.push((src, meta));
@@ -498,7 +546,36 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
         )
     });
     let active_version = existing.as_ref().map(|(ko, _)| ko.version);
-    let merged = merge(existing_json.as_ref(), &draft.definition);
+    let override_identities: std::collections::HashSet<String> = identities
+        .keys()
+        .filter_map(|k| {
+            k.split_once('.')
+                .map(|(s, c)| aikoql_ingestion::physical_type(s, c))
+        })
+        .collect();
+    let override_links: std::collections::HashSet<(String, String)> = links
+        .iter()
+        .filter_map(|l| {
+            let (s, rest) = l.from.split_once('.')?;
+            let (c, _) = rest.rsplit_once('.')?;
+            Some((aikoql_ingestion::physical_type(s, c), l.name.clone()))
+        })
+        .collect();
+    let override_asserts: std::collections::HashSet<(String, String)> = asserts
+        .iter()
+        .filter_map(|a| {
+            let (s, rest) = a.from.split_once('.')?;
+            let (c, _) = rest.rsplit_once('.')?;
+            Some((aikoql_ingestion::physical_type(s, c), a.class.clone()))
+        })
+        .collect();
+    let merged = merge_with_overrides(
+        existing_json.as_ref(),
+        &draft.definition,
+        &override_identities,
+        &override_links,
+        &override_asserts,
+    );
 
     let mut warnings = draft.warnings.clone();
     warnings.extend(merged.warnings.clone());
@@ -597,6 +674,33 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
     if preview {
         let mut out = summary;
         out["preview"] = json!(true);
+        let to_prop_map = |j: &J| -> Result<aikoql_kernel::PropertyMap, String> {
+            j.as_object()
+                .ok_or_else(|| "ontology must be an object".to_string())?
+                .iter()
+                .map(|(k, v)| Ok((k.clone(), crate::helpers::json_to_value(v)?)))
+                .collect()
+        };
+        if let Some(old_j) = existing_json.as_ref() {
+            match (to_prop_map(old_j), to_prop_map(&merged.definition)) {
+                (Ok(old_map), Ok(new_map)) => {
+                    match (
+                        aikoql_kernel::OntologyDef::from_property_map(&old_map),
+                        aikoql_kernel::OntologyDef::from_property_map(&new_map),
+                    ) {
+                        (Ok(old_def), Ok(new_def)) => {
+                            out["diff"] = crate::tools::governance::diff_json(&old_def, &new_def);
+                        }
+                        (Err(e), _) | (_, Err(e)) => {
+                            out["diff_error"] = json!(e.to_string());
+                        }
+                    }
+                }
+                (Err(e), _) | (_, Err(e)) => {
+                    out["diff_error"] = json!(e);
+                }
+            }
+        }
         return Ok(out);
     }
 
@@ -650,6 +754,36 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
     out["koid"] = saved["koid"].clone();
     out["version"] = saved["version"].clone();
     Ok(out)
+}
+
+#[cfg(test)]
+fn merge(existing: Option<&J>, draft: &J) -> Merged {
+    let mut override_identities = std::collections::HashSet::new();
+    let mut override_links = std::collections::HashSet::new();
+    let mut override_asserts = std::collections::HashSet::new();
+    for m in arr(draft, "mappings") {
+        let pt = m["physical_type"].as_str().unwrap_or("");
+        if m["identity"].as_array().is_some_and(|a| !a.is_empty()) {
+            override_identities.insert(pt.to_string());
+        }
+        for l in arr(&m, "links") {
+            if let Some(name) = l["name"].as_str() {
+                override_links.insert((pt.to_string(), name.to_string()));
+            }
+        }
+        for a in arr(&m, "asserts") {
+            if let Some(class) = a["class"].as_str() {
+                override_asserts.insert((pt.to_string(), class.to_string()));
+            }
+        }
+    }
+    merge_with_overrides(
+        existing,
+        draft,
+        &override_identities,
+        &override_links,
+        &override_asserts,
+    )
 }
 
 #[cfg(test)]
@@ -2266,5 +2400,64 @@ mod tests {
         let (_, def) = discovered(&k);
         assert!(!def.classes.contains_key("Widget"));
         assert_eq!(sections(&def), Sections::default());
+    }
+
+    #[test]
+    fn p12_rediscovery_does_not_silently_overwrite_identity_or_links_without_override() {
+        let have = with_links(
+            onto("Discovered from s.t", Some(vec!["id"])),
+            vec![lk("for_account", "account_id")],
+        );
+        let mut draft = draft_with(Some(vec!["alt_id"]));
+        draft["mappings"][0]["links"] = J::Array(vec![lk("for_account", "alt_account_id")]);
+        let empty_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let empty_pairs: std::collections::HashSet<(String, String)> =
+            std::collections::HashSet::new();
+        let m = merge_with_overrides(Some(&have), &draft, &empty_ids, &empty_pairs, &empty_pairs);
+        assert_eq!(
+            m.definition["mappings"][0]["identity"],
+            json!(["id"]),
+            "identity must not be silently overwritten on rediscovery"
+        );
+        assert_eq!(
+            m.definition["mappings"][0]["links"],
+            json!([lk("for_account", "account_id")]),
+            "link must not be silently overwritten on rediscovery"
+        );
+        assert!(
+            m.warnings.iter().any(|w| w.contains("kept as is")),
+            "expected warning: {:?}",
+            m.warnings
+        );
+        // With explicit override, discovery-owned class updates cleanly.
+        let id_ovr = std::collections::HashSet::from(["s:t".to_string()]);
+        let lk_ovr =
+            std::collections::HashSet::from([("s:t".to_string(), "for_account".to_string())]);
+        let m2 = merge_with_overrides(Some(&have), &draft, &id_ovr, &lk_ovr, &empty_pairs);
+        assert_eq!(m2.definition["mappings"][0]["identity"], json!(["alt_id"]));
+        assert_eq!(
+            m2.definition["mappings"][0]["links"],
+            json!([lk("for_account", "alt_account_id")])
+        );
+    }
+
+    #[test]
+    fn red_team_explicit_override_preserves_dangling_policy_and_extra() {
+        let mut orig_link = lk("for_account", "account_id");
+        orig_link["dangling_policy"] = json!("reject");
+        orig_link["custom_ext"] = json!("keep_me");
+        let have = with_links(onto("Discovered from s.t", None), vec![orig_link]);
+        let mut draft = draft_with(None);
+        draft["mappings"][0]["links"] = J::Array(vec![lk("for_account", "new_account_id")]);
+        let empty_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let empty_pairs: std::collections::HashSet<(String, String)> =
+            std::collections::HashSet::new();
+        let lk_ovr =
+            std::collections::HashSet::from([("s:t".to_string(), "for_account".to_string())]);
+        let m = merge_with_overrides(Some(&have), &draft, &empty_ids, &lk_ovr, &empty_pairs);
+        let got = &m.definition["mappings"][0]["links"][0];
+        assert_eq!(got["column"], json!("new_account_id"));
+        assert_eq!(got["dangling_policy"], json!("reject"));
+        assert_eq!(got["custom_ext"], json!("keep_me"));
     }
 }

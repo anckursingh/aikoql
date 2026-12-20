@@ -1,0 +1,8 @@
+{
+  "id": "pr15-ossie-unsafe-integer-literal",
+  "pre_fix_commit": "working tree before numeric_shape guard on branch feat/ontology-interchange",
+  "command": "cargo test -p aikoql --bin aikoql interchange_ossie_unsafe_integer_literal_reports_metric_loss --offline",
+  "captured_at": "2026-12-16T07:31:52Z",
+  "captured_head": "0341f7a5",
+  "exit_code": 101
+}

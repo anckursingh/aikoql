@@ -22,6 +22,25 @@ static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new()
 /// The marker file inside the store directory.
 pub(crate) const MARKER: &str = "PURGED";
 
+/// A restore can put previously purged bytes back on disk while replaying the
+/// same erase sequence. Invalidate the old marker durably before consuming the
+/// pending-erasure sidecar, so the next start must physically purge those bytes.
+pub(crate) fn invalidate_marker_at(dir: &std::path::Path) -> Result<(), String> {
+    match std::fs::remove_file(dir.join(MARKER)) {
+        Ok(()) => {
+            #[cfg(unix)]
+            std::fs::File::open(dir)
+                .and_then(|d| d.sync_all())
+                .map_err(|e| format!("sync purge marker removal in {}: {e}", dir.display()))?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("remove purge marker in {}: {e}", dir.display())),
+    }
+    PURGED.store(0, Ordering::Release);
+    PURGED_AT.store(0, Ordering::Release);
+    Ok(())
+}
+
 fn write_marker(seq: u64) {
     let Some(dir) = DIR.get() else { return };
     let tmp = dir.join("PURGED.tmp");
@@ -96,14 +115,6 @@ pub(crate) fn start(kernel: Arc<Kernel>, admin: Arc<dyn StorageAdminApi>, db_dir
 /// The newest erase seq whose bytes this node has purged (the archive snapshots again after it moves).
 pub(crate) fn purged() -> u64 {
     PURGED.load(Ordering::Acquire)
-}
-
-/// After the store's files were replaced (an in-process restore): purge again whatever was ever erased.
-pub(crate) fn reset() {
-    PURGED.store(0, Ordering::Release);
-    if let Some(dir) = DIR.get() {
-        let _ = std::fs::remove_file(dir.join(MARKER));
-    }
 }
 
 /// `purge_status`: the newest erase, the newest purged erase, and whether a purge is still due.

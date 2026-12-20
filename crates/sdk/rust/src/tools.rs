@@ -411,6 +411,41 @@ impl Client {
         decode_schema_profile(&self.call_tool("discover_schema", None).await?)
     }
 
+    /// Registers a source at runtime (admin only): name, kind and connection are required. The
+    /// server tests the connection before it stores anything (AIKOQL-001).
+    pub async fn source_register(&self, p: &crate::fuzz::SourceParams) -> Result<Value, Error> {
+        self.source_call("register", p).await
+    }
+
+    /// Changes a registered source; `expected_version` makes a stale update a conflict.
+    pub async fn source_update(&self, p: &crate::fuzz::SourceParams) -> Result<Value, Error> {
+        self.source_call("update", p).await
+    }
+
+    /// Removes a registered source; one an ontology still maps is refused FAILED_PRECONDITION.
+    pub async fn source_remove(&self, name: &str, tenant: Option<&str>) -> Result<Value, Error> {
+        let p = crate::fuzz::SourceParams {
+            name: name.into(),
+            tenant: tenant.unwrap_or_default().into(),
+            ..Default::default()
+        };
+        self.source_call("remove", &p).await
+    }
+
+    /// The scope's sources, configured and registered, without their secrets.
+    pub async fn source_list(&self, tenant: Option<&str>) -> Result<Value, Error> {
+        let p = crate::fuzz::SourceParams {
+            tenant: tenant.unwrap_or_default().into(),
+            ..Default::default()
+        };
+        self.source_call("list", &p).await
+    }
+
+    async fn source_call(&self, op: &str, p: &crate::fuzz::SourceParams) -> Result<Value, Error> {
+        let (tool, args) = crate::fuzz::source_args(op, p)?;
+        self.call_tool(&tool, Some(args)).await
+    }
+
     /// Returns the server's metrics.
     pub async fn metrics(&self) -> Result<Metrics, Error> {
         let raw = self.call_tool("metrics", None).await?;

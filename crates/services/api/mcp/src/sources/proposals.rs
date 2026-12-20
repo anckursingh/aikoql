@@ -134,21 +134,27 @@ pub(crate) fn plan_run(
     if input.proposals.iter().any(|p| p.proposal.run != run_id) {
         return Err("a proposal names another discovery run than the one recorded".into());
     }
-    if let Some(ko) = existing(k, ctx, &run_id, RUN_TYPE)? {
+    let import_run = input
+        .proposals
+        .iter()
+        .any(|proposed| proposed.proposal.method.ends_with("_import"));
+    let existing_run = existing(k, ctx, &run_id, RUN_TYPE)?;
+    if let Some(ko) = existing_run.as_ref().filter(|_| !import_run) {
+        // Generic discovery keeps its established retry contract: the first
+        // run wins even if a model later suggests different candidates.
+        // Older runs also have no proposal_ids manifest.
         let stored = RunDef::from_property_map(&ko.properties).map_err(|e| e.to_string())?;
-        let report = RunReport {
-            run: run_id,
-            proposals: stored.proposal_count,
-            evidence: stored.evidence_count,
-            written: 0,
-            already_recorded: true,
-        };
         return Ok(Plan {
             ops: Vec::new(),
-            report,
+            report: RunReport {
+                run: run_id,
+                proposals: stored.proposal_count,
+                evidence: stored.evidence_count,
+                written: 0,
+                already_recorded: true,
+            },
         });
     }
-
     let err = |e: KError| e.to_string();
     let mut set = ProposalSet::new(tenant);
     let mut evidence: BTreeMap<KOID, &EvidenceDef> = BTreeMap::new();
@@ -158,9 +164,77 @@ pub(crate) fn plan_run(
             evidence.insert(e.id(tenant).map_err(err)?, e);
         }
     }
+    run.proposal_count = set.len() as u64;
+    run.proposal_ids = set.iter().map(|(id, _)| *id).collect();
+    if import_run {
+        run.proposal_order = input
+            .proposals
+            .iter()
+            .map(|proposed| proposed.proposal.id(tenant).map_err(err))
+            .collect::<Result<Vec<_>, _>>()?;
+        if run.proposal_order.len() != run.proposal_ids.len() {
+            return Err("import run repeats a candidate".into());
+        }
+    }
+    run.evidence_count = evidence.len() as u64;
+    if let Some(ko) = existing_run {
+        let mut stored = RunDef::from_property_map(&ko.properties).map_err(|e| e.to_string())?;
+        stored.created_at = run.created_at;
+        // Runs written before ordered manifests retain their unchanged retry
+        // contract. They cannot acquire an invented order on an old record.
+        if stored.proposal_order.is_empty() {
+            run.proposal_order.clear();
+        }
+        if stored != run {
+            return Err("existing discovery run does not match the planned proposal batch".into());
+        }
+        for (id, proposed) in set.iter() {
+            let Some(record) = existing(k, ctx, id, PROPOSAL_TYPE)? else {
+                return Err("existing import run is missing a proposal".into());
+            };
+            let mut saved = ProposalDef::from_property_map(&record.properties).map_err(err)?;
+            saved.created_at = proposed.created_at;
+            let mut saved_properties = saved.to_property_map();
+            // The governance seal stamps this kernel-owned pin on write.
+            saved_properties.remove("governance_policy");
+            if saved_properties != proposed.to_property_map() {
+                return Err("existing import proposal differs from the planned candidate".into());
+            }
+        }
+        for (id, planned) in &evidence {
+            let Some(record) = existing(k, ctx, id, EVIDENCE_TYPE)? else {
+                return Err("existing import run is missing evidence".into());
+            };
+            let mut saved = EvidenceDef::from_property_map(&record.properties).map_err(err)?;
+            saved.observed_at = planned.observed_at;
+            if saved != **planned {
+                return Err("existing import evidence differs from the planned observation".into());
+            }
+        }
+        return Ok(Plan {
+            ops: Vec::new(),
+            report: RunReport {
+                run: run_id,
+                proposals: run.proposal_count,
+                evidence: run.evidence_count,
+                written: 0,
+                already_recorded: true,
+            },
+        });
+    }
     let mut ops = Vec::new();
     for (id, e) in &evidence {
-        if existing(k, ctx, id, EVIDENCE_TYPE)?.is_none() {
+        if let Some(record) = existing(k, ctx, id, EVIDENCE_TYPE)? {
+            if import_run {
+                let mut saved = EvidenceDef::from_property_map(&record.properties).map_err(err)?;
+                saved.observed_at = e.observed_at;
+                if saved != **e {
+                    return Err(
+                        "existing import evidence differs from the planned observation".into(),
+                    );
+                }
+            }
+        } else {
             let mut r = create(ctx, EVIDENCE_TYPE, tenant, *id);
             r.properties = e.to_property_map();
             // evidence says what was seen in a source's schema, not what was concluded from it
@@ -205,8 +279,6 @@ pub(crate) fn plan_run(
         };
         ops.push(TransactionOp::new(ctx.clone(), r));
     }
-    run.proposal_count = set.len() as u64;
-    run.evidence_count = evidence.len() as u64;
     let mut r = create(ctx, RUN_TYPE, tenant, run_id);
     r.properties = run.to_property_map();
     ops.push(TransactionOp::new(ctx.clone(), r));
@@ -229,7 +301,16 @@ pub(crate) fn record_run(
 ) -> Result<RunReport, String> {
     let plan = plan_run(k, ctx, input, MAX_RUN_PROPOSALS)?;
     if !plan.ops.is_empty() {
-        k.transact_records(plan.ops).map_err(|e| e.to_string())?;
+        if let Err(write_error) = k.transact_records(plan.ops) {
+            // Another caller may have committed the same deterministic run
+            // after planning. Only an observed complete run turns this exact
+            // retry into success; unrelated transaction errors stay errors.
+            let after = plan_run(k, ctx, input, MAX_RUN_PROPOSALS)?;
+            if after.report.already_recorded {
+                return Ok(after.report);
+            }
+            return Err(write_error.to_string());
+        }
     }
     Ok(plan.report)
 }
@@ -261,7 +342,7 @@ pub(crate) fn record_drift(
     }
     // the run reads every recorded schema of the scope and the published version it checks
     let mut snapshots: Vec<(super::SourceConfig, String)> = Vec::new();
-    for src in super::configured()
+    for src in super::configured(k, tenant)?
         .into_iter()
         .filter(|s| s.tenant.as_deref() == tenant)
     {
@@ -555,7 +636,7 @@ fn record_sources(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
     names.dedup();
     let mut snapshots = Vec::new();
     for n in &names {
-        let src = find_source(n, tenant.as_deref())?;
+        let src = find_source(k, n, tenant.as_deref())?;
         let meta = store::latest_snapshot(k, &src)?
             .ok_or_else(|| format!("source {n} has {NO_SCHEMA} - discover it first"))?;
         snapshots.push((src, meta));
@@ -991,6 +1072,144 @@ mod tests {
         }
     }
 
+    #[test]
+    fn existing_run_with_different_manifest_cannot_suppress_import_proposals() {
+        let k = kernel();
+        let mut input = input(None, "fp-crm", 1_000);
+        input.policies = vec!["ossie_0_3_import/0.3.0.dev0/document".into()];
+        let import_run_id = run_id(None, &input.sources, &input.policies);
+        for proposed in &mut input.proposals {
+            proposed.proposal.run = import_run_id;
+            proposed.proposal.method = "ossie_0_3_import".into();
+            proposed.proposal.policy_version = input.policies[0].clone();
+        }
+        let context = ctx(None);
+        let mut run = RunDef {
+            sources: input.sources.clone(),
+            policies: input.policies.clone(),
+            created_at: input.created_at,
+            proposal_count: 1,
+            ..RunDef::default()
+        };
+        run.proposal_ids = vec![input.proposals[0].proposal.id(None).unwrap()];
+        let run_id = run.id(None);
+        let mut request = create(&context, RUN_TYPE, None, run_id);
+        request.properties = run.to_property_map();
+        k.transact_records(vec![TransactionOp::new(context.clone(), request)])
+            .unwrap();
+
+        assert!(
+            record_run(&k, &context, &input).is_err(),
+            "same-ID run with a different manifest must not claim the import was recorded"
+        );
+        assert!(stored(&k, None, PROPOSAL_TYPE).is_empty());
+    }
+
+    #[test]
+    fn previous_release_discovery_run_without_manifest_retries_after_upgrade() {
+        let k = kernel();
+        let input = input(None, "fp-crm", 1_000);
+        let context = ctx(None);
+        let mut previous_release = plan_run(&k, &context, &input, MAX_RUN_PROPOSALS).unwrap();
+        for op in &mut previous_release.ops {
+            if op.request.metadata.type_name == RUN_TYPE {
+                op.request.properties.remove("proposal_ids");
+            }
+        }
+        k.transact_records(previous_release.ops).unwrap();
+        let retry = record_run(&k, &context, &input).unwrap();
+        assert!(retry.already_recorded);
+        assert_eq!(retry.written, 0);
+    }
+
+    #[test]
+    fn generic_discovery_retry_keeps_first_run_when_model_output_changes() {
+        let k = kernel();
+        let first = input(None, "fp-crm", 1_000);
+        let context = ctx(None);
+        let recorded = record_run(&k, &context, &first).unwrap();
+        let mut changed = input(None, "fp-crm", 2_000);
+        changed.proposals.pop();
+        let retry = record_run(&k, &context, &changed).unwrap();
+        assert_eq!(retry.run, recorded.run);
+        assert!(retry.already_recorded);
+        assert_eq!(retry.written, 0);
+        assert_eq!(retry.proposals, recorded.proposals);
+    }
+
+    #[test]
+    fn import_retry_rejects_changed_review_material_under_same_ids() {
+        for which in ["evidence", "proposal"] {
+            let k = kernel();
+            let mut input = input(None, "fp-crm", 1_000);
+            for proposed in &mut input.proposals {
+                proposed.proposal.method = "ossie_0_3_import".into();
+            }
+            let context = ctx(None);
+            record_run(&k, &context, &input).unwrap();
+            record_run(&k, &context, &input).unwrap();
+            let target = if which == "evidence" {
+                input.proposals[0].evidence[0].id(None).unwrap()
+            } else {
+                input.proposals[0].proposal.id(None).unwrap()
+            };
+            let stored = k.get(context.clone(), &target).unwrap();
+            let mut request =
+                RememberRequest::update(context.clone(), target, stored.metadata.clone());
+            request.expected_version = Some(stored.version);
+            request.properties = if which == "evidence" {
+                let mut changed = EvidenceDef::from_property_map(&stored.properties).unwrap();
+                changed.verification = Some("unreviewed mutation".into());
+                changed.to_property_map()
+            } else {
+                let mut changed = ProposalDef::from_property_map(&stored.properties).unwrap();
+                changed.warnings.push("unreviewed mutation".into());
+                changed.to_property_map()
+            };
+            k.transact_records(vec![TransactionOp::new(context.clone(), request)])
+                .unwrap();
+            assert!(
+                record_run(&k, &context, &input).is_err(),
+                "{which} mutation must not be reported as the original import"
+            );
+        }
+    }
+
+    #[test]
+    fn new_import_run_refuses_reused_evidence_with_changed_review_material() {
+        let k = kernel();
+        let context = ctx(None);
+        let mut first = input(None, "fp-crm", 1_000);
+        for proposed in &mut first.proposals {
+            proposed.proposal.method = "ossie_0_3_import".into();
+        }
+        record_run(&k, &context, &first).unwrap();
+        let mut second = first;
+        second.sources[1].snapshot = Some("fp-shop-2".into());
+        let new_run = run_id(None, &second.sources, &second.policies);
+        for proposed in &mut second.proposals {
+            proposed.proposal.run = new_run;
+        }
+        let evidence_id = second.proposals[0].evidence[0].id(None).unwrap();
+        let stored_evidence = k.get(context.clone(), &evidence_id).unwrap();
+        let mut changed = EvidenceDef::from_property_map(&stored_evidence.properties).unwrap();
+        changed.verification = Some("unreviewed mutation".into());
+        let mut update =
+            RememberRequest::update(context.clone(), evidence_id, stored_evidence.metadata);
+        update.expected_version = Some(stored_evidence.version);
+        update.properties = changed.to_property_map();
+        k.transact_records(vec![TransactionOp::new(context.clone(), update)])
+            .unwrap();
+        let before = head(&k);
+        assert!(record_run(&k, &context, &second).is_err());
+        assert_eq!(
+            head(&k),
+            before,
+            "a refused run must not write partial records"
+        );
+        assert!(matches!(k.get(context, &new_run), Err(KError::NotFound(_))));
+    }
+
     /// Nobody approved what discovery proposes: its records are machine-derived, never stamped as
     /// a person's assertion, and a later run's merge keeps that. Evidence records what was seen.
     #[test]
@@ -1087,7 +1306,7 @@ mod tests {
                     })
                     .collect();
                 hs.into_iter()
-                    .filter_map(|h| h.join().unwrap().ok())
+                    .map(|h| h.join().unwrap().expect("identical retry must succeed"))
                     .collect()
             });
             assert!(!reports.is_empty(), "round {round}: someone recorded");
@@ -2892,7 +3111,8 @@ mod identity_real_world_tests {
                     )
                     .unwrap();
                 for s in ["lgd", "udyam"] {
-                    let src = crate::sources::configured()
+                    let src = crate::sources::configured(&k, None)
+                        .unwrap()
                         .into_iter()
                         .find(|c| c.name == s)
                         .unwrap();

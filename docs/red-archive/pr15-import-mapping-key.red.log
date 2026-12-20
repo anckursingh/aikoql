@@ -1,0 +1,8 @@
+Command: cargo test -p aikoql-kernel --lib imported_mapping_cannot_redirect_a_registered_source_key
+Result: FAILED (exit 101), 0 passed; 1 failed
+
+thread 'knowledge::governance::tests::imported_mapping_cannot_redirect_a_registered_source_key' panicked at crates/kernel/src/knowledge/governance.rs:1846:9:
+assertion failed: import_batch_definition(base, &[proposal], "2", true).is_err()
+
+The import identity included class, while the registry lookup key contains only source and physical_type.
+EXIT=101

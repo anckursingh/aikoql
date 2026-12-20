@@ -2699,13 +2699,13 @@ fn a_network_caller_cannot_verify_a_backup_outside_the_database_directory() {
 }
 
 #[test]
-fn a_network_caller_cannot_restore_from_a_directory_outside_the_database_directory() {
+fn a_network_caller_cannot_run_restore_even_with_a_backup_path() {
     let out = outside_dir("restore");
     std::fs::write(out.join("meta.json"), "{\"journal_seq\": 7}").unwrap();
     let db = std::env::temp_dir().join(format!("aikoql-dbr-{}/kb", std::process::id()));
     std::fs::create_dir_all(db.parent().unwrap()).unwrap();
     let net = serde_json::json!({"backup": out.to_str().unwrap(), "confine_paths": true});
-    // refused before the storage admin is even consulted
+    // Refused before the path or storage admin is consulted.
     let e = crate::tools::tool_restore(
         &crate::Kernel::open(
             std::sync::Arc::new(aikoql_kernel::MemoryEngine::new()),
@@ -2717,8 +2717,11 @@ fn a_network_caller_cannot_restore_from_a_directory_outside_the_database_directo
         None,
         db.to_str().unwrap(),
     )
-    .expect_err("outside");
-    assert!(e.contains("outside"), "{e}");
+    .expect_err("offline restore only");
+    assert!(
+        e.contains("stop the server and use `aikoql restore`"),
+        "{e}"
+    );
     let _ = std::fs::remove_dir_all(out);
     let _ = std::fs::remove_dir_all(db.parent().unwrap());
 }
@@ -2756,11 +2759,13 @@ fn the_reranker_loads_by_choice_and_is_off_when_the_default_is_not_installed() {
     }
 }
 
-/// AK-7: a local backup does not consult the archive's ledger, so restoring one taken before an erase brought the record
-/// back. The live store knows its erasures: the restore collects them first and erases them again after.
+/// A live restore cannot replace a store while the server is using it.
 #[test]
-fn restoring_a_local_backup_erases_again_what_the_live_store_had_erased() {
-    use aikoql_kernel::{ForgetMode, KnowledgeContext, Metadata, RememberRequest, Subject};
+fn live_restore_refusal_leaves_legally_erased_records_erased() {
+    use aikoql_kernel::{
+        ForgetMode, KnowledgeContext, Metadata, RememberRequest, SecurityDescriptor,
+        SourceSchemaGrant, Subject, Value,
+    };
     let root = std::env::temp_dir().join(format!("aikoql-ak7-localrestore-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
@@ -2783,25 +2788,130 @@ fn restoring_a_local_backup_erases_again_what_the_live_store_had_erased() {
         .remember(RememberRequest::create(who.clone(), meta("note")))
         .unwrap()
         .koid;
+    let source_subject = Subject::with_roles("source-discovery", &["admin"]).internal();
+    let mut source = RememberRequest::create(source_subject.clone(), meta("aikoql:source-table"));
+    source
+        .properties
+        .insert("source".into(), Value::Text("crm".into()));
+    source
+        .properties
+        .insert("name".into(), Value::Text("customers".into()));
+    source.security = Some(SecurityDescriptor {
+        owner: "system".into(),
+        acl: vec![],
+        classification: None,
+    });
+    let source_id = k
+        .remember_source_schema(source, &SourceSchemaGrant::for_connector())
+        .unwrap()
+        .koid;
     let bk = crate::tools::tool_backup(&k, db_s, Some(admin.as_ref())).unwrap();
     k.forget(who.clone(), &canary, ForgetMode::Erase, None, None)
         .unwrap();
-    let r = crate::tools::tool_restore(
+    k.forget_source_schema(
+        &source_subject,
+        &source_id,
+        ForgetMode::Erase,
+        None,
+        None,
+        &SourceSchemaGrant::for_connector(),
+    )
+    .unwrap();
+    let e = crate::tools::tool_restore(
         &k,
         &serde_json::json!({"backup": bk["backup"]}),
         Some(admin.as_ref()),
         db_s,
     )
-    .unwrap();
+    .expect_err("live restore must be refused");
+    assert!(
+        e.contains("stop the server and use `aikoql restore`"),
+        "{e}"
+    );
     assert!(
         k.get(who.clone(), &canary).is_err(),
-        "the backup brought the erased record back: {r}"
+        "the refused restore brought the erased record back"
     );
-    assert!(k.get(who, &keep).is_ok(), "the other record is restored");
-    assert_eq!(r["erasures_reapplied"], 1, "{r}");
+    assert!(k.get(who, &keep).is_ok(), "the other record is intact");
+    assert!(k.get(&source_subject, &source_id).is_err());
     drop(k);
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_dir_all(bk["backup"].as_str().unwrap());
+}
+
+#[test]
+fn live_restore_refusal_does_not_replace_the_source_catalog_index() {
+    use aikoql_kernel::{
+        Metadata, Origin, RememberRequest, SecurityDescriptor, SourceSchemaGrant, Subject, Value,
+    };
+    let root = std::env::temp_dir().join(format!(
+        "aikoql-source-restore-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let donor_path = root.join("donor");
+    let live_path = root.join("live");
+    let donor_s = donor_path.to_str().unwrap();
+    let live_s = live_path.to_str().unwrap();
+    let (donor, donor_admin) = crate::engine::open_kernel_auto(donor_s).unwrap();
+    let (live, live_admin) = crate::engine::open_kernel_auto(live_s).unwrap();
+    let subject = Subject::with_roles("source-discovery", &["admin"]).internal();
+    let grant = SourceSchemaGrant::for_connector();
+    let record = |kernel: &crate::Kernel, name: &str| {
+        let mut req = RememberRequest::create(
+            subject.clone(),
+            Metadata {
+                type_name: "aikoql:source-table".into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec![],
+            },
+        );
+        req.properties
+            .insert("source".into(), Value::Text("crm".into()));
+        req.properties
+            .insert("name".into(), Value::Text(name.into()));
+        req.security = Some(SecurityDescriptor {
+            owner: "system".into(),
+            acl: vec![],
+            classification: None,
+        });
+        req.origin = Origin::System;
+        kernel.remember_source_schema(req, &grant).unwrap().koid
+    };
+    let donor_id = record(&donor, "customers");
+    let backup = crate::tools::tool_backup(&donor, donor_s, donor_admin.as_deref()).unwrap();
+    let first = record(&live, "stale");
+    let second = record(&live, "also-stale");
+    let e = crate::tools::tool_restore(
+        &live,
+        &serde_json::json!({"backup": backup["backup"]}),
+        live_admin.as_deref(),
+        live_s,
+    )
+    .expect_err("live restore must be refused");
+    assert!(
+        e.contains("stop the server and use `aikoql restore`"),
+        "{e}"
+    );
+    let page = live.source_table_koids_page(None, "crm", None, 10).unwrap();
+    assert_eq!(page.koids, vec![first, second]);
+    assert!(!page.koids.contains(&donor_id));
+    drop(live);
+    drop(live_admin);
+    let (reopened, _) = crate::engine::open_kernel_auto(live_s).unwrap();
+    let page = reopened
+        .source_table_koids_page(None, "crm", None, 10)
+        .unwrap();
+    assert_eq!(page.koids, vec![first, second]);
+    assert!(reopened.prove(&subject, &second).unwrap().chain_valid);
+    drop(reopened);
+    drop(donor);
+    drop(donor_admin);
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(backup["backup"].as_str().unwrap());
 }
 
 /// AK-7 step 4: erasing a record erases what was derived from it alone (down the chain), and keeps a record that still

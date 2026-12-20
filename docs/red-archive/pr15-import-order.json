@@ -1,0 +1,8 @@
+{
+  "id": "pr15-import-order",
+  "pre_fix_commit": "working tree before sealed adoption order restoration on branch feat/ontology-interchange",
+  "command": "cargo test -p aikoql --bin aikoql interchange_adoption_preserves_mapping_precedence_after_restart",
+  "captured_at": "2026-12-16T14:29:00Z",
+  "captured_head": "117374a3",
+  "exit_code": 101
+}

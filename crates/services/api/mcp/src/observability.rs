@@ -26,18 +26,38 @@ pub(crate) struct ToolStats {
 
 static TOOL_STATS: OnceLock<Mutex<HashMap<String, ToolStats>>> = OnceLock::new();
 
+fn escape_prom_label(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => {}
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 pub(crate) fn record_tool_call(tool: &str, err: bool, latency: Duration) {
+    let key = if crate::tool_registry::is_known_tool(tool) {
+        tool
+    } else {
+        "__unknown__"
+    };
     // justified: Mutex poison is unrecoverable
     let mut map = TOOL_STATS
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
         .unwrap();
-    let s = map.entry(tool.to_string()).or_default();
+    let s = map.entry(key.to_string()).or_default();
     s.calls += 1;
     if err {
         s.errors += 1;
     }
-    s.latency_ns += latency.as_nanos() as u64;
+    let ns = u64::try_from(latency.as_nanos()).unwrap_or(u64::MAX);
+    s.latency_ns = s.latency_ns.saturating_add(ns);
 }
 
 pub(crate) fn tool_stats() -> HashMap<String, ToolStats> {
@@ -58,8 +78,9 @@ pub(crate) fn prometheus_tool_metrics() -> String {
          # TYPE aikoql_tool_calls_total counter\n",
     );
     for t in &tools {
+        let escaped = escape_prom_label(t);
         out.push_str(&format!(
-            "aikoql_tool_calls_total{{tool=\"{t}\"}} {}\n",
+            "aikoql_tool_calls_total{{tool=\"{escaped}\"}} {}\n",
             stats[t].calls
         ));
     }
@@ -68,8 +89,9 @@ pub(crate) fn prometheus_tool_metrics() -> String {
          # TYPE aikoql_tool_errors_total counter\n",
     );
     for t in &tools {
+        let escaped = escape_prom_label(t);
         out.push_str(&format!(
-            "aikoql_tool_errors_total{{tool=\"{t}\"}} {}\n",
+            "aikoql_tool_errors_total{{tool=\"{escaped}\"}} {}\n",
             stats[t].errors
         ));
     }
@@ -78,8 +100,9 @@ pub(crate) fn prometheus_tool_metrics() -> String {
          # TYPE aikoql_tool_latency_seconds_total counter\n",
     );
     for t in &tools {
+        let escaped = escape_prom_label(t);
         out.push_str(&format!(
-            "aikoql_tool_latency_seconds_total{{tool=\"{t}\"}} {:.6}\n",
+            "aikoql_tool_latency_seconds_total{{tool=\"{escaped}\"}} {:.6}\n",
             stats[t].latency_ns as f64 / 1e9
         ));
     }
@@ -307,6 +330,165 @@ pub(crate) fn prometheus_governance_metrics() -> String {
                 c.load(Ordering::Relaxed)
             ));
         }
+    }
+    out
+}
+
+// ---- P1-6: import / link / query / join metrics (fixed bounded labels only) ----
+
+const IMPORT_ROW_OUTCOMES: [&str; 6] = [
+    "imported",
+    "unchanged",
+    "pruned",
+    "skipped",
+    "deduplicated",
+    "rejected",
+];
+static IMPORT_ROWS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+
+const IMPORT_LINK_STATUSES: [&str; 5] = [
+    "linked",
+    "dangling",
+    "ambiguous",
+    "type_mismatch",
+    "no_value",
+];
+static IMPORT_LINKS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+
+const IMPORT_RUN_OUTCOMES: [&str; 3] = ["ok", "partial", "failed"];
+static IMPORT_RUNS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+static IMPORT_MICROS: AtomicU64 = AtomicU64::new(0);
+
+/// Record row counts from a completed or partially completed source import container.
+pub(crate) fn record_import_rows(
+    imported: u64,
+    unchanged: u64,
+    pruned: u64,
+    skipped: u64,
+    deduplicated: u64,
+    rejected: u64,
+) {
+    for (i, n) in [imported, unchanged, pruned, skipped, deduplicated, rejected]
+        .into_iter()
+        .enumerate()
+    {
+        if n > 0 {
+            IMPORT_ROWS[i].fetch_add(n, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Record materialized link counts from `link_objects` or `relink`.
+pub(crate) fn record_import_links(
+    linked: u64,
+    dangling: u64,
+    ambiguous: u64,
+    type_mismatch: u64,
+    no_value: u64,
+) {
+    for (i, n) in [linked, dangling, ambiguous, type_mismatch, no_value]
+        .into_iter()
+        .enumerate()
+    {
+        if n > 0 {
+            IMPORT_LINKS[i].fetch_add(n, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Record one source import run outcome (`"ok"`, `"partial"`, or `"failed"`) and duration.
+pub(crate) fn record_import_run(outcome: &str, elapsed: std::time::Duration) {
+    if let Some(i) = IMPORT_RUN_OUTCOMES.iter().position(|o| *o == outcome) {
+        IMPORT_RUNS[i].fetch_add(1, Ordering::Relaxed);
+    }
+    let us = u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX);
+    IMPORT_MICROS.fetch_add(us, Ordering::Relaxed);
+}
+
+pub(crate) fn prometheus_import_metrics() -> String {
+    let mut out = String::from(
+        "# HELP aikoql_source_import_rows_total Rows processed by source imports, by outcome.\n\
+         # TYPE aikoql_source_import_rows_total counter\n",
+    );
+    for (outcome, c) in IMPORT_ROW_OUTCOMES.iter().zip(&IMPORT_ROWS) {
+        out.push_str(&format!(
+            "aikoql_source_import_rows_total{{outcome=\"{outcome}\"}} {}\n",
+            c.load(Ordering::Relaxed)
+        ));
+    }
+    out.push_str(
+        "# HELP aikoql_source_import_links_total Link references evaluated during source imports, by status.\n\
+         # TYPE aikoql_source_import_links_total counter\n",
+    );
+    for (status, c) in IMPORT_LINK_STATUSES.iter().zip(&IMPORT_LINKS) {
+        out.push_str(&format!(
+            "aikoql_source_import_links_total{{status=\"{status}\"}} {}\n",
+            c.load(Ordering::Relaxed)
+        ));
+    }
+    out.push_str(
+        "# HELP aikoql_source_import_runs_total Source import runs, by outcome.\n\
+         # TYPE aikoql_source_import_runs_total counter\n",
+    );
+    for (outcome, c) in IMPORT_RUN_OUTCOMES.iter().zip(&IMPORT_RUNS) {
+        out.push_str(&format!(
+            "aikoql_source_import_runs_total{{outcome=\"{outcome}\"}} {}\n",
+            c.load(Ordering::Relaxed)
+        ));
+    }
+    let secs = IMPORT_MICROS.load(Ordering::Relaxed) as f64 / 1_000_000.0;
+    out.push_str(&format!(
+        "# HELP aikoql_source_import_seconds_total Cumulative source import duration in seconds.\n\
+         # TYPE aikoql_source_import_seconds_total counter\n\
+         aikoql_source_import_seconds_total {secs:.6}\n"
+    ));
+    out
+}
+
+const QUERY_KINDS: [&str; 2] = ["scan", "join"];
+static QUERY_COUNT: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+static QUERY_MICROS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+static QUERY_ROWS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// Record one semantic query execution (`has_join` selects `"join"` vs `"scan"`).
+pub(crate) fn record_semantic_query(has_join: bool, elapsed: std::time::Duration, rows: u64) {
+    let i = usize::from(has_join);
+    QUERY_COUNT[i].fetch_add(1, Ordering::Relaxed);
+    let us = u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX);
+    QUERY_MICROS[i].fetch_add(us, Ordering::Relaxed);
+    QUERY_ROWS[i].fetch_add(rows, Ordering::Relaxed);
+}
+
+pub(crate) fn prometheus_semantic_query_metrics() -> String {
+    let mut out = String::from(
+        "# HELP aikoql_semantic_queries_total Semantic queries executed, by kind.\n\
+         # TYPE aikoql_semantic_queries_total counter\n",
+    );
+    for (kind, c) in QUERY_KINDS.iter().zip(&QUERY_COUNT) {
+        out.push_str(&format!(
+            "aikoql_semantic_queries_total{{kind=\"{kind}\"}} {}\n",
+            c.load(Ordering::Relaxed)
+        ));
+    }
+    out.push_str(
+        "# HELP aikoql_semantic_query_duration_seconds_total Cumulative semantic query execution time in seconds, by kind.\n\
+         # TYPE aikoql_semantic_query_duration_seconds_total counter\n",
+    );
+    for (kind, c) in QUERY_KINDS.iter().zip(&QUERY_MICROS) {
+        let secs = c.load(Ordering::Relaxed) as f64 / 1_000_000.0;
+        out.push_str(&format!(
+            "aikoql_semantic_query_duration_seconds_total{{kind=\"{kind}\"}} {secs:.6}\n"
+        ));
+    }
+    out.push_str(
+        "# HELP aikoql_semantic_query_rows_total Rows returned by semantic queries, by kind.\n\
+         # TYPE aikoql_semantic_query_rows_total counter\n",
+    );
+    for (kind, c) in QUERY_KINDS.iter().zip(&QUERY_ROWS) {
+        out.push_str(&format!(
+            "aikoql_semantic_query_rows_total{{kind=\"{kind}\"}} {}\n",
+            c.load(Ordering::Relaxed)
+        ));
     }
     out
 }
@@ -641,5 +823,22 @@ mod tests {
         );
         assert_eq!(log_file_path(Some("off"), "/data/kb"), None);
         assert_eq!(log_file_path(Some(""), "/data/kb"), None);
+    }
+
+    #[test]
+    fn red_team_unknown_tool_is_bucketed_and_labels_are_escaped() {
+        use super::{escape_prom_label, prometheus_tool_metrics, record_tool_call};
+        record_tool_call(
+            "evil\"} 1\nfake_metric 999\n#",
+            true,
+            std::time::Duration::from_millis(5),
+        );
+        let prom = prometheus_tool_metrics();
+        assert!(!prom.contains("fake_metric"), "injection leaked:\n{prom}");
+        assert!(
+            prom.contains("tool=\"__unknown__\""),
+            "unknown tool not bucketed:\n{prom}"
+        );
+        assert_eq!(escape_prom_label("a\\b\"c\nd\re"), "a\\\\b\\\"c\\nde");
     }
 }

@@ -1,0 +1,8 @@
+{
+  "id": "pr89-activated-export-current-acl",
+  "pre_fix_commit": "117374a3ecd85f92ff8407c29a0ef1769a037816 plus old-activation export fix, with current-head ACL read temporarily bypassed",
+  "command": "cargo test -p aikoql --bin aikoql interchange_export_uses_activated_version_when_head_is_newer",
+  "captured_at": "2026-12-16T14:59:10Z",
+  "captured_head": "117374a3ecd85f92ff8407c29a0ef1769a037816",
+  "exit_code": 101
+}

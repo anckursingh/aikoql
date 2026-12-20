@@ -270,6 +270,29 @@ impl Memtable {
             // Key holds only object rows — skip it; next key.
         })
     }
+
+    /// One visible byte key at or before `at`, using the map's reverse range seek.
+    pub fn predecessor_head(&self, prefix: &[u8], at: &[u8], inclusive: bool) -> Option<Vec<u8>> {
+        if at < prefix {
+            return None;
+        }
+        let upper = if inclusive {
+            Bound::Included(at)
+        } else {
+            Bound::Excluded(at)
+        };
+        self.map
+            .range::<[u8], _>((Bound::Included(prefix), upper))
+            .rev()
+            .find(|(_, chain)| {
+                chain
+                    .versions
+                    .iter()
+                    .rev()
+                    .any(|(_, entry)| matches!(entry, MemEntry::Byte(_)))
+            })
+            .map(|(key, _)| key.clone())
+    }
 }
 
 #[cfg(test)]

@@ -1,0 +1,9 @@
+{
+  "id": "pr16-ux-flow",
+  "pre_fix_commit": "1d4effb033d47840c28ff1c051bf285924ebd994",
+  "command": "E2E_TRACE=1 AIKOQL_BIN=target/debug/aikoql node tests/e2e/studio/run.js",
+  "captured_at": "2026-12-16T20:25:09Z",
+  "captured_head": "1d4effb033d47840c28ff1c051bf285924ebd994",
+  "exit_code": 1,
+  "note": "Chrome ran the committed pre-fix binary with new UX assertions; 236 of 244 passed, eight real feature assertions failed."
+}

@@ -100,6 +100,17 @@ fn proposal(kind: ProposalKind, candidate: Value) -> ProposalDef {
     }
 }
 
+#[test]
+fn imported_declaration_is_a_distinct_proposal_basis() {
+    let basis = Basis::from_text("imported_declaration");
+    assert_eq!(basis.as_str(), "imported_declaration");
+    assert!(!matches!(basis, Basis::Other(_)));
+    let mut p = proposal(ProposalKind::Class, map(&[("name", t("Order"))]));
+    p.basis = basis;
+    let decoded = ProposalDef::from_property_map(&p.to_property_map()).unwrap();
+    assert_eq!(decoded.basis.as_str(), "imported_declaration");
+}
+
 // ---------------------------------------------------------------------------
 // Ids
 // ---------------------------------------------------------------------------

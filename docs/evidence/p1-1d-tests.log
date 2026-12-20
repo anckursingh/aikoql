@@ -1,0 +1,19 @@
+P1-1d freshness in the query-provenance block — test evidence
+==============================================================
+
+RED-first test:
+  semantic_query_tests::a_mapping_freshness_is_named_in_row_set_provenance
+
+GREEN:
+
+$ cargo test -p aikoql --bin aikoql a_mapping_freshness_is_named_in_row_set_provenance
+  ... ok
+
+$ cargo test -p aikoql --bin aikoql semantic_query_tests::
+  a_mapping_freshness_is_named_in_row_set_provenance ... ok
+  a_mapping_storage_mode_is_named_in_row_set_provenance ... ok
+  (all 33) ... ok
+  test result: ok. 33 passed; 0 failed
+
+$ cargo check -p aikoql   (green)
+$ cargo fmt --check        (green)

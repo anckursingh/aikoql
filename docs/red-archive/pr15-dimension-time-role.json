@@ -1,0 +1,8 @@
+{
+  "id": "pr15-dimension-time-role",
+  "pre_fix_commit": "working tree before Ossie categorical dimension approximation on branch feat/ontology-interchange",
+  "command": "CARGO_INCREMENTAL=0 cargo test -p aikoql-ingestion ossie_exports_property_dimension_marker_and_metadata_loss --offline",
+  "captured_at": "2026-12-16T08:12:21Z",
+  "captured_head": "0341f7a5",
+  "exit_code": 101
+}

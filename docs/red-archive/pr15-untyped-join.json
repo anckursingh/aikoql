@@ -1,0 +1,8 @@
+{
+  "id": "pr15-untyped-join",
+  "pre_fix_commit": "working tree before portable-field datatype check on branch feat/ontology-interchange",
+  "command": "CARGO_INCREMENTAL=0 cargo test -p aikoql-ingestion ossie_untyped_join_column_cannot_claim_portable_relationship --offline",
+  "captured_at": "2026-12-16T08:12:21Z",
+  "captured_head": "0341f7a5",
+  "exit_code": 101
+}

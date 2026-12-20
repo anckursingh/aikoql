@@ -174,6 +174,14 @@ body { font-family: var(--font); background: var(--bg); color: var(--text); heig
 .panel { display: none; }
 .panel.active { display: block; }
 .card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin-bottom: 12px; }
+.review-json { max-height: 320px; max-width: 100%; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; padding: 10px; background: var(--bg); border: 1px solid var(--border); border-radius: 5px; font-size: 11px; }
+#ontology-review input { max-width: 100%; padding: 7px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 5px; }
+.ontology-edit-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 10px; margin: 10px 0; }
+.ontology-edit-grid label { display: block; min-width: 0; font-size: 11px; color: var(--muted); }
+.ontology-edit-grid input, .ontology-edit-grid select, .ontology-edit-grid textarea { display: block; width: 100%; min-width: 0; margin-top: 4px; padding: 7px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 5px; font: 12px var(--font); }
+.ontology-edit-grid textarea { min-height: 84px; font-family: var(--font-mono); }
+.ontology-edit-grid .wide { grid-column: 1 / -1; }
+.ontology-edit-grid input:disabled { color: var(--muted); }
 .card h3 { font-size: 12px; font-weight: 600; color: var(--text); margin-bottom: 10px; }
 .input-row { display: flex; gap: 6px; margin-bottom: 8px; }
 .input-row input, .input-row select { flex: 1; padding: 7px 10px; background: var(--bg); border: 1px solid var(--border); color: var(--text); border-radius: 5px; font-size: 12px; font-family: var(--font); }
@@ -495,10 +503,10 @@ td a:hover { text-decoration: underline; }
             <button class="btn btn-pri" data-click="runQuery">▶ Run</button>
             <button class="btn btn-sec" data-click="explainQuery">Explain Plan</button>
             <button class="btn btn-sec btn-sm" data-click="streamQuery" title="Runs the query, then shows the rows in chunks of 100 — paged in the browser (client-side), not a server stream">Chunked</button>
-            <select id="query-tenant" style="padding:5px 8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:11px;font-family:var(--font);">
+            <select id="query-tenant" data-change="invalidateQueryContext" style="padding:5px 8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:11px;font-family:var(--font);">
               <option value="">Default tenant</option>
             </select>
-            <label class="tenant-ctx" title="Show each source's own column names instead of the ontology's"><input type="checkbox" id="query-raw"> Raw names</label>
+            <label class="tenant-ctx" title="Show each source's own column names instead of the ontology's"><input type="checkbox" id="query-raw" data-change="invalidateQueryContext"> Raw names</label>
           </div>
         </div>
         <div id="query-results"></div>
@@ -518,8 +526,8 @@ td a:hover { text-decoration: underline; }
       <div class="panel" id="panel-graph">
         <div id="graph-area">
           <div class="graph-toolbar">
-            <input type="text" id="graph-search" placeholder="KOID hex or type name..." />
-            <select id="graph-tenant" data-change="loadGraph"><option value="">All tenants</option></select>
+            <input type="text" id="graph-search" data-input="invalidateGraphContext" placeholder="KOID hex or type name..." />
+            <select id="graph-tenant" data-change="graphTenantChanged"><option value="">All tenants</option></select>
             <button class="btn btn-pri btn-sm" data-click="loadGraph">Search</button>
             <button class="btn btn-sec btn-sm" data-click="loadGraphAll">View All</button>
             <select id="graph-document" data-change="graphPickDocument" aria-label="Show one saved document" style="display:none;"></select>
@@ -550,11 +558,48 @@ td a:hover { text-decoration: underline; }
 
       <!-- ── Ontology ── -->
       <div class="panel" id="panel-ontology">
+        <div class="card" id="ontology-scope">
+          <label>Ontology tenant <select id="ontology-tenant" data-change="loadOntologyPanel"><option value="">Global</option></select></label>
+          <p style="font-size:11px;color:var(--muted);">Review, edit, publish, and inspect this tenant's ontology below.</p>
+          <div id="ontology-status"><div class="loading">Loading ontology...</div></div>
+          <div id="ontology-write-status" role="status" aria-live="polite"></div>
+        </div>
+        <div class="card" id="ontology-review">
+          <h3>Review discovery evidence</h3>
+          <p style="font-size:11px;color:var(--muted);">Open a recorded discovery run, inspect each proposed definition and its evidence, then request review or decide. A changed proposal or evidence is refused at decision time.</p>
+          <label>Run ID <input id="ontology-review-run" class="mono" data-input="reviewRunInputChanged" aria-label="Discovery run ID" size="42" autocomplete="off"></label>
+          <button class="btn btn-sec btn-sm" data-click="loadReviewRun">Load run</button>
+          <div id="ontology-review-status" role="status" aria-live="polite"></div>
+          <div id="ontology-review-list" role="region" aria-label="Run proposals"></div>
+          <div id="ontology-review-detail" role="region" aria-label="Proposal and evidence"></div>
+        </div>
+        <div class="card" id="ontology-editor">
+          <h3>Edit ontology</h3>
+          <p style="font-size:11px;color:var(--muted);">Choose one class, relationship, mapping or metric. Check the draft with the server, then publish it against the revision shown above. The full JSON editor is under Advanced.</p>
+          <div class="ontology-edit-grid">
+            <label>Section <select id="ontology-edit-section" data-change="ontologyEditorSectionChanged"><option value="classes">Classes</option><option value="relationships">Relationships</option><option value="mappings">Mappings</option><option value="metrics">Metrics</option></select></label>
+            <label>Element <select id="ontology-edit-item" data-change="ontologyEditorItemChanged"></select></label>
+            <label>Namespace <input id="ontology-edit-namespace" data-input="ontologyEditorChanged" autocomplete="off"></label>
+            <label>Semantic version <input id="ontology-edit-version" data-input="ontologyEditorChanged" autocomplete="off"></label>
+          </div>
+          <div id="ontology-edit-fields" class="ontology-edit-grid"></div>
+          <button class="btn btn-sec btn-sm" id="ontology-edit-validate" data-click="validateOntologyDraft">Check draft</button>
+          <button class="btn btn-pri btn-sm" id="ontology-edit-publish" data-click="publishOntologyDraft" disabled>Publish checked draft</button>
+          <div id="ontology-edit-result" role="status" aria-live="polite"></div>
+        </div>
+        <div class="card" id="ontology-interchange">
+          <h3>Import preview</h3>
+          <p style="font-size:11px;color:var(--muted);">Inspect an Ossie or dbt declaration and its conversion losses. Preview does not publish an ontology.</p>
+          <label>Format <select id="interchange-format" data-change="invalidateInterchangePreview"><option value="ossie_0_3">Ossie 0.3.0.dev0</option><option value="dbt_1_12">dbt Core 1.12</option></select></label>
+          <label>Source bindings (JSON object) <textarea id="interchange-bindings" data-input="invalidateInterchangePreview" rows="2" aria-label="Source bindings">{}</textarea></label>
+          <label>Declaration <textarea id="interchange-document" data-input="invalidateInterchangePreview" rows="8" aria-label="Interchange declaration"></textarea></label>
+          <button class="btn btn-pri btn-sm" data-click="interchangePreview">Preview</button>
+          <div id="interchange-report" role="status" aria-live="polite"></div>
+          <div id="interchange-loss-detail" role="status" aria-live="polite"></div>
+        </div>
         <div class="card">
           <h3>Ontology Definition</h3>
           <p style="font-size:11px;color:var(--muted);margin-bottom:12px;">Each ontology defines classes, relationships, property types, and source mappings for semantic querying across PostgreSQL, Neo4j, MongoDB, and Knowledge Objects.</p>
-          <label style="font-size:11px;color:var(--muted);">Tenant <select id="ontology-tenant" data-change="loadOntologyPanel"><option value="">Global</option></select></label>
-          <div id="ontology-status"><div class="loading">Loading ontology...</div></div>
           <div id="ontology-classes"></div>
           <div id="ontology-relationships"></div>
           <div id="ontology-mappings"></div>
@@ -562,14 +607,24 @@ td a:hover { text-decoration: underline; }
           <button class="btn btn-sm" data-click="checkOntology">Check</button>
           <div id="ontology-check" role="status" aria-live="polite"></div>
         </div>
+        <div class="card" id="semantic-playground">
+          <h3>Try a semantic query</h3>
+          <p style="font-size:11px;color:var(--muted);">Use the ontology tenant selected above. Semantic mode resolves class and canonical property names through the published mappings. Raw mode shows each source's physical names. Ctrl/Cmd+Enter runs the query.</p>
+          <label for="semantic-playground-query">Query</label>
+          <textarea id="semantic-playground-query" data-input="invalidateSemanticPlayground" rows="3" placeholder="MATCH Customer RETURN *" spellcheck="false"></textarea>
+          <label><input id="semantic-playground-raw" data-change="invalidateSemanticPlayground" type="checkbox"> Use raw physical names</label>
+          <button class="btn btn-pri btn-sm" data-click="runSemanticPlayground">Run</button>
+          <button class="btn btn-sec btn-sm" data-click="explainSemanticPlayground">Explain mappings</button>
+          <div id="semantic-playground-result" role="status" aria-live="polite"></div>
+        </div>
         <div class="card" id="ontology-ask">
           <h3>Ask a metric</h3>
           <p style="font-size:11px;color:var(--muted);margin-bottom:8px;">Answers one question over the published ontology, reading rows as you. A question it cannot answer says why, with every reason that applies; <b>Answerable?</b> decides that without reading a row.</p>
           <label style="font-size:11px;color:var(--muted);">Metric <select id="metric-ask-metric" data-change="askMetricChanged" aria-label="Metric to ask"></select></label>
-          <label style="font-size:11px;color:var(--muted);">Group by <select id="metric-ask-group" multiple size="3" aria-label="Dimensions to group by"></select></label>
-          <label style="font-size:11px;color:var(--muted);">From <input id="metric-ask-from" type="date" aria-label="From date (inclusive)"></label>
-          <label style="font-size:11px;color:var(--muted);">To <input id="metric-ask-to" type="date" aria-label="To date (exclusive)"></label>
-          <label style="font-size:11px;color:var(--muted);">Grain <select id="metric-ask-grain" aria-label="Time grain"><option value="">none</option><option>day</option><option>week</option><option>month</option><option>quarter</option><option>year</option><option>hour</option></select></label>
+          <label style="font-size:11px;color:var(--muted);">Group by <select id="metric-ask-group" data-change="invalidateMetricResult" multiple size="3" aria-label="Dimensions to group by"></select></label>
+          <label style="font-size:11px;color:var(--muted);">From <input id="metric-ask-from" data-input="invalidateMetricResult" type="date" aria-label="From date (inclusive)"></label>
+          <label style="font-size:11px;color:var(--muted);">To <input id="metric-ask-to" data-input="invalidateMetricResult" type="date" aria-label="To date (exclusive)"></label>
+          <label style="font-size:11px;color:var(--muted);">Grain <select id="metric-ask-grain" data-change="invalidateMetricResult" aria-label="Time grain"><option value="">none</option><option>day</option><option>week</option><option>month</option><option>quarter</option><option>year</option><option>hour</option></select></label>
           <button class="btn btn-pri btn-sm" data-click="askMetric">Ask</button>
           <button class="btn btn-sm" data-click="askAnswerable">Answerable?</button>
           <div id="metric-ask-result" role="status" aria-live="polite"></div>
@@ -593,14 +648,14 @@ td a:hover { text-decoration: underline; }
         <div class="card" id="ontology-reconcile">
           <h3>Reconcile sources</h3>
           <p style="font-size:11px;color:var(--muted);margin-bottom:8px;">When several sources describe the same thing, <b>Resolve</b> merges rows with an exactly equal key into one entity, records where the sources disagree, and settles each disagreement by the authority you declared (Data Sources → Preview → Authority). Nothing is merged on a near match.</p>
-          <label style="font-size:11px;color:var(--muted);">Class <select id="reconcile-class" aria-label="Class to reconcile"></select></label>
+          <label style="font-size:11px;color:var(--muted);">Class <select id="reconcile-class" data-change="invalidateReconcileResult" aria-label="Class to reconcile"></select></label>
           <button class="btn btn-pri btn-sm" id="reconcile-run" data-click="resolveClass">Resolve</button>
           <div id="reconcile-result" role="status" aria-live="polite"></div>
         </div>
         <details class="card">
           <summary><b>Advanced: Create / Replace Ontology</b> <span style="font-size:11px;color:var(--muted);">(raw definition)</span></summary>
           <p style="font-size:11px;color:var(--muted);margin-bottom:8px;">Paste an ontology definition as YAML-like JSON. Saves to the tenant chosen above (Global by default); an existing ontology there is replaced.</p>
-          <textarea id="ontology-yaml-input" style="width:100%;min-height:240px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:5px;padding:10px;font-size:11px;font-family:'JetBrains Mono',monospace;" placeholder='{
+          <textarea id="ontology-yaml-input" data-input="advancedEditorChanged" style="width:100%;min-height:240px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:5px;padding:10px;font-size:11px;font-family:'JetBrains Mono',monospace;" placeholder='{
   "namespace": "enterprise",
   "version": "1.0",
   "classes": [
@@ -620,7 +675,7 @@ td a:hover { text-decoration: underline; }
     {"source": "mongodb", "physical_type": "employee", "class": "Employee", "property_map": {"emp_name": "name", "dept_name": "dept"}}
   ]
 }'></textarea>
-          <button class="btn btn-pri" data-click="saveOntology" style="margin-top:8px;">Save Ontology</button>
+          <button class="btn btn-pri" id="ontology-advanced-save" data-click="saveOntology" style="margin-top:8px;" disabled>Save Ontology</button>
           <button class="btn btn-sec" data-click="discoverOntology" style="margin-top:8px;margin-left:4px;">Auto-Discover</button>
           <span id="ontology-save-msg" style="margin-left:12px;font-size:11px;"></span>
         </details>
@@ -702,11 +757,21 @@ td a:hover { text-decoration: underline; }
         </div>
         <div id="sources-list"><div class="loading">Loading sources...</div></div>
         <div class="card" style="margin:12px 0;">
+          <h4>Recorded schema history</h4>
+          <p style="font-size:11px;color:var(--muted);">Look up history by source name, including a source that is no longer configured.</p>
+          <label for="sources-history-source">Source name</label>
+          <input id="sources-history-source" maxlength="128" data-input="sourceHistoryInputChanged" autocomplete="off" placeholder="Source name">
+          <button class="btn btn-sec btn-sm" data-click="lookupSourceSchemaTables">Recorded tables</button>
+          <button class="btn btn-sec btn-sm" data-click="lookupSourceSchemaTables" data-legacy="true">Legacy unverified</button>
+        </div>
+        <div class="card" style="margin:12px 0;">
           <button class="btn btn-sec btn-sm" data-click="previewSourceOntology">Preview ontology for the checked sources</button>
+          <button class="btn btn-sec btn-sm" data-click="recordSourceProposals">Record proposals for review</button>
           <div id="sources-msg" style="margin-top:8px;font-size:12px;" role="status"></div>
         </div>
         <div id="sources-result"></div>
         <div id="sources-preview"></div>
+        <div class="card" id="sources-schema-history" role="region" aria-label="Source schema history" style="display:none;"></div>
       </div>
 
       <!-- ── Ask ── -->
@@ -798,13 +863,13 @@ td a:hover { text-decoration: underline; }
         </div>
         <div class="card" style="margin-bottom:12px;">
           <label style="font-size:11px;color:var(--muted);">Entity (published class)
-            <input id="fabric-entity" type="text" placeholder="District" autocomplete="off" style="width:100%;margin-top:4px;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:12px;font-family:var(--font-mono);" />
+            <input id="fabric-entity" type="text" placeholder="District" autocomplete="off" data-input="fabricInvalidateQuery" style="width:100%;margin-top:4px;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:12px;font-family:var(--font-mono);" />
           </label>
           <label style="font-size:11px;color:var(--muted);display:block;margin-top:8px;">Datasets (every dataset the plan may read)
-            <select id="fabric-datasets" multiple size="6" style="width:100%;margin-top:4px;padding:6px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:12px;font-family:var(--font-mono);"></select>
+            <select id="fabric-datasets" multiple size="6" data-change="fabricInvalidateQuery" style="width:100%;margin-top:4px;padding:6px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:12px;font-family:var(--font-mono);"></select>
           </label>
           <label style="font-size:11px;color:var(--muted);display:block;margin-top:8px;">Limit
-            <input id="fabric-limit" type="number" min="1" value="100" style="width:120px;margin-top:4px;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:12px;" />
+            <input id="fabric-limit" type="number" min="1" value="100" data-input="fabricInvalidateQuery" style="width:120px;margin-top:4px;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;" />
           </label>
           <div style="margin-top:10px;"><button class="btn btn-pri btn-sm" data-click="fabricRunQuery">Run governed query</button>
             <span id="fabric-query-msg" style="margin-left:8px;font-size:11px;color:var(--muted);" role="status"></span></div>
@@ -1539,10 +1604,17 @@ mod tests {
             !page_for_tests().contains("MATCH%20Ontology"),
             "the panel must not pick an arbitrary Ontology row"
         );
-        let a = page_for_tests()
+        // Git's Windows checkout may give the embedded app.js CRLF line endings.
+        let page = page_for_tests().replace("\r\n", "\n");
+        let a = page
             .find("async function saveOntology()")
             .expect("saveOntology");
-        let body = &page_for_tests()[a..a + 1800];
+        let end = page[a..]
+            .find("\n}\n\n// ═")
+            .expect("saveOntology section end")
+            + a
+            + 2;
+        let body = &page[a..end];
         assert!(body.contains("/api/v1/ontology"), "{body}");
         assert!(body.contains("expected_version"), "{body}");
         assert!(!body.contains("/api/v1/remember"), "{body}");
@@ -1695,6 +1767,9 @@ mod tests {
                 "/studio/assets/fabric.js"
             ]
         );
+        for asset in ["/studio/assets/editor.js", "/studio/assets/vis-network.js"] {
+            assert!(page_for_tests().contains(asset), "{asset} not referenced");
+        }
         assert!(
             !page_for_tests().contains("type=\"module\""),
             "inline module script remains"
@@ -2780,6 +2855,23 @@ mod tests {
             depths.len(),
             1,
             "panels open at different nesting depths: {depths:?}"
+        );
+    }
+
+    #[test]
+    fn served_studio_exposes_the_fabric_application() {
+        let page = page_for_tests();
+        assert!(
+            page.contains("data-panel=\"fabric\""),
+            "Fabric must be in Studio navigation"
+        );
+        assert!(
+            page.contains("id=\"panel-fabric\""),
+            "the Fabric panel must be served"
+        );
+        assert!(
+            page.contains("/studio/assets/fabric.js"),
+            "the panel script must be served from this origin"
         );
     }
 }

@@ -459,6 +459,14 @@ impl crate::knowledge::governance::SealReads for SealView<'_> {
     }
 
     fn referrers(&self, koid: &KOID, rel: &str) -> KResult<Vec<KOID>> {
+        if rel == crate::knowledge::governance::DECIDES {
+            return Ok(self
+                .0
+                .repo
+                .latest_review_decision(koid)?
+                .into_iter()
+                .collect());
+        }
         Ok(self
             .0
             .inbound_edges(koid, Some(rel))?
@@ -478,6 +486,18 @@ enum Writer {
     Publication,
     /// The governance policy operations: policy versions and retirements.
     Policy,
+    /// The source registry: runtime source registrations (AIKOQL-001).
+    SourceRegistry,
+    /// The import path: per-container freshness records (AIKOQL P1-1).
+    Freshness,
+}
+
+/// A recorded source-schema commit is reserved to the connector writer or kernel maintenance.
+enum SourceCommit<'a> {
+    None,
+    Record(&'a str),
+    Other,
+    NoIndex,
 }
 
 /// One operation inside a multi-object transaction.
@@ -492,6 +512,20 @@ pub struct TransactionOp {
 #[derive(Debug)]
 pub struct ImportGrant {
     _private: (),
+}
+
+/// In-process connector capability for recorded source-schema writes. The in-process
+/// embedder owns the store and is trusted; network callers never receive this grant.
+/// The repository gate pins its constructor to the source store.
+#[derive(Debug)]
+pub struct SourceSchemaGrant {
+    _private: (),
+}
+
+impl SourceSchemaGrant {
+    pub fn for_connector() -> Self {
+        Self { _private: () }
+    }
 }
 
 impl ImportGrant {
@@ -842,6 +876,21 @@ pub struct Kernel {
     pub(crate) statistics_cache: Arc<RwLock<HashMap<String, Statistics>>>,
 }
 
+fn is_source_schema_type(ty: &str) -> bool {
+    ty == "aikoql:source" || ty.starts_with("aikoql:source-") || ty == "aikoql:schema-run"
+}
+
+fn is_recorded_source_type(ty: &str) -> bool {
+    matches!(
+        ty,
+        "aikoql:source"
+            | "aikoql:source-table"
+            | "aikoql:schema-run"
+            | "aikoql:source-profile"
+            | "aikoql:source-links"
+    )
+}
+
 /// REC-002: the persisted schemas. Fail closed — a corrupt schema row
 /// must not silently drop constraints.
 fn load_schemas(repo: &KnowledgeRepository) -> KResult<SchemaRegistry> {
@@ -903,6 +952,7 @@ impl Kernel {
         signer: Option<Arc<Signer>>,
     ) -> KResult<Self> {
         let repo = Arc::new(KnowledgeRepository::new(store.clone()));
+        repo.ensure_source_table_secret(standby)?;
         // R9: one-time backfill of the type index for databases created before
         // it existed. Marker makes it a no-op on every subsequent open.
         if !standby && !repo.type_index_marker()? {
@@ -934,6 +984,48 @@ impl Kernel {
             let indexed = repo.backfill_tenant_type_index()?;
             if indexed > 0 {
                 eprintln!("tenant type index: backfilled {indexed} objects");
+            }
+        }
+        // Prior releases found review state by scanning every DECIDES edge.
+        // Backfill the ordered decision index once, in fixed pages, before any
+        // request can use it. A crash repeats idempotent puts; the marker is
+        // written only after the final page. New decisions maintain it in the
+        // same atomic batch as their object and relationship entries.
+        if !standby && !repo.review_decision_index_marker()? {
+            let mut cursor: Option<Vec<u8>> = None;
+            let mut indexed = 0usize;
+            loop {
+                let page = repo.scan_type_page(
+                    crate::knowledge::governance::DECISION_TYPE,
+                    cursor.as_deref(),
+                    256,
+                )?;
+                if page.examined == 0 {
+                    break;
+                }
+                let mut batch = WriteBatch::new();
+                for id in page.koids {
+                    if let Some((_, ts, _)) = repo.get_head(&id)? {
+                        if let Some(ko) = repo.get_object_version(&id, ts)? {
+                            if let Some((at, targets)) =
+                                crate::knowledge::governance::review_decision_index_entries(&ko)
+                            {
+                                for target in targets {
+                                    repo.write_review_decision_index(&mut batch, &target, at, &id);
+                                    indexed += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                repo.write_batch(&batch)?;
+                cursor = page.last;
+            }
+            let mut batch = WriteBatch::new();
+            repo.put_review_decision_index_marker(&mut batch);
+            repo.write_batch(&batch)?;
+            if indexed > 0 {
+                eprintln!("review decision index: backfilled {indexed} entries");
             }
         }
         // AG-32: per-tenant usage comes from the store. AG-32b: a clean
@@ -1420,8 +1512,11 @@ impl Kernel {
             let Some(mut ko) = self.repo.get_object_version(&koid, ts)? else {
                 continue;
             };
-            // only publication versions a governed record, whatever policy a caller installed
-            if crate::knowledge::governance::is_governed_type(&ko.metadata.type_name) {
+            // Only connector discovery versions recorded source schemas. Retired DEKs remain
+            // readable, so their ciphertext does not need a semantic revision for rotation.
+            if crate::knowledge::governance::is_governed_type(&ko.metadata.type_name)
+                || is_recorded_source_type(&ko.metadata.type_name)
+            {
                 continue;
             }
             let Some(policy) = policies.get(&ko.metadata.type_name) else {
@@ -1452,6 +1547,7 @@ impl Kernel {
                 None,
                 Some(&rels),
                 None,
+                SourceCommit::None,
             )?;
             drop(pipe);
             migrated += 1;
@@ -1642,13 +1738,34 @@ impl Kernel {
     ) -> KResult<()> {
         let ty = ko.metadata.type_name.clone();
         if let Some(policy) = self.encryption_policies.read().unwrap().get(&ty) {
-            fc.decrypt_fields(
-                ctx_tenant.unwrap_or("default"),
-                &ty,
-                &mut ko.properties,
-                policy,
-            )
-            .map_err(|e| KError::Store(format!("field decrypt: {}", e)))?;
+            // An unscoped admin can read a tenant object. Its field key follows the
+            // stored object's tenant, not the reader's (possibly absent) scope.
+            let tenant = ko.metadata.tenant.as_deref().unwrap_or("default");
+            if let Err(primary_error) = fc.decrypt_fields(tenant, &ty, &mut ko.properties, policy) {
+                // Earlier releases encrypted under the writer's scope. An
+                // unscoped admin could write tenant metadata with the default
+                // key. Try only keys that authenticated the stored ciphertext;
+                // corruption still fails the read.
+                let prior = ctx_tenant.unwrap_or("default");
+                let candidates = [tenant, prior, "default"];
+                let mut recovered = false;
+                for field in &policy.fields {
+                    let Some(Value::Bytes(bytes)) = ko.properties.get(field) else {
+                        continue;
+                    };
+                    if bytes.first() != Some(&0x01) {
+                        continue;
+                    }
+                    let value = fc
+                        .open_field(&candidates, field, bytes)
+                        .ok_or_else(|| KError::Store(format!("field decrypt: {primary_error}")))?;
+                    ko.properties.insert(field.clone(), value);
+                    recovered = true;
+                }
+                if !recovered {
+                    return Err(KError::Store(format!("field decrypt: {primary_error}")));
+                }
+            }
         }
         if let Some(policy) = self.legacy_decrypt.read().unwrap().get(&ty) {
             let tenants = legacy_tenants(ko);
@@ -2134,6 +2251,29 @@ impl Kernel {
             .property_mask(subject, tenant, type_name))
     }
 
+    /// Strict property mask matching `refuse_hidden_plan`: when `tenant` is `None`,
+    /// unions rules across every tenant so an unscoped caller never bypasses tenant rules.
+    pub fn property_mask_strict(
+        &self,
+        subject: &Subject,
+        tenant: Option<&str>,
+        type_name: &str,
+    ) -> KResult<PropertyMask> {
+        let mut masker = self.masker(subject);
+        Ok(match tenant {
+            Some(tn) => masker.mask_of(Some(tn), type_name).clone(),
+            None => masker.mask_in_any_tenant(type_name),
+        })
+    }
+
+    /// Enforce kernel ACL and `Deny` policies for `Action::Read` on a single object.
+    pub fn authorize_read_object(&self, subject: &Subject, ko: &KnowledgeObject) -> KResult<()> {
+        self.auth
+            .read()
+            .unwrap()
+            .authorize(subject, ko, Action::Read)
+    }
+
     /// A query may not name a property a rule hides from its subject — to
     /// filter, sort, group, aggregate, join or return it. Masking rows is not
     /// enough: an index narrows the scan before a row is masked, and a filter
@@ -2387,7 +2527,15 @@ impl Kernel {
         // post-change count; the row rides this batch (atomic with the
         // watermark and the event).
         usage: Option<(&str, usize)>,
+        source_commit: SourceCommit<'_>,
     ) -> KResult<(u64, u64)> {
+        let protected = is_recorded_source_type(&ko.metadata.type_name);
+        let authorized = !matches!(source_commit, SourceCommit::None);
+        if protected != authorized {
+            return Err(KError::InvalidObject(
+                "recorded source schemas require the connector writer".into(),
+            ));
+        }
         ko.validate()?;
         // T-47: a composite op may pin one instant for all its events —
         // the pin is armed only around that op's own commits.
@@ -2488,6 +2636,23 @@ impl Kernel {
             &ko.metadata.type_name,
             &ko.koid,
         );
+        match source_commit {
+            SourceCommit::Record(source) => {
+                self.repo
+                    .record_source_schema_trust(&mut batch, &ko.koid, ko.version)?;
+                self.repo.write_source_table_index(
+                    &mut batch,
+                    ko.metadata.tenant.as_deref(),
+                    source,
+                    &ko.koid,
+                )?;
+            }
+            SourceCommit::Other => {
+                self.repo
+                    .record_source_schema_trust(&mut batch, &ko.koid, ko.version)?;
+            }
+            SourceCommit::None | SourceCommit::NoIndex => {}
+        }
         self.repo.put_event(&mut batch, seq, &ke);
         self.repo.put_journal(&mut batch, seq, audit, commit_ts);
         // AG-32b: the usage head watermark rides every commit so a clean
@@ -2739,7 +2904,19 @@ impl Kernel {
         Self::refuse_managed_extensions(&req)?;
         self.refuse_hidden_request(&req)?;
         let mut pipe = self.pipe.lock().unwrap();
-        self.remember_locked_as(&mut pipe, &req, Some(grant))
+        self.remember_locked_as(&mut pipe, &req, Some(grant), false)
+    }
+
+    /// Record a connector's source schema through the dedicated write path.
+    pub fn remember_source_schema(
+        &self,
+        req: RememberRequest,
+        _grant: &SourceSchemaGrant,
+    ) -> KResult<Remembered> {
+        Self::refuse_managed_extensions(&req)?;
+        self.refuse_hidden_request(&req)?;
+        let mut pipe = self.pipe.lock().unwrap();
+        self.remember_locked_as(&mut pipe, &req, None, true)
     }
 
     /// A caller may not write a property a rule hides from them. Decided on the
@@ -2850,6 +3027,11 @@ impl Kernel {
             .authorize(&ctx.subject, &head, Action::Write)?;
         // a governed record's version is its editors' compare-and-swap: only publication moves it
         crate::knowledge::governance::check_governed_head(&head)?;
+        if is_source_schema_type(&head.metadata.type_name) {
+            return Err(KError::InvalidObject(
+                "source schema records are not salience content".into(),
+            ));
+        }
         // HLC packs epoch_ms << 16 | counter — the raw clock compares in
         // plain millis, so the age must decode the packed timestamp.
         let age_ms = self.clock_now().saturating_sub(head.commit_ts >> 16);
@@ -2880,6 +3062,7 @@ impl Kernel {
             None,
             Some(&head.relationships),
             None,
+            SourceCommit::None,
         )?;
         Ok(Some(salience))
     }
@@ -2910,6 +3093,11 @@ impl Kernel {
         // editors name, and only publication moves it. Checked after authorization, so a caller
         // out of the record's tenant gets the same NotFound as for an id nothing was stored under.
         crate::knowledge::governance::check_governed_head(&head)?;
+        if is_source_schema_type(&head.metadata.type_name) {
+            return Err(KError::InvalidObject(
+                "source schema records are not enrichment content".into(),
+            ));
+        }
         let cur_v = head.version;
         let expected = expected_version.unwrap_or(cur_v);
         if expected != cur_v {
@@ -2938,6 +3126,7 @@ impl Kernel {
             None,
             Some(&head.relationships),
             None,
+            SourceCommit::None,
         )?;
         Ok(Remembered {
             koid,
@@ -3008,7 +3197,7 @@ impl Kernel {
         pipe: &mut Pipeline,
         req: &RememberRequest,
     ) -> KResult<Remembered> {
-        self.remember_locked_as(pipe, req, None)
+        self.remember_locked_as(pipe, req, None, false)
     }
 
     /// `remember_locked`, with the importer's grant when the write comes through
@@ -3074,7 +3263,15 @@ impl Kernel {
         pipe: &mut Pipeline,
         req: &RememberRequest,
         grant: Option<&ImportGrant>,
+        source_grant: bool,
     ) -> KResult<Remembered> {
+        if (is_recorded_source_type(&req.metadata.type_name) && !source_grant)
+            || (source_grant && req.idempotency_key.is_some())
+        {
+            return Err(KError::InvalidObject(
+                "recorded source schemas require the connector writer".into(),
+            ));
+        }
         // T-52 (POC P3-009): the replay key is namespaced by the write's
         // tenant — a foreign tenant must not receive this commit's koid.
         let scoped_idem: Option<String> = req
@@ -3102,6 +3299,15 @@ impl Kernel {
                 // predate it), from a caller who may still write the object; any other answer
                 // is one conflict that names no object
                 let head = self.head_object(&koid)?;
+                if head
+                    .as_ref()
+                    .is_some_and(|h| is_recorded_source_type(&h.metadata.type_name))
+                    && !source_grant
+                {
+                    return Err(KError::InvalidObject(
+                        "recorded source schemas require the connector writer".into(),
+                    ));
+                }
                 let may_write = head.as_ref().is_some_and(|h| {
                     self.auth
                         .read()
@@ -3152,6 +3358,49 @@ impl Kernel {
         let cur_v = head.as_ref().map(|h| h.version).unwrap_or(0);
         let expected = req.expected_version.unwrap_or(cur_v);
         self.check_version(&req.context.subject, head.as_ref(), koid, expected)?;
+        let recorded_write = is_recorded_source_type(&req.metadata.type_name)
+            || head
+                .as_ref()
+                .is_some_and(|h| is_recorded_source_type(&h.metadata.type_name));
+        if recorded_write != source_grant {
+            return Err(KError::InvalidObject(
+                "recorded source schemas require the connector writer".into(),
+            ));
+        }
+        if source_grant {
+            let source = req.properties.get("source");
+            let name = req.properties.get("name");
+            let mut prior = head.clone();
+            if let (Some(fc), Some(old)) = (&self.field_crypto, &mut prior) {
+                let tenant = old.metadata.tenant.clone();
+                self.decrypt_read(fc, tenant.as_deref(), old)?;
+            }
+            if !is_recorded_source_type(&req.metadata.type_name)
+                || req.context.subject.name != "source-discovery"
+                || req.security.as_ref().is_none_or(|s| {
+                    s.owner != "system" || !s.acl.is_empty() || s.classification.is_some()
+                })
+                || prior.as_ref().is_some_and(|h| {
+                    h.metadata.type_name != req.metadata.type_name
+                        || h.metadata.tenant != req.metadata.tenant
+                })
+            {
+                return Err(KError::InvalidObject(
+                    "invalid connector source-schema write".into(),
+                ));
+            }
+            if req.metadata.type_name == "aikoql:source-table"
+                && (!matches!(source, Some(Value::Text(s)) if !s.is_empty())
+                    || !matches!(name, Some(Value::Text(s)) if !s.is_empty())
+                    || prior.as_ref().is_some_and(|h| {
+                        h.properties.get("source") != source || h.properties.get("name") != name
+                    }))
+            {
+                return Err(KError::InvalidObject(
+                    "invalid connector source-table write".into(),
+                ));
+            }
+        }
         let creating = head.is_none();
         // What a rule hides from the writer, they never saw: an update that
         // leaves it out keeps it (and the derived block built from it), so a
@@ -3313,10 +3562,13 @@ impl Kernel {
                 || head
                     .as_ref()
                     .is_some_and(|h| policy_record(&h.metadata.type_name));
+            // nor the source registry's: no test hook unlocks a registration
+            let is_registration =
+                Self::is_source_registration(&ko.metadata.type_name, head.as_ref());
             crate::knowledge::governance::check_governed_write(
                 &ko,
                 head.as_ref(),
-                !is_policy && !self.govern_ontology_writes,
+                !is_policy && !is_registration && !self.govern_ontology_writes,
             )?;
             crate::knowledge::proposal::check_record_write(
                 &ko,
@@ -3467,7 +3719,10 @@ impl Kernel {
                 .unwrap()
                 .get(&req.metadata.type_name)
             {
-                let tenant = req.context.tenant.as_deref().unwrap_or("default");
+                // The ciphertext travels with the object across callers and restarts.
+                // Its key must follow the stored tenant, including admin writes made
+                // without a tenant-scoped subject.
+                let tenant = req.metadata.tenant.as_deref().unwrap_or("default");
                 let encrypted = fc
                     .encrypt_fields(tenant, &req.metadata.type_name, &mut ko.properties, policy)
                     .map_err(|e| KError::Store(format!("field encrypt: {}", e)))?;
@@ -3522,6 +3777,16 @@ impl Kernel {
             scoped_idem.as_deref().map(|k| (k, fingerprint)),
             head.as_ref().map(|h| h.relationships.as_slice()),
             usage_row.as_ref().map(|(t, n)| (t.as_str(), *n)),
+            if source_grant && req.metadata.type_name == "aikoql:source-table" {
+                match req.properties.get("source") {
+                    Some(Value::Text(s)) => SourceCommit::Record(s),
+                    _ => unreachable!("validated source"),
+                }
+            } else if source_grant {
+                SourceCommit::Other
+            } else {
+                SourceCommit::None
+            },
         )?;
         if creating {
             // AG-32: the live counter follows the stored metadata.tenant —
@@ -3656,7 +3921,36 @@ impl Kernel {
         &self,
         r: crate::knowledge::governance::Review,
     ) -> KResult<crate::knowledge::governance::Reviewed> {
-        use crate::knowledge::governance::{DECIDES, DECISION_TYPE};
+        self.review_with_expectations(r, None, &BTreeMap::new())
+    }
+
+    /// Record a review only if the proposal and evidence still have the versions shown to
+    /// the reviewer. The proposal pin is checked by the governance seal under the publication
+    /// lock; evidence pins are checked before and again under that lock.
+    pub fn review_with_expectations(
+        &self,
+        r: crate::knowledge::governance::Review,
+        expected_target_version: Option<u64>,
+        expected_evidence_versions: &BTreeMap<KOID, u64>,
+    ) -> KResult<crate::knowledge::governance::Reviewed> {
+        use crate::knowledge::governance::{ReviewKind, DECIDES, DECISION_TYPE};
+        use crate::knowledge::proposal::{Basis, ProposalDef, PROPOSAL_TYPE};
+        const MAX_REVIEW_EVIDENCE: usize = 20_000;
+        if r.evidence.len() > MAX_REVIEW_EVIDENCE
+            || expected_evidence_versions.len() > MAX_REVIEW_EVIDENCE
+        {
+            return Err(KError::InvalidObject(
+                "too many review evidence references".into(),
+            ));
+        }
+        // Evidence pins without a target pin can be checked against an older
+        // proposal before the publication lock, then sealed onto a newer
+        // proposal whose evidence set changed. Callers using conditional
+        // review must pin the proposal as well as its evidence. The legacy
+        // unconditional `review` path supplies neither kind of pin.
+        if !expected_evidence_versions.is_empty() && expected_target_version.is_none() {
+            return Err(evidence_changed(Some(&r.target)));
+        }
         let target = self
             .head_object(&r.target)?
             .ok_or(KError::NotFound(r.target))?;
@@ -3664,13 +3958,50 @@ impl Kernel {
             .read()
             .unwrap()
             .authorize(&r.context.subject, &target, Action::Read)?;
+        let mut evidence = r.evidence.clone();
+        let conditional =
+            expected_target_version.is_some() || !expected_evidence_versions.is_empty();
+        if target.metadata.type_name == PROPOSAL_TYPE {
+            let proposal = ProposalDef::from_property_map(&target.properties)?;
+            if conditional
+                || (r.kind == ReviewKind::Approve && proposal.basis == Basis::ImportedDeclaration)
+            {
+                evidence.extend(proposal.evidence_refs);
+                evidence.sort();
+                evidence.dedup();
+            }
+        }
+        if evidence.len() > MAX_REVIEW_EVIDENCE {
+            return Err(KError::InvalidObject(
+                "too many review evidence references".into(),
+            ));
+        }
+        let evidence_ids: BTreeSet<KOID> = evidence.iter().copied().collect();
+        // A conditional decision must pin the whole evidence set, not just a
+        // caller-chosen subset. Otherwise a forged request can omit a changed
+        // observation and still approve the proposal shown in Studio.
+        if conditional
+            && expected_evidence_versions
+                .keys()
+                .copied()
+                .collect::<BTreeSet<_>>()
+                != evidence_ids
+        {
+            return Err(evidence_changed(None));
+        }
         let pins = self.check_evidence(
             &r.context.subject,
-            &r.evidence,
+            &evidence,
             target.metadata.tenant.as_deref(),
-            &BTreeMap::new(),
+            expected_evidence_versions,
         )?;
         let mut props = PropertyMap::new();
+        if let Some(version) = expected_target_version {
+            props.insert(
+                "expected_target_version".into(),
+                Value::Int(i64::try_from(version).map_err(|_| evidence_changed(Some(&r.target)))?),
+            );
+        }
         props.insert(EVIDENCE_VERSIONS.into(), pins);
         props.insert("target".into(), Value::Text(r.target.to_hex()));
         props.insert("kind".into(), Value::Text(r.kind.as_str().into()));
@@ -3679,7 +4010,7 @@ impl Kernel {
         }
         props.insert(
             "evidence".into(),
-            Value::List(r.evidence.iter().map(|e| Value::Text(e.to_hex())).collect()),
+            Value::List(evidence.iter().map(|e| Value::Text(e.to_hex())).collect()),
         );
         let mut req = RememberRequest::create(
             r.context.clone(),
@@ -3806,6 +4137,213 @@ impl Kernel {
         })
     }
 
+    /// Adopt a reviewed imported declaration batch in one CAS publication.
+    /// The sealing gate rechecks every approval and the exact candidate set
+    /// under the publication write lock.
+    pub fn adopt_import_batch(
+        &self,
+        mut a: crate::knowledge::governance::ImportBatchAdoption,
+    ) -> KResult<crate::knowledge::governance::Published> {
+        use crate::knowledge::governance::{
+            import_batch_definition, DecisionInput, Publication, REVIEW_POLICY,
+        };
+        use crate::knowledge::ontology::{OntologyDef, ONTOLOGY_TYPE};
+        use crate::knowledge::proposal::{
+            legacy_import_rank, EvidenceDef, ProposalDef, RunDef, EVIDENCE_TYPE, PROPOSAL_TYPE,
+            RUN_TYPE,
+        };
+        use sha2::{Digest, Sha256};
+        if a.proposals.is_empty()
+            || a.proposals.len() > 10_000
+            || a.namespace.is_empty()
+            || a.version.is_empty()
+        {
+            return Err(KError::InvalidObject("invalid import batch".into()));
+        }
+        // The request is a set of approvals, not a way to choose mapping
+        // precedence. Restore the importer's sealed order before computing
+        // the retry identity or building the ontology.
+        let first = self.get(a.context.clone(), &a.proposals[0])?;
+        if first.metadata.type_name != PROPOSAL_TYPE {
+            return Err(KError::InvalidObject("invalid import proposal".into()));
+        }
+        let first = ProposalDef::from_property_map(&first.properties)?;
+        let run = self.get(a.context.clone(), &first.run)?;
+        if run.metadata.type_name != RUN_TYPE {
+            return Err(KError::InvalidObject("invalid import run".into()));
+        }
+        let run = RunDef::from_property_map(&run.properties)?;
+        let ordered = if run.proposal_order.is_empty() {
+            let mut ranked = Vec::with_capacity(a.proposals.len());
+            for id in &a.proposals {
+                let head = self.get(a.context.clone(), id)?;
+                if head.metadata.type_name != PROPOSAL_TYPE
+                    || head.metadata.tenant != a.context.subject.tenant
+                {
+                    return Err(KError::InvalidObject(
+                        "invalid legacy import proposal".into(),
+                    ));
+                }
+                let proposal = ProposalDef::from_property_map(&head.properties)?;
+                if proposal.run != first.run || proposal.evidence_refs.len() != 1 {
+                    return Err(KError::InvalidObject(
+                        "invalid legacy import evidence".into(),
+                    ));
+                }
+                let evidence_head = self.get(a.context.clone(), &proposal.evidence_refs[0])?;
+                if evidence_head.metadata.type_name != EVIDENCE_TYPE
+                    || evidence_head.metadata.tenant != a.context.subject.tenant
+                {
+                    return Err(KError::InvalidObject(
+                        "invalid legacy import evidence".into(),
+                    ));
+                }
+                let evidence = EvidenceDef::from_property_map(&evidence_head.properties)?;
+                let rank =
+                    legacy_import_rank(&proposal.kind, &evidence.subject).ok_or_else(|| {
+                        KError::InvalidObject("legacy import order is invalid".into())
+                    })?;
+                ranked.push((rank, *id));
+            }
+            ranked.sort_by_key(|(rank, _)| *rank);
+            if ranked.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+                return Err(KError::InvalidObject(
+                    "legacy import order is invalid".into(),
+                ));
+            }
+            ranked.into_iter().map(|(_, id)| id).collect()
+        } else {
+            run.proposal_order
+        };
+        let supplied: std::collections::BTreeSet<_> = a.proposals.iter().copied().collect();
+        let recorded: std::collections::BTreeSet<_> = ordered.iter().copied().collect();
+        if ordered.len() != a.proposals.len()
+            || supplied.len() != a.proposals.len()
+            || supplied != recorded
+        {
+            return Err(KError::InvalidObject(
+                "import proposal order is invalid".into(),
+            ));
+        }
+        a.proposals = ordered;
+        let mut digest = Sha256::new();
+        for value in [&a.namespace, &a.version] {
+            digest.update((value.len() as u64).to_le_bytes());
+            digest.update(value.as_bytes());
+        }
+        digest.update(a.expected_version.to_le_bytes());
+        digest.update(
+            a.ontology
+                .map_or_else(|| "new".into(), |id| id.to_hex())
+                .as_bytes(),
+        );
+        for id in &a.proposals {
+            digest.update(id.to_hex().as_bytes());
+        }
+        let retry_key = format!("import_batch:{:x}", digest.finalize());
+        let current = if let Some(id) = a.ontology {
+            let head = self.get(a.context.clone(), &id)?;
+            let stale = || KError::VersionConflict {
+                koid: id,
+                expected: a.expected_version,
+                found: head.version,
+            };
+            if head.metadata.type_name != ONTOLOGY_TYPE {
+                return Err(KError::InvalidObject("ontology version changed".into()));
+            }
+            if head.version == a.expected_version {
+                Some(head)
+            } else if head.version > a.expected_version && a.expected_version > 0 {
+                // A committed retry must rebuild the original transaction body.
+                // Read one indexed historical version only when its transaction
+                // record exists; the writer still compares the full body hash.
+                let scope = a.context.subject.tenant.as_deref().unwrap_or("");
+                let retry_id = format!("publication:{}:{scope}{retry_key}", scope.len());
+                if self.repo.txn_record(&retry_id)?.is_none() {
+                    return Err(stale());
+                }
+                let index = usize::try_from(a.expected_version - 1)
+                    .map_err(|_| KError::InvalidObject("ontology version changed".into()))?;
+                let timestamp = head
+                    .event_refs
+                    .get(index)
+                    .ok_or_else(|| KError::InvalidObject("ontology version changed".into()))?
+                    .commit_ts;
+                let previous = self.get_at(a.context.clone(), &id, timestamp)?;
+                if previous.version != a.expected_version {
+                    return Err(KError::InvalidObject("ontology version changed".into()));
+                }
+                Some(previous)
+            } else {
+                return Err(stale());
+            }
+        } else {
+            if a.expected_version != 0 {
+                return Err(KError::InvalidObject(
+                    "new ontology expects version zero".into(),
+                ));
+            }
+            None
+        };
+        let base = if let Some(head) = &current {
+            let def = OntologyDef::from_property_map(&head.properties)?;
+            if def.namespace != a.namespace {
+                return Err(KError::InvalidObject("ontology namespace changed".into()));
+            }
+            def
+        } else {
+            OntologyDef {
+                namespace: a.namespace.clone(),
+                version: a.version.clone(),
+                ..OntologyDef::default()
+            }
+        };
+        let mut proposals = Vec::with_capacity(a.proposals.len());
+        for id in &a.proposals {
+            let head = self.get(a.context.clone(), id)?;
+            if head.metadata.type_name != PROPOSAL_TYPE
+                || head.metadata.tenant != a.context.subject.tenant
+            {
+                return Err(KError::InvalidObject(
+                    "import proposal is out of scope".into(),
+                ));
+            }
+            proposals.push(ProposalDef::from_property_map(&head.properties)?);
+        }
+        let def = import_batch_definition(base, &proposals, &a.version, current.is_some())?;
+        let metadata = current.as_ref().map_or_else(
+            || Metadata {
+                type_name: ONTOLOGY_TYPE.into(),
+                tenant: a.context.subject.tenant.clone(),
+                schema_version: 1,
+                tags: Vec::new(),
+            },
+            |head| head.metadata.clone(),
+        );
+        let mut publication = Publication::direct(
+            a.context,
+            a.ontology,
+            a.expected_version,
+            metadata,
+            def.to_property_map(),
+        );
+        publication.idempotency_key = Some(retry_key);
+        if let Some(head) = current {
+            publication.security = Some(head.security);
+        }
+        publication.decision = DecisionInput {
+            kind: "import_batch".into(),
+            policy: REVIEW_POLICY.into(),
+            policy_version: 1,
+            rationale: a.rationale,
+            evidence: a.proposals,
+            evidence_versions: BTreeMap::new(),
+            expected_policy_generation: None,
+            proposal: None,
+        };
+        self.publish_ontology(publication)
+    }
+
     /// Adopt an approved term proposal: publish the ontology's next version with the term added.
     ///
     /// The kernel builds the term from the proposal (its label, spellings and evidence) and the
@@ -3853,6 +4391,10 @@ impl Kernel {
         };
         let mut def =
             crate::knowledge::ontology::OntologyDef::from_property_map(&ontology.properties)?;
+        if def.origin == Some(crate::knowledge::ontology::OntologyOrigin::Imported) {
+            // A reviewed local edit to an imported ontology makes its lineage hybrid.
+            def.origin = Some(crate::knowledge::ontology::OntologyOrigin::Hybrid);
+        }
         let id = term_id(term);
         if def.terms.iter().any(|t| t.id == id) {
             return Err(gov(&a.proposal));
@@ -4123,6 +4665,210 @@ impl Kernel {
         Ok(koid)
     }
 
+    /// Whether a write touches a source registration: it is one, or it replaces one.
+    fn is_source_registration(ty: &str, head: Option<&KnowledgeObject>) -> bool {
+        use crate::knowledge::governance::SOURCE_REGISTRATION_TYPE as T;
+        ty == T || head.is_some_and(|h| h.metadata.type_name == T)
+    }
+
+    /// Whether a write touches a source-freshness record: it is one, or it replaces one.
+    fn is_source_freshness(ty: &str, head: Option<&KnowledgeObject>) -> bool {
+        use crate::knowledge::governance::SOURCE_FRESHNESS_TYPE as T;
+        ty == T || head.is_some_and(|h| h.metadata.type_name == T)
+    }
+
+    /// AIKOQL-001: one version of the registration of source `name` in `subject`'s tenant, written
+    /// by the source registry only, against `expected_version` (0 = a new registration). Admin
+    /// only. The caller checks the configuration and tests its connection first; the kernel
+    /// stores what it is given under the registration's id and refuses everything else.
+    pub fn write_source_registration(
+        &self,
+        subject: &Subject,
+        name: &str,
+        expected_version: u64,
+        props: PropertyMap,
+    ) -> KResult<Remembered> {
+        self.write_source_registration_checked(subject, name, expected_version, props, &|| Ok(()))
+    }
+
+    /// `write_source_registration`, with `check` run under the commit lock just before the write:
+    /// every write that committed before is visible to it, and none can commit between it and
+    /// the write. An `Err` from `check` stores nothing and is returned as it is. This is an
+    /// embedded admin writer: its caller supplies the live connector check. The REST/MCP
+    /// `source_register` path performs that check before invoking this method.
+    pub fn write_source_registration_checked(
+        &self,
+        subject: &Subject,
+        name: &str,
+        expected_version: u64,
+        props: PropertyMap,
+        check: &dyn Fn() -> KResult<()>,
+    ) -> KResult<Remembered> {
+        use crate::knowledge::governance::{source_registration_koid, SOURCE_REGISTRATION_TYPE};
+        let tenant = subject.tenant.as_deref();
+        let deterministic = source_registration_koid(tenant, name);
+        if !subject.is_admin() {
+            return Err(KError::AccessDenied {
+                subject: subject.name.clone(),
+                action: Action::Write,
+                koid: deterministic,
+            });
+        }
+        let indexed = self.repo.source_registration_name_koid(tenant, name)?;
+        let mut koid = indexed.unwrap_or(deterministic);
+        // A caller on an older release could create an unrelated head at the predictable ID,
+        // even in another tenant. The registry writer never overwrites it; a private name index
+        // points to a fresh ID instead, atomically with the new registration.
+        if expected_version == 0 && indexed.is_none() && self.head_object(&koid)?.is_some() {
+            koid = self.idgen.lock().unwrap().next(self.clock.millis());
+        }
+        let named = matches!(props.get("name"), Some(Value::Text(n)) if n == name);
+        if name.is_empty()
+            || name.len() > 64
+            || !name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            || !named
+        {
+            return Err(KError::InvalidObject(
+                "a source registration names its source: 1-64 characters of [A-Za-z0-9_-]".into(),
+            ));
+        }
+        validate_source_registration_properties(subject, name, &props)?;
+        let mut req = RememberRequest::create(
+            subject.clone(),
+            Metadata {
+                type_name: SOURCE_REGISTRATION_TYPE.into(),
+                tenant: tenant.map(String::from),
+                schema_version: 1,
+                tags: vec![],
+            },
+        );
+        req.koid = Some(koid);
+        req.expected_version = Some(expected_version);
+        req.properties = props;
+        // only the system and admins read it: it names where a secret lives
+        req.security = Some(SecurityDescriptor {
+            owner: "system".into(),
+            acl: vec![],
+            classification: None,
+        });
+        req.origin = Origin::Human;
+        let op = TransactionOp::new(subject.clone(), req);
+        Self::refuse_managed_extensions(&op.request)?;
+        let guarded = || {
+            let current = self.repo.source_registration_name_koid(tenant, name)?;
+            if current.is_some_and(|id| id != koid) || (expected_version == 0 && current.is_some())
+            {
+                return Err(KError::InvalidObject(
+                    "source name was registered concurrently".into(),
+                ));
+            }
+            if expected_version > 0 {
+                let mut old = self.head_object(&koid)?.ok_or_else(|| {
+                    KError::InvalidObject("source registration head is missing".into())
+                })?;
+                if old.metadata.type_name != SOURCE_REGISTRATION_TYPE
+                    || old.metadata.tenant.as_deref() != tenant
+                {
+                    return Err(KError::InvalidObject(
+                        "source registration update targets an unrelated object".into(),
+                    ));
+                }
+                if let Some(fc) = &self.field_crypto {
+                    self.decrypt_read(fc, tenant, &mut old)?;
+                }
+                if !matches!(old.properties.get("name"), Some(Value::Text(n)) if n == name) {
+                    return Err(KError::InvalidObject(
+                        "source registration update targets an unrelated object".into(),
+                    ));
+                }
+            }
+            check()
+        };
+        let mut out = self
+            .transact_guarded(vec![op], None, None, Writer::SourceRegistry, Some(&guarded))?
+            .0;
+        out.pop()
+            .ok_or_else(|| KError::Store("a source registration write stored nothing".into()))
+    }
+
+    /// AIKOQL P1-1: record per-container import freshness, rewritten in place on each import so
+    /// its history is the container's freshness log. Written by the import path only; the record
+    /// self-describes its source and physical type and is refused otherwise.
+    pub fn write_source_freshness(
+        &self,
+        subject: &Subject,
+        source: &str,
+        physical_type: &str,
+        props: PropertyMap,
+    ) -> KResult<Remembered> {
+        use crate::knowledge::governance::{source_freshness_koid, SOURCE_FRESHNESS_TYPE};
+        let tenant = subject.tenant.as_deref();
+        let koid = source_freshness_koid(tenant, source, physical_type);
+        if !subject.is_admin() {
+            return Err(KError::AccessDenied {
+                subject: subject.name.clone(),
+                action: Action::Write,
+                koid,
+            });
+        }
+        if source.is_empty()
+            || source.len() > 64
+            || physical_type.is_empty()
+            || physical_type.len() > 256
+        {
+            return Err(KError::InvalidObject(
+                "a freshness record names its source (1-64) and physical type (1-256)".into(),
+            ));
+        }
+        if !matches!(props.get("source"), Some(Value::Text(s)) if s == source)
+            || !matches!(props.get("physical_type"), Some(Value::Text(p)) if p == physical_type)
+        {
+            return Err(KError::InvalidObject(
+                "a freshness record self-describes its source and physical_type".into(),
+            ));
+        }
+        let expected_version = match self.head_object(&koid)? {
+            Some(h) => {
+                if h.metadata.type_name != SOURCE_FRESHNESS_TYPE
+                    || h.metadata.tenant.as_deref() != tenant
+                {
+                    return Err(KError::InvalidObject(
+                        "source freshness update targets an unrelated object".into(),
+                    ));
+                }
+                h.version
+            }
+            None => 0,
+        };
+        let mut req = RememberRequest::create(
+            subject.clone(),
+            Metadata {
+                type_name: SOURCE_FRESHNESS_TYPE.into(),
+                tenant: tenant.map(String::from),
+                schema_version: 1,
+                tags: vec![],
+            },
+        );
+        req.koid = Some(koid);
+        req.expected_version = Some(expected_version);
+        req.properties = props;
+        req.security = Some(SecurityDescriptor {
+            owner: "system".into(),
+            acl: vec![],
+            classification: None,
+        });
+        req.origin = Origin::Human;
+        let op = TransactionOp::new(subject.clone(), req);
+        Self::refuse_managed_extensions(&op.request)?;
+        let mut out = self
+            .transact_inner(vec![op], None, None, Writer::Freshness)?
+            .0;
+        out.pop()
+            .ok_or_else(|| KError::Store("a source freshness write stored nothing".into()))
+    }
+
     /// One policy record version, written by the policy writer only, against the head read.
     fn write_policy(
         &self,
@@ -4305,8 +5051,14 @@ impl Kernel {
             decision.koid = Some(id);
             decision.expected_version = Some(0);
         }
+        let import_targets: Vec<KOID> = if p.decision.kind == "import_batch" {
+            p.decision.evidence.clone()
+        } else {
+            Vec::new()
+        };
         decision.relationships = std::iter::once(koid)
             .chain(p.decision.proposal)
+            .chain(import_targets)
             .map(|target| RelationshipRef {
                 rel_type: crate::knowledge::governance::DECIDES.into(),
                 target,
@@ -4426,6 +5178,19 @@ impl Kernel {
         txn_id: Option<&str>,
         writer: Writer,
     ) -> KResult<(Vec<Remembered>, bool)> {
+        self.transact_guarded(ops, schema_row, txn_id, writer, None)
+    }
+
+    /// `transact_inner`, with `guard` run first under the commit lock (reads only: it must not
+    /// write or take the lock). An `Err` from it commits nothing.
+    fn transact_guarded(
+        &self,
+        ops: Vec<TransactionOp>,
+        schema_row: Option<&Schema>,
+        txn_id: Option<&str>,
+        writer: Writer,
+        guard: Option<&dyn Fn() -> KResult<()>>,
+    ) -> KResult<(Vec<Remembered>, bool)> {
         if ops.is_empty() && txn_id.is_none() {
             let Some(schema) = schema_row else {
                 return Ok((Vec::new(), false));
@@ -4441,6 +5206,9 @@ impl Kernel {
             return Ok((Vec::new(), false));
         }
         let mut pipe = self.pipe.lock().unwrap();
+        if let Some(guard) = guard {
+            guard()?;
+        }
 
         // P5-M10/P5-M20: recorded retry. The check sits under the pipe lock
         // so a concurrent same-id commit can never slip between the check and
@@ -4506,6 +5274,15 @@ impl Kernel {
             let cur_v = head.as_ref().map(|h| h.version).unwrap_or(0);
             let expected = op.request.expected_version.unwrap_or(cur_v);
             self.check_version(&op.context.subject, head.as_ref(), koid, expected)?;
+            if is_recorded_source_type(&op.request.metadata.type_name)
+                || head
+                    .as_ref()
+                    .is_some_and(|h| is_recorded_source_type(&h.metadata.type_name))
+            {
+                return Err(KError::InvalidObject(
+                    "recorded source schemas require the connector writer".into(),
+                ));
+            }
             resolved.push(Resolved {
                 koid,
                 head,
@@ -4724,7 +5501,11 @@ impl Kernel {
                 crate::knowledge::governance::check_governed_write(
                     &ko,
                     r.head.as_ref(),
-                    if is_policy {
+                    if Self::is_source_registration(&ko.metadata.type_name, r.head.as_ref()) {
+                        writer == Writer::SourceRegistry
+                    } else if Self::is_source_freshness(&ko.metadata.type_name, r.head.as_ref()) {
+                        writer == Writer::Freshness
+                    } else if is_policy {
                         writer == Writer::Policy
                     } else {
                         writer == Writer::Publication || !self.govern_ontology_writes
@@ -5003,6 +5784,14 @@ impl Kernel {
                 .put_object_version(&mut batch, &koid, commit_ts, &ko);
             self.repo
                 .put_head(&mut batch, &koid, ko.version, commit_ts, ko.lifecycle.state);
+            if let Some((at, targets)) =
+                crate::knowledge::governance::review_decision_index_entries(&ko)
+            {
+                for target in targets {
+                    self.repo
+                        .write_review_decision_index(&mut batch, &target, at, &koid);
+                }
+            }
             // Relationship + type index maintenance — the same invariant
             // commit_version upholds (QA2-PROP-002): index rows are atoms of
             // the same batch as the version row, so the index can never
@@ -5039,6 +5828,26 @@ impl Kernel {
                 &ko.metadata.type_name,
                 &koid,
             );
+            if writer == Writer::SourceRegistry {
+                self.repo
+                    .record_source_registration_trust(&mut batch, &koid, ko.version)?;
+                let active =
+                    matches!(ko.properties.get("state"), Some(Value::Text(s)) if s == "active");
+                self.repo.write_active_source_registration_index(
+                    &mut batch,
+                    ko.metadata.tenant.as_deref(),
+                    &koid,
+                    active,
+                );
+                if let Some(Value::Text(name)) = ko.properties.get("name") {
+                    self.repo.write_source_registration_name(
+                        &mut batch,
+                        ko.metadata.tenant.as_deref(),
+                        name,
+                        &koid,
+                    )?;
+                }
+            }
             self.repo.put_event(&mut batch, seq, &ke);
             events.push(ke);
             prev_audit = audit;
@@ -5164,6 +5973,7 @@ impl Kernel {
             None,
             Some(&head.relationships),
             None,
+            SourceCommit::None,
         )?;
         Ok(Evolved {
             koid: *koid,
@@ -5303,6 +6113,7 @@ impl Kernel {
             None,
             Some(&head.relationships),
             None,
+            SourceCommit::None,
         )?;
         Ok(EpistemicChanged {
             koid: *koid,
@@ -5366,12 +6177,25 @@ impl Kernel {
         let is_auth_meta = self.head_object(koid)?.is_some_and(|h| {
             h.metadata.type_name == ROLE_TYPE || h.metadata.type_name == POLICY_TYPE
         });
-        let out = self.forget_locked(ctx, koid, mode, expected_version, note, None)?;
+        let out = self.forget_locked(ctx, koid, mode, expected_version, note, None, false)?;
         // POLICY-ENF: forgetting a policy or role lifts it at once
         if is_auth_meta {
             self.refresh_auth_cache()?;
         }
         Ok(out)
+    }
+
+    /// Tombstone or erase a recorded source table from the connector path.
+    pub fn forget_source_schema(
+        &self,
+        ctx: impl Into<KnowledgeContext>,
+        koid: &KOID,
+        mode: ForgetMode,
+        expected_version: Option<u64>,
+        note: Option<String>,
+        _grant: &SourceSchemaGrant,
+    ) -> KResult<Forgotten> {
+        self.forget_locked(ctx, koid, mode, expected_version, note, None, true)
     }
 
     /// Erase many records (the scheduler's compaction): one scan of the idempotency rows for the whole batch instead
@@ -5393,8 +6217,15 @@ impl Kernel {
                 let auth_meta = self.head_object(k).ok().flatten().is_some_and(|h| {
                     h.metadata.type_name == ROLE_TYPE || h.metadata.type_name == POLICY_TYPE
                 });
-                let r =
-                    self.forget_locked(ctx.clone(), k, ForgetMode::Erase, None, None, Some(&idem));
+                let r = self.forget_locked(
+                    ctx.clone(),
+                    k,
+                    ForgetMode::Erase,
+                    None,
+                    None,
+                    Some(&idem),
+                    false,
+                );
                 if r.is_ok() && auth_meta {
                     let _ = self.refresh_auth_cache();
                 }
@@ -5411,6 +6242,7 @@ impl Kernel {
         expected_version: Option<u64>,
         note: Option<String>,
         idem: Option<&std::collections::HashMap<KOID, Vec<Vec<u8>>>>,
+        source_grant: bool,
     ) -> KResult<Forgotten> {
         let ctx = ctx.into();
         let mut pipe = self.pipe.lock().unwrap();
@@ -5419,6 +6251,16 @@ impl Kernel {
             .read()
             .unwrap()
             .authorize(&ctx.subject, &head, Action::Delete)?;
+        let recorded_source = is_recorded_source_type(&head.metadata.type_name);
+        let trusted_source =
+            recorded_source && self.repo.source_schema_trust_version(koid)?.is_some();
+        if recorded_source != source_grant
+            && !(recorded_source && !trusted_source && !source_grant && mode == ForgetMode::Erase)
+        {
+            return Err(KError::InvalidObject(
+                "recorded source schemas require the connector writer".into(),
+            ));
+        }
         // a published version, its impact and its decision are the publication record (a store
         // written before governed writes could forget an ontology; only tests stand in for one)
         if self.govern_ontology_writes
@@ -5458,6 +6300,11 @@ impl Kernel {
                     None,
                     Some(&head.relationships),
                     usage_row.as_ref().map(|(t, n)| (t.as_str(), *n)),
+                    if source_grant {
+                        SourceCommit::NoIndex
+                    } else {
+                        SourceCommit::None
+                    },
                 )?;
                 // AG-32: the forgotten KO leaves its tenant's live count.
                 self.tenants.record_delete(head.metadata.tenant.as_deref());
@@ -5557,6 +6404,26 @@ impl Kernel {
                 for (tenant, ty) in &types {
                     self.repo
                         .delete_type_index(&mut batch, tenant.as_deref(), ty, koid);
+                }
+                if is_recorded_source_type(&head.metadata.type_name) {
+                    self.repo.delete_source_schema_trust(&mut batch, koid);
+                }
+                if trusted_source && head.metadata.type_name == "aikoql:source-table" {
+                    let mut identity = head.clone();
+                    if let Some(fc) = &self.field_crypto {
+                        self.decrypt_read(fc, head.metadata.tenant.as_deref(), &mut identity)?;
+                    }
+                    let Some(Value::Text(source)) = identity.properties.get("source") else {
+                        return Err(KError::InvalidObject(
+                            "source-table erase needs its recorded source".into(),
+                        ));
+                    };
+                    self.repo.delete_source_table_index(
+                        &mut batch,
+                        head.metadata.tenant.as_deref(),
+                        source,
+                        koid,
+                    )?;
                 }
                 for ts in versions {
                     self.repo.delete_object_version(&mut batch, koid, ts);
@@ -5678,8 +6545,42 @@ impl Kernel {
         let mut ko = self
             .object_at(koid, snap_ts)?
             .ok_or(KError::NotFound(*koid))?;
-        self.authorize_and_mask(&ctx.subject, &mut ko)?;
+        self.authorize_decrypt_and_mask(&ctx, &mut ko)?;
         Ok(ko)
+    }
+
+    /// Read the current head's type after the normal Read authorization check, without opening
+    /// property ciphertext. Maintenance jobs use this to classify records whose fields they do
+    /// not need; the caller receives no other metadata or field values.
+    pub fn authorized_head_type_name(
+        &self,
+        ctx: impl Into<KnowledgeContext>,
+        koid: &KOID,
+    ) -> KResult<String> {
+        let ctx = ctx.into();
+        let ko = self.head_object(koid)?.ok_or(KError::NotFound(*koid))?;
+        self.auth
+            .read()
+            .unwrap()
+            .authorize(&ctx.subject, &ko, Action::Read)?;
+        Ok(ko.metadata.type_name)
+    }
+
+    /// Classify a current head for legal-erasure replay after Delete authorization. Replay
+    /// must choose the connector erase path for recorded sources, even when Read is denied.
+    /// Returning only this bit avoids opening properties or exposing the type name.
+    pub fn is_recorded_source_for_delete(
+        &self,
+        ctx: impl Into<KnowledgeContext>,
+        koid: &KOID,
+    ) -> KResult<bool> {
+        let ctx = ctx.into();
+        let ko = self.head_object(koid)?.ok_or(KError::NotFound(*koid))?;
+        self.auth
+            .read()
+            .unwrap()
+            .authorize(&ctx.subject, &ko, Action::Delete)?;
+        Ok(is_recorded_source_type(&ko.metadata.type_name))
     }
 
     // ---- v0.3 K2: temporal reads -------------------------------------------
@@ -5728,7 +6629,7 @@ impl Kernel {
             return Ok(None);
         }
         let mut ko = ko;
-        self.authorize_and_mask(&ctx.subject, &mut ko)?;
+        self.authorize_decrypt_and_mask(&ctx, &mut ko)?;
         Ok(Some(ko))
     }
 
@@ -5764,7 +6665,7 @@ impl Kernel {
             return Ok(None);
         }
         let mut ko = ko;
-        self.authorize_and_mask(&ctx.subject, &mut ko)?;
+        self.authorize_decrypt_and_mask(&ctx, &mut ko)?;
         Ok(Some(ko))
     }
 
@@ -5778,21 +6679,206 @@ impl Kernel {
         koid: &KOID,
     ) -> KResult<Vec<(u64, KnowledgeObject)>> {
         let ctx = ctx.into();
+        let snap = self.snapshot_now();
+        let head = self.object_at(koid, snap)?.ok_or(KError::NotFound(*koid))?;
+        self.auth
+            .read()
+            .unwrap()
+            .authorize(&ctx.subject, &head, Action::Read)?;
         let mut out = Vec::new();
         let versions = self.objects.scan_versions(koid)?;
         let auth = self.auth.read().unwrap();
         let mut masker = auth.masker(&ctx.subject);
         for (ts, mut ko) in versions {
-            if ko.lifecycle.state == LifecycleState::Deleted {
+            if ts > snap
+                || ko.metadata.tenant != head.metadata.tenant
+                || ko.lifecycle.state == LifecycleState::Deleted
+            {
                 continue;
             }
             if auth.authorize(&ctx.subject, &ko, Action::Read).is_err() {
                 continue;
             }
+            if let Some(ref fc) = self.field_crypto {
+                self.decrypt_read(fc, ctx.tenant.as_deref(), &mut ko)?;
+            }
             masker.apply(&mut ko);
             out.push((ts, ko));
         }
         Ok(out)
+    }
+
+    /// A bounded page of source-table schema revisions. Discovery writes these with one fixed
+    /// tenant and security descriptor. Refuse a broken lineage before returning any later page;
+    /// a numeric cursor is safe only while every scanned revision has that same access policy.
+    /// Tombstones and legacy background enrichment versions are scanned but not returned.
+    /// At most `limit + 1` revisions are examined per
+    /// call; even the extra cursor probe passes the same invariant and authorization checks.
+    pub fn source_schema_history_page(
+        &self,
+        ctx: impl Into<KnowledgeContext>,
+        koid: &KOID,
+        before: Option<u64>,
+        limit: usize,
+    ) -> KResult<(Vec<(u64, KnowledgeObject)>, Option<u64>)> {
+        if !(1..=100).contains(&limit) {
+            return Err(KError::InvalidObject(
+                "history page limit must be 1–100".into(),
+            ));
+        }
+        let ctx = ctx.into();
+        let snap = self.snapshot_now();
+        let head = self.object_at(koid, snap)?.ok_or(KError::NotFound(*koid))?;
+        self.auth
+            .read()
+            .unwrap()
+            .authorize(&ctx.subject, &head, Action::Read)?;
+        let valid_schema = |ko: &KnowledgeObject| {
+            ko.metadata.type_name == "aikoql:source-table"
+                && ko.metadata.tenant == head.metadata.tenant
+                && ko.security.owner == "system"
+                && ko.security.acl.is_empty()
+                && ko.security.classification.is_none()
+        };
+        if !valid_schema(&head) {
+            return Err(KError::InvalidObject(
+                "source schema history unavailable".into(),
+            ));
+        }
+        let trusted_from = self
+            .repo
+            .source_schema_trust_version(koid)?
+            .ok_or_else(|| KError::InvalidObject("source schema history unavailable".into()))?;
+        let mut at = match before {
+            Some(0) => return Ok((vec![], None)),
+            Some(ts) => ts - 1,
+            None => u64::MAX,
+        }
+        .min(snap);
+        let mut out = Vec::new();
+        let mut last_scanned = None;
+        for index in 0..=limit {
+            let Some((ts, mut ko)) = self.repo.get_version_at(koid, at)? else {
+                return Ok((out, None));
+            };
+            if ko.version < trusted_from {
+                return Ok((out, None));
+            }
+            if !valid_schema(&ko)
+                || self
+                    .auth
+                    .read()
+                    .unwrap()
+                    .authorize(&ctx.subject, &ko, Action::Read)
+                    .is_err()
+            {
+                return Err(KError::InvalidObject(
+                    "source schema history unavailable".into(),
+                ));
+            }
+            if index == limit {
+                return Ok((out, last_scanned));
+            }
+            last_scanned = Some(ts);
+            let recorded = match ko.event_refs.last() {
+                Some(event) => self
+                    .repo
+                    .get_event(event.seq)?
+                    .is_some_and(|e| e.actor == "source-discovery"),
+                None => false,
+            };
+            if ko.lifecycle.state != LifecycleState::Deleted && recorded {
+                if let Some(ref fc) = self.field_crypto {
+                    self.decrypt_read(fc, ctx.tenant.as_deref(), &mut ko)?;
+                }
+                self.masker(&ctx.subject).apply(&mut ko);
+                out.push((ts, ko));
+            }
+            at = match ts.checked_sub(1) {
+                Some(earlier) => earlier,
+                None => return Ok((out, None)),
+            };
+        }
+        Ok((out, last_scanned))
+    }
+
+    /// Read old source-table revisions that predate connector provenance. This is a
+    /// separate, read-only path: no old row is admitted into discovery or trusted
+    /// indexes. Every examined revision must belong to the same tenant and source
+    /// and pass its own read check. A mismatched lineage is refused in full.
+    pub fn legacy_source_schema_history_page(
+        &self,
+        ctx: impl Into<KnowledgeContext>,
+        koid: &KOID,
+        source: &str,
+        before: Option<u64>,
+        limit: usize,
+    ) -> KResult<(Vec<(u64, KnowledgeObject)>, Option<u64>)> {
+        if !(1..=100).contains(&limit) {
+            return Err(KError::InvalidObject(
+                "history page limit must be 1–100".into(),
+            ));
+        }
+        let ctx = ctx.into();
+        let snap = self.snapshot_now();
+        let head = self.object_at(koid, snap)?.ok_or(KError::NotFound(*koid))?;
+        self.auth
+            .read()
+            .unwrap()
+            .authorize(&ctx.subject, &head, Action::Read)?;
+        if self.repo.source_schema_trust_version(koid)?.is_some() {
+            return Err(KError::InvalidObject(
+                "legacy schema history unavailable".into(),
+            ));
+        }
+        let valid = |ko: &KnowledgeObject| {
+            ko.metadata.type_name == "aikoql:source-table"
+                && ko.metadata.tenant == ctx.tenant
+                && matches!(ko.properties.get("source"), Some(Value::Text(s)) if s == source)
+        };
+        let readable = |mut ko: KnowledgeObject| -> KResult<KnowledgeObject> {
+            self.auth
+                .read()
+                .unwrap()
+                .authorize(&ctx.subject, &ko, Action::Read)?;
+            if let Some(ref fc) = self.field_crypto {
+                self.decrypt_read(fc, ctx.tenant.as_deref(), &mut ko)?;
+            }
+            if !valid(&ko) {
+                return Err(KError::InvalidObject(
+                    "legacy schema history unavailable".into(),
+                ));
+            }
+            Ok(ko)
+        };
+        readable(head)?;
+        let mut at = match before {
+            Some(0) => return Ok((vec![], None)),
+            Some(ts) => ts - 1,
+            None => u64::MAX,
+        }
+        .min(snap);
+        let mut out = Vec::new();
+        let mut last_scanned = None;
+        for index in 0..=limit {
+            let Some((ts, ko)) = self.repo.get_version_at(koid, at)? else {
+                return Ok((out, None));
+            };
+            let mut ko = readable(ko)?;
+            if index == limit {
+                return Ok((out, last_scanned));
+            }
+            last_scanned = Some(ts);
+            if ko.lifecycle.state != LifecycleState::Deleted {
+                self.masker(&ctx.subject).apply(&mut ko);
+                out.push((ts, ko));
+            }
+            at = match ts.checked_sub(1) {
+                Some(earlier) => earlier,
+                None => return Ok((out, None)),
+            };
+        }
+        Ok((out, last_scanned))
     }
 
     // ---- v0.3 K3: derivation (anti-CRUD-cosplay, review H4/H6) ---------------
@@ -6144,6 +7230,80 @@ impl Kernel {
             .scan_tenant_type_page(tenant, type_name, after, limit)
     }
 
+    /// An exact tenant/type page with a KOID cursor, for bounded read-only
+    /// catalogs of records that predate a source-specific index.
+    pub fn tenant_type_koids_after_page(
+        &self,
+        tenant: Option<&str>,
+        type_name: &str,
+        after: Option<&KOID>,
+        limit: usize,
+    ) -> KResult<crate::storage::repository::TypePage> {
+        self.repo
+            .scan_tenant_type_page_after_koid(tenant, type_name, after, limit)
+    }
+
+    /// Preflight a source-table catalog read before walking any index key. A
+    /// deployed type-wide Read Deny applies even when this source has no rows,
+    /// so the catalog cannot act as an existence oracle under that policy.
+    pub fn authorize_source_schema_catalog(
+        &self,
+        subject: &Subject,
+        tenant: Option<&str>,
+    ) -> KResult<()> {
+        self.auth.read().unwrap().authorize_parts(
+            subject,
+            &tenant.map(str::to_owned),
+            KOID::ZERO,
+            &SecurityDescriptor {
+                owner: "system".into(),
+                acl: vec![],
+                classification: None,
+            },
+            "aikoql:source-table",
+            Action::Read,
+        )
+    }
+
+    /// One source's recorded table IDs; the index includes tombstoned heads.
+    pub fn source_table_koids_page(
+        &self,
+        tenant: Option<&str>,
+        source: &str,
+        after: Option<&KOID>,
+        limit: usize,
+    ) -> KResult<crate::storage::repository::TypePage> {
+        self.repo
+            .scan_source_table_page(tenant, source, after, limit)
+    }
+
+    /// First revision written through the connector capability, if any.
+    pub fn source_schema_trust_version(&self, koid: &KOID) -> KResult<Option<u64>> {
+        self.repo.source_schema_trust_version(koid)
+    }
+
+    pub fn source_registration_trust_version(&self, koid: &KOID) -> KResult<Option<u64>> {
+        self.repo.source_registration_trust_version(koid)
+    }
+
+    pub fn active_source_registration_page(
+        &self,
+        tenant: Option<&str>,
+        after: Option<&KOID>,
+        limit: usize,
+    ) -> KResult<crate::storage::repository::TypePage> {
+        self.repo
+            .active_source_registration_page(tenant, after, limit)
+    }
+
+    pub fn source_registration_name_koid(
+        &self,
+        tenant: Option<&str>,
+        name: &str,
+    ) -> KResult<Option<KOID>> {
+        self.repo.source_registration_name_koid(tenant, name)
+    }
+
     /// Whether `tenant`'s type index holds `koid` under `type_name`: one point read, the same for
     /// another tenant's object and for one that never existed.
     pub fn tenant_type_contains(
@@ -6268,15 +7428,28 @@ impl Kernel {
         {
             return Ok(None);
         }
+        if let Some(ref fc) = self.field_crypto {
+            self.decrypt_read(fc, subject.tenant.as_deref(), &mut ko)?;
+        }
         masker.apply(&mut ko);
         Ok(Some(ko))
     }
 
-    /// The single-object read check plus the mask, under one auth guard.
-    fn authorize_and_mask(&self, subject: &Subject, ko: &mut KnowledgeObject) -> KResult<()> {
-        let auth = self.auth.read().unwrap();
-        auth.authorize(subject, ko, Action::Read)?;
-        auth.masker(subject).apply(ko);
+    /// Historical reads use the same authorize → decrypt → mask order as `get`.
+    fn authorize_decrypt_and_mask(
+        &self,
+        ctx: &KnowledgeContext,
+        ko: &mut KnowledgeObject,
+    ) -> KResult<()> {
+        let mut masker = {
+            let auth = self.auth.read().unwrap();
+            auth.authorize(&ctx.subject, ko, Action::Read)?;
+            auth.masker(&ctx.subject)
+        };
+        if let Some(ref fc) = self.field_crypto {
+            self.decrypt_read(fc, ctx.tenant.as_deref(), ko)?;
+        }
+        masker.apply(ko);
         Ok(())
     }
 
@@ -6631,6 +7804,12 @@ impl Kernel {
     /// The events after `seq`, by the journal's seek (no whole-journal scan).
     pub fn journal_after(&self, seq: u64) -> KResult<Vec<KnowledgeEvent>> {
         self.repo.scan_events_after(seq)
+    }
+
+    /// Exact restore ancestry check. Unlike the decoded journal, this
+    /// compares immutable stored bytes without substituting erased note text.
+    pub fn journal_event_wire_matches(&self, seq: u64, expected: &[u8]) -> KResult<bool> {
+        self.repo.event_wire_matches(seq, expected)
     }
 
     pub fn journal_head(&self) -> KResult<(u64, [u8; 32])> {
@@ -7862,7 +9041,45 @@ thread_local! {
 mod tests {
     use super::*;
     use crate::storage::store::MemoryEngine;
+    use sha2::Digest;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn source_secret_shape_keeps_windows_paths_but_rejects_domain_user_credentials() {
+        assert!(!source_registration_looks_secret(
+            r"file:C:\sources\dir@name\crm.url"
+        ));
+        assert!(source_registration_looks_secret(
+            r"DOMAIN\user:password@host"
+        ));
+    }
+
+    fn source_props(name: &str, state: &str, operation: &str) -> PropertyMap {
+        let config = serde_json::json!({
+            "name": name, "kind": "sqlite", "url_env": "SRC_REG_TEST", "database": null,
+            "tenant": null, "sample_limit": 100, "max_containers": 500,
+            "timeout_secs": 15, "import_max_rows": 10000, "profile_max_bytes": 1048576,
+            "exclude": {}, "reveal": {}, "admit_reserved": {},
+        })
+        .to_string();
+        let digest = sha2::Sha256::digest(config.as_bytes());
+        let fingerprint: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+        let mut props = PropertyMap::new();
+        for (key, value) in [
+            ("name", name),
+            ("kind", "sqlite"),
+            ("connection", "env:SRC_REG_TEST"),
+            ("config", config.as_str()),
+            ("state", state),
+            ("operation", operation),
+            ("actor", "ops"),
+            ("fingerprint", fingerprint.as_str()),
+        ] {
+            props.insert(key.into(), Value::Text(value.into()));
+        }
+        props.insert("schema_version".into(), Value::Int(1));
+        props
+    }
 
     fn kernel() -> (Kernel, Arc<ManualClock>) {
         let clock = Arc::new(ManualClock::new(1_000));
@@ -7877,6 +9094,232 @@ mod tests {
             schema_version: 1,
             tags: vec![],
         }
+    }
+
+    /// AIKOQL-001: a source registration's check runs under the commit lock, so no write can
+    /// commit between it and the registration; a refusing check stores nothing.
+    #[test]
+    fn a_registration_check_runs_under_the_commit_lock_and_a_refusal_stores_nothing() {
+        let (k, _) = kernel();
+        let admin = Subject::with_roles("ops", &["admin"]);
+        let props = |name: &str| source_props(name, "active", "register");
+        let held = std::cell::Cell::new(false);
+        k.write_source_registration_checked(&admin, "crm", 0, props("crm"), &|| {
+            held.set(k.pipe.try_lock().is_err());
+            Ok(())
+        })
+        .unwrap();
+        let trusted = crate::knowledge::governance::source_registration_koid(None, "crm");
+        assert_eq!(
+            k.source_registration_trust_version(&trusted).unwrap(),
+            Some(1)
+        );
+        assert_eq!(
+            k.active_source_registration_page(None, None, 10)
+                .unwrap()
+                .koids,
+            vec![trusted]
+        );
+        let removed = source_props("crm", "removed", "remove");
+        k.write_source_registration_checked(&admin, "crm", 1, removed, &|| Ok(()))
+            .unwrap();
+        assert!(k
+            .active_source_registration_page(None, None, 10)
+            .unwrap()
+            .koids
+            .is_empty());
+        assert!(held.get(), "the check ran while the commit lock was held");
+        // a write every other check accepts: only the guard refuses it
+        let ran = std::cell::Cell::new(false);
+        let refused =
+            k.write_source_registration_checked(&admin, "crm2", 0, props("crm2"), &|| {
+                ran.set(true);
+                Err(KError::InvalidObject("mapped".into()))
+            });
+        assert!(ran.get(), "the guard ran");
+        assert!(
+            matches!(&refused, Err(KError::InvalidObject(m)) if m == "mapped"),
+            "the guard's refusal: {refused:?}"
+        );
+        let koid = crate::knowledge::governance::source_registration_koid(None, "crm2");
+        assert_eq!(k.source_registration_trust_version(&koid).unwrap(), None);
+        assert!(matches!(
+            k.get(KnowledgeContext::from(admin.clone()), &koid),
+            Err(KError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn a_foreign_object_at_the_predictable_registration_id_cannot_block_a_tenant() {
+        let (k, _) = kernel();
+        let wanted = crate::knowledge::governance::source_registration_koid(Some("acme"), "crm");
+        let foreign = Subject::with_roles("other", &["admin"]).in_tenant("other");
+        let mut req = RememberRequest::create(
+            foreign.clone(),
+            Metadata {
+                type_name: "Note".into(),
+                tenant: Some("other".into()),
+                schema_version: 1,
+                tags: vec![],
+            },
+        );
+        req.koid = Some(wanted);
+        req.expected_version = Some(0);
+        k.remember(req).unwrap();
+        let admin = Subject::with_roles("ops", &["admin"]).in_tenant("acme");
+        let props = source_props("crm", "active", "register");
+        let reg = k
+            .write_source_registration_checked(&admin, "crm", 0, props, &|| Ok(()))
+            .unwrap();
+        assert_ne!(reg.koid, wanted);
+        assert_eq!(
+            k.source_registration_name_koid(Some("acme"), "crm")
+                .unwrap(),
+            Some(reg.koid)
+        );
+        let keys = k.repo.engine().scan_page(b"srname/", None, 10).unwrap();
+        assert_eq!(keys.len(), 1);
+        assert!(!keys[0].0.windows(3).any(|w| w == b"crm"));
+        assert_eq!(
+            k.get(KnowledgeContext::from(foreign), &wanted)
+                .unwrap()
+                .metadata
+                .type_name,
+            "Note"
+        );
+        assert_eq!(
+            k.active_source_registration_page(Some("acme"), None, 10)
+                .unwrap()
+                .koids,
+            vec![reg.koid]
+        );
+    }
+
+    #[test]
+    fn a_source_writer_cannot_retype_an_unrelated_same_tenant_head() {
+        let (k, _) = kernel();
+        let wanted = crate::knowledge::governance::source_registration_koid(Some("acme"), "crm");
+        let admin = Subject::with_roles("ops", &["admin"]).in_tenant("acme");
+        let mut req = RememberRequest::create(
+            admin.clone(),
+            Metadata {
+                type_name: "Note".into(),
+                tenant: Some("acme".into()),
+                schema_version: 1,
+                tags: vec![],
+            },
+        );
+        req.koid = Some(wanted);
+        req.expected_version = Some(0);
+        req.properties
+            .insert("name".into(), Value::Text("crm".into()));
+        k.remember(req).unwrap();
+        let props = source_props("crm", "active", "register");
+        assert!(k
+            .write_source_registration_checked(&admin, "crm", 1, props.clone(), &|| Ok(()))
+            .is_err());
+        let reg = k
+            .write_source_registration_checked(&admin, "crm", 0, props, &|| Ok(()))
+            .unwrap();
+        assert_ne!(reg.koid, wanted);
+        assert_eq!(
+            k.get(KnowledgeContext::from(admin), &wanted)
+                .unwrap()
+                .metadata
+                .type_name,
+            "Note"
+        );
+    }
+
+    #[test]
+    fn a_source_writer_refuses_caller_built_literal_credentials_and_config_mismatch() {
+        let (k, _) = kernel();
+        let admin = Subject::with_roles("ops", &["admin"]);
+        let id = crate::knowledge::governance::source_registration_koid(None, "crm");
+        let mut literal = source_props("crm", "active", "register");
+        literal.insert(
+            "connection".into(),
+            Value::Text("postgres://user:secret@db".into()),
+        );
+        assert!(k
+            .write_source_registration_checked(&admin, "crm", 0, literal, &|| Ok(()))
+            .is_err());
+        let mut mismatch = source_props("crm", "active", "register");
+        mismatch.insert("connection".into(), Value::Text("env:OTHER".into()));
+        assert!(k
+            .write_source_registration_checked(&admin, "crm", 0, mismatch, &|| Ok(()))
+            .is_err());
+        let mut hidden = source_props("crm", "active", "register");
+        let mut cfg: serde_json::Value = match hidden.get("config") {
+            Some(Value::Text(s)) => serde_json::from_str(s).unwrap(),
+            _ => panic!("test config"),
+        };
+        cfg["database"] = serde_json::json!("postgres://user:secret@db");
+        let config = cfg.to_string();
+        let digest = sha2::Sha256::digest(config.as_bytes());
+        hidden.insert("config".into(), Value::Text(config));
+        hidden.insert(
+            "fingerprint".into(),
+            Value::Text(digest[..8].iter().map(|b| format!("{b:02x}")).collect()),
+        );
+        assert!(k
+            .write_source_registration_checked(&admin, "crm", 0, hidden, &|| Ok(()))
+            .is_err());
+        let mut nested = source_props("crm", "active", "register");
+        let mut cfg: serde_json::Value = match nested.get("config") {
+            Some(Value::Text(s)) => serde_json::from_str(s).unwrap(),
+            _ => panic!("test config"),
+        };
+        cfg["exclude"] = serde_json::json!({"password=secret": ["field"]});
+        let config = cfg.to_string();
+        let digest = sha2::Sha256::digest(config.as_bytes());
+        nested.insert("config".into(), Value::Text(config));
+        nested.insert(
+            "fingerprint".into(),
+            Value::Text(digest[..8].iter().map(|b| format!("{b:02x}")).collect()),
+        );
+        assert!(k
+            .write_source_registration_checked(&admin, "crm", 0, nested, &|| Ok(()))
+            .is_err());
+        let mut escaped = source_props("crm", "active", "register");
+        let old = match escaped.get("config") {
+            Some(Value::Text(s)) => s.clone(),
+            _ => panic!("test config"),
+        };
+        let config = old.replacen(
+            "\"database\":null",
+            "\"database\":\"postgres\\u003a//user:secret@db\"",
+            1,
+        );
+        let digest = sha2::Sha256::digest(config.as_bytes());
+        escaped.insert("config".into(), Value::Text(config));
+        escaped.insert(
+            "fingerprint".into(),
+            Value::Text(digest[..8].iter().map(|b| format!("{b:02x}")).collect()),
+        );
+        assert!(k
+            .write_source_registration_checked(&admin, "crm", 0, escaped, &|| Ok(()))
+            .is_err());
+        let mut duplicate = source_props("crm", "active", "register");
+        let old = match duplicate.get("config") {
+            Some(Value::Text(s)) => s.clone(),
+            _ => panic!("test config"),
+        };
+        let config = old.replacen('{', "{\"name\":\"wrong\",", 1);
+        let digest = sha2::Sha256::digest(config.as_bytes());
+        duplicate.insert("config".into(), Value::Text(config));
+        duplicate.insert(
+            "fingerprint".into(),
+            Value::Text(digest[..8].iter().map(|b| format!("{b:02x}")).collect()),
+        );
+        assert!(k
+            .write_source_registration_checked(&admin, "crm", 0, duplicate, &|| Ok(()))
+            .is_err());
+        assert_eq!(k.source_registration_trust_version(&id).unwrap(), None);
+        assert!(matches!(
+            k.get(KnowledgeContext::from(admin), &id),
+            Err(KError::NotFound(_))
+        ));
     }
 
     #[test]
@@ -8028,6 +9471,300 @@ mod tests {
         assert_eq!(old.version, 1);
         let new = k.get(&alice, &r.koid).unwrap();
         assert_eq!(new.version, 2);
+    }
+
+    #[test]
+    fn source_schema_page_seeks_and_crosses_tombstones() {
+        let (k, _) = kernel();
+        let admin = Subject::with_roles("source-discovery", &["admin"]).internal();
+        let fixed = SecurityDescriptor {
+            owner: "system".into(),
+            acl: vec![],
+            classification: None,
+        };
+        let mut create = RememberRequest::create(admin.clone(), meta("aikoql:source-table"));
+        create.security = Some(fixed.clone());
+        create
+            .properties
+            .insert("source".into(), Value::Text("crm".into()));
+        create
+            .properties
+            .insert("name".into(), Value::Text("customers".into()));
+        let grant = SourceSchemaGrant::for_connector();
+        let created = k.remember_source_schema(create, &grant).unwrap();
+        let operator = Subject::with_roles("operator", &["admin"]);
+        assert!(
+            k.is_recorded_source_for_delete(&operator, &created.koid)
+                .unwrap(),
+            "recorded source replay must take the connector erase path"
+        );
+        for i in 2..=1001 {
+            let mut req =
+                RememberRequest::update(admin.clone(), created.koid, meta("aikoql:source-table"));
+            req.properties.insert("n".into(), Value::Int(i));
+            req.properties
+                .insert("source".into(), Value::Text("crm".into()));
+            req.properties
+                .insert("name".into(), Value::Text("customers".into()));
+            req.security = Some(fixed.clone());
+            k.remember_source_schema(req, &grant).unwrap();
+        }
+        let (first, cursor) = k
+            .source_schema_history_page(&admin, &created.koid, None, 20)
+            .unwrap();
+        assert_eq!(first.len(), 20);
+        assert_eq!(first[0].1.version, 1001);
+        assert_eq!(first[19].1.version, 982);
+        let (second, _) = k
+            .source_schema_history_page(&admin, &created.koid, cursor, 20)
+            .unwrap();
+        assert_eq!(second[0].1.version, 981);
+        k.forget_source_schema(
+            &admin,
+            &created.koid,
+            ForgetMode::Tombstone,
+            None,
+            None,
+            &grant,
+        )
+        .unwrap();
+        let (after_delete, cursor) = k
+            .source_schema_history_page(&admin, &created.koid, None, 2)
+            .unwrap();
+        assert_eq!(after_delete.len(), 1);
+        assert_eq!(after_delete[0].1.version, 1001);
+        let (older, _) = k
+            .source_schema_history_page(&admin, &created.koid, cursor, 2)
+            .unwrap();
+        assert_eq!(older[0].1.version, 1000);
+    }
+
+    #[test]
+    fn source_schema_page_refuses_nonuniform_or_non_source_history() {
+        let (k, _clock) = kernel();
+        let admin = Subject::with_roles("source-discovery", &["admin"]).internal();
+        let mut forged = RememberRequest::create(admin.clone(), meta("aikoql:source-table"));
+        forged.security = Some(SecurityDescriptor {
+            owner: "system".into(),
+            acl: vec![AclEntry {
+                principal: "bob".into(),
+                action: Action::Read,
+                effect: Effect::Allow,
+            }],
+            classification: None,
+        });
+        assert!(matches!(k.remember(forged), Err(KError::InvalidObject(_))));
+        let fact = k
+            .remember(RememberRequest::create(admin.clone(), meta("fact")))
+            .unwrap();
+        assert!(matches!(
+            k.source_schema_history_page(&admin, &fact.koid, None, 1),
+            Err(KError::InvalidObject(_))
+        ));
+    }
+
+    #[test]
+    fn source_schema_head_cannot_be_versioned_by_background_enrichment() {
+        let (k, _) = kernel();
+        let admin = Subject::with_roles("source-discovery", &["admin"]).internal();
+        let mut req = RememberRequest::create(admin.clone(), meta("aikoql:source-table"));
+        req.properties
+            .insert("source".into(), Value::Text("crm".into()));
+        req.properties
+            .insert("name".into(), Value::Text("customers".into()));
+        req.security = Some(SecurityDescriptor {
+            owner: "system".into(),
+            acl: vec![],
+            classification: None,
+        });
+        let created = k
+            .remember_source_schema(req, &SourceSchemaGrant::for_connector())
+            .unwrap();
+        let block = SemanticBlock {
+            embedding_model: Some("mock".into()),
+            embedding: Some(vec![0.1]),
+            confidence: None,
+            source: Some("semantic-engine".into()),
+            summary: None,
+        };
+        assert!(matches!(
+            k.attach_semantic(&admin, created.koid, block, Some(1)),
+            Err(KError::InvalidObject(_))
+        ));
+        assert!(matches!(
+            k.refresh_salience(&admin, &created.koid, 1, 1000),
+            Err(KError::InvalidObject(_))
+        ));
+        assert_eq!(k.get(&admin, &created.koid).unwrap().version, 1);
+    }
+
+    #[test]
+    fn source_schema_history_rejects_background_enrichment() {
+        let (k, _) = kernel();
+        let service = Subject::with_roles("source-discovery", &["admin"]).internal();
+        let mut create = RememberRequest::create(service.clone(), meta("aikoql:source-table"));
+        create.security = Some(SecurityDescriptor {
+            owner: "system".into(),
+            acl: vec![],
+            classification: None,
+        });
+        create
+            .properties
+            .insert("source".into(), Value::Text("crm".into()));
+        create
+            .properties
+            .insert("name".into(), Value::Text("customers".into()));
+        let id = k
+            .remember_source_schema(create, &SourceSchemaGrant::for_connector())
+            .unwrap()
+            .koid;
+        let mut enriched = RememberRequest::update(
+            Subject::with_roles("semantic-engine", &["admin"]),
+            id,
+            meta("aikoql:source-table"),
+        );
+        enriched.properties = k.get(&service, &id).unwrap().properties;
+        enriched.semantic = Some(SemanticBlock {
+            embedding_model: Some("legacy".into()),
+            embedding: Some(vec![0.1]),
+            confidence: None,
+            source: Some("semantic-engine".into()),
+            summary: None,
+        });
+        assert!(matches!(
+            k.remember(enriched),
+            Err(KError::InvalidObject(_))
+        ));
+        let (versions, _) = k
+            .source_schema_history_page(&service, &id, None, 2)
+            .unwrap();
+        assert_eq!(versions.len(), 1);
+        assert_eq!(versions[0].1.version, 1);
+    }
+
+    #[test]
+    fn legacy_source_table_rows_require_connector_rediscovery() {
+        let store = Arc::new(MemoryEngine::new());
+        let clock = Arc::new(ManualClock::new(1_000));
+        let k = Kernel::open(store.clone(), clock.clone(), 42).unwrap();
+        let service = Subject::with_roles("source-discovery", &["admin"]).internal();
+        let mut authentic = RememberRequest::create(service.clone(), meta("aikoql:source-table"));
+        authentic
+            .properties
+            .insert("source".into(), Value::Text("crm".into()));
+        authentic
+            .properties
+            .insert("name".into(), Value::Text("customers".into()));
+        authentic.security = Some(SecurityDescriptor {
+            owner: "system".into(),
+            acl: vec![],
+            classification: None,
+        });
+        let grant = SourceSchemaGrant::for_connector();
+        let id = k.remember_source_schema(authentic, &grant).unwrap().koid;
+        k.forget_source_schema(&service, &id, ForgetMode::Tombstone, Some(1), None, &grant)
+            .unwrap();
+        let admin = Subject::with_roles("caller", &["admin"]);
+        let mut forged = RememberRequest::create(admin, meta("aikoql:source-table"));
+        forged
+            .properties
+            .insert("source".into(), Value::Text("crm".into()));
+        forged.security = Some(SecurityDescriptor {
+            owner: "system".into(),
+            acl: vec![],
+            classification: None,
+        });
+        assert!(matches!(k.remember(forged), Err(KError::InvalidObject(_))));
+        let mut legacy = WriteBatch::new();
+        legacy.del(b"meta/source_table_trusted_index".to_vec());
+        legacy.del([b"ssauth/".as_slice(), id.as_bytes()].concat());
+        for (key, _) in store.scan(b"stable/").unwrap() {
+            legacy.del(key);
+        }
+        store.write_batch(&legacy).unwrap();
+        drop(k);
+        let reopened = Kernel::open(store, clock, 99).unwrap();
+        let page = reopened
+            .source_table_koids_page(None, "crm", None, 10)
+            .unwrap();
+        assert!(page.koids.is_empty());
+        assert!(matches!(
+            reopened.source_schema_history_page(&service, &id, None, 10),
+            Err(KError::InvalidObject(_))
+        ));
+        assert_eq!(
+            reopened.get(&service, &id).unwrap().lifecycle.state,
+            LifecycleState::Deleted
+        );
+        reopened
+            .forget(&service, &id, ForgetMode::Erase, None, None)
+            .unwrap();
+        assert!(matches!(
+            reopened.get(&service, &id),
+            Err(KError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn public_writer_cannot_spoof_source_table_actor_or_retype_recorded_table() {
+        let (k, _clock) = kernel();
+        let caller = Subject::with_roles("source-discovery", &["admin"]);
+        let mut forged = RememberRequest::create(caller.clone(), meta("aikoql:source-table"));
+        forged
+            .properties
+            .insert("source".into(), Value::Text("crm".into()));
+        forged.security = Some(SecurityDescriptor {
+            owner: "system".into(),
+            acl: vec![],
+            classification: None,
+        });
+        assert!(matches!(k.remember(forged), Err(KError::InvalidObject(_))));
+
+        let service = caller.clone().internal();
+        let mut recorded = RememberRequest::create(service, meta("aikoql:source-table"));
+        recorded
+            .properties
+            .insert("source".into(), Value::Text("crm".into()));
+        recorded
+            .properties
+            .insert("name".into(), Value::Text("customers".into()));
+        recorded.security = Some(SecurityDescriptor {
+            owner: "system".into(),
+            acl: vec![],
+            classification: None,
+        });
+        let id = k
+            .remember_source_schema(recorded, &SourceSchemaGrant::for_connector())
+            .unwrap()
+            .koid;
+        let mut retype =
+            RememberRequest::create(Subject::with_roles("caller", &["admin"]), meta("fact"));
+        retype.koid = Some(id);
+        retype.expected_version = Some(1);
+        assert!(matches!(
+            k.remember(retype.clone()),
+            Err(KError::InvalidObject(_))
+        ));
+        assert!(matches!(
+            k.transact(vec![TransactionOp::new(caller.clone(), retype)]),
+            Err(KError::InvalidObject(_))
+        ));
+        assert!(matches!(
+            k.forget(&caller, &id, ForgetMode::Tombstone, Some(1), None),
+            Err(KError::InvalidObject(_))
+        ));
+        assert!(matches!(
+            k.evolve(
+                &caller,
+                &id,
+                LifecycleState::Active,
+                Origin::Human,
+                Some(1),
+                None
+            ),
+            Err(KError::InvalidObject(_))
+        ));
+        assert_eq!(k.get(&caller, &id).unwrap().version, 1);
     }
 
     #[test]
@@ -8476,4 +10213,174 @@ fn legacy_fields(fc: &FieldCrypto, ko: &KnowledgeObject) -> (Vec<(String, Value)
         }
     }
     (opened, unopened)
+}
+
+/// A registry writer must not turn caller-built properties into trusted provenance. The server
+/// additionally checks the scope's allow-list and tests the live connector before calling it.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KernelSourceConfig {
+    name: String,
+    kind: String,
+    #[serde(default)]
+    url_env: String,
+    #[serde(default)]
+    url_file: Option<String>,
+    database: Option<String>,
+    tenant: Option<String>,
+    sample_limit: u64,
+    max_containers: u64,
+    timeout_secs: u64,
+    import_max_rows: u64,
+    profile_max_bytes: u64,
+    exclude: BTreeMap<String, Vec<String>>,
+    reveal: BTreeMap<String, Vec<String>>,
+    admit_reserved: BTreeMap<String, Vec<String>>,
+}
+
+fn source_registration_looks_secret(s: &str) -> bool {
+    let lower = s.to_ascii_lowercase();
+    lower.contains("://")
+        || s.split_once('@').is_some_and(|(user, _)| {
+            user.rfind(':').is_some_and(|colon| {
+                user.rfind(['/', '\\'])
+                    .is_none_or(|separator| colon > separator)
+            })
+        })
+        || [
+            "password=",
+            "passwd=",
+            "pwd=",
+            "secret=",
+            "token=",
+            "apikey=",
+            "api_key=",
+        ]
+        .iter()
+        .any(|word| lower.contains(word))
+}
+
+fn validate_source_registration_properties(
+    subject: &Subject,
+    name: &str,
+    props: &PropertyMap,
+) -> KResult<()> {
+    use sha2::{Digest, Sha256};
+    let bad = || KError::InvalidObject("invalid source registration properties".into());
+    const KEYS: [&str; 9] = [
+        "name",
+        "kind",
+        "connection",
+        "config",
+        "state",
+        "operation",
+        "actor",
+        "fingerprint",
+        "schema_version",
+    ];
+    if props.len() != KEYS.len() || props.keys().any(|key| !KEYS.contains(&key.as_str())) {
+        return Err(bad());
+    }
+    let get = |key| match props.get(key) {
+        Some(Value::Text(value)) => Some(value.as_str()),
+        _ => None,
+    };
+    let kind = get("kind").ok_or_else(bad)?;
+    if get("name") != Some(name)
+        || !["postgres", "mongodb", "neo4j", "sqlite", "clickhouse"].contains(&kind)
+        || get("actor") != Some(subject.name.as_str())
+        || source_registration_looks_secret(&subject.name)
+        || !matches!(props.get("schema_version"), Some(Value::Int(1)))
+    {
+        return Err(bad());
+    }
+    let state = get("state").ok_or_else(bad)?;
+    let operation = get("operation").ok_or_else(bad)?;
+    if !matches!(
+        (state, operation),
+        ("active", "register" | "update") | ("removed", "remove")
+    ) {
+        return Err(bad());
+    }
+    let connection = get("connection").ok_or_else(bad)?;
+    let env = connection.strip_prefix("env:").filter(|word| {
+        word.len() <= 128
+            && word
+                .bytes()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
+            && word.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+    });
+    let file = connection.strip_prefix("file:").filter(|path| {
+        path.len() <= 4096
+            && !path.chars().any(char::is_control)
+            && std::path::Path::new(path).is_absolute()
+            && !path
+                .split(['/', '\\'])
+                .any(|part| part == "." || part == "..")
+    });
+    if (env.is_none() && file.is_none()) || source_registration_looks_secret(connection) {
+        return Err(bad());
+    }
+    let config = get("config")
+        .filter(|s| s.len() <= 8 << 20)
+        .ok_or_else(bad)?;
+    let cfg: KernelSourceConfig = serde_json::from_str(config).map_err(|_| bad())?;
+    if cfg.name != name
+        || cfg.kind != kind
+        || cfg.tenant.is_some()
+        || (env.is_none() && !cfg.url_env.is_empty())
+        || (env.is_some() && Some(cfg.url_env.as_str()) != env)
+        || cfg.url_file.as_deref() != file
+    {
+        return Err(bad());
+    }
+    let plain =
+        |s: &str| !s.is_empty() && s.chars().count() <= 128 && !s.chars().any(char::is_control);
+    if cfg
+        .database
+        .as_deref()
+        .is_some_and(|d| !plain(d) || source_registration_looks_secret(d))
+    {
+        return Err(bad());
+    }
+    if cfg.database.is_none() && ["mongodb", "clickhouse"].contains(&kind) {
+        return Err(bad());
+    }
+    for (value, max) in [
+        (cfg.sample_limit, 10_000),
+        (cfg.max_containers, 100_000),
+        (cfg.timeout_secs, 600),
+        (cfg.import_max_rows, 100_000_000),
+        (cfg.profile_max_bytes, 64 << 20),
+    ] {
+        if !(1..=max).contains(&value) {
+            return Err(bad());
+        }
+    }
+    for map in [&cfg.exclude, &cfg.reveal, &cfg.admit_reserved] {
+        let mut count = map.len();
+        if count > 10_000 {
+            return Err(bad());
+        }
+        for (container, columns) in map {
+            if !plain(container) || source_registration_looks_secret(container) {
+                return Err(bad());
+            }
+            count = count.saturating_add(columns.len());
+            if count > 10_000
+                || columns
+                    .iter()
+                    .any(|v| !plain(v) || source_registration_looks_secret(v))
+            {
+                return Err(bad());
+            }
+        }
+    }
+    let digest = Sha256::digest(config.as_bytes());
+    let fingerprint: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+    if get("fingerprint") != Some(fingerprint.as_str()) {
+        return Err(bad());
+    }
+    Ok(())
 }

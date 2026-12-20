@@ -10,11 +10,14 @@ and **Fabric** (Catalog, Governed Query), plus the same-origin `/fabric/*` mount
 |---|---|
 | `AIKOQL_FABRIC_URL` | base URL of the fabric service, e.g. `http://127.0.0.1:8088` (no trailing slash). Unset → the mount answers 503 with instructions. |
 | `AIKOQL_FABRIC_TOKEN` | the bridge token: HMAC key used to sign a short-lived statement of the signed-in Studio user. Must equal the fabric's `FABRIC_TOKEN_SPEC` token. Never exposed to the browser and never sent raw. |
-| `AIKOQL_FABRIC_TENANT` | organisation asserted when the Studio session has no tenant. Default `local`. |
+| `AIKOQL_FABRIC_TENANT` | default organisation for community/config-file logins and admins without a selected tenant. Default `local`. Other enterprise users use live assigned tenants. |
 
 ## Security posture
 
 - `/fabric/*` requires a valid Studio session; unauthenticated requests get 401 before any relay.
+- The selected `X-Aikoql-Tenant` is checked against the user's live tenant grants. A user with
+  multiple grants must select one; deleted users and directory read failures cannot reuse old
+  cookie roles. Query-string `token` credentials are refused on the mount.
 - The session's user is the fabric identity: Studio signs
   `{v:1, aud:"fabric", sub, org, roles, iat, exp}` with the bridge token and sends
   `X-Fabric-Assertion`. No shared service credential speaks for everyone, so the same login works
@@ -24,7 +27,15 @@ and **Fabric** (Catalog, Governed Query), plus the same-origin `/fabric/*` mount
 - Only an allowlist of paths is relayed; dataset segments are validated; `..`, `//`, backslashes and
   control characters are refused.
 - No Cookie header is forwarded. The upstream host comes from the environment, never the request.
+- The configured URL must be HTTPS for remote hosts; HTTP is accepted only for loopback. Userinfo,
+  query and fragment are refused.
 - Responses are capped at 8 MiB; 2 s connect timeout and 20 s overall.
+- At most eight Fabric relays run concurrently, with at most two per tenant, leaving HTTP workers
+  for Studio and health and preventing one tenant from filling all Fabric slots.
+- A Fabric-side 401 displays the bridge or policy refusal in the panel; only a Studio-session 401
+  returns the browser to sign-in.
+- Browser results are bounded to 200 rows and 100 columns and are discarded when a newer
+  catalog/query request, tenant or input supersedes them. A malformed success response is refused.
 - Redirects from the configured Fabric endpoint are refused before another origin can receive
   the signed user assertion.
 - The CSP is unchanged (`connect-src 'self'`), and neither UI is framed.

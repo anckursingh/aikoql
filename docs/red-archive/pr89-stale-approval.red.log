@@ -1,0 +1,21 @@
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/feature+enterprise-tiers/crates/kernel)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.59s
+     Running tests/ontology_import_batch.rs (target/debug/deps/ontology_import_batch-590419c476463dc6)
+
+running 1 test
+
+thread 'imported_batch_rejects_proposal_changed_after_approval' (55520826) panicked at crates/kernel/tests/ontology_import_batch.rs:337:5:
+approval must not authorize later proposal provenance changes
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test imported_batch_rejects_proposal_changed_after_approval ... FAILED
+
+failures:
+
+failures:
+    imported_batch_rejects_proposal_changed_after_approval
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test ontology_import_batch`
+
+EXIT=101

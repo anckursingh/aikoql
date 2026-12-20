@@ -1,0 +1,19 @@
+P1-3 / P1-1 red-team — adversarial test evidence
+==================================================
+
+RED-first findings fixed:
+  RG-P13-01: provenance arg silently ignored unknown values  -> refused now
+  RG-P13-02/03: partial/null composite identity emitted a misleading
+                source_row_id -> omitted when incomplete
+
+GREEN:
+
+$ cargo test -p aikoql --bin aikoql red_team
+  red_team_per_row_composite_identity_omits_incomplete_rows ... ok
+  red_team_provenance_row_never_leaks_into_raw_mode ... ok
+  red_team_provenance_unknown_value_is_refused ... ok
+  test result: ok. 3 passed; 0 failed
+
+$ cargo test -p aikoql --bin aikoql semantic_query_tests::
+  (all 32, including the 3 red_team tests and the prior P1-3/P1-1 tests) ... ok
+  test result: ok. 32 passed; 0 failed

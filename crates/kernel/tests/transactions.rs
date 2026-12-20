@@ -20,6 +20,61 @@ fn ev(src: &str) -> Evidence {
     Evidence::new(src, EvidenceMethod::TestObservation)
 }
 
+#[test]
+fn semantic_composites_reject_recorded_source_before_creating_claims() {
+    let (k, _, _) = mk_kernel();
+    let admin = Subject::with_roles("source-discovery", &["admin"]).internal();
+    let mut source = RememberRequest::create(
+        admin.clone(),
+        Metadata {
+            type_name: "aikoql:source-table".into(),
+            tenant: None,
+            schema_version: 1,
+            tags: vec![],
+        },
+    );
+    source
+        .properties
+        .insert("source".into(), Value::Text("crm".into()));
+    source
+        .properties
+        .insert("name".into(), Value::Text("customers".into()));
+    source.security = Some(SecurityDescriptor {
+        owner: "system".into(),
+        acl: vec![],
+        classification: None,
+    });
+    let id = k
+        .remember_source_schema(source, &SourceSchemaGrant::for_connector())
+        .unwrap()
+        .koid;
+    let mut req = SupersedeRequest::new(admin.clone(), id, "Claim");
+    req.properties
+        .insert("subject".into(), Value::Text("new claim".into()));
+    req.evidence = vec![ev("test-review")];
+    let before = k.scan_by_type(&admin, "Claim").unwrap().len();
+    let journal_before = k.journal_head().unwrap().0;
+    assert!(matches!(k.supersede(req), Err(KError::InvalidObject(_))));
+    assert_eq!(k.scan_by_type(&admin, "Claim").unwrap().len(), before);
+    assert_eq!(k.journal_head().unwrap().0, journal_before);
+    assert_eq!(k.get(&admin, &id).unwrap().version, 1);
+    let mut contradict = ContradictionRequest::new(admin.clone(), id);
+    contradict
+        .counter_props
+        .insert("subject".into(), Value::Text("counter claim".into()));
+    contradict.evidence = vec![ev("test-review")];
+    assert!(matches!(
+        k.contradict(contradict),
+        Err(KError::InvalidObject(_))
+    ));
+    assert_eq!(k.scan_by_type(&admin, "Claim").unwrap().len(), before);
+    assert!(k
+        .scan_by_type(&admin, "aikoql:conflict")
+        .unwrap()
+        .is_empty());
+    assert_eq!(k.journal_head().unwrap().0, journal_before);
+}
+
 fn observe(k: &Kernel, who: &str, prop: &str, v: i64) -> KOID {
     let mut req = ObservationRequest::new(Subject::new(who), "fact");
     req.properties.insert(prop.into(), Value::Int(v));

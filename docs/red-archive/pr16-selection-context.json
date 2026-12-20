@@ -1,0 +1,10 @@
+{
+  "id": "pr16-selection-context",
+  "pre_fix_commit": "daf32754",
+  "command": "E2E_TRACE=1 RUST_LOG=info node tests/e2e/studio/run.js",
+  "captured_at": "2026-12-16T23:43:02Z",
+  "captured_head": "daf32754",
+  "exit_code": 1,
+  "passed": 260,
+  "total": 265
+}

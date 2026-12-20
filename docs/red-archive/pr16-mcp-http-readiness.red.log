@@ -1,0 +1,14 @@
+---- h002_the_bearer_token_is_required_on_every_request stdout ----
+
+thread 'h002_the_bearer_token_is_required_on_every_request' (57064361) panicked at crates/services/api/mcp/tests/mcp_http.rs:114:23:
+server never reported listening on 54353
+
+---- h001_initialize_then_tools_round_trip_in_a_session stdout ----
+
+thread 'h001_initialize_then_tools_round_trip_in_a_session' (57064360) panicked at crates/services/api/mcp/tests/mcp_http.rs:114:23:
+server never reported listening on 54356
+
+test result: FAILED. 1 passed; 30 failed; 0 ignored; 0 measured; 0 filtered out; finished in 188.08s
+error: test failed, to rerun pass `-p aikoql --test mcp_http`
+--- FAILED: cargo test
+EXIT=101

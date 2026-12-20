@@ -1,0 +1,8 @@
+{
+  "id": "pr16-source-workbench",
+  "pre_fix_commit": "22b5bc9d",
+  "command": "node tests/e2e/studio/run.js",
+  "captured_at": "2026-12-16T19:25:38Z",
+  "captured_head": "22b5bc9d32fe76b47f4fc967ddaf06e9fbf6aba4",
+  "exit_code": 1
+}

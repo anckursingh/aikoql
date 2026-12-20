@@ -1,0 +1,26 @@
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/feature+enterprise-tiers/crates/kernel)
+   Compiling aikoql-storage-v2 v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/feature+enterprise-tiers/crates/storage/aikoql-v2)
+   Compiling aikoql-compiler v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/feature+enterprise-tiers/crates/compiler)
+   Compiling aikoql-vector v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/feature+enterprise-tiers/crates/engines/vector)
+   Compiling aikoql-graph v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/feature+enterprise-tiers/crates/engines/graph)
+   Compiling aikoql-runtime v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/feature+enterprise-tiers/crates/runtime)
+   Compiling aikoql-scheduler v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/feature+enterprise-tiers/crates/engines/scheduler)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.49s
+     Running tests/ontology_import_batch.rs (target/debug/deps/ontology_import_batch-590419c476463dc6)
+
+running 1 test
+
+thread 'imported_class_cannot_replace_an_existing_class_during_batch_adoption' (55463511) panicked at crates/kernel/tests/ontology_import_batch.rs:250:5:
+import must not replace an existing class through an additive proposal
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test imported_class_cannot_replace_an_existing_class_during_batch_adoption ... FAILED
+
+failures:
+
+failures:
+    imported_class_cannot_replace_an_existing_class_during_batch_adoption
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test ontology_import_batch`
+EXIT=101

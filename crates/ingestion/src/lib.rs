@@ -12,6 +12,8 @@
 use aikoql_kernel::knowledge::kom::*;
 use aikoql_kernel::transaction::kernel::Kernel;
 
+pub mod interchange;
+
 /// Result of ingesting one document.
 #[derive(Clone, Debug)]
 pub struct IngestionResult {

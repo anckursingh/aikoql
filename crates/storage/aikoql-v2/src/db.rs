@@ -2216,6 +2216,38 @@ impl Db {
         Ok(self.merge_from(prefix, start, limit, usize::MAX)?.0)
     }
 
+    /// Greatest live byte row under `prefix` at or before `at`. Each layer
+    /// seeks backward to one candidate; a newer tombstone skips that key and
+    /// repeats from the prior key. No full prefix is materialized.
+    pub fn predecessor(&self, prefix: &[u8], at: &[u8]) -> Result<Option<ScanRow>, FormatError> {
+        if at < prefix {
+            return Ok(None);
+        }
+        let mut upper = at.to_vec();
+        let mut inclusive = true;
+        loop {
+            let (segments, mut candidate) = {
+                let state = self.state.read().unwrap();
+                let mut candidate = state.active.predecessor_head(prefix, &upper, inclusive);
+                for mem in &state.immutables {
+                    candidate = candidate.max(mem.predecessor_head(prefix, &upper, inclusive));
+                }
+                (Arc::clone(&state.segments), candidate)
+            };
+            for segment in segments.iter() {
+                candidate = candidate.max(segment.predecessor_key(prefix, &upper, inclusive)?);
+            }
+            let Some(key) = candidate else {
+                return Ok(None);
+            };
+            if let Some(value) = self.get(&key)? {
+                return Ok(Some((key, value)));
+            }
+            upper = key;
+            inclusive = false;
+        }
+    }
+
     /// PR 11 review — one page of `prefix`: at most `limit` rows whose keys
     /// sort strictly after `after` (from the prefix start when none), the
     /// same rows `scan` gives in the same order. The segment cursors stop at

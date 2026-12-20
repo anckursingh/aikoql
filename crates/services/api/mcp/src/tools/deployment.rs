@@ -340,7 +340,11 @@ pub(crate) fn tool_execute_program(k: &Kernel, args: &J) -> Result<J, String> {
         k,
         &compiled,
         crate::semantic_query::Mode::Semantic,
-        crate::semantic_query::Shape { extensions: false },
+        crate::semantic_query::Shape {
+            extensions: false,
+            per_row_provenance: false,
+        },
+        exec_subject.tenant.as_deref(),
     )?;
     let count = answer.rows.len();
     let mut result = answer.to_json();

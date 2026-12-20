@@ -16,7 +16,7 @@ use crate::{
 use aikoql_ingestion::{
     diff_metadata, ConnectorMetadata, ContainerInfo, ReferenceInfo, SchemaDiff,
 };
-use aikoql_kernel::{ForgetMode, KnowledgeObject, PropertyMap};
+use aikoql_kernel::{ForgetMode, KnowledgeObject, PropertyMap, SourceSchemaGrant};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -67,14 +67,24 @@ fn json_of(ko: &KnowledgeObject, key: &str) -> J {
 /// This source's live KOs of one type (same tenant, same source name).
 fn owned(k: &Kernel, src: &SourceConfig, ty: &str) -> Result<Vec<KnowledgeObject>, String> {
     let key = if ty == T_SOURCE { "name" } else { "source" };
-    Ok(k.scan_by_type(&subject(src), ty)
+    let mut out = Vec::new();
+    for ko in k
+        .scan_by_type(&subject(src), ty)
         .map_err(|e| e.to_string())?
-        .into_iter()
-        .filter(|ko| {
-            ko.metadata.tenant.as_deref() == src.tenant.as_deref()
-                && text(ko, key) == Some(src.name.as_str())
-        })
-        .collect())
+    {
+        if ko.metadata.tenant.as_deref() == src.tenant.as_deref()
+            && text(&ko, key) == Some(src.name.as_str())
+            && ko.security.owner == "system"
+            && ko.security.acl.is_empty()
+            && ko.security.classification.is_none()
+            && k.source_schema_trust_version(&ko.koid)
+                .map_err(|e| e.to_string())?
+                .is_some()
+        {
+            out.push(ko);
+        }
+    }
+    Ok(out)
 }
 
 fn write(
@@ -85,31 +95,32 @@ fn write(
     props: PropertyMap,
     note: &str,
 ) -> Result<String, String> {
+    let request = RememberRequest {
+        context: subject(src).into(),
+        koid: existing.map(|e| e.koid),
+        expected_version: Some(existing.map_or(0, |e| e.version)),
+        idempotency_key: None,
+        metadata: Metadata {
+            type_name: ty.into(),
+            tenant: src.tenant.clone(),
+            schema_version: 1,
+            tags: vec![],
+        },
+        properties: props,
+        semantic: None,
+        relationships: vec![],
+        security: Some(SecurityDescriptor {
+            owner: "system".into(),
+            acl: vec![],
+            classification: None,
+        }),
+        extensions: ExtensionMap::new(),
+        origin: Origin::System,
+        note: Some(note.into()),
+        referential_policy: ReferentialPolicy::default(),
+    };
     let r = k
-        .remember(RememberRequest {
-            context: subject(src).into(),
-            koid: existing.map(|e| e.koid),
-            expected_version: Some(existing.map_or(0, |e| e.version)),
-            idempotency_key: None,
-            metadata: Metadata {
-                type_name: ty.into(),
-                tenant: src.tenant.clone(),
-                schema_version: 1,
-                tags: vec![],
-            },
-            properties: props,
-            semantic: None,
-            relationships: vec![],
-            security: Some(SecurityDescriptor {
-                owner: "system".into(),
-                acl: vec![],
-                classification: None,
-            }),
-            extensions: ExtensionMap::new(),
-            origin: Origin::System,
-            note: Some(note.into()),
-            referential_policy: ReferentialPolicy::default(),
-        })
+        .remember_source_schema(request, &SourceSchemaGrant::for_connector())
         .map_err(|e| e.to_string())?;
     Ok(r.koid.to_hex())
 }
@@ -134,15 +145,17 @@ fn tombstone(
     ko: &KnowledgeObject,
     why: &str,
 ) -> Result<(), String> {
-    k.forget(
-        subject(src),
+    let subject = subject(src);
+    let note = Some(why.into());
+    let result = k.forget_source_schema(
+        subject,
         &ko.koid,
         ForgetMode::Tombstone,
         Some(ko.version),
-        Some(why.into()),
-    )
-    .map(|_| ())
-    .map_err(|e| e.to_string())
+        note,
+        &SourceSchemaGrant::for_connector(),
+    );
+    result.map(|_| ()).map_err(|e| e.to_string())
 }
 
 fn by_name(kos: Vec<KnowledgeObject>) -> BTreeMap<String, KnowledgeObject> {
@@ -602,12 +615,14 @@ pub(crate) fn last_summary(k: &Kernel, src: &SourceConfig) -> Result<J, String> 
         None => J::Null,
         Some(ko) => {
             let tables = owned(k, src, T_TABLE)?;
-            let mut names: Vec<String> = tables
+            let mut entries: Vec<(String, String)> = tables
                 .iter()
-                .filter_map(|t| text(t, "name").map(String::from))
+                .filter_map(|t| text(t, "name").map(|name| (name.to_string(), t.koid.to_hex())))
                 .collect();
-            names.sort();
-            names.truncate(500);
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            entries.truncate(500);
+            let names: Vec<String> = entries.iter().map(|(name, _)| name.clone()).collect();
+            let ids: BTreeMap<String, String> = entries.into_iter().collect();
             let seen = ConnectorMetadata {
                 containers: tables
                     .iter()
@@ -620,6 +635,7 @@ pub(crate) fn last_summary(k: &Kernel, src: &SourceConfig) -> Result<J, String> 
                 "containers": json_of(&ko, "containers"),
                 "truncated": json_of(&ko, "truncated"),
                 "container_names": names,
+                "container_ids": ids,
                 "warnings": super::service::warnings(src.kind, &seen),
             })
         }
@@ -659,6 +675,7 @@ mod tests {
     use super::*;
     use crate::sources::SourceKind;
     use aikoql_ingestion::{ContainerInfo, FieldInfo, FieldProfile, Provenance, ReferenceInfo};
+    use aikoql_kernel::storage::store::{StorageEngine, WriteBatch};
     use aikoql_kernel::{ManualClock, MemoryEngine};
     use std::sync::Arc;
 
@@ -678,6 +695,8 @@ mod tests {
             name: name.into(),
             kind: SourceKind::Sqlite,
             url_env: "PATH".into(),
+            url_file: None,
+            registered: false,
             database: None,
             tenant: tenant.map(String::from),
             sample_limit: 100,
@@ -768,6 +787,46 @@ mod tests {
         assert_eq!(live(&k, T_SOURCE, None).len(), 1);
         assert_eq!(live(&k, T_TABLE, None).len(), 2);
         assert_eq!(live(&k, T_RUN, None).len(), 1);
+    }
+
+    #[test]
+    fn upgrade_requires_fresh_discovery_before_serving_legacy_source_rows() {
+        let store = Arc::new(MemoryEngine::new());
+        let clock = Arc::new(ManualClock::new(10_000));
+        let k = Kernel::open(store.clone(), clock.clone(), 42).unwrap();
+        let s = src("crm", None);
+        let m = meta(&[("customers", &["id"])]);
+        record_snapshot(&k, &s, &m).unwrap();
+        let old = live(&k, T_TABLE, None)[0].koid;
+        let mut legacy = WriteBatch::new();
+        for ty in [T_SOURCE, T_TABLE, T_RUN] {
+            for ko in live(&k, ty, None) {
+                legacy.del([b"ssauth/".as_slice(), ko.koid.as_bytes()].concat());
+            }
+        }
+        legacy.del(b"meta/source_table_trusted_index".to_vec());
+        store.write_batch(&legacy).unwrap();
+        drop(k);
+        let k = Kernel::open(store, clock, 43).unwrap();
+        assert!(last_summary(&k, &s).unwrap().is_null());
+        assert!(k
+            .source_table_koids_page(None, "crm", None, 10)
+            .unwrap()
+            .koids
+            .is_empty());
+        assert!(record_snapshot(&k, &s, &m).unwrap().changed);
+        let fresh = owned(&k, &s, T_TABLE).unwrap();
+        assert_eq!(fresh.len(), 1);
+        assert_ne!(fresh[0].koid, old);
+        assert_eq!(
+            k.source_table_koids_page(None, "crm", None, 10)
+                .unwrap()
+                .koids,
+            vec![fresh[0].koid]
+        );
+        assert!(k
+            .source_schema_history_page(admin(None), &old, None, 10)
+            .is_err());
     }
 
     #[test]

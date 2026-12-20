@@ -1,0 +1,148 @@
+﻿P0-3/P0-4 agent ontology tool tests - 2026-12-18T12:08:38.2208900+01:00
+
+### tools::agent_knowledge::ontology_context_tests::context_counts_classes_properties_mappings_sources_and_relationships
+
+running 1 test
+test tools::agent_knowledge::ontology_context_tests::context_counts_classes_properties_mappings_sources_and_relationships ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1064 filtered out; finished in 0.00s
+
+
+
+### tools::agent_knowledge::ontology_context_tests::context_reports_crosswalks_without_raw_values
+
+running 1 test
+test tools::agent_knowledge::ontology_context_tests::context_reports_crosswalks_without_raw_values ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1064 filtered out; finished in 0.00s
+
+
+
+### transport::tcp_auth_tests::every_listed_tool_and_tools_more_is_known
+
+running 1 test
+test transport::tcp_auth_tests::every_listed_tool_and_tools_more_is_known ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1064 filtered out; finished in 0.02s
+
+
+
+### transport::tcp_auth_tests::every_tool_refuses_an_argument_it_does_not_declare
+
+running 1 test
+test transport::tcp_auth_tests::every_tool_refuses_an_argument_it_does_not_declare ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1064 filtered out; finished in 0.14s
+
+
+
+### api_rest::tests::every_post_route_that_hands_its_body_to_a_tool_is_checked
+
+running 1 test
+test api_rest::tests::every_post_route_that_hands_its_body_to_a_tool_is_checked ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1064 filtered out; finished in 0.01s
+
+
+
+### api_rest::tests::aikoql003_a_rest_body_is_checked_as_the_tools_arguments_after_auth
+
+running 1 test
+test api_rest::tests::aikoql003_a_rest_body_is_checked_as_the_tools_arguments_after_auth ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1064 filtered out; finished in 0.05s
+
+
+
+## Remaining P0-3 tools milestone - 2026-12-18T12:28:39.8720087+01:00
+
+### tools::agent_knowledge::ontology_context_tests
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1068 filtered out; finished in 0.00s
+
+
+
+### transport::tcp_auth_tests::every_listed_tool_and_tools_more_is_known
+
+running 1 test
+test transport::tcp_auth_tests::every_listed_tool_and_tools_more_is_known ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1067 filtered out; finished in 0.01s
+
+
+
+### transport::tcp_auth_tests::every_tool_refuses_an_argument_it_does_not_declare
+
+running 1 test
+test transport::tcp_auth_tests::every_tool_refuses_an_argument_it_does_not_declare ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1067 filtered out; finished in 0.15s
+
+
+
+### api_rest::tests::every_post_route_that_hands_its_body_to_a_tool_is_checked
+
+running 1 test
+test api_rest::tests::every_post_route_that_hands_its_body_to_a_tool_is_checked ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1067 filtered out; finished in 0.01s
+
+
+
+### api_rest::tests::aikoql003_a_rest_body_is_checked_as_the_tools_arguments_after_auth
+
+running 1 test
+test api_rest::tests::aikoql003_a_rest_body_is_checked_as_the_tools_arguments_after_auth ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1067 filtered out; finished in 0.05s
+
+
+
+## P0-4 entity_claims milestone - 2026-12-18T12:42:57.3282726+01:00
+
+### sources::resolve::tests::entity_claims_reads_entities_claims_and_contradictions_without_writing
+
+running 1 test
+test sources::resolve::tests::entity_claims_reads_entities_claims_and_contradictions_without_writing ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1068 filtered out; finished in 0.07s
+
+
+
+### transport::tcp_auth_tests::every_listed_tool_and_tools_more_is_known
+
+running 1 test
+test transport::tcp_auth_tests::every_listed_tool_and_tools_more_is_known ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1068 filtered out; finished in 0.01s
+
+
+
+### transport::tcp_auth_tests::every_tool_refuses_an_argument_it_does_not_declare
+
+running 1 test
+test transport::tcp_auth_tests::every_tool_refuses_an_argument_it_does_not_declare ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1068 filtered out; finished in 0.15s
+
+
+
+### api_rest::tests::every_post_route_that_hands_its_body_to_a_tool_is_checked
+
+running 1 test
+test api_rest::tests::every_post_route_that_hands_its_body_to_a_tool_is_checked ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1068 filtered out; finished in 0.02s
+
+
+
+### api_rest::tests::aikoql003_a_rest_body_is_checked_as_the_tools_arguments_after_auth
+
+running 1 test
+test api_rest::tests::aikoql003_a_rest_body_is_checked_as_the_tools_arguments_after_auth ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1068 filtered out; finished in 0.05s
+
+

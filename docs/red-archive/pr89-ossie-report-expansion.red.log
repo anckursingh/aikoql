@@ -1,0 +1,10 @@
+running 1 test
+test ossie_nested_loss_report_is_bounded_before_materializing_all_paths ... FAILED
+
+thread 'ossie_nested_loss_report_is_bounded_before_materializing_all_paths' panicked at crates/ingestion/tests/interchange_redteam.rs:191:5:
+assertion failed: !failure.report.losses.is_empty()
+
+The late serializer cap discarded a fully materialized loss report; the bounded path returns a partial report before expansion.
+test result: FAILED. 0 passed; 1 failed
+error: test failed, to rerun pass `-p aikoql-ingestion --test interchange_redteam`
+EXIT=101

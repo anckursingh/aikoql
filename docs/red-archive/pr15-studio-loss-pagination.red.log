@@ -1,0 +1,6 @@
+PASS - interchange preview shows an explicit loss with no publication
+PASS - interchange loss explanation opens by click
+FAIL - interchange preview keeps the 1001st loss and its explanation reachable
+
+220/221 passed
+EXIT=1

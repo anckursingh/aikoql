@@ -1,0 +1,22 @@
+   Compiling aikoql v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/feature+enterprise-tiers/crates/services/api/mcp)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 14.11s
+     Running unittests src/main.rs (target/debug/deps/aikoql-a85d67e7b87cb075)
+
+running 1 test
+
+thread 'api_rest::tests::malformed_create_is_a_client_error_on_the_rest_entry_point' (59707535) panicked at crates/services/api/mcp/src/api_rest.rs:4514:9:
+assertion `left == right` failed: {"error":"AIKOQL1010: unexpected character '{' at line 1, column 17. Hint: write CREATE District <property> == <value>, <property> == <value> — separate properties with commas"}
+  left: "500 Internal Server Error"
+ right: "400 Bad Request"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test api_rest::tests::malformed_create_is_a_client_error_on_the_rest_entry_point ... FAILED
+
+failures:
+
+failures:
+    api_rest::tests::malformed_create_is_a_client_error_on_the_rest_entry_point
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1047 filtered out; finished in 0.06s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

@@ -39,6 +39,8 @@ pub(crate) fn open_kernel_with_ring(
     Option<Arc<KeyRing>>,
 )> {
     // The runtime's ONE opener; every subcommand funnels through here.
+    crate::archive::ensure_no_incomplete_restore(std::path::Path::new(db_path))
+        .map_err(KError::Store)?;
     let (engine, admin) =
         aikoql_runtime::backend::open_engine_with(std::path::Path::new(db_path), retain_log)?;
     // MRFC-0080 standby reads: a read replica's store is fenced before the
@@ -68,6 +70,8 @@ pub(crate) fn open_kernel_with_ring(
     }
     if !enc.enabled {
         let k = open(engine)?;
+        crate::archive::ensure_no_incomplete_restore(std::path::Path::new(db_path))
+            .map_err(KError::Store)?;
         return Ok((k, admin, None));
     }
     // AG-31: a KMS pointer key file opens through AWS KMS — AWS IAM gates
@@ -118,6 +122,8 @@ pub(crate) fn open_kernel_with_ring(
     for (type_name, fields) in &enc.legacy_decrypt {
         kernel.set_legacy_decrypt_policy(type_name, EncryptionPolicy::new(fields.clone()))?;
     }
+    crate::archive::ensure_no_incomplete_restore(std::path::Path::new(db_path))
+        .map_err(KError::Store)?;
     Ok((kernel, admin, Some(ring)))
 }
 
@@ -1116,6 +1122,15 @@ mod tests {
                 put_secret(&k, None, "beta"),
             ]
         };
+        // An unscoped admin reads tenant history under the object's tenant key.
+        // This must hold even before rotation, then continue to hold after each roll.
+        {
+            let (k, _) = super::open_kernel(&dir, &enc, false, None).unwrap();
+            let admin = Subject::with_roles("system", &["admin"]).internal();
+            for (koid, _, _) in &want {
+                assert_eq!(k.history(admin.clone(), koid).unwrap().len(), 1);
+            }
+        }
         let gen0 = key_of(&dir);
         assert_eq!(super::roll_deks(&dir, &enc).unwrap(), 2, "first roll");
         let gen1 = key_of(&dir);
@@ -1163,6 +1178,91 @@ mod tests {
             k.field_envelope().unwrap().prev_keys("t1"),
             vec![gen1, gen0],
             "both retired generations kept, newest first"
+        );
+    }
+
+    #[test]
+    fn kr024_admin_created_tenant_field_uses_the_stored_tenant_key() {
+        use aikoql_kernel::{Metadata, RememberRequest, Subject, Value};
+        let dir = scratch("kr024");
+        let enc = secret_enc(&dir);
+        TEMP_PATHS.with(|t| t.borrow_mut().paths.push(enc.key_path.clone().into()));
+        let admin = Subject::with_roles("system", &["admin"]).internal();
+        let id = {
+            let (k, _) = super::open_kernel(&dir, &enc, false, None).unwrap();
+            let mut req = RememberRequest::create(
+                admin.clone(),
+                Metadata {
+                    type_name: "Secret".into(),
+                    tenant: Some("t1".into()),
+                    schema_version: 1,
+                    tags: vec![],
+                },
+            );
+            req.properties
+                .insert("pin".into(), Value::Text("alpha".into()));
+            let id = k.remember(req).unwrap().koid;
+            assert_eq!(
+                k.get(admin.clone(), &id).unwrap().properties.get("pin"),
+                Some(&Value::Text("alpha".into()))
+            );
+            id
+        };
+        let (reopened, _) = super::open_kernel(&dir, &enc, false, None).unwrap();
+        assert_eq!(
+            reopened.get(admin, &id).unwrap().properties.get("pin"),
+            Some(&Value::Text("alpha".into()))
+        );
+    }
+
+    #[test]
+    fn kr025_reads_prior_admin_tenant_record_encrypted_under_default_key() {
+        use aikoql_kernel::security::crypto::{Aes256Gcm, Crypto};
+        use aikoql_kernel::security::{EncryptionPolicy, FieldCrypto};
+        use aikoql_kernel::{Metadata, RememberRequest, Subject, Value};
+        use std::sync::Arc;
+        let dir = scratch("kr025");
+        let enc = secret_enc(&dir);
+        TEMP_PATHS.with(|t| t.borrow_mut().paths.push(enc.key_path.clone().into()));
+        let admin = Subject::with_roles("system", &["admin"]).internal();
+        let id = {
+            let (k, _) = super::open_kernel(&dir, &enc, false, None).unwrap();
+            // Persist the default DEK as the prior writer did when it encrypted.
+            put_secret(&k, None, "seed");
+            let fc = FieldCrypto::new(
+                Arc::new(Crypto::new(Box::new(Aes256Gcm::new()))),
+                k.field_envelope().unwrap(),
+            );
+            let mut props = aikoql_kernel::PropertyMap::new();
+            props.insert("pin".into(), Value::Text("old".into()));
+            fc.encrypt_fields(
+                "default",
+                "Secret",
+                &mut props,
+                &EncryptionPolicy::new(["pin"]),
+            )
+            .unwrap();
+            let mut req = RememberRequest::create(
+                admin.clone(),
+                Metadata {
+                    type_name: "Secret".into(),
+                    tenant: Some("t1".into()),
+                    schema_version: 1,
+                    tags: vec![],
+                },
+            );
+            req.properties = props;
+            let id = k.remember(req).unwrap().koid;
+            assert_eq!(
+                k.get(admin.clone(), &id).unwrap().properties.get("pin"),
+                Some(&Value::Text("old".into()))
+            );
+            id
+        };
+        let (reopened, _) = super::open_kernel(&dir, &enc, false, None).unwrap();
+        assert_eq!(
+            reopened.get(admin, &id).unwrap().properties.get("pin"),
+            Some(&Value::Text("old".into()))
         );
     }
 
@@ -1214,9 +1314,10 @@ mod tests {
                 .history(admin.clone(), koid)
                 .unwrap()
                 .into_iter()
-                .map(|(_, ko)| ko)
+                .map(|(ts, _)| k.raw_object_at(koid, ts).unwrap().unwrap())
                 .collect();
-            // the tombstone is the head: history does not list it
+            // Inspect stored ciphertext, not the decrypted public history.
+            // The tombstone is the head: history does not list it.
             let (_, _, ts, _) = k
                 .scan_heads()
                 .unwrap()

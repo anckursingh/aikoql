@@ -1,0 +1,22 @@
+   Compiling aikoql v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/feature+enterprise-tiers/crates/services/api/mcp)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.72s
+     Running unittests src/main.rs (target/debug/deps/aikoql-461e0098ad19d890)
+
+running 1 test
+
+thread 'api_rest::tests::interchange_ossie_reports_root_context_and_supported_expression_dialects' (55402675) panicked at crates/services/api/mcp/src/api_rest.rs:2608:13:
+assertion `left == right` failed: {"data":{"definition":{"classes":{"List":[{"Map":{"name":{"Text":"orders"},"properties":{"List":[{"Text":"amount"}]}}}]},"mappings":{"List":[{"Map":{"class":{"Text":"orders"},"physical_type":{"Text":"orders"},"property_map":{"Map":{}},"source":{"Text":"pg"}}}]},"metrics":{"List":[{"Map":{"aggregation":{"Map":{"class":{"Text":"additive"}}},"expression":{"Map":{"arg":{"Map":{"class":{"Text":"orders"},"op":{"Text":"property"},"property":{"Text":"amount"}}},"op":{"Text":"sum"}}},"grain":{"List":[{"Map":{"class":{"Text":"orders"},"kind":{"Text":"class"}}}]},"id":{"Text":"revenue"},"name":{"Text":"revenue"},"on_empty":{"Text":"null"},"status":{"Text":"draft"}}}]},"namespace":{"Text":"shop"},"property_defs":{"List":[{"Map":{"name":{"Text":"amount"},"required":{"Bool":false},"type":{"Text":"Int"}}}]},"relationships":{"List":[]},"version":{"Text":"1"}},"report":{"format":"ossie_0_3","format_version":"0.3.0.dev0","source_digest":"sha256:6e588cead94f6511cc4012bae24963b8eded450bc2fab3011338930996fdf230","losses":[{"path":"/datasets/0","construct":"dataset","disposition":"mapped","portable":true,"reason_code":"OSSIE_IMPORT_MAPPED","explanation":"dataset maps to a class and physical mapping"},{"path":"/datasets/0/fields/0","construct":"field","disposition":"mapped","portable":true,"reason_code":"OSSIE_IMPORT_MAPPED","explanation":"direct source column maps to an ontology property"},{"path":"/metrics/0","construct":"metric","disposition":"mapped","portable":true,"reason_code":"OSSIE_IMPORT_MAPPED","explanation":"closed aggregate maps to a typed metric expression"},{"path":"/name","construct":"model","disposition":"mapped","portable":true,"reason_code":"OSSIE_IMPORT_MAPPED","explanation":"Ossie model name is the ontology namespace"},{"path":"/version","construct":"version","disposition":"mapped","portable":true,"reason_code":"OSSIE_IMPORT_MAPPED","explanation":"pinned Ossie version"}]},"recorded":null}}
+  left: "200 OK"
+ right: "422 Unprocessable Content"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test api_rest::tests::interchange_ossie_reports_root_context_and_supported_expression_dialects ... FAILED
+
+failures:
+
+failures:
+    api_rest::tests::interchange_ossie_reports_root_context_and_supported_expression_dialects
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 984 filtered out; finished in 0.05s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

@@ -1,0 +1,11 @@
+running 1 test
+test interchange::ossie::tests::ossie_exports_property_dimension_marker_and_metadata_loss ... FAILED
+
+thread 'interchange::ossie::tests::ossie_exports_property_dimension_marker_and_metadata_loss' panicked at crates/ingestion/src/interchange/ossie.rs:1078:9:
+assertion `left == right` failed
+  left: Bool(true)
+ right: false
+
+test result: FAILED. 0 passed; 1 failed
+error: test failed, to rerun pass `-p aikoql-ingestion --lib`
+EXIT=101

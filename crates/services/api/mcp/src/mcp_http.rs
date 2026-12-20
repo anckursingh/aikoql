@@ -25,7 +25,7 @@ pub(crate) const MAX_BODY: usize = 1024 * 1024;
 const MAX_SESSIONS: usize = 1024;
 const SESSION_IDLE: Duration = Duration::from_secs(3600);
 /// Open event streams at once (each holds a connection and a thread).
-const MAX_STREAMS: usize = 256;
+pub(crate) const MAX_STREAMS: usize = 256;
 /// Server-initiated frames held for a session with no stream reading them
 /// (the oldest are dropped past it), and sent ones kept for Last-Event-ID.
 const MAX_QUEUED: usize = 1024;
@@ -296,7 +296,7 @@ impl McpHttp {
             return ("204 No Content", vec![], "text/plain", String::new());
         }
 
-        let msg: J = match serde_json::from_str(body) {
+        let msg: J = match crate::protocol::parse_json_unique_keys(body) {
             Ok(m) => m,
             Err(e) => return rpc_error(&J::Null, -32700, &format!("parse error: {e}")),
         };

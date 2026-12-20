@@ -1,0 +1,12 @@
+FAIL - recorded-run tenant switch disables Advanced save while the load is pending
+FAIL - recorded-run tenant switch cannot save another tenant’s Advanced JSON
+FAIL - same-tenant refresh disables Advanced save while a newer head loads
+FAIL - same-tenant newer revision leaves an unsaved draft visible but unsaveable
+FAIL - late validation cannot publish a discarded item
+FAIL - recorded-run tenant switch disables Advanced save while the load is pending 
+FAIL - recorded-run tenant switch cannot save another tenant’s Advanced JSON 
+FAIL - same-tenant refresh disables Advanced save while a newer head loads 
+FAIL - same-tenant newer revision leaves an unsaved draft visible but unsaveable 
+FAIL - late validation cannot publish a discarded item 
+250/255 passed
+EXIT=1

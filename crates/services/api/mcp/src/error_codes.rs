@@ -22,10 +22,15 @@ pub enum ErrorCode {
     NotLeader,
     /// AIKOQL-004: MATCH named a type the caller can see nowhere (set by prefix, never guessed).
     UnknownConcept,
+    /// AIKOQL-001: the request is well formed but the state refuses it (a source still mapped, a
+    /// name already registered); set by prefix, never guessed.
+    FailedPrecondition,
 }
 
 /// The message prefix that marks an unknown MATCH type; `classify` matches it exactly.
 pub const UNKNOWN_CONCEPT: &str = "UNKNOWN_ONTOLOGY_CONCEPT";
+/// The message prefix that marks a refusal by state; `classify` matches it exactly.
+pub const FAILED_PRECONDITION: &str = "FAILED_PRECONDITION";
 
 impl ErrorCode {
     pub fn as_str(&self) -> &str {
@@ -42,6 +47,7 @@ impl ErrorCode {
             ErrorCode::CompileError => "COMPILE_ERROR",
             ErrorCode::NotLeader => "NOT_LEADER",
             ErrorCode::UnknownConcept => UNKNOWN_CONCEPT,
+            ErrorCode::FailedPrecondition => FAILED_PRECONDITION,
         }
     }
 
@@ -70,6 +76,7 @@ impl ErrorCode {
             ErrorCode::CompileError => "The aikoql query has a syntax error. Check the query and retry",
             ErrorCode::NotLeader => "This node no longer accepts writes. Retry the write against the leader (`leader`, when known)",
             ErrorCode::UnknownConcept => "Check the type's spelling. Use discover_schema or the ontology to see the types you can query",
+            ErrorCode::FailedPrecondition => "Change the state the message names first (remove the mapping, use the update tool), then retry",
         }
     }
 
@@ -91,6 +98,7 @@ impl ErrorCode {
             ErrorCode::CompileError => "The aikoql query failed to parse",
             ErrorCode::NotLeader => "This node is fenced; another node leads",
             ErrorCode::UnknownConcept => "No class, schema or readable object has this type",
+            ErrorCode::FailedPrecondition => "The current state does not allow this request",
         }
     }
 
@@ -98,6 +106,14 @@ impl ErrorCode {
     pub fn classify(msg: &str) -> Self {
         if msg.starts_with(UNKNOWN_CONCEPT) {
             return ErrorCode::UnknownConcept;
+        }
+        if msg.starts_with(FAILED_PRECONDITION) {
+            return ErrorCode::FailedPrecondition;
+        }
+        // Compiler diagnostics can quote caller-controlled tokens. Classify their structured
+        // diagnostic code before looking for words such as "conflict" or "unauthorized".
+        if msg.starts_with("AIKOQL1") {
+            return ErrorCode::CompileError;
         }
         let lower = msg.to_lowercase();
         if lower.contains("not leader") {
@@ -117,7 +133,10 @@ impl ErrorCode {
             ErrorCode::NotFound
         } else if lower.contains("missing") || lower.contains("invalid") || lower.contains("bad") {
             ErrorCode::ValidationError
-        } else if lower.contains("rate") || lower.contains("too many") {
+        } else if lower.starts_with("rate limit")
+            || lower.contains("rate limit exceeded")
+            || lower.contains("too many requests")
+        {
             ErrorCode::RateLimited
         } else if lower.contains("timeout") || lower.contains("timed out") {
             ErrorCode::Timeout
@@ -174,6 +193,87 @@ pub fn wrap_result(result: Result<J, String>) -> J {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn mcp_call(k: &crate::Kernel, name: &str, args: J) -> J {
+        let mut session = crate::session::McpSession {
+            agent_id: "fabric-probe".into(),
+            roles: vec!["admin".into()],
+            trust_mode: crate::session::TrustMode::Tcp,
+            ..Default::default()
+        };
+        let txns: crate::tools::txn::TxnRegistry = Default::default();
+        let db = crate::sources::testkit::tmp_db("fabric-errors");
+        let out = crate::tool_registry::call_tool(
+            k,
+            name,
+            &args,
+            &db.to_string_lossy(),
+            &mut session,
+            None,
+            &txns,
+        )
+        .unwrap();
+        serde_json::from_str(out["content"][0]["text"].as_str().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn malformed_create_is_a_compile_error_on_the_mcp_tool() {
+        let k = crate::sources::testkit::kernel();
+        let out = mcp_call(
+            &k,
+            "aikoql",
+            json!({"query": "CREATE District { district_code: 33 }", "subject": "fabric-probe", "roles": ["admin"]}),
+        );
+        assert_eq!(out["error"]["code"], "COMPILE_ERROR", "{out}");
+        assert_eq!(out["error"]["retryable"], false);
+    }
+
+    #[test]
+    fn caller_words_inside_parser_diagnostics_do_not_change_the_error_code() {
+        let k = crate::sources::testkit::kernel();
+        for word in ["conflict", "unauthorized", "not found", "too many requests"] {
+            let out = mcp_call(
+                &k,
+                "aikoql",
+                json!({"query": format!("MATCH \"{word}\""), "subject": "fabric-probe", "roles": ["admin"]}),
+            );
+            assert_eq!(out["error"]["code"], "COMPILE_ERROR", "{word}: {out}");
+            assert_eq!(out["error"]["retryable"], false, "{word}: {out}");
+        }
+    }
+
+    #[test]
+    fn a_valid_non_document_koid_is_a_validation_error_on_filter_secrets() {
+        let k = crate::sources::testkit::kernel();
+        let ko = k
+            .remember(aikoql_kernel::RememberRequest::create(
+                crate::Subject::with_roles("fabric-probe", &["admin"]),
+                crate::Metadata {
+                    type_name: "Note".into(),
+                    tenant: None,
+                    schema_version: 1,
+                    tags: vec![],
+                },
+            ))
+            .unwrap();
+        let out = mcp_call(
+            &k,
+            "filter_secrets",
+            json!({"koid": ko.koid.to_hex(), "subject": "fabric-probe", "roles": ["admin"]}),
+        );
+        assert_eq!(out["error"]["code"], "VALIDATION_ERROR", "{out}");
+        assert_eq!(out["error"]["retryable"], false);
+    }
+
+    #[test]
+    fn genuine_rate_limits_remain_retryable_and_unknown_faults_remain_internal() {
+        let limited = wrap_result(Err("rate limit exceeded (max 30 calls/min)".into()));
+        assert_eq!(limited["error"]["code"], "RATE_LIMITED");
+        assert_eq!(limited["error"]["retryable"], true);
+        let fault = wrap_result(Err("store checksum mismatch".into()));
+        assert_eq!(fault["error"]["code"], "INTERNAL");
+        assert_eq!(fault["error"]["retryable"], false);
+    }
 
     /// A stale version from a caller who may not read the object carries no version, and is still
     /// a VERSION_CONFLICT to every client.

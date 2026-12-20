@@ -144,7 +144,7 @@ Try it with any PDF on your machine.
 | **Documents** | `document_ingest`, `document_status`, `document_compile` |
 | **Agent Runtime** | `agent_memory`, `session_init`, `batch` |
 | **Audit** | `trace`, `explain`, `prove`, `verify`, `audit_report` |
-| **Backup** | `backup`, `verify_backup`, `restore`, `list_backups` |
+| **Backup** | `backup`, `verify_backup`, `list_backups`; stop the server and use `aikoql restore` to restore |
 | **Compliance** | `compliance_report` (encryption audit), `evidence_pack` (GDPR/HIPAA pack; Ed25519-signed with `AIKOQL_AUDIT_SIGNING_KEY`) |
 | **Ops** | `health`, `metrics`, `eval_recall`, `eval_staleness`, `eval_contradictions` |
 
@@ -295,7 +295,7 @@ SE2-M41: WAL + tiered compacted segments. Legacy `.redb` files and v1 WALs
 are no longer readable — opening one fails closed with an explicit error.
 Embedded ACID storage — no external database server required.
 
-- Backups: `backup` tool creates verified snapshots. `restore` recovers with PITR metadata.
+- Backups: `backup` creates verified snapshots. Stop the server and run `aikoql restore <backup-dir> <db-path>` to recover them.
 - Encryption: All data encrypted at rest when enabled (AES-256-GCM, ChaCha20-Poly1305 available).
 - Audit: Immutable SHA-256 hash chain. Every mutation is journaled.
 

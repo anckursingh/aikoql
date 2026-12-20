@@ -1,0 +1,9 @@
+{
+  "id": "pr89-dbt-nested-mapped-loss",
+  "pre_fix_commit": "117374a3ecd85f92ff8407c29a0ef1769a037816",
+  "command": "cargo test -p aikoql-ingestion --test interchange_redteam dbt_mapped_dimension_reports_nested_unmapped_metadata -- --nocapture",
+  "captured_at": "2026-12-16T14:33:23Z",
+  "captured_head": "117374a3ecd85f92ff8407c29a0ef1769a037816",
+  "exit_code": 101,
+  "note": "Mapped dbt categorical dimension accepted nested metadata but reported loss only at its parent, omitting the leaf path."
+}

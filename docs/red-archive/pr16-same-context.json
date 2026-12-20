@@ -1,0 +1,8 @@
+{
+  "id": "pr16-same-context",
+  "pre_fix_commit": "a25ab581",
+  "command": "E2E_TRACE=1 RUST_LOG=info node tests/e2e/studio/run.js",
+  "captured_at": "2026-12-17T01:28:57.051496+00:00",
+  "captured_head": "a25ab581",
+  "exit_code": 1
+}

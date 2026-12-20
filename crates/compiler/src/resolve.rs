@@ -21,6 +21,24 @@ pub struct MappingUsed {
     /// Canonical property → this source's physical column. When several columns claim one
     /// canonical name, the lexicographically first is the one the plan reads.
     pub physical_of: BTreeMap<String, String>,
+    /// The physical columns that identify one source row, in key order; empty when the
+    /// source has no declared identity.
+    pub identity: Vec<String>,
+    /// The container's storage/execution mode (AIKOQL P1-1): `materialized`,
+    /// `federated` or `cached`.
+    pub storage: String,
+    /// For a `cached` mapping: the cache TTL in seconds (`None`/`0` = never expires).
+    pub ttl_secs: Option<u64>,
+    /// For a `cached` mapping: the physical column whose value marks recency.
+    pub watermark: Option<String>,
+    /// Optional vocabulary-neutral policy domain (mapping overrides class).
+    pub domain: Option<String>,
+    /// Optional vocabulary-neutral classification hint (mapping overrides class).
+    pub classification: Option<String>,
+    /// Optional vocabulary-neutral sensitivity marker (mapping overrides class).
+    pub sensitivity: Option<String>,
+    /// Optional vocabulary-neutral authority/trust label.
+    pub authority: Option<String>,
 }
 
 /// A source row in canonical names, and the physical columns whose names those took.
@@ -67,6 +85,15 @@ pub struct JoinUsed {
     pub on_right: String,
 }
 
+/// One `TRAVERSE` hop resolved against the ontology for scope proof (P1-5).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TraverseUsed {
+    pub rel_type: String,
+    pub depth: usize,
+    pub target_class: Option<String>,
+    pub targets: Vec<MappingUsed>,
+}
+
 /// One plan to run, and the mapping it reads through (None: the query named a physical type
 /// or a class with no mappings, so the plan is exactly what was written).
 #[derive(Clone, Debug, PartialEq)]
@@ -78,6 +105,10 @@ pub struct SemanticPlan {
     pub joined: Vec<MappingUsed>,
     /// The JOIN clause the query wrote, when it wrote one.
     pub join: Option<JoinUsed>,
+    /// Resolved `TRAVERSE` hops and their target class mappings (P1-5).
+    pub traverses: Vec<TraverseUsed>,
+    /// Sorted unique canonical property names referenced (or all class properties on `RETURN *`).
+    pub properties: Vec<String>,
 }
 
 /// Something about the query worth telling its author; the query still runs.
@@ -160,17 +191,21 @@ pub fn compile_semantic(
             mapping: None,
             joined: vec![],
             join: None,
+            traverses: vec![],
+            properties: vec![],
         });
         return Ok(out);
     };
-    // the JOIN's right side: a class (or term) reads every source mapped to it
+    // the JOIN's right side: a class (or term) reads every source mapped to it.
+    // A physical type keeps `joined` empty so physical-type rows are not projected through
+    // an ontology mapping; `explain()` still emits `join` so scope-proving callers fail closed.
     let mut joined = vec![];
     if let Some(j) = &m.join {
         if let Some(named) = ontology.resolve_class_name(&j.right_type) {
             warn_term(&mut out, ontology, &j.right_type, named);
             joined = sources(ontology, named.class)
                 .into_iter()
-                .map(used)
+                .map(|me| used(me, ontology))
                 .collect();
             set_join(&mut plan, named.class, &joined);
         }
@@ -181,16 +216,22 @@ pub fn compile_semantic(
         }
     }
     let Some(named) = ontology.resolve_class_name(&m.entity) else {
+        let traverses = resolve_traverses(&plan, None, ontology);
+        let properties = collect_properties(&plan, None, &joined, &traverses, ontology);
         out.plans.push(SemanticPlan {
             plan,
             mapping: None,
             joined,
             join: join_info.clone(),
+            traverses,
+            properties,
         });
         return Ok(out);
     };
     warn_term(&mut out, ontology, &m.entity, named);
     out.class = Some(named.class.to_string());
+    let traverses = resolve_traverses(&plan, Some(named.class), ontology);
+    let properties = collect_properties(&plan, Some(named.class), &joined, &traverses, ontology);
     let mappings = sources(ontology, named.class);
     if mappings.is_empty() {
         set_scan_type(&mut plan, named.class);
@@ -199,6 +240,8 @@ pub fn compile_semantic(
             mapping: None,
             joined,
             join: join_info,
+            traverses,
+            properties,
         });
         return Ok(out);
     }
@@ -218,7 +261,7 @@ pub fn compile_semantic(
         out.merge = merge_of(&plan);
     }
     for me in mappings {
-        let mapping = used(me);
+        let mapping = used(me, ontology);
         let mut plan = plan.clone();
         set_scan_type(&mut plan, &me.physical_type);
         let to = |name: &mut String| {
@@ -255,6 +298,8 @@ pub fn compile_semantic(
             mapping: Some(mapping),
             joined: joined.clone(),
             join: join_info.clone(),
+            traverses: traverses.clone(),
+            properties: properties.clone(),
         });
     }
     Ok(out)
@@ -272,13 +317,187 @@ fn sources<'a>(ontology: &'a OntologyRegistry, class: &str) -> Vec<&'a MappingEn
         .collect()
 }
 
-/// A mapping as a plan reports it.
-fn used(me: &MappingEntry) -> MappingUsed {
+/// A mapping as a plan reports it, inheriting `domain`, `classification` and `sensitivity`
+/// from its class when omitted on the mapping.
+fn used(me: &MappingEntry, ontology: &OntologyRegistry) -> MappingUsed {
+    let cls = ontology.definition().classes.get(&me.class);
     MappingUsed {
         source: me.source.clone(),
         physical_type: me.physical_type.clone(),
         class: me.class.clone(),
         physical_of: me.physical_columns(),
+        identity: me.identity.clone(),
+        storage: me.storage().to_string(),
+        ttl_secs: me.ttl_secs,
+        watermark: me.watermark.clone(),
+        domain: me
+            .domain
+            .clone()
+            .or_else(|| cls.and_then(|c| c.domain.clone())),
+        classification: me
+            .classification
+            .clone()
+            .or_else(|| cls.and_then(|c| c.classification.clone())),
+        sensitivity: me
+            .sensitivity
+            .clone()
+            .or_else(|| cls.and_then(|c| c.sensitivity.clone())),
+        authority: me.authority.clone(),
+    }
+}
+
+/// Resolve `IrOp::Traverse` hops against the ontology's relationships so `explain()` /
+/// `query_plan` expose every reachable target class and physical mapping (P1-5).
+fn resolve_traverses(
+    plan: &IrPlan,
+    start_class: Option<&str>,
+    ontology: &OntologyRegistry,
+) -> Vec<TraverseUsed> {
+    let def = ontology.definition();
+    let mut out = Vec::new();
+    for op in &plan.operators {
+        let IrOp::Traverse {
+            rel_type, depth, ..
+        } = op
+        else {
+            continue;
+        };
+        let Some(rel) = rel_type.as_deref() else {
+            // Untyped wildcard traversal: emit an entry with empty targets so
+            // scope-proving callers (e.g. fabric verifyScopePayload) fail closed.
+            out.push(TraverseUsed {
+                rel_type: "*".to_string(),
+                depth: *depth,
+                target_class: None,
+                targets: Vec::new(),
+            });
+            continue;
+        };
+        let rd = start_class
+            .and_then(|sc| def.relationship(rel, Some(sc)))
+            .or_else(|| def.relationship(rel, None))
+            .or_else(|| def.relationships_named(rel).next());
+        let target_class = rd.and_then(|r| r.range.clone());
+        let mut seen_types: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let mut targets: Vec<MappingUsed> = Vec::new();
+        if let Some(ref tc) = target_class {
+            let mut visited: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+            let mut queue: std::collections::VecDeque<(String, usize)> =
+                std::collections::VecDeque::new();
+            queue.push_back((tc.clone(), 1));
+            visited.insert(tc.clone());
+            let max_depth = (*depth).max(1);
+            while let Some((cls, d)) = queue.pop_front() {
+                for me in sources(ontology, &cls) {
+                    if seen_types.insert(me.physical_type.clone()) {
+                        targets.push(used(me, ontology));
+                    }
+                }
+                if d < max_depth {
+                    for next_rel in def.relationships.values() {
+                        if next_rel.domain.as_deref() == Some(cls.as_str()) {
+                            if let Some(ref next_cls) = next_rel.range {
+                                if visited.insert(next_cls.clone()) {
+                                    queue.push_back((next_cls.clone(), d + 1));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out.push(TraverseUsed {
+            rel_type: rel.to_string(),
+            depth: *depth,
+            target_class,
+            targets,
+        });
+    }
+    out
+}
+
+/// Collect sorted unique canonical property names referenced by a plan (before physical
+/// renaming). On `RETURN *` (no `IrOp::Project`), expands to all declared class properties
+/// of the left, joined, and traversed classes.
+fn collect_properties(
+    plan: &IrPlan,
+    class: Option<&str>,
+    joined: &[MappingUsed],
+    traverses: &[TraverseUsed],
+    ontology: &OntologyRegistry,
+) -> Vec<String> {
+    let mut props: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut has_project = false;
+    for op in &plan.operators {
+        match op {
+            IrOp::Filter { predicates } => {
+                for p in predicates {
+                    collect_predicate_fields(p, &mut props);
+                }
+            }
+            IrOp::Project { fields } => {
+                has_project = true;
+                for f in fields {
+                    props.insert(f.clone());
+                }
+            }
+            IrOp::Sort { keys } => {
+                for k in keys {
+                    props.insert(k.field.clone());
+                }
+            }
+            IrOp::Aggregate { keys, aggs } => {
+                for k in keys {
+                    props.insert(k.clone());
+                }
+                for a in aggs {
+                    if let Some(ref f) = a.field {
+                        props.insert(f.clone());
+                    }
+                }
+            }
+            IrOp::Join {
+                on_left, on_right, ..
+            } => {
+                props.insert(on_left.clone());
+                props.insert(on_right.clone());
+            }
+            _ => {}
+        }
+    }
+    if !has_project {
+        let mut add_class_props = |cls: &str| {
+            for pd in ontology.class_properties(cls) {
+                props.insert(pd.name.clone());
+            }
+        };
+        if let Some(c) = class {
+            add_class_props(c);
+        }
+        for j in joined {
+            add_class_props(&j.class);
+        }
+        for t in traverses {
+            if let Some(ref tc) = t.target_class {
+                add_class_props(tc);
+            }
+            for tm in &t.targets {
+                add_class_props(&tm.class);
+            }
+        }
+    }
+    props.into_iter().collect()
+}
+
+fn collect_predicate_fields(p: &Predicate, out: &mut std::collections::BTreeSet<String>) {
+    match p {
+        Predicate::Cmp { property, .. } => {
+            out.insert(property.clone());
+        }
+        Predicate::And(a, b) | Predicate::Or(a, b) => {
+            collect_predicate_fields(a, out);
+            collect_predicate_fields(b, out);
+        }
     }
 }
 

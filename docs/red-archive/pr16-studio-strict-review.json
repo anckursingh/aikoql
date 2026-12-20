@@ -1,0 +1,8 @@
+{
+  "id": "pr16-studio-strict-review",
+  "pre_fix_commit": "60a5256aace472b8da5600982539907f02dbe25e",
+  "command": "E2E_TRACE=1 RUST_LOG=info node tests/e2e/studio/run.js",
+  "captured_at": "2026-12-16T22:37:44.150898+00:00",
+  "captured_head": "60a5256aace472b8da5600982539907f02dbe25e",
+  "exit_code": 1
+}

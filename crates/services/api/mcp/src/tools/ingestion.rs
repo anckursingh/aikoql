@@ -659,6 +659,7 @@ pub(crate) fn tool_document_list(k: &Kernel, args: &J) -> Result<J, String> {
     Ok(json!({
         "documents": docs.iter().map(|d| json!({
             "koid": d.koid.to_hex(),
+            "tenant": d.metadata.tenant.as_deref(),
             "filename": d.properties.get("filename").and_then(|v| match v { Value::Text(s) => Some(s.as_str()), _ => None }).unwrap_or("?"),
             "mime_type": d.properties.get("mime_type").and_then(|v| match v { Value::Text(s) => Some(s.as_str()), _ => None }).unwrap_or("?"),
             "sha256": d.properties.get("sha256").and_then(|v| match v { Value::Text(s) => Some(s.as_str()), _ => None }).unwrap_or("?"),

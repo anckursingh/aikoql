@@ -1,0 +1,9 @@
+running 1 test
+test sources::proposals::tests::concurrent_identical_recordings_write_one_run ... FAILED
+
+thread 'sources::proposals::tests::concurrent_identical_recordings_write_one_run' panicked at crates/services/api/mcp/src/sources/proposals.rs:1089:48:
+identical retry must succeed: "VERSION_CONFLICT: 02ed81c59c7f418c0d4e83201ccc1536 expected version 0 found 1"
+
+test result: FAILED. 0 passed; 1 failed
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

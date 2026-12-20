@@ -1,0 +1,8 @@
+{
+  "id": "pr89-legacy-import-order",
+  "pre_fix_commit": "117374a3ecd85f92ff8407c29a0ef1769a037816 plus old-run fixture, with legacy order recovery temporarily disabled",
+  "command": "cargo test -p aikoql --bin aikoql interchange_legacy_import_run_without_order_adopts_after_restart",
+  "captured_at": "2026-12-16T14:49:41Z",
+  "captured_head": "117374a3ecd85f92ff8407c29a0ef1769a037816",
+  "exit_code": 101
+}

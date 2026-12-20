@@ -69,11 +69,13 @@ text_enum!(
         Property => "property",
         Relationship => "relationship",
         Term => "term",
+        Rule => "rule",
         Metric => "metric",
         Dimension => "dimension",
         Mapping => "mapping",
         Identity => "identity",
         Constraint => "constraint",
+        OntologyMetadata => "ontology_metadata",
         SemanticType => "semantic_type",
     }
 );
@@ -83,6 +85,7 @@ text_enum!(
     Basis, default DeterministicInference, {
         ObservedFact => "observed_fact",
         DeterministicInference => "deterministic_inference",
+        ImportedDeclaration => "imported_declaration",
         ModelAssisted => "model_assisted",
         HumanAssertion => "human_assertion",
         Certified => "certified",
@@ -753,10 +756,42 @@ pub struct RunDef {
     pub policies: Vec<String>,
     pub created_at: u64,
     pub proposal_count: u64,
+    /// Exact proposal IDs recorded atomically with this run. Import adoption
+    /// checks membership, since a count alone permits later substitutions.
+    pub proposal_ids: Vec<KOID>,
+    /// Input order sealed with exact imports. This matters when an ontology
+    /// lookup gives precedence to the first mapping for a physical type.
+    pub proposal_order: Vec<KOID>,
     pub evidence_count: u64,
     /// What a run skipped and why (bounded, no source values).
     pub warnings: Vec<String>,
     pub extra: Extra,
+}
+
+/// Older import runs predate the ordered manifest. Their per-construct
+/// evidence subject still records the importer's section and list index.
+/// This rank reconstructs the original order without trusting request order.
+pub(crate) fn legacy_import_rank(kind: &ProposalKind, subject: &str) -> Option<(u8, usize)> {
+    let (section, rank) = match kind {
+        ProposalKind::Class => ("classes", 0),
+        ProposalKind::Property => ("property_defs", 1),
+        ProposalKind::Mapping => ("mappings", 2),
+        ProposalKind::Relationship => ("relationships", 3),
+        ProposalKind::Dimension => ("dimensions", 4),
+        ProposalKind::Metric => ("metrics", 5),
+        ProposalKind::Term => ("terms", 6),
+        ProposalKind::Rule => ("rules", 7),
+        ProposalKind::Constraint => ("constraints", 8),
+        ProposalKind::Identity => ("crosswalks", 9),
+        ProposalKind::OntologyMetadata if subject == "/ontology_metadata" => return Some((10, 0)),
+        _ => return None,
+    };
+    let index = subject
+        .strip_prefix('/')?
+        .strip_prefix(section)?
+        .strip_prefix('/')?;
+    let parsed = index.parse::<usize>().ok()?;
+    (parsed.to_string() == index).then_some((rank, parsed))
 }
 
 const RUN_KEYS: &[&str] = &[
@@ -765,6 +800,8 @@ const RUN_KEYS: &[&str] = &[
     "policies",
     "created_at",
     "proposal_count",
+    "proposal_ids",
+    "proposal_order",
     "evidence_count",
     "warnings",
 ];
@@ -826,6 +863,28 @@ impl RunDef {
         ] {
             m.insert(k.into(), Value::Int(i64::try_from(v).unwrap_or(i64::MAX)));
         }
+        if !self.proposal_ids.is_empty() {
+            m.insert(
+                "proposal_ids".into(),
+                Value::List(
+                    self.proposal_ids
+                        .iter()
+                        .map(|id| text(&id.to_hex()))
+                        .collect(),
+                ),
+            );
+        }
+        if !self.proposal_order.is_empty() {
+            m.insert(
+                "proposal_order".into(),
+                Value::List(
+                    self.proposal_order
+                        .iter()
+                        .map(|id| text(&id.to_hex()))
+                        .collect(),
+                ),
+            );
+        }
         if !self.warnings.is_empty() {
             m.insert(
                 "warnings".into(),
@@ -847,6 +906,14 @@ impl RunDef {
             policies: text_list(m, "policies", W)?,
             created_at: count("created_at")?,
             proposal_count: count("proposal_count")?,
+            proposal_ids: opt_list(m, "proposal_ids", W)?
+                .iter()
+                .map(|value| koid_of(value, "proposal_ids", W))
+                .collect::<KResult<_>>()?,
+            proposal_order: opt_list(m, "proposal_order", W)?
+                .iter()
+                .map(|value| koid_of(value, "proposal_order", W))
+                .collect::<KResult<_>>()?,
             evidence_count: count("evidence_count")?,
             warnings: text_list(m, "warnings", W)?,
             extra: Extra::unknown(m, RUN_KEYS),
@@ -875,6 +942,9 @@ pub fn check_record_write(
         }
         if matches!(stored_schema_version(&h.properties, None), Ok(Some(v)) if v > known) {
             return Err(record_diagnostic("ONT-CODEC-001", koid, "schema_version"));
+        }
+        if h.metadata.type_name == RUN_TYPE {
+            return Err(record_diagnostic("ONT-STRUCT-001", koid, "record"));
         }
     }
     let ty = incoming.metadata.type_name.as_str();

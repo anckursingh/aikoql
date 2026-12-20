@@ -323,9 +323,9 @@ fn a_user_reaches_only_the_tenants_they_were_given() {
     assert!(r.body.contains("AcmeClass"), "{}", r.body);
     assert_eq!(
         http(port, "GET", "/api/v1/ontology", &token, "").status,
-        200
+        403
     );
-    // a tenant that is not text is refused; null is no tenant
+    // a tenant that is not text is refused; null is no tenant (refused for TenantAccess::Only)
     let r = http(
         port,
         "POST",
@@ -341,7 +341,7 @@ fn a_user_reaches_only_the_tenants_they_were_given() {
         &token,
         r#"{"tenant":null}"#,
     );
-    assert_ne!(r.status, 403, "{}", r.body);
+    assert_eq!(r.status, 403, "{}", r.body);
     // names are compared exactly, and an encoded name is the name it decodes to
     for path in [
         "/api/v1/ontology?tenant=ACME".to_string(),
@@ -378,7 +378,7 @@ fn a_user_reaches_only_the_tenants_they_were_given() {
         &token,
         &json!({"query": "MATCH NoSuchTypeEver RETURN *"}).to_string(),
     );
-    assert_eq!(r.status, 404, "{}", r.body);
+    assert_eq!(r.status, 403, "{}", r.body);
     assert_eq!(
         (r.status, r.body.replace("Canary", "<T>")),
         (never.status, never.body.replace("NoSuchTypeEver", "<T>"))
@@ -406,8 +406,8 @@ fn a_user_reaches_only_the_tenants_they_were_given() {
         (r.status, r.body.replace("Canary", "<T>")),
         (never.status, never.body.replace("NoSuchTypeEver", "<T>"))
     );
-    // UNKNOWN_ONTOLOGY_CONCEPT is one HTTP status on every REST query route, as on POST /api/v1/aikoql
-    assert_eq!(never.status, 404, "{}", never.body);
+    // tenant_gate refuses omitted tenant with 403 for TenantAccess::Only users.
+    assert_eq!(never.status, 403, "{}", never.body);
     assert!(!shows_hidden(&r), "{}", r.body);
     let r = http(
         port,
@@ -418,7 +418,7 @@ fn a_user_reaches_only_the_tenants_they_were_given() {
     );
     assert!(r.body.contains("acme-note"), "{}", r.body);
     // a plan's cost comes from statistics over every tenant: only an admin is shown it
-    let explain = "/api/explain?query=MATCH%20Canary%20RETURN%20*";
+    let explain = "/api/explain?query=MATCH%20Canary%20RETURN%20*&tenant=acme";
     let j: J = serde_json::from_str(&http(port, "GET", explain, &token, "").body).unwrap();
     assert!(
         j.get("operators").is_some() && j.get("cost").is_none(),
@@ -436,11 +436,13 @@ fn a_user_reaches_only_the_tenants_they_were_given() {
         let r = http(port, "GET", &path, &token, "");
         assert_eq!(r.status, 403, "{path}: {}", r.body);
     }
+    for path in ["/api/graph", "/api/schema"] {
+        let r = http(port, "GET", path, &token, "");
+        assert_eq!(r.status, 403, "{path}: {}", r.body);
+    }
     for path in [
         "/api/aikoql?query=MATCH%20Canary%20RETURN%20*&tenant=acme",
         "/api/graph?tenant=acme",
-        "/api/graph",
-        "/api/schema",
         "/api/schema?tenant=acme",
     ] {
         let r = http(port, "GET", path, &token, "");

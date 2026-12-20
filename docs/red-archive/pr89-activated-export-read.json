@@ -1,0 +1,8 @@
+{
+  "id": "pr89-activated-export-read",
+  "pre_fix_commit": "117374a3ecd85f92ff8407c29a0ef1769a037816 plus point-read selector and REST regression test",
+  "command": "cargo test -p aikoql --bin aikoql interchange_export_uses_activated_version_when_head_is_newer",
+  "captured_at": "2026-12-16T14:56:58Z",
+  "captured_head": "117374a3ecd85f92ff8407c29a0ef1769a037816",
+  "exit_code": 101
+}

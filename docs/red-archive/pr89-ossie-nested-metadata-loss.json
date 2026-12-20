@@ -1,0 +1,9 @@
+{
+  "id": "pr89-ossie-nested-metadata-loss",
+  "pre_fix_commit": "d3a6ff2f2acfeba672f62bd49d44e809d529dd0e",
+  "command": "cargo test -p aikoql interchange_ossie_reports_root_context_and_supported_expression_dialects --bin aikoql -- --nocapture",
+  "captured_at": "2026-12-16T11:03:30.608150+00:00",
+  "captured_head": "d3a6ff2f2acfeba672f62bd49d44e809d529dd0e",
+  "exit_code": 101,
+  "note": "Strict portable import accepted root AI context and field/metric dialect variants without loss entries."
+}

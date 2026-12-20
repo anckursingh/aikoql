@@ -1,0 +1,9 @@
+{
+  "id": "pr89-swapped-bindings-share-run",
+  "pre_fix_commit": "b699d18b4049b81c9dd254bbda2cbc309bf0f711",
+  "command": "cargo test -p aikoql --bin aikoql interchange_swapped_source_bindings_record_distinct_import_runs -- --nocapture",
+  "captured_at": "2026-12-16T11:19:31.852433+00:00",
+  "captured_head": "b699d18b4049b81c9dd254bbda2cbc309bf0f711",
+  "exit_code": 101,
+  "note": "Public import of the same document with reversed dataset-source assignments reused one run and its first proposal set."
+}

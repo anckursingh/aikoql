@@ -1,0 +1,8 @@
+{
+  "id": "pr15-http-stream-slots",
+  "pre_fix_commit": "676dd34141f8aabc5356aa58087f68a2ada12ae7",
+  "command": "RUST_LOG=info CARGO_INCREMENTAL=0 cargo test -p aikoql --test mcp_http h008_event_streams_do_not_exhaust_ordinary_http_slots -- --exact",
+  "captured_at": "2026-12-16T09:30:47Z",
+  "captured_head": "676dd34141f8aabc5356aa58087f68a2ada12ae7",
+  "exit_code": 101
+}
