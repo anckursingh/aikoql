@@ -9,6 +9,7 @@ import {
   Layers,
   Sparkles,
   Activity,
+  ShieldCheck,
   Command,
   Building2,
   SunMoon,
@@ -31,6 +32,7 @@ import { ExplorerPanel } from "@/panels/ExplorerPanel";
 import { InspectorPanel } from "@/panels/InspectorPanel";
 import { AskPanel } from "@/panels/AskPanel";
 import { HealthPanel } from "@/panels/HealthPanel";
+import { AdminPanel } from "@/panels/AdminPanel";
 import { GraphPreviewPanel } from "@/panels/GraphPreviewPanel";
 
 const THEME_KEY = "aikoql.studio.theme";
@@ -98,6 +100,13 @@ const NAV_ITEMS: {
     group: "Build & Govern",
     description: "Federated fabric overview",
     icon: Layers,
+  },
+  {
+    id: "admin",
+    label: "Users & Audit",
+    group: "Operate",
+    description: "RBAC users, tenant scopes, license & audit logs",
+    icon: ShieldCheck,
   },
   {
     id: "health",
@@ -485,6 +494,7 @@ export function App() {
               onNotify={notify}
             />
           )}
+          {activePanel === "admin" && <AdminPanel onNotify={notify} />}
           {activePanel === "health" && <HealthPanel />}
         </main>
       </div>

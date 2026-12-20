@@ -9,6 +9,7 @@ export type PanelId =
   | "sources"
   | "fabric"
   | "ask"
+  | "admin"
   | "health";
 
 export interface SessionInfo {

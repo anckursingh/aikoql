@@ -8,6 +8,7 @@ import {
   History,
   Award,
   FileCode2,
+  Upload,
 } from "lucide-react";
 import { apiGet, apiPost } from "@/lib/api";
 import { downloadText } from "@/lib/utils";
@@ -48,6 +49,11 @@ export function OntologyPanel({ tenant, onNotify }: OntologyPanelProps) {
   const [historyRows, setHistoryRows] = useState<Record<string, unknown>[]>([]);
   const [certRows, setCertRows] = useState<Record<string, unknown>[]>([]);
   const [loadingMeta, setLoadingMeta] = useState(false);
+
+  const [importFormat, setImportFormat] = useState<string>("odcs_3_1");
+  const [importText, setImportText] = useState("");
+  const [importing, setImporting] = useState(false);
+  const [importResult, setImportResult] = useState<unknown>(null);
 
   const selectedFmtMeta =
     EXPORT_FORMATS.find((f) => f.id === exportFormat) ?? EXPORT_FORMATS[0];
@@ -151,6 +157,35 @@ export function OntologyPanel({ tenant, onNotify }: OntologyPanelProps) {
       );
     } finally {
       setExporting(false);
+    }
+  };
+
+  const runImport = async () => {
+    const text = importText.trim();
+    if (!text) return;
+    setImporting(true);
+    setImportResult(null);
+    try {
+      const body: Record<string, unknown> = {
+        format: importFormat,
+        document: text,
+        dry_run: true,
+        allow_approximation: true,
+      };
+      if (tenant) body.tenant = tenant;
+      const res = await apiPost<unknown>(
+        "/api/v1/ontology/interchange/import",
+        body
+      );
+      setImportResult(res);
+      onNotify("success", `Import preview ready (${importFormat})`);
+    } catch (err) {
+      onNotify(
+        "error",
+        err instanceof Error ? err.message : "Interchange import failed"
+      );
+    } finally {
+      setImporting(false);
     }
   };
 
@@ -394,6 +429,7 @@ export function OntologyPanel({ tenant, onNotify }: OntologyPanelProps) {
               label: `Certifications (${certRows.length})`,
               icon: Award,
             },
+            { value: "import", label: "Import", icon: Upload },
             { value: "raw", label: "Raw JSON" },
           ].map((tab) => {
             const Icon = "icon" in tab ? tab.icon : undefined;
@@ -444,6 +480,57 @@ export function OntologyPanel({ tenant, onNotify }: OntologyPanelProps) {
             emptyMessage="No ontology certifications found."
             onNotify={onNotify}
           />
+        </Tabs.Content>
+
+        <Tabs.Content value="import" className="space-y-3">
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-semibold text-[var(--text-strong)]">
+                  Source Format
+                </span>
+                <select
+                  aria-label="Import format"
+                  value={importFormat}
+                  onChange={(e) => setImportFormat(e.target.value)}
+                  className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1 text-xs text-[var(--text-strong)]"
+                >
+                  {EXPORT_FORMATS.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <button
+                type="button"
+                disabled={importing || !importText.trim()}
+                onClick={runImport}
+                className="inline-flex items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--on-accent)] hover:bg-[var(--accent-hover)] cursor-pointer disabled:opacity-50"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                {importing ? "Previewing..." : "Preview Import (dry run)"}
+              </button>
+            </div>
+            <textarea
+              value={importText}
+              onChange={(e) => setImportText(e.target.value)}
+              rows={8}
+              spellCheck={false}
+              placeholder="Paste ODCS v3.1/v3.0/v2.2, DataHub, OpenMetadata, OSSIE, dbt, JSON-LD, or RDF Turtle document..."
+              className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] p-3 font-mono text-xs text-[var(--text-strong)] placeholder:text-[var(--muted)] focus:border-[var(--accent)] focus:outline-none"
+            />
+          </div>
+          {importResult !== null && (
+            <div className="overflow-hidden rounded-xl border border-[var(--green)]/30 bg-[var(--surface)]">
+              <div className="border-b border-[var(--border)] px-3.5 py-2 text-xs font-semibold text-[var(--green)]">
+                Import preview result
+              </div>
+              <pre className="max-h-72 overflow-auto bg-[var(--bg)] p-3.5 font-mono text-xs text-[var(--text)]">
+                {JSON.stringify(importResult, null, 2)}
+              </pre>
+            </div>
+          )}
         </Tabs.Content>
 
         <Tabs.Content value="raw">
