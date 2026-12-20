@@ -241,9 +241,9 @@ def test_live_context_has_required_rows(mcp_server):
 
 def test_live_unauthorized_identity_gets_no_rows(mcp_server_two_tokens):
     """No unauthorized rows: a second token identity in another tenant
-    gets an ACCESS_DENIED error, never a context package. Over TCP the
-    subject name is connection-invariant ("tcp-agent"), so the denial
-    boundary is the tenant — the house-pinned cross-tenant pattern."""
+    gets a NOT_FOUND error (never an existence oracle or a context package).
+    Over TCP the subject name is connection-invariant ("tcp-agent"), so the
+    denial boundary is the tenant — the house-pinned cross-tenant pattern."""
     srv = mcp_server_two_tokens
     with Agent.connect(srv["host"], token=srv["alice"]) as alice:
         doc = alice.remember("KnowledgeSnapshot", {"ir_json": json.dumps(_ir_v1())})
@@ -252,7 +252,7 @@ def test_live_unauthorized_identity_gets_no_rows(mcp_server_two_tokens):
     with Agent.connect(srv["host"], token=srv["bob"]) as bob:
         with pytest.raises(McpError) as exc:
             compile_context(bob, koid, "process payments")
-        assert "DENIED" in str(exc.value)
+        assert "NOT_FOUND" in str(exc.value)
 
 
 def test_live_superseded_knowledge_never_rides_in(mcp_server):
