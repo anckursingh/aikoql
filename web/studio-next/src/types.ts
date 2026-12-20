@@ -4,6 +4,7 @@ export type PanelId =
   | "query"
   | "graph"
   | "explorer"
+  | "documents"
   | "inspector"
   | "ontology"
   | "sources"

@@ -3,6 +3,7 @@ import {
   TerminalSquare,
   Network,
   FolderTree,
+  FileText,
   SearchCode,
   Shapes,
   Plug,
@@ -29,6 +30,7 @@ import { QueryPanel } from "@/panels/QueryPanel";
 import { SourcesPanel } from "@/panels/SourcesPanel";
 import { OntologyPanel } from "@/panels/OntologyPanel";
 import { ExplorerPanel } from "@/panels/ExplorerPanel";
+import { DocumentsPanel } from "@/panels/DocumentsPanel";
 import { InspectorPanel } from "@/panels/InspectorPanel";
 import { AskPanel } from "@/panels/AskPanel";
 import { HealthPanel } from "@/panels/HealthPanel";
@@ -72,6 +74,13 @@ const NAV_ITEMS: {
     group: "Explore & Query",
     description: "Browse stored types and instances",
     icon: FolderTree,
+  },
+  {
+    id: "documents",
+    label: "Documents",
+    group: "Explore & Query",
+    description: "Ingested documents, status, compile & commit",
+    icon: FileText,
   },
   {
     id: "inspector",
@@ -475,6 +484,9 @@ export function App() {
               onInspectKoid={handleInspectKoid}
               onNotify={notify}
             />
+          )}
+          {activePanel === "documents" && (
+            <DocumentsPanel onInspectKoid={handleInspectKoid} onNotify={notify} />
           )}
           {activePanel === "inspector" && (
             <InspectorPanel initialKoid={inspectKoid} onNotify={notify} />

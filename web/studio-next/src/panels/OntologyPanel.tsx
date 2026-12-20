@@ -209,6 +209,12 @@ export function OntologyPanel({ tenant, onNotify }: OntologyPanelProps) {
     ? (ontology.relationships as Record<string, unknown>[])
     : [];
 
+  const noActiveOntology =
+    raw !== null &&
+    typeof obj === "object" &&
+    "active" in obj &&
+    obj.active === null;
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -343,6 +349,15 @@ export function OntologyPanel({ tenant, onNotify }: OntologyPanelProps) {
           <pre className="max-h-72 overflow-auto bg-[var(--bg)] p-3.5 font-mono text-xs text-[var(--text)]">
             {exportPreview.content}
           </pre>
+        </div>
+      )}
+
+      {noActiveOntology && (
+        <div className="rounded-xl border border-dashed border-[var(--amber)]/50 bg-[var(--amber-soft)] px-4 py-3 text-xs text-[var(--amber)]">
+          No active ontology is published for{" "}
+          <strong>{tenant ? `tenant "${tenant}"` : "the default scope"}</strong>{" "}
+          yet. Use the <strong>Import</strong> tab to preview an ODCS / DataHub
+          / OpenMetadata contract, or switch tenants in the top header.
         </div>
       )}
 
