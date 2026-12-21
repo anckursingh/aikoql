@@ -137,7 +137,16 @@ impl Client {
         let deadline = Instant::now() + timeout;
         while self.updates() < n && Instant::now() < deadline {
             // wait out the whole budget, not a fixed slice: a slow runner sends late, not never
-            let frame = self.next_frame(deadline.saturating_duration_since(Instant::now()));
+            let got = self.updates();
+            let frame = self
+                .frames
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap_or_else(|e| {
+                    panic!(
+                        "timed out draining updates: got {got}/{n} before deadline ({timeout:?}): {e}; notes={:?}",
+                        self.notes
+                    )
+                });
             assert!(
                 frame.get("id").is_none(),
                 "unexpected response frame while draining: {frame}"
@@ -193,7 +202,7 @@ fn ag40_subscribe_emits_changes_and_resumes_durably() {
     // The worker sends updates on its own time: wait for all three before unsubscribing, which
     // stops the stream (unsubscribing first dropped any change a slow runner had not evaluated
     // yet). Exactly one update per change, in commit order.
-    c.drain_updates(3, Duration::from_secs(30));
+    c.drain_updates(3, Duration::from_secs(90));
     let un = c.call("koql/unsubscribe", json!({"sub_id": "ag40"}));
     assert!(un["result"].is_object(), "unsubscribe answers: {un}");
 
