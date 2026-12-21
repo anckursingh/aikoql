@@ -87,6 +87,10 @@ fn imports_real_uc_oss_acme_enterprise_turtle_fixture_with_explicit_loss_report(
     )
     .expect("JSON-LD export of imported UC OSS ontology should succeed");
 
+    let count_disp = |losses: &[aikoql_ingestion::interchange::LossEntry], d: Disposition| {
+        losses.iter().filter(|e| e.disposition == d).count()
+    };
+
     let summary = serde_json::json!({
         "fixture": "uc-acme-enterprise.ttl",
         "source_bytes": UC_ACME_TTL.len(),
@@ -95,7 +99,7 @@ fn imports_real_uc_oss_acme_enterprise_turtle_fixture_with_explicit_loss_report(
             "properties": def.property_defs.len(),
             "relationships": def.relationships.len(),
             "mappings": def.mappings.len(),
-            "loss_entries": imported.report.losses.len(),
+            "dropped": count_disp(&imported.report.losses, Disposition::Dropped),
             "dropped_reason_codes": imported.report.losses.iter().map(|e| &e.reason_code).collect::<Vec<_>>(),
         },
         "health": {
@@ -107,8 +111,18 @@ fn imports_real_uc_oss_acme_enterprise_turtle_fixture_with_explicit_loss_report(
             "issue_count": health.issues.len(),
         },
         "export": {
-            "rdf_turtle_losses": ttl_out.report.losses.len(),
-            "jsonld_losses": jsonld_out.report.losses.len(),
+            "rdf_turtle": {
+                "mapped": count_disp(&ttl_out.report.losses, Disposition::Mapped),
+                "approximated": count_disp(&ttl_out.report.losses, Disposition::Approximated),
+                "dropped": count_disp(&ttl_out.report.losses, Disposition::Dropped),
+                "unsupported": count_disp(&ttl_out.report.losses, Disposition::Unsupported),
+            },
+            "jsonld": {
+                "mapped": count_disp(&jsonld_out.report.losses, Disposition::Mapped),
+                "approximated": count_disp(&jsonld_out.report.losses, Disposition::Approximated),
+                "dropped": count_disp(&jsonld_out.report.losses, Disposition::Dropped),
+                "unsupported": count_disp(&jsonld_out.report.losses, Disposition::Unsupported),
+            }
         }
     });
     println!(

@@ -9,7 +9,7 @@
     "properties": 5,
     "relationships": 5,
     "mappings": 4,
-    "loss_entries": 1,
+    "dropped": 1,
     "dropped_reason_codes": [
       "TTL_OWL_RESTRICTION_DROPPED"
     ]
@@ -30,7 +30,17 @@
     "issue_count": 10
   },
   "export": {
-    "rdf_turtle_losses": 42,
-    "jsonld_losses": 42
+    "rdf_turtle": {
+      "mapped": 21,
+      "approximated": 15,
+      "dropped": 0,
+      "unsupported": 0
+    },
+    "jsonld": {
+      "mapped": 21,
+      "approximated": 15,
+      "dropped": 0,
+      "unsupported": 0
+    }
   }
 }
