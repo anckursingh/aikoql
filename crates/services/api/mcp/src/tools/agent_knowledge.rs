@@ -1014,10 +1014,12 @@ pub(crate) fn tool_validate_ontology(k: &Kernel, args: &J) -> Result<J, String> 
             (id, j)
         })
         .collect();
+    let health = aikoql_kernel::knowledge::ontology_health::evaluate_ontology_health(&def);
     let mut out = json!({
         "valid": !diags.iter().any(|d| d.severity() == Severity::Error),
         "diagnostics": diagnostics,
         "metric_types": metric_types,
+        "health": health,
     });
     if let Some(id) = args.get("metric").and_then(|m| m.as_str()) {
         let l = def
