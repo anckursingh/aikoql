@@ -71,6 +71,55 @@ const CORE_KINDS = [
 
 type CoreKind = (typeof CORE_KINDS)[number]["kind"];
 
+interface P2FieldDef {
+  key: string;
+  label: string;
+  placeholder: string;
+  required?: boolean;
+  defaultValue?: string;
+}
+
+const P2_LIVE_FIELDS: Record<string, P2FieldDef[]> = {
+  http_rest: [
+    { key: "base_url", label: "Base URL", placeholder: "https://data.example.com", required: true },
+    { key: "resource", label: "Resource Path", placeholder: "resource/abcd-1234.json" },
+    { key: "auth_header", label: "Auth Header (opt.)", placeholder: "Authorization or X-App-Token" },
+    { key: "token_env", label: "Token Env Var (opt.)", placeholder: "REST_API_TOKEN" },
+  ],
+  mysql: [
+    { key: "host", label: "Host", placeholder: "127.0.0.1", required: true },
+    { key: "port", label: "Port", placeholder: "3306", defaultValue: "3306" },
+    { key: "database", label: "Database", placeholder: "analytics", required: true },
+    { key: "user", label: "User", placeholder: "readonly_user", required: true },
+    { key: "password_env", label: "Password Env Var", placeholder: "MYSQL_PASSWORD", defaultValue: "MYSQL_PASSWORD", required: true },
+  ],
+  snowflake: [
+    { key: "account_url", label: "Account URL", placeholder: "https://acct.snowflakecomputing.com", required: true },
+    { key: "database", label: "Database", placeholder: "PROD", required: true },
+    { key: "schema", label: "Schema", placeholder: "PUBLIC", defaultValue: "PUBLIC" },
+    { key: "warehouse", label: "Warehouse", placeholder: "COMPUTE_WH", required: true },
+    { key: "token_env", label: "Token Env Var", placeholder: "SNOWFLAKE_TOKEN", defaultValue: "SNOWFLAKE_TOKEN", required: true },
+  ],
+  bigquery: [
+    { key: "project_id", label: "Project ID", placeholder: "my-gcp-project", required: true },
+    { key: "dataset_id", label: "Dataset ID", placeholder: "analytics", required: true },
+    { key: "token_env", label: "Token Env Var", placeholder: "BIGQUERY_TOKEN", defaultValue: "BIGQUERY_TOKEN", required: true },
+    { key: "table", label: "Table to Discover (opt.)", placeholder: "events" },
+  ],
+  databricks: [
+    { key: "host_url", label: "Workspace URL", placeholder: "https://dbc-123.cloud.databricks.com", required: true },
+    { key: "warehouse_id", label: "SQL Warehouse ID", placeholder: "abc123def456", required: true },
+    { key: "catalog", label: "Catalog", placeholder: "main", required: true },
+    { key: "schema", label: "Schema", placeholder: "default", defaultValue: "default" },
+    { key: "token_env", label: "Token Env Var", placeholder: "DATABRICKS_TOKEN", defaultValue: "DATABRICKS_TOKEN", required: true },
+  ],
+  iceberg_s3: [
+    { key: "catalog_url", label: "Iceberg REST Catalog URL", placeholder: "https://catalog.example.com", required: true },
+    { key: "namespace", label: "Namespace", placeholder: "sales", required: true },
+    { key: "token_env", label: "Token Env Var (opt.)", placeholder: "ICEBERG_TOKEN" },
+  ],
+};
+
 function tomlSnippet(conn: RealP2Connector, tenant: string): string {
   const envHint =
     conn.required_env?.[0]?.split(/\s+/)[0] ||
@@ -111,6 +160,55 @@ export function SourcesPanel({ tenant, onNotify }: SourcesPanelProps) {
   const [connSubmitting, setConnSubmitting] = useState(false);
   const [connError, setConnError] = useState<string | null>(null);
   const [removingName, setRemovingName] = useState<string | null>(null);
+  const [p2Values, setP2Values] = useState<Record<string, string>>({});
+  const [p2Testing, setP2Testing] = useState(false);
+  const [p2Error, setP2Error] = useState<string | null>(null);
+  const [p2Result, setP2Result] = useState<unknown>(null);
+
+  const openP2Modal = (conn: RealP2Connector) => {
+    const defaults: Record<string, string> = {};
+    for (const f of P2_LIVE_FIELDS[conn.kind] ?? []) {
+      defaults[f.key] = f.defaultValue ?? "";
+    }
+    setP2Values(defaults);
+    setP2Error(null);
+    setP2Result(null);
+    setSelectedConnector(conn);
+  };
+
+  const handleP2LiveTest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedConnector) return;
+    setP2Testing(true);
+    setP2Error(null);
+    setP2Result(null);
+    try {
+      const payload: Record<string, unknown> = {
+        kind: selectedConnector.kind,
+        name: `p2_${selectedConnector.kind}`,
+      };
+      for (const f of P2_LIVE_FIELDS[selectedConnector.kind] ?? []) {
+        const val = (p2Values[f.key] ?? "").trim();
+        if (!val) continue;
+        payload[f.key] = f.key === "port" ? Number(val) || 3306 : val;
+      }
+      const res = await apiPost<Record<string, unknown>>(
+        "/api/v1/sources/p2-connect",
+        payload
+      );
+      setP2Result(res);
+      onNotify(
+        "success",
+        String(res.message ?? `Connected live to ${selectedConnector.kind}`)
+      );
+    } catch (err) {
+      setP2Error(
+        err instanceof Error ? err.message : "Live P2 connection failed."
+      );
+    } finally {
+      setP2Testing(false);
+    }
+  };
 
   const openConnectModal = (presetKind?: CoreKind) => {
     const kind = presetKind ?? connKind;
@@ -473,7 +571,7 @@ export function SourcesPanel({ tenant, onNotify }: SourcesPanelProps) {
                 <button
                   key={conn.kind}
                   type="button"
-                  onClick={() => setSelectedConnector(conn)}
+                  onClick={() => openP2Modal(conn)}
                   className="group flex flex-col justify-between rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 text-left transition-all hover:border-[var(--purple)] hover:bg-[var(--surface-elevated)] cursor-pointer"
                 >
                   <div>
@@ -606,38 +704,108 @@ export function SourcesPanel({ tenant, onNotify }: SourcesPanelProps) {
                     </div>
                   </div>
 
-                  <div className="rounded-lg border border-[var(--border)] bg-[var(--bg)] p-3 text-[11px] text-[var(--muted)]">
-                    <div className="font-semibold text-[var(--text-strong)]">
-                      Runtime Registration Status
-                    </div>
-                    <p className="mt-1">
-                      Live UI/REST registration (
-                      <code className="font-mono">
-                        POST /api/v1/sources/register
-                      </code>
-                      ) currently supports the 5 core connectors (
-                      <span className="font-mono">postgres</span>,{" "}
-                      <span className="font-mono">sqlite</span>,{" "}
-                      <span className="font-mono">clickhouse</span>,{" "}
-                      <span className="font-mono">mongodb</span>,{" "}
-                      <span className="font-mono">neo4j</span>). This P2
-                      connector is{" "}
-                      {selectedConnector.live_driver_bundled
-                        ? "driver-bundled in aikoql-p2-connectors but not yet wired into runtime SourceKind registration."
-                        : "contract/discovery-SQL only (no live driver bundled yet)."}
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedConnector(null);
-                        openConnectModal();
-                      }}
-                      className="mt-2.5 inline-flex items-center gap-1 rounded-md bg-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-[var(--on-accent)] hover:bg-[var(--accent-hover)] cursor-pointer"
+                  {selectedConnector.live_driver_bundled &&
+                  P2_LIVE_FIELDS[selectedConnector.kind] ? (
+                    <form
+                      onSubmit={handleP2LiveTest}
+                      className="space-y-3 rounded-lg border border-[var(--border)] bg-[var(--bg)] p-3.5"
                     >
-                      <Plus className="h-3 w-3" />
-                      Connect a Core Source →
-                    </button>
-                  </div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-semibold text-[var(--text-strong)]">
+                          Test Live Connection
+                        </span>
+                        <span className="text-[10px] text-[var(--muted)]">
+                          POST /api/v1/sources/p2-connect
+                        </span>
+                      </div>
+
+                      {p2Error && (
+                        <div
+                          role="alert"
+                          className="flex items-start gap-2 rounded-md border border-[var(--red)]/40 bg-[var(--red-soft)] px-2.5 py-2 text-[11px] text-[var(--red)]"
+                        >
+                          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                          <span className="break-words">{p2Error}</span>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                        {P2_LIVE_FIELDS[selectedConnector.kind].map((field) => (
+                          <label key={field.key} className="space-y-1">
+                            <span className="text-[11px] font-medium text-[var(--text)]">
+                              {field.label}
+                              {field.required ? " *" : ""}
+                            </span>
+                            <input
+                              type="text"
+                              required={field.required}
+                              value={p2Values[field.key] ?? ""}
+                              onChange={(e) =>
+                                setP2Values((prev) => ({
+                                  ...prev,
+                                  [field.key]: e.target.value,
+                                }))
+                              }
+                              placeholder={field.placeholder}
+                              className="w-full rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 font-mono text-[11px] text-[var(--text-strong)] focus:border-[var(--accent)] focus:outline-none"
+                            />
+                          </label>
+                        ))}
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 pt-1">
+                        <span className="text-[10px] text-[var(--muted)]">
+                          Secrets resolved from env vars only (never sent in plaintext).
+                        </span>
+                        <button
+                          type="submit"
+                          disabled={p2Testing}
+                          className="inline-flex items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 py-1.5 text-[11px] font-semibold text-[var(--on-accent)] hover:bg-[var(--accent-hover)] cursor-pointer disabled:opacity-50 shrink-0"
+                        >
+                          {p2Testing ? (
+                            <>
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                              Testing...
+                            </>
+                          ) : (
+                            <>
+                              <CheckCircle2 className="h-3 w-3" />
+                              Test Live Connection
+                            </>
+                          )}
+                        </button>
+                      </div>
+
+                      {p2Result !== null && (
+                        <pre className="max-h-40 overflow-auto rounded-md border border-[var(--green)]/40 bg-[var(--surface)] p-2.5 font-mono text-[10px] text-[var(--text)]">
+                          {JSON.stringify(p2Result, null, 2)}
+                        </pre>
+                      )}
+                    </form>
+                  ) : (
+                    <div className="rounded-lg border border-[var(--border)] bg-[var(--bg)] p-3 text-[11px] text-[var(--muted)]">
+                      <div className="font-semibold text-[var(--text-strong)]">
+                        Contract / Discovery SQL Only
+                      </div>
+                      <p className="mt-1">
+                        No live driver is bundled for{" "}
+                        <span className="font-mono">{selectedConnector.kind}</span>{" "}
+                        yet. You can connect any of the 5 core sources or 6
+                        bundled P2 connectors in real time.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedConnector(null);
+                          openConnectModal();
+                        }}
+                        className="mt-2.5 inline-flex items-center gap-1 rounded-md bg-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-[var(--on-accent)] hover:bg-[var(--accent-hover)] cursor-pointer"
+                      >
+                        <Plus className="h-3 w-3" />
+                        Connect a Core Source →
+                      </button>
+                    </div>
+                  )}
 
                   <details className="rounded-lg border border-[var(--border)] bg-[var(--bg)]">
                     <summary className="cursor-pointer px-3 py-2 text-[11px] font-medium text-[var(--muted)] hover:text-[var(--text-strong)]">

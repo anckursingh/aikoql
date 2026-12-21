@@ -399,6 +399,14 @@ fn route_inner(
             need_auth()?;
             Ok(serde_json::json!({ "connectors": aikoql_p2_connectors::list_p2_connectors() }))
         }
+        ("POST", "/api/v1/sources/p2-connect") => {
+            need_auth()?;
+            let subj = scoped()?;
+            if !subj.roles.iter().any(|r| r == "admin") {
+                return Err("ACCESS_DENIED: admin role required to test/connect P2 sources".into());
+            }
+            crate::sources::p2_live::test_p2_connection(&args())
+        }
         ("POST", "/api/v1/sources/entity-related-docs") => {
             need_auth()?;
             crate::sources::resolve::tool_entity_related_docs(k, &args())
