@@ -2090,6 +2090,21 @@ pub(crate) fn handle_http(
             "application/javascript; charset=utf-8",
             studio::FABRIC_JS.to_string(),
         ),
+        "/studio-next" | "/studio-next/" => (
+            "200 OK",
+            "text/html; charset=utf-8",
+            studio::STUDIO_NEXT_HTML.to_string(),
+        ),
+        "/studio-next/assets/app.js" => (
+            "200 OK",
+            "application/javascript; charset=utf-8",
+            studio::STUDIO_NEXT_JS.to_string(),
+        ),
+        "/studio-next/assets/app.css" => (
+            "200 OK",
+            "text/css; charset=utf-8",
+            studio::STUDIO_NEXT_CSS.to_string(),
+        ),
         // PROD-4: three questions, three answers. Liveness consults no
         // state (the process answered); readiness is by traffic class —
         // a standby is ready for reads and not for writes.
@@ -2298,7 +2313,7 @@ pub(crate) fn handle_http(
     if let Some(c) = &set_cookie {
         resp.push_str(&format!("Set-Cookie: {c}\r\n"));
     }
-    if matches!(route, "/" | "/studio") {
+    if matches!(route, "/" | "/studio" | "/studio-next" | "/studio-next/") {
         for (k, v) in studio::STUDIO_HEADERS {
             resp.push_str(&format!("{}: {}\r\n", k, v));
         }

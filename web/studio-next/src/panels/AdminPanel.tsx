@@ -1,0 +1,250 @@
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import * as Tabs from "@radix-ui/react-tabs";
+import {
+  Users,
+  Shield,
+  ScrollText,
+  RefreshCw,
+  UserPlus,
+  AlertCircle,
+  Download,
+} from "lucide-react";
+import { apiGet, apiPost, normalizeRows } from "@/lib/api";
+import { downloadText } from "@/lib/utils";
+import { DataTable } from "@/components/DataTable";
+
+interface AdminPanelProps {
+  onNotify: (kind: "info" | "success" | "error", msg: string) => void;
+}
+
+export function AdminPanel({ onNotify }: AdminPanelProps) {
+  const [users, setUsers] = useState<Record<string, unknown>[]>([]);
+  const [auditRows, setAuditRows] = useState<Record<string, unknown>[]>([]);
+  const [license, setLicense] = useState<unknown>(null);
+  const [loading, setLoading] = useState(false);
+  const [usersError, setUsersError] = useState<string | null>(null);
+
+  const [newUser, setNewUser] = useState("");
+  const [newPass, setNewPass] = useState("");
+  const [newRoles, setNewRoles] = useState("viewer");
+  const [newTenants, setNewTenants] = useState("");
+  const [creating, setCreating] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setUsersError(null);
+    try {
+      const [uRes, aRes, lRes] = await Promise.allSettled([
+        apiGet<unknown>("/api/users"),
+        apiGet<unknown>("/api/v1/audit"),
+        apiGet<unknown>("/api/license"),
+      ]);
+      if (uRes.status === "fulfilled") {
+        const norm = normalizeRows(
+          (uRes.value as Record<string, unknown>)?.users ?? uRes.value
+        );
+        setUsers(norm.rows);
+      } else {
+        setUsers([]);
+        setUsersError(
+          uRes.reason instanceof Error
+            ? uRes.reason.message
+            : "User admin unavailable (requires admin role or license)."
+        );
+      }
+      if (aRes.status === "fulfilled") {
+        const norm = normalizeRows(aRes.value);
+        setAuditRows(norm.rows);
+      } else {
+        setAuditRows([]);
+      }
+      if (lRes.status === "fulfilled") {
+        setLicense(lRes.value);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const createUser = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!newUser.trim() || !newPass.trim()) return;
+    setCreating(true);
+    try {
+      const body: Record<string, unknown> = {
+        username: newUser.trim(),
+        password: newPass,
+        roles: newRoles
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean),
+      };
+      const tenants = newTenants
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (tenants.length > 0) body.tenants = tenants;
+      await apiPost("/api/users", body);
+      setNewUser("");
+      setNewPass("");
+      setNewTenants("");
+      onNotify("success", `Created user "${body.username}"`);
+      load();
+    } catch (err) {
+      onNotify(
+        "error",
+        err instanceof Error ? err.message : "Create user failed"
+      );
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-base font-semibold text-[var(--text-strong)]">
+            Users, Access &amp; Audit
+          </h2>
+          <p className="text-xs text-[var(--muted)]">
+            Manage RBAC users, tenant scopes, license state, and audit logs.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={load}
+          disabled={loading}
+          className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--text)] hover:border-[var(--border-strong)] cursor-pointer"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+          Refresh
+        </button>
+      </div>
+
+      <Tabs.Root defaultValue="users" className="space-y-4">
+        <Tabs.List className="flex flex-wrap gap-1 border-b border-[var(--border)]">
+          <Tabs.Trigger
+            value="users"
+            className="inline-flex items-center gap-1.5 border-b-2 border-transparent px-3 py-2 text-xs font-medium text-[var(--muted)] data-[state=active]:border-[var(--accent)] data-[state=active]:text-[var(--text-strong)] cursor-pointer"
+          >
+            <Users className="h-3.5 w-3.5" /> Users ({users.length})
+          </Tabs.Trigger>
+          <Tabs.Trigger
+            value="audit"
+            className="inline-flex items-center gap-1.5 border-b-2 border-transparent px-3 py-2 text-xs font-medium text-[var(--muted)] data-[state=active]:border-[var(--accent)] data-[state=active]:text-[var(--text-strong)] cursor-pointer"
+          >
+            <ScrollText className="h-3.5 w-3.5" /> Audit Log ({auditRows.length})
+          </Tabs.Trigger>
+          <Tabs.Trigger
+            value="license"
+            className="inline-flex items-center gap-1.5 border-b-2 border-transparent px-3 py-2 text-xs font-medium text-[var(--muted)] data-[state=active]:border-[var(--accent)] data-[state=active]:text-[var(--text-strong)] cursor-pointer"
+          >
+            <Shield className="h-3.5 w-3.5" /> License
+          </Tabs.Trigger>
+        </Tabs.List>
+
+        <Tabs.Content value="users" className="space-y-4">
+          {usersError && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-lg border border-[var(--amber)]/40 bg-[var(--amber-soft)] px-3.5 py-2.5 text-xs text-[var(--amber)]"
+            >
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{usersError}</span>
+            </div>
+          )}
+
+          <form
+            onSubmit={createUser}
+            className="grid grid-cols-1 gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:grid-cols-2 lg:grid-cols-5"
+          >
+            <input
+              value={newUser}
+              onChange={(e) => setNewUser(e.target.value)}
+              placeholder="Username"
+              required
+              className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-xs text-[var(--text-strong)]"
+            />
+            <input
+              type="password"
+              value={newPass}
+              onChange={(e) => setNewPass(e.target.value)}
+              placeholder="Password"
+              required
+              className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-xs text-[var(--text-strong)]"
+            />
+            <input
+              value={newRoles}
+              onChange={(e) => setNewRoles(e.target.value)}
+              placeholder="Roles (comma-sep)"
+              className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-xs text-[var(--text-strong)]"
+            />
+            <input
+              value={newTenants}
+              onChange={(e) => setNewTenants(e.target.value)}
+              placeholder="Tenants (optional)"
+              className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-xs text-[var(--text-strong)]"
+            />
+            <button
+              type="submit"
+              disabled={creating}
+              className="inline-flex items-center justify-center gap-1.5 rounded-md bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--on-accent)] hover:bg-[var(--accent-hover)] cursor-pointer disabled:opacity-50"
+            >
+              <UserPlus className="h-3.5 w-3.5" />
+              {creating ? "Creating..." : "Add user"}
+            </button>
+          </form>
+
+          <DataTable
+            rows={users}
+            exportName="aikoql-users"
+            emptyMessage="No users returned."
+            onNotify={onNotify}
+          />
+        </Tabs.Content>
+
+        <Tabs.Content value="audit" className="space-y-3">
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() =>
+                downloadText(
+                  "aikoql-audit.json",
+                  JSON.stringify(auditRows, null, 2),
+                  "application/json"
+                )
+              }
+              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--text)] cursor-pointer"
+            >
+              <Download className="h-3.5 w-3.5" /> Download Audit JSON
+            </button>
+          </div>
+          <DataTable
+            rows={auditRows}
+            exportName="aikoql-audit"
+            emptyMessage="No audit entries returned."
+            onNotify={onNotify}
+          />
+        </Tabs.Content>
+
+        <Tabs.Content value="license">
+          <div className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]">
+            <div className="border-b border-[var(--border)] px-3.5 py-2 text-xs font-semibold text-[var(--text-strong)]">
+              License Status
+            </div>
+            <pre className="max-h-72 overflow-auto bg-[var(--bg)] p-4 font-mono text-xs text-[var(--text)]">
+              {license !== null
+                ? JSON.stringify(license, null, 2)
+                : "No license info returned."}
+            </pre>
+          </div>
+        </Tabs.Content>
+      </Tabs.Root>
+    </div>
+  );
+}
