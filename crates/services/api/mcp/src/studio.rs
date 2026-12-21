@@ -991,6 +991,13 @@ pub(crate) const VIS_JS: &str = include_str!("../assets/studio/vis-network.js");
 /// http.rs, CSP-safe (no inline handlers; every server value through textContent).
 pub(crate) const FABRIC_JS: &str = include_str!("../assets/studio/fabric.js");
 
+/// Studio Next (React + Vite + TS + Tailwind + Radix + TanStack Table),
+/// strangler-routed at `/studio-next` with committed production assets.
+/// Embedded in the binary and served same-origin under `STUDIO_HEADERS`.
+pub(crate) const STUDIO_NEXT_HTML: &str = include_str!("../assets/studio-next/index.html");
+pub(crate) const STUDIO_NEXT_JS: &str = include_str!("../assets/studio-next/assets/app.js");
+pub(crate) const STUDIO_NEXT_CSS: &str = include_str!("../assets/studio-next/assets/app.css");
+
 /// Headers for the Studio page itself (`GET /` and `/studio`). Everything the
 /// page loads is same-origin (vendored scripts, `/api/*`), so scripts and
 /// connections are confined to the origin: an injected `<script src=evil>` or
@@ -2872,6 +2879,30 @@ mod tests {
         assert!(
             page.contains("/studio/assets/fabric.js"),
             "the panel script must be served from this origin"
+        );
+    }
+
+    #[test]
+    fn studio_next_assets_are_embedded_and_csp_safe() {
+        assert!(
+            STUDIO_NEXT_HTML.contains("/studio-next/assets/app.js"),
+            "Studio Next HTML must reference /studio-next/assets/app.js"
+        );
+        assert!(
+            STUDIO_NEXT_HTML.contains("/studio-next/assets/app.css"),
+            "Studio Next HTML must reference /studio-next/assets/app.css"
+        );
+        assert!(
+            !STUDIO_NEXT_HTML.contains("<script>"),
+            "Studio Next HTML must not contain inline scripts (CSP script-src 'self')"
+        );
+        assert!(
+            STUDIO_NEXT_JS.len() > 10_000,
+            "Studio Next JS bundle should be non-empty"
+        );
+        assert!(
+            STUDIO_NEXT_CSS.len() > 1_000,
+            "Studio Next CSS bundle should be non-empty"
         );
     }
 }
