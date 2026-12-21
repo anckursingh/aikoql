@@ -82,6 +82,7 @@ struct Parser<'a> {
     pos: usize,
     prefixes: BTreeMap<String, String>,
     constructs: usize,
+    depth: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -91,6 +92,7 @@ impl<'a> Parser<'a> {
             pos: 0,
             prefixes: BTreeMap::new(),
             constructs: 0,
+            depth: 0,
         }
     }
 
@@ -163,13 +165,25 @@ impl<'a> Parser<'a> {
         if triple {
             self.pos += 3;
             let start = self.pos;
-            while self.pos + 3 <= self.src.len() && &self.src[self.pos..self.pos + 3] != b"\"\"\"" {
+            let mut found = false;
+            while self.pos + 3 <= self.src.len() {
+                if &self.src[self.pos..self.pos + 3] == b"\"\"\"" {
+                    found = true;
+                    break;
+                }
                 self.pos += 1;
+            }
+            if !found {
+                return Err(Error::new(
+                    ErrorKind::Invalid,
+                    "TTL_SYNTAX",
+                    "unterminated triple-quoted string literal",
+                ));
             }
             let s = std::str::from_utf8(&self.src[start..self.pos])
                 .map_err(|_| Error::new(ErrorKind::Invalid, "TTL_UTF8", "invalid UTF-8 literal"))?;
-            self.pos = (self.pos + 3).min(self.src.len());
-            self.skip_literal_suffix();
+            self.pos += 3;
+            self.skip_literal_suffix()?;
             return Ok(s.to_string());
         }
         if !self.consume(b'"') {
@@ -179,13 +193,15 @@ impl<'a> Parser<'a> {
                 "expected '\"' for string literal",
             ));
         }
-        let mut out = String::new();
+        let mut out: Vec<u8> = Vec::new();
         while let Some(b) = self.peek() {
             self.pos += 1;
             match b {
                 b'"' => {
-                    self.skip_literal_suffix();
-                    return Ok(out);
+                    self.skip_literal_suffix()?;
+                    return String::from_utf8(out).map_err(|_| {
+                        Error::new(ErrorKind::Invalid, "TTL_UTF8", "invalid UTF-8 literal")
+                    });
                 }
                 b'\\' => {
                     let esc = self.peek().ok_or_else(|| {
@@ -193,15 +209,15 @@ impl<'a> Parser<'a> {
                     })?;
                     self.pos += 1;
                     match esc {
-                        b'n' => out.push('\n'),
-                        b'r' => out.push('\r'),
-                        b't' => out.push('\t'),
-                        b'"' => out.push('"'),
-                        b'\\' => out.push('\\'),
-                        other => out.push(other as char),
+                        b'n' => out.push(b'\n'),
+                        b'r' => out.push(b'\r'),
+                        b't' => out.push(b'\t'),
+                        b'"' => out.push(b'"'),
+                        b'\\' => out.push(b'\\'),
+                        other => out.push(other),
                     }
                 }
-                other => out.push(other as char),
+                other => out.push(other),
             }
         }
         Err(Error::new(
@@ -211,17 +227,18 @@ impl<'a> Parser<'a> {
         ))
     }
 
-    fn skip_literal_suffix(&mut self) {
+    fn skip_literal_suffix(&mut self) -> Result<(), Error> {
         if self.peek() == Some(b'@') {
             self.pos += 1;
             let _ = self.read_while(|b| b.is_ascii_alphanumeric() || b == b'-');
         } else if self.src[self.pos..].starts_with(b"^^") {
             self.pos += 2;
-            let _ = self.read_term_iri();
+            let _ = self.read_term_iri(false)?;
         }
+        Ok(())
     }
 
-    fn read_term_iri(&mut self) -> Result<String, Error> {
+    fn read_term_iri(&mut self, allow_rdf_type_shorthand: bool) -> Result<String, Error> {
         self.skip_ws();
         if self.peek() == Some(b'<') {
             return self.read_iri_ref();
@@ -240,14 +257,18 @@ impl<'a> Parser<'a> {
                 "expected IRI or prefixed name",
             ));
         }
-        if tok == "a" {
+        if allow_rdf_type_shorthand && tok == "a" {
             return Ok(RDF_TYPE.to_string());
         }
         if let Some((prefix, local)) = tok.split_once(':') {
             if let Some(base) = self.prefixes.get(prefix) {
                 return Ok(format!("{base}{local}"));
             }
-            return Ok(tok.to_string());
+            return Err(Error::new(
+                ErrorKind::Invalid,
+                "TTL_UNKNOWN_PREFIX",
+                "undeclared prefix in Turtle document",
+            ));
         }
         Ok(tok.to_string())
     }
@@ -257,6 +278,14 @@ impl<'a> Parser<'a> {
         match self.peek() {
             Some(b'"') => Ok(Term::Literal(self.read_string_literal()?)),
             Some(b'[') => {
+                self.depth += 1;
+                if self.depth > super::MAX_DEPTH {
+                    return Err(Error::new(
+                        ErrorKind::TooLarge,
+                        "TTL_TOO_DEEP",
+                        "blank-node nesting exceeds MAX_DEPTH",
+                    ));
+                }
                 self.pos += 1;
                 let preds = self.read_predicate_object_list(b']')?;
                 if !self.consume(b']') {
@@ -266,27 +295,54 @@ impl<'a> Parser<'a> {
                         "unterminated blank node '['",
                     ));
                 }
+                self.depth -= 1;
                 Ok(Term::Blank(preds))
             }
             Some(b'(') => {
-                // Skip RDF collection list as literal summary marker
                 self.pos += 1;
                 let mut depth = 1usize;
+                let mut in_str = false;
+                let mut escaped = false;
                 while let Some(b) = self.peek() {
                     self.pos += 1;
-                    if b == b'(' {
-                        depth += 1;
-                    } else if b == b')' {
-                        depth -= 1;
-                        if depth == 0 {
-                            break;
+                    if in_str {
+                        if escaped {
+                            escaped = false;
+                        } else if b == b'\\' {
+                            escaped = true;
+                        } else if b == b'"' {
+                            in_str = false;
                         }
+                        continue;
+                    }
+                    match b {
+                        b'"' => in_str = true,
+                        b'#' => {
+                            while let Some(c) = self.peek() {
+                                self.pos += 1;
+                                if c == b'\n' {
+                                    break;
+                                }
+                            }
+                        }
+                        b'(' => depth += 1,
+                        b')' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                return Ok(Term::Blank(BTreeMap::new()));
+                            }
+                        }
+                        _ => {}
                     }
                 }
-                Ok(Term::Blank(BTreeMap::new()))
+                Err(Error::new(
+                    ErrorKind::Invalid,
+                    "TTL_SYNTAX",
+                    "unterminated RDF collection '('",
+                ))
             }
             _ => {
-                let iri = self.read_term_iri()?;
+                let iri = self.read_term_iri(false)?;
                 Ok(Term::Iri(iri))
             }
         }
@@ -302,7 +358,7 @@ impl<'a> Parser<'a> {
             if self.peek() == Some(terminator) || self.peek().is_none() {
                 break;
             }
-            let pred = self.read_term_iri()?;
+            let pred = self.read_term_iri(true)?;
             loop {
                 let obj = self.read_object()?;
                 self.constructs += 1;
@@ -338,7 +394,12 @@ impl<'a> Parser<'a> {
             if self.peek().is_none() {
                 break;
             }
-            if self.src[self.pos..].starts_with(b"@prefix") {
+            if self.src[self.pos..].starts_with(b"@prefix")
+                && self
+                    .src
+                    .get(self.pos + 7)
+                    .is_some_and(|b| b.is_ascii_whitespace())
+            {
                 self.pos += 7;
                 self.skip_ws();
                 let prefix = self.read_while(|b| b != b':' && !b.is_ascii_whitespace());
@@ -351,18 +412,41 @@ impl<'a> Parser<'a> {
                 }
                 let iri = self.read_iri_ref()?;
                 self.prefixes.insert(prefix.to_string(), iri);
-                let _ = self.consume(b'.');
+                if !self.consume(b'.') {
+                    return Err(Error::new(
+                        ErrorKind::Invalid,
+                        "TTL_SYNTAX",
+                        "expected '.' after @prefix directive",
+                    ));
+                }
                 continue;
             }
-            if self.src[self.pos..].starts_with(b"@base") {
+            if self.src[self.pos..].starts_with(b"@base")
+                && self
+                    .src
+                    .get(self.pos + 5)
+                    .is_some_and(|b| b.is_ascii_whitespace() || *b == b'<')
+            {
                 self.pos += 5;
                 let _ = self.read_iri_ref()?;
-                let _ = self.consume(b'.');
+                if !self.consume(b'.') {
+                    return Err(Error::new(
+                        ErrorKind::Invalid,
+                        "TTL_SYNTAX",
+                        "expected '.' after @base directive",
+                    ));
+                }
                 continue;
             }
-            let subj = self.read_term_iri()?;
+            let subj = self.read_term_iri(false)?;
             let preds = self.read_predicate_object_list(b'.')?;
-            let _ = self.consume(b'.');
+            if !self.consume(b'.') {
+                return Err(Error::new(
+                    ErrorKind::Invalid,
+                    "TTL_SYNTAX",
+                    "expected '.' after triple statement",
+                ));
+            }
             let entry = graph.entry(subj).or_default();
             for (p, objs) in preds {
                 entry.entry(p).or_default().extend(objs);
@@ -577,6 +661,7 @@ pub fn import_turtle(
     }
 
     let _ = mapped_count;
+    super::check_import_mapping_keys(&def)?;
     let mut report = LossReport {
         format: Format::RdfTurtle.as_wire().into(),
         format_version: "1.1".into(),

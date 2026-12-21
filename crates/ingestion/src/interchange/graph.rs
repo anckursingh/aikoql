@@ -258,12 +258,17 @@ pub fn export(
             literal(&mut triples, &id, RDFS_COMMENT, description);
         }
         if let Some(domain) = &class.domain {
-            iri(
-                &mut triples,
-                &id,
-                SKOS_IN_SCHEME,
-                format!("{root}:domain:{}", hex(domain)),
-            );
+            let domain_iri = format!("{root}:domain:{}", hex(domain));
+            iri(&mut triples, &id, SKOS_IN_SCHEME, domain_iri.clone());
+            literal(&mut triples, &domain_iri, RDFS_LABEL, domain);
+        }
+        if class.classification.is_some() || class.sensitivity.is_some() {
+            report.losses.push(loss(
+                format!("/classes/{name}/governance"),
+                "class_governance",
+                Disposition::Dropped,
+                "GRAPH_GOVERNANCE_UNSUPPORTED",
+            ));
         }
         for property in &class.properties {
             iri(
@@ -314,7 +319,9 @@ pub fn export(
             || property.unit.is_some()
             || property.currency.is_some()
             || property.currency_property.is_some()
-            || property.decimal.is_some();
+            || property.decimal.is_some()
+            || property.classification.is_some()
+            || property.sensitivity.is_some();
         if has_extra_sem {
             report.losses.push(loss(
                 format!("/property_defs/{name}/semantics"),
@@ -370,6 +377,7 @@ pub fn export(
         }
         let has_extra_rel_sem = (rel.cardinality.is_some() && !functional_mapped)
             || rel.max_count.is_some()
+            || rel.dangling_policy.is_some()
             || !rel.extra.is_empty();
         if has_extra_rel_sem {
             report.losses.push(loss(
@@ -398,8 +406,8 @@ pub fn export(
         report.losses.push(loss(
             format!("/mappings/{index}"),
             "mappings",
-            Disposition::Mapped,
-            "RDF_OWL_DECLARATION",
+            Disposition::Approximated,
+            "AIKOQL_GRAPH_ANNOTATION",
         ));
     }
     for (section, count) in [

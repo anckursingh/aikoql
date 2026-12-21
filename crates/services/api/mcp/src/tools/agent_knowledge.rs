@@ -1015,12 +1015,18 @@ pub(crate) fn tool_validate_ontology(k: &Kernel, args: &J) -> Result<J, String> 
         })
         .collect();
     let health = aikoql_kernel::knowledge::ontology_health::evaluate_ontology_health(&def);
+    let valid = !diags.iter().any(|d| d.severity() == Severity::Error);
     let mut out = json!({
-        "valid": !diags.iter().any(|d| d.severity() == Severity::Error),
+        "valid": valid,
         "diagnostics": diagnostics,
         "metric_types": metric_types,
         "health": health,
     });
+    if !valid {
+        out["health_note"] = json!(
+            "Structural health score does not override Error diagnostics; fix diagnostics until valid=true."
+        );
+    }
     if let Some(id) = args.get("metric").and_then(|m| m.as_str()) {
         let l = def
             .lineage(id)

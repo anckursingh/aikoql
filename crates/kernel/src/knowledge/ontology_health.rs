@@ -104,7 +104,35 @@ pub fn evaluate_ontology_health(def: &OntologyDef) -> OntologyHealthReport {
     let mut classes_with_domain = 0usize;
     let mut classes_with_governance = 0usize;
 
-    let mapped_set: BTreeSet<&str> = def.mappings.iter().map(|m| m.class.as_str()).collect();
+    let mapped_set: BTreeSet<&str> = def
+        .mappings
+        .iter()
+        .filter(|m| !m.physical_type.trim().is_empty())
+        .map(|m| m.class.as_str())
+        .collect();
+    for m in &def.mappings {
+        if m.physical_type.trim().is_empty() {
+            issues.push(HealthIssue {
+                severity: HealthSeverity::Warn,
+                code: "HEALTH-MAP-EMPTY".into(),
+                element: format!("mapping:{}", m.class),
+                message: format!(
+                    "Mapping for class '{}' has an empty physical_type.",
+                    m.class
+                ),
+            });
+        } else if !def.classes.contains_key(&m.class) {
+            issues.push(HealthIssue {
+                severity: HealthSeverity::Warn,
+                code: "HEALTH-MAP-DANGLING".into(),
+                element: format!("mapping:{}", m.class),
+                message: format!(
+                    "Mapping references unknown class '{}' (physical_type '{}').",
+                    m.class, m.physical_type
+                ),
+            });
+        }
+    }
     let mut unmapped_classes = Vec::new();
     let mut mapped_classes = 0usize;
 
@@ -153,7 +181,7 @@ pub fn evaluate_ontology_health(def: &OntologyDef) -> OntologyHealthReport {
                 message: format!("Class '{name}' is not backed by any source mapping."),
             });
         }
-        for prop in &cls.properties {
+        for prop in cls.properties.iter().collect::<BTreeSet<_>>() {
             declared_class_props += 1;
             if def.property_defs.contains_key(prop) {
                 typed_class_props += 1;
@@ -178,6 +206,14 @@ pub fn evaluate_ontology_health(def: &OntologyDef) -> OntologyHealthReport {
         }
         if has_text(&rel.dangling_policy) {
             relationships_with_dangling_policy += 1;
+        } else {
+            let domain_label = rdomain.as_deref().unwrap_or("*");
+            issues.push(HealthIssue {
+                severity: HealthSeverity::Info,
+                code: "HEALTH-GOV-DANGLING-POLICY".into(),
+                element: format!("rel:{domain_label}.{rname}"),
+                message: format!("Relationship '{rname}' has no dangling_policy."),
+            });
         }
     }
 
@@ -258,7 +294,7 @@ pub fn evaluate_ontology_health(def: &OntologyDef) -> OntologyHealthReport {
     let rigor_num = relationships_with_cardinality + typed_class_props;
     let rigor_den = total_relationships + declared_class_props;
     let schema_rigor = if rigor_den == 0 && total_classes > 0 {
-        // Classes exist with no relationships or declared properties: partial credit only
+        // Classes exist with no relationships or declared properties: zero rigor score.
         0
     } else {
         ratio_points(rigor_num, rigor_den, 20)
