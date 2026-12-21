@@ -84,12 +84,16 @@ impl Server {
 }
 
 fn spawn(db: PathBuf, port: u16) -> Server {
+    let models = db.join("models");
     let child = Command::new(env!("CARGO_BIN_EXE_aikoql"))
         .arg("serve")
         .args(["--metrics-addr", &format!("127.0.0.1:{port}")])
         .args(["--tcp-token", "static-tok::admin"])
+        .arg("--model-dir")
+        .arg(&models)
         .arg(&db)
         .env("AIKOQL_ADMIN_PASSWORD", "oauth-pw")
+        .env("AIKOQL_MODEL_AUTO_INSTALL", "0")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

@@ -33,6 +33,7 @@ mod helpers;
 mod http;
 mod imports;
 mod ingest;
+mod intelligence;
 mod knowledge_runtime;
 mod license;
 mod mcp_http;

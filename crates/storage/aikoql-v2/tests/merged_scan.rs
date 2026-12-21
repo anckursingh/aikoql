@@ -80,6 +80,30 @@ fn steps() -> usize {
 /// surface: newest-layer-wins heads, tombstone suppression, prefix
 /// bounds, ascending order, across churning L0/L1 layer stacks.
 #[test]
+fn limited_scan_counts_live_rows_across_segment_and_memtable() {
+    let db = Db::open(Config::new(dir("merged-limited"))).unwrap();
+    db.put(b"type/a", b"stale").unwrap();
+    db.put(b"type/b", b"first").unwrap();
+    db.put(b"type/c", b"second").unwrap();
+    db.flush().unwrap();
+    db.delete(b"type/a").unwrap();
+    db.put(b"type/b", b"replaced").unwrap();
+    db.put(b"unrelated/d", b"outside").unwrap();
+    assert!(db
+        .scan_from_limit(b"type/", b"type/", 0)
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        db.scan_from_limit(b"type/", b"type/", 1).unwrap(),
+        vec![(b"type/b".to_vec(), b"replaced".to_vec())]
+    );
+    assert_eq!(
+        db.scan_from_limit(b"type/", b"type/c", 1).unwrap(),
+        vec![(b"type/c".to_vec(), b"second".to_vec())]
+    );
+}
+
+#[test]
 fn merged_iterator_correctness() {
     let steps = steps();
     const KEYS: usize = 40;

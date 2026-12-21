@@ -75,9 +75,26 @@ pub struct ReadPathStats {
     pub restart_parses: u64,
 }
 
+/// Cumulative structural work for `Db::get_object`. Snapshots are advisory
+/// under concurrent readers; callers can compare deltas in isolated runs.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ObjectLookupStats {
+    pub calls: u64,
+    /// Linear segment-ID comparisons. Zero while the direct path uses only
+    /// the routing table; any future scan must account for its comparisons.
+    pub segment_id_checks: u64,
+    /// Hash-table probes resolving a segment placement to its reader.
+    pub segment_index_lookups: u64,
+    pub fallback_segment_checks: u64,
+}
+
 /// The live counters — one per field, relaxed atomics (~ns overhead).
 #[derive(Debug, Default)]
 pub(crate) struct Stats {
+    pub(crate) object_lookup_calls: AtomicU64,
+    pub(crate) object_segment_id_checks: AtomicU64,
+    pub(crate) object_segment_index_lookups: AtomicU64,
+    pub(crate) object_fallback_segment_checks: AtomicU64,
     pub(crate) lookups: AtomicU64,
     pub(crate) memtable_lookup_ns: AtomicU64,
     pub(crate) memtable_hits: AtomicU64,
@@ -103,6 +120,15 @@ pub(crate) struct Stats {
 }
 
 impl Stats {
+    pub(crate) fn object_lookup_snapshot(&self) -> ObjectLookupStats {
+        ObjectLookupStats {
+            calls: self.object_lookup_calls.load(Ordering::Relaxed),
+            segment_id_checks: self.object_segment_id_checks.load(Ordering::Relaxed),
+            segment_index_lookups: self.object_segment_index_lookups.load(Ordering::Relaxed),
+            fallback_segment_checks: self.object_fallback_segment_checks.load(Ordering::Relaxed),
+        }
+    }
+
     pub(crate) fn snapshot(&self) -> ReadPathStats {
         ReadPathStats {
             lookups: self.lookups.load(Ordering::Relaxed),
@@ -403,6 +429,7 @@ impl ControlStats {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct DbStats {
     pub read: ReadPathStats,
+    pub object_lookup: ObjectLookupStats,
     pub write: WritePathStats,
     pub segments: SegmentStats,
     pub cache: crate::cache::CacheStats,

@@ -226,6 +226,20 @@ fn w31_comp_001_three_way_comparison() {
     run_comparison("001", &docs, &questions, true);
 }
 
+/// A broad-question slice of the existing union suite. Synthesis combines
+/// multiple independent facts, and longitudinal questions cover changes
+/// over time. Keep the original questions, judge, and evidence budget.
+#[test]
+fn w31_comp_broad_questions() {
+    let docs = union_docs();
+    let broad: Vec<_> = union_questions()
+        .into_iter()
+        .filter(|q| matches!(q.class, "W3" | "W12"))
+        .collect();
+    let classes = run_comparison("BROAD", &docs, &broad, false);
+    assert!(classes["W3"].n > 0 && classes["W12"].n > 0);
+}
+
 /// W31-COMP-002 — the frozen holdout pass (spec §7): same machinery, same
 /// judge, printed once and pinned into the evidence docs. No scoring
 /// threshold may ever live here — that would leak holdout signal into

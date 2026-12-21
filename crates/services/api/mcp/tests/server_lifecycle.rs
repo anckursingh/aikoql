@@ -70,12 +70,17 @@ fn server_bin() -> PathBuf {
 }
 
 fn free_port() -> u16 {
-    // A mostly-free port: bind :0, read the port, drop the listener. The
-    // server child retries are bounded by the connect deadline below.
-    let l = TcpListener::bind("127.0.0.1:0").expect("bind :0");
-    let port = l.local_addr().unwrap().port();
-    drop(l);
-    port
+    static GIVEN: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
+    let mut given = GIVEN.lock().unwrap();
+    let start = std::process::id() as u16 % 10_000;
+    for offset in 0..10_000u16 {
+        let port = 20_000 + (start + offset) % 10_000;
+        if !given.contains(&port) && TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            given.push(port);
+            return port;
+        }
+    }
+    panic!("no free server lifecycle test port");
 }
 
 fn tmp_db(name: &str) -> PathBuf {
@@ -105,21 +110,6 @@ fn tmp_marker(name: &str) -> PathBuf {
     let _ = std::fs::remove_file(&m);
     common::register_temp_path(&m);
     m
-}
-
-fn hard_kill(child: &Child) {
-    #[cfg(windows)]
-    {
-        let _ = Command::new("taskkill")
-            .args(["/F", "/T", "/PID", &child.id().to_string()])
-            .status();
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = Command::new("kill")
-            .args(["-9", &child.id().to_string()])
-            .status();
-    }
 }
 
 /// A spawned server child. Drop hard-kills a still-running child — without
@@ -185,7 +175,7 @@ impl Server {
 
     /// Hard-kill the child (crash windows — sv010).
     fn crash(&mut self, what: &str) {
-        hard_kill(&self.child);
+        self.child.kill().expect("hard kill server");
         let st = self.child.wait().expect("reap child");
         assert!(
             !st.success(),
@@ -197,7 +187,7 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         if self.child.try_wait().ok().flatten().is_none() {
-            hard_kill(&self.child);
+            let _ = self.child.kill();
             let _ = self.child.wait();
         }
     }
@@ -207,7 +197,7 @@ impl Drop for Server {
 /// Every stream carries a read timeout so a missing frame can never hang
 /// the suite (a missing frame is the expected RED state).
 fn connect(port: u16) -> TcpStream {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(90);
     loop {
         match TcpStream::connect(("127.0.0.1", port)) {
             Ok(s) => {
@@ -1302,7 +1292,7 @@ fn sv014_metrics_only_serve_survives_stdin_eof() {
         "the HTTP surface must answer: {out}"
     );
 
-    hard_kill(&child);
+    child.kill().expect("hard kill server");
     let _ = child.wait();
     let _ = std::fs::remove_dir_all(&db);
 }

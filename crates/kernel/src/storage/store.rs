@@ -71,6 +71,11 @@ pub trait StorageEngine: Send + Sync {
     /// support this (e.g. external
     /// stores without native prefix iteration) must document the limitation.
     fn scan(&self, prefix: &[u8]) -> KResult<Vec<(Vec<u8>, Vec<u8>)>>;
+    /// Prefix scan that stops after at most `limit` live entries. Hosts that
+    /// require bounded scanning must not silently fall back to a full scan.
+    fn scan_limit(&self, _prefix: &[u8], _limit: usize) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
+        Err(KError::UnsupportedOperation("bounded prefix scan".into()))
+    }
     /// P4-M4 — bounded forward seek: ascending entries with the given
     /// prefix whose keys are at or after `start`.
     ///
@@ -173,9 +178,14 @@ impl StorageEngine for MemoryEngine {
     }
 
     fn scan(&self, prefix: &[u8]) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
+        self.scan_limit(prefix, usize::MAX)
+    }
+
+    fn scan_limit(&self, prefix: &[u8], limit: usize) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
         let m = self.map.read().map_err(|_| poisoned())?;
         Ok(m.range(prefix.to_vec()..)
             .take_while(|(k, _)| k.starts_with(prefix))
+            .take(limit)
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect())
     }

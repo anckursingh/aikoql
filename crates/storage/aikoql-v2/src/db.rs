@@ -56,8 +56,8 @@ use crate::segment::{
     SegmentAttach, SegmentEntry, SegmentReader, SegmentWriter, FLAG_DELETE, FLAG_PUT,
 };
 use crate::stats::{
-    record_latency_us, ControlStats, DbStats, ReadPathStats, ReadTraceRecord, SegmentStats, Stats,
-    WriteStats,
+    record_latency_us, ControlStats, DbStats, ObjectLookupStats, ReadPathStats, ReadTraceRecord,
+    SegmentStats, Stats, WriteStats,
 };
 use crate::wal::{encode_frame, replay_frames, replay_reader, Op, WalFrame};
 use aikoql_kernel::knowledge::kom::sha256;
@@ -252,6 +252,12 @@ pub(crate) struct State {
     /// compaction — snapshot semantics by construction.
     segments: Arc<Vec<Arc<SegmentReader>>>,
     segment_records: Vec<SegmentRecord>,
+    /// Segment ID → position in `segments`, updated in the same publication
+    /// lock as the reader vector. Direct object reads avoid an O(segments) scan.
+    segment_positions: HashMap<u64, usize>,
+    /// Validated sorted L1 prefix length. None keeps the legacy full scan
+    /// for a manifest whose levels or key ranges cannot be routed safely.
+    l1_routed_prefix: Option<usize>,
     /// P5-M40 — the authoritative L0/L1 backlog (updated at open/flush/
     /// compaction; the write trigger reads these in O(1) instead of
     /// rescanning segment_records). Parity with the scan_l0 debug
@@ -884,6 +890,13 @@ impl Db {
             immutables: vec![],
             flush_broken: None,
             segments: Arc::new(segments),
+            segment_positions: manifest
+                .segments
+                .iter()
+                .enumerate()
+                .map(|(i, rec)| (rec.segment_id, i))
+                .collect(),
+            l1_routed_prefix: routed_l1_prefix(&manifest.segments),
             segment_records: manifest.segments,
             l0_count,
             l0_bytes,
@@ -1012,6 +1025,7 @@ impl Db {
         drop(state);
         DbStats {
             read: self.stats.snapshot(),
+            object_lookup: self.stats.object_lookup_snapshot(),
             write: self.wstats.snapshot(self.fsyncs.load(Ordering::SeqCst)),
             segments: SegmentStats {
                 count,
@@ -1688,6 +1702,9 @@ impl Db {
     /// rid-filtered bounded probe, newest-first; the object's own tombstone
     /// on disk shadows (None), and v1/v2 segments hold no rid rows.
     pub fn get_object(&self, oid: ObjectId, key: &[u8]) -> Result<Option<Vec<u8>>, FormatError> {
+        self.stats
+            .object_lookup_calls
+            .fetch_add(1, Ordering::Relaxed);
         let Some(lid) = LocalIdentityDirectory::new(self).resolve(oid)? else {
             return Ok(None); // never created — not a read error
         };
@@ -1703,16 +1720,18 @@ impl Db {
         // hide in a memtable. An anchor that doesn't answer (pre-v4
         // segment, stale, or another key of a multi-key object) falls back
         // to the rid-filtered scan, which answers every case.
-        let (mem_hit, segments, direct) = {
+        let (mem_hit, segments, l1_prefix, direct, index_lookups) = {
             let state = self.state.read().unwrap();
-            let direct = match state.placements.get(&rid) {
-                Some(Placement::Segment(loc)) => state
-                    .segment_records
-                    .iter()
-                    .position(|r| r.segment_id == loc.segment_id.0)
-                    .and_then(|i| state.segments.get(i).cloned())
-                    .map(|seg| (seg, *loc)),
-                _ => None,
+            let (direct, index_lookups) = match state.placements.get(&rid) {
+                Some(Placement::Segment(loc)) => (
+                    state
+                        .segment_positions
+                        .get(&loc.segment_id.0)
+                        .and_then(|i| state.segments.get(*i).cloned())
+                        .map(|seg| (seg, *loc)),
+                    1,
+                ),
+                _ => (None, 0),
             };
             // A Segment placement means no newer row can hide in a
             // memtable; otherwise probe both — a hit (a tombstone too)
@@ -1728,8 +1747,17 @@ impl Db {
                     .rev()
                     .find_map(|mem| mem.get_by_rid(key, rid).map(|e| e.value.clone()))
             };
-            (mem_hit, Arc::clone(&state.segments), direct)
+            (
+                mem_hit,
+                Arc::clone(&state.segments),
+                state.l1_routed_prefix,
+                direct,
+                index_lookups,
+            )
         };
+        self.stats
+            .object_segment_index_lookups
+            .fetch_add(index_lookups, Ordering::Relaxed);
         if let Some(v) = mem_hit {
             return Ok(v);
         }
@@ -1742,16 +1770,37 @@ impl Db {
                 });
             }
         }
-        for seg in segments.iter().rev() {
-            if let Some(e) = seg.get_by_rid(key, rid)? {
-                return Ok(if e.flags & FLAG_DELETE != 0 {
-                    None
-                } else {
-                    Some(e.value)
-                });
+        let mut fallback_checks = 0;
+        let result = (|| {
+            let (l0, l1) = match l1_prefix {
+                Some(prefix) if prefix <= segments.len() => {
+                    let (l1, l0) = segments.split_at(prefix);
+                    let (start, end) = l1_candidate_bounds(l1, key);
+                    (l0, &l1[start..end])
+                }
+                _ => (&segments[..], &segments[..0]),
+            };
+            for seg in l0
+                .iter()
+                .rev()
+                .filter(|seg| key_in_segment(seg, key))
+                .chain(l1.iter().rev())
+            {
+                fallback_checks += 1;
+                if let Some(e) = seg.get_by_rid(key, rid)? {
+                    return Ok(if e.flags & FLAG_DELETE != 0 {
+                        None
+                    } else {
+                        Some(e.value)
+                    });
+                }
             }
-        }
-        Ok(None)
+            Ok(None)
+        })();
+        self.stats
+            .object_fallback_segment_checks
+            .fetch_add(fallback_checks, Ordering::Relaxed);
+        result
     }
 
     /// SE2-M30 — ObjectId → LogicalId (spec §9.1, the Db-level surface;
@@ -1838,6 +1887,19 @@ impl Db {
         )
     }
 
+    /// True when at least one object-scoped identity entry exists in this shard.
+    pub fn has_objects(&self) -> bool {
+        !self.state.read().unwrap().identity.is_empty()
+    }
+
+    /// Resident bytes used by the segment-ID routing table (allocator
+    /// overhead excluded), using the same capacity estimate as directories.
+    pub fn segment_index_resident_bytes(&self) -> usize {
+        let s = self.state.read().unwrap();
+        let cap = s.segment_positions.capacity();
+        cap * std::mem::size_of::<(u64, usize)>() + (cap / 14 + 1) * 16
+    }
+
     /// Newest layer wins: active → immutables → segments (all newest
     /// first). A tombstone in a newer layer shadows an older value.
     /// SE2-M8: the Db-level read-path counters are recorded here — the
@@ -1896,8 +1958,8 @@ impl Db {
         let mut first_pos: HashMap<&[u8], usize> = HashMap::with_capacity(keys.len());
         let mut unique: Vec<usize> = Vec::with_capacity(keys.len());
         for (pos, key) in keys.iter().enumerate() {
-            if !first_pos.contains_key(key) {
-                first_pos.insert(key, pos);
+            if let std::collections::hash_map::Entry::Vacant(e) = first_pos.entry(key) {
+                e.insert(pos);
                 unique.push(pos);
             }
         }
@@ -1911,7 +1973,7 @@ impl Db {
         // per-resolution O(B) retain (O(B²) worst case per segment pass)
         // becomes one O(B) compaction at the end of each pass.
         let mut resolved: Vec<bool> = vec![false; keys.len()];
-        let (mut remaining, segments) = {
+        let (mut remaining, segments, l1_routed_prefix) = {
             let t_lock = Instant::now();
             let state = self.state.read().unwrap();
             self.stats
@@ -1934,14 +1996,20 @@ impl Db {
             self.stats
                 .memtable_lookup_ns
                 .fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
-            (remaining, Arc::clone(&state.segments))
+            (
+                remaining,
+                Arc::clone(&state.segments),
+                state.l1_routed_prefix,
+            )
         };
         // SE2-M22 parity — one key hash per unique key, shared by every
         // segment's bloom probe. R4-P2-02 — the cache is positional: a
         // dense input position indexes a Vec directly (one allocation,
         // no per-probe hashing), the same shape as `resolved`.
         let mut bloom_hashes: Vec<Option<(u64, u64)>> = vec![None; keys.len()];
-        for seg in segments.iter().rev() {
+        let segment_indices = batch_segment_indices(&segments, l1_routed_prefix, keys, &remaining);
+        for segment_index in segment_indices.into_iter().rev() {
+            let seg = &segments[segment_index];
             self.stats
                 .segments_considered
                 .fetch_add(1, Ordering::Relaxed);
@@ -2009,7 +2077,7 @@ impl Db {
 
     fn get_inner(&self, key: &[u8]) -> Result<Option<Vec<u8>>, FormatError> {
         self.stats.lookups.fetch_add(1, Ordering::Relaxed);
-        let segments = {
+        let (segments, l1_routed_prefix) = {
             let t_lock = Instant::now();
             let state = self.state.read().unwrap();
             self.stats
@@ -2050,26 +2118,37 @@ impl Db {
             self.stats
                 .lock_hold_ns
                 .fetch_add(t_hold.elapsed().as_nanos() as u64, Ordering::Relaxed);
-            Arc::clone(&state.segments)
+            (Arc::clone(&state.segments), state.l1_routed_prefix)
         };
         // SE2-M22 — one key hash per get, shared by every segment's bloom
         // probe (the per-segment re-hash was ~5-7 sha256s per get). Computed
         // inside the first segment's probe timer so the bloom row keeps
         // meaning "all bloom work for this get" (the M21 accounting pins).
         let mut bloom_hash: Option<(u64, u64)> = None;
-        for seg in segments.iter().rev() {
+        let (l0, l1) = match l1_routed_prefix {
+            Some(prefix) if prefix <= segments.len() => {
+                let (l1, l0) = segments.split_at(prefix);
+                let (start, end) = l1_candidate_bounds(l1, key);
+                (l0, &l1[start..end])
+            }
+            _ => (&segments[..], &segments[..0]),
+        };
+        let mut l0_skipped = 0u64;
+        for seg in l0
+            .iter()
+            .rev()
+            .filter(|seg| {
+                let keep = key_in_segment(seg, key);
+                if !keep {
+                    l0_skipped += 1;
+                }
+                keep
+            })
+            .chain(l1.iter().rev())
+        {
             self.stats
                 .segments_considered
                 .fetch_add(1, Ordering::Relaxed);
-            // SE2-M9 — key-range skip: a segment whose [key_min, key_max]
-            // excludes the target cannot hold it; skip before the bloom is
-            // even probed. Considered counts the iteration.
-            if key < seg.key_min() || key > seg.key_max() {
-                self.stats
-                    .segments_range_skipped
-                    .fetch_add(1, Ordering::Relaxed);
-                continue;
-            }
             // SE2-M7 — bloom pre-check: false positives possible, false
             // negatives never (M1 pin), so skipping a segment the bloom
             // rejects is answer-preserving; it just saves the probe.
@@ -2090,12 +2169,28 @@ impl Db {
                 .segments_index_searched
                 .fetch_add(1, Ordering::Relaxed);
             if let Some(e) = seg.get(key)? {
+                if l0_skipped > 0 {
+                    self.stats
+                        .segments_considered
+                        .fetch_add(l0_skipped, Ordering::Relaxed);
+                    self.stats
+                        .segments_range_skipped
+                        .fetch_add(l0_skipped, Ordering::Relaxed);
+                }
                 return Ok(if e.flags & FLAG_DELETE != 0 {
                     None // tombstone: shadow everything older
                 } else {
                     Some(e.value)
                 });
             }
+        }
+        if l0_skipped > 0 {
+            self.stats
+                .segments_considered
+                .fetch_add(l0_skipped, Ordering::Relaxed);
+            self.stats
+                .segments_range_skipped
+                .fetch_add(l0_skipped, Ordering::Relaxed);
         }
         Ok(None)
     }
@@ -2106,6 +2201,11 @@ impl Db {
     /// included — a compaction's I/O is not a point read).
     pub fn read_path_stats(&self) -> ReadPathStats {
         self.stats.snapshot()
+    }
+
+    /// Structural work performed by direct object reads since open.
+    pub fn object_lookup_stats(&self) -> ObjectLookupStats {
+        self.stats.object_lookup_snapshot()
     }
 
     /// P4-M5 — records currently held by the read trace (0 while disabled).
@@ -2142,7 +2242,21 @@ impl Db {
     /// heads below it are skipped, so a tail read costs O(tail), not
     /// O(prefix) — the kernel's journal replay depends on it (sf001).
     pub fn scan_from(&self, prefix: &[u8], start: &[u8]) -> Result<Vec<ScanRow>, FormatError> {
-        Ok(self.merge_from(prefix, start, usize::MAX)?.0)
+        Ok(self.merge_from(prefix, start, usize::MAX, usize::MAX)?.0)
+    }
+
+    pub fn scan_from_limit(
+        &self,
+        prefix: &[u8],
+        start: &[u8],
+        limit: usize,
+    ) -> Result<Vec<ScanRow>, FormatError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        // One merge sees one storage snapshot, including when tombstones
+        // consume entries before the result limit is reached.
+        Ok(self.merge_from(prefix, start, limit, usize::MAX)?.0)
     }
 
     /// Greatest live byte row under `prefix` at or before `at`. Each layer
@@ -2193,7 +2307,8 @@ impl Db {
         let mut start = after.map_or_else(|| prefix.to_vec(), successor);
         let mut out = Vec::new();
         while out.len() < limit {
-            let (rows, horizon) = self.merge_from(prefix, &start, limit - out.len())?;
+            let remaining = limit - out.len();
+            let (rows, horizon) = self.merge_from(prefix, &start, remaining, remaining)?;
             out.extend(rows);
             // rows stopped at a memtable's last copied head: go on past it
             match horizon {
@@ -2213,6 +2328,7 @@ impl Db {
         prefix: &[u8],
         start: &[u8],
         limit: usize,
+        mem_limit: usize,
     ) -> Result<(Vec<ScanRow>, Option<Vec<u8>>), FormatError> {
         let start = start.max(prefix);
         let end = prefix_end(prefix);
@@ -2231,7 +2347,7 @@ impl Db {
                 let mut heads = mem
                     .prefix_heads_from(prefix, start)
                     .map(|(k, e)| (k.to_vec(), e.value.clone()));
-                let run: Vec<MergeEntry> = heads.by_ref().take(limit).collect();
+                let run: Vec<MergeEntry> = heads.by_ref().take(mem_limit).collect();
                 if heads.next().is_some() {
                     let last = &run.last().expect("limit > 0").0;
                     if horizon.as_ref().is_none_or(|h| last < h) {
@@ -2498,6 +2614,7 @@ impl Db {
         // authoritative backlog (O(flushed), never O(all segments)).
         state.l0_count += records.len();
         state.l0_bytes += records.iter().map(|r| r.file_size).sum::<u64>();
+        let previous_segment_count = state.segment_records.len();
         state.segment_records.extend(records);
         // SE2-M34 — every flushed replica publishes its Segment placement
         // in the SAME window as its segment (the §23 order): the anchor is
@@ -2643,6 +2760,10 @@ impl Db {
         // make_mut: in-flight gets holding a clone keep their snapshot —
         // the new segments land in the fresh vec only.
         Arc::make_mut(&mut state.segments).extend(new_segments);
+        for i in previous_segment_count..state.segment_records.len() {
+            let segment_id = state.segment_records[i].segment_id;
+            state.segment_positions.insert(segment_id, i);
+        }
         // in the same lock as the attach: the flushed memtables leave only now (a rotate behind them stays)
         state
             .immutables
@@ -3143,6 +3264,12 @@ fn compact_impl(
     // references an obsolete segment keeps its data alive (the
     // Arc<Segment> lifetime guarantee, via the OS).
     st.segments = Arc::new(new_segments);
+    st.segment_positions = new_records
+        .iter()
+        .enumerate()
+        .map(|(i, rec)| (rec.segment_id, i))
+        .collect();
+    st.l1_routed_prefix = routed_l1_prefix(&new_records);
     st.segment_records = new_records;
     // P5-M40 — recompute the authoritative backlog (O(segments) once per
     // merge, never per write). Same scan_l0 code the debug validator
@@ -3206,6 +3333,96 @@ fn compact_impl(
         .compact_publish_ns
         .fetch_add(publish, Ordering::Relaxed);
     Ok(stats)
+}
+
+/// Route only a sorted L1 prefix whose ranges never overlap beyond an
+/// equal-key boundary. Older or unusual manifests use the full scan.
+fn routed_l1_prefix(records: &[SegmentRecord]) -> Option<usize> {
+    let prefix = records.iter().take_while(|r| r.level == 1).count();
+    let l1 = &records[..prefix];
+    let ordered = l1.iter().all(|r| r.key_min <= r.key_max)
+        && l1.windows(2).all(|pair| pair[0].key_max <= pair[1].key_min);
+    (ordered && records[prefix..].iter().all(|r| r.level == 0)).then_some(prefix)
+}
+
+fn l1_candidate_bounds(l1: &[Arc<SegmentReader>], key: &[u8]) -> (usize, usize) {
+    let end = l1.partition_point(|seg| seg.key_min() <= key);
+    let start = l1[..end].partition_point(|seg| seg.key_max() < key);
+    (start, end)
+}
+
+fn key_in_segment(seg: &SegmentReader, key: &[u8]) -> bool {
+    key >= seg.key_min() && key <= seg.key_max()
+}
+
+fn any_key_in_segment(seg: &SegmentReader, keys: &[&[u8]], remaining: &[usize]) -> bool {
+    remaining.iter().any(|&pos| key_in_segment(seg, keys[pos]))
+}
+
+fn batch_segment_indices(
+    segments: &[Arc<SegmentReader>],
+    l1_routed_prefix: Option<usize>,
+    keys: &[&[u8]],
+    remaining: &[usize],
+) -> Vec<usize> {
+    let Some(prefix) = l1_routed_prefix.filter(|&p| p <= segments.len()) else {
+        // SCALE-04: even when the manifest is not a sorted non-overlapping L1 prefix
+        // (uncompacted L0, interleaved levels, or overlapping L1), prune segments whose
+        // key range covers none of the requested keys while preserving ascending order
+        // (so callers still iterate newest-first).
+        return segments
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, seg)| any_key_in_segment(seg, keys, remaining).then_some(idx))
+            .collect();
+    };
+    let l1 = &segments[..prefix];
+    let mut candidates = Vec::new();
+    for &pos in remaining {
+        let (start, end) = l1_candidate_bounds(l1, keys[pos]);
+        candidates.extend(start..end);
+    }
+    candidates.sort_unstable();
+    candidates.dedup();
+    // SCALE-04: prune trailing L0 segments that do not overlap any requested key.
+    for (offset, seg) in segments[prefix..].iter().enumerate() {
+        if any_key_in_segment(seg, keys, remaining) {
+            candidates.push(prefix + offset);
+        }
+    }
+    candidates
+}
+
+#[cfg(test)]
+mod l1_router_tests {
+    use super::{routed_l1_prefix, SegmentRecord};
+
+    fn record(level: u8, min: &[u8], max: &[u8]) -> SegmentRecord {
+        SegmentRecord {
+            segment_id: 0,
+            level,
+            key_min: min.to_vec(),
+            key_max: max.to_vec(),
+            seq_lo: 0,
+            seq_hi: 0,
+            record_count: 0,
+            file_size: 0,
+            checksum: 0,
+        }
+    }
+
+    #[test]
+    fn routing_falls_back_for_overlap_or_interleaved_levels() {
+        let a = record(1, b"a", b"c");
+        let b = record(1, b"c", b"e");
+        let l0 = record(0, b"a", b"z");
+        assert_eq!(
+            routed_l1_prefix(&[a.clone(), b.clone(), l0.clone()]),
+            Some(2)
+        );
+        assert_eq!(routed_l1_prefix(&[a.clone(), record(1, b"b", b"d")]), None);
+        assert_eq!(routed_l1_prefix(&[a, l0, b]), None);
+    }
 }
 
 /// P5-M40 — the backlog recomputation, now the DEBUG VALIDATOR (the

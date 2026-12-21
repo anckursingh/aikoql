@@ -3,7 +3,7 @@
  "api_major": 1,
  "minimum_server_version": "0.5.2",
  "server_version": "0.5.2",
- "digest": "sha256:fb457172e3aa3e9ba4703e6e322fbe507318bb9b62b2f4155ce2e59841ee0300",
+ "digest": "sha256:33adb7637ca7d5776731b6d3efbff82020117fca7ba4d9d62a0ffe467dc90bc9",
  "tools": [
   {
    "name": "abi_version",
@@ -1667,6 +1667,78 @@
     },
     "required": [
      "type_name"
+    ],
+    "type": "object"
+   }
+  },
+  {
+   "name": "intelligence_query",
+   "description": "Generate and preflight a governed, read-only KOQL query. MCP supports preview only. Requires the configured [chat] model.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "clarification_answers": {
+      "type": "object"
+     },
+     "clarification_token": {
+      "maxLength": 512,
+      "type": "string"
+     },
+     "client_request_id": {
+      "maxLength": 128,
+      "type": "string"
+     },
+     "conversation_ref": {
+      "maxLength": 256,
+      "type": "string"
+     },
+     "include_explain": {
+      "type": "boolean"
+     },
+     "include_query": {
+      "type": "boolean"
+     },
+     "locale": {
+      "maxLength": 35,
+      "type": "string"
+     },
+     "max_rows": {
+      "maximum": 1000,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "mode": {
+      "enum": [
+       "preview"
+      ],
+      "type": "string"
+     },
+     "question": {
+      "maxLength": 8000,
+      "minLength": 1,
+      "type": "string"
+     },
+     "response_format": {
+      "enum": [
+       "structured"
+      ],
+      "type": "string"
+     },
+     "schema_version": {
+      "enum": [
+       "2.0.0"
+      ],
+      "type": "string"
+     },
+     "time_zone": {
+      "maxLength": 64,
+      "type": "string"
+     }
+    },
+    "required": [
+     "schema_version",
+     "question",
+     "mode"
     ],
     "type": "object"
    }

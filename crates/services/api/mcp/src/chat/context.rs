@@ -1,8 +1,14 @@
 //! Retrieved facts: rendering, secret scrubbing, bounded context, and the
 //! tenant-scoped retrieval fallback.
 
+use crate::tools::doc_graph::{
+    adjacent_chunk, first_chunk_for_document, DOC_TYPES, T_CHUNK, T_ENTITY, T_FACT, T_FRAGMENT,
+    T_PAGE,
+};
 use crate::{json, Kernel};
+use aikoql_kernel::KnowledgeObject;
 use std::collections::BTreeSet;
+use std::ops::Range;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Fact {
@@ -25,6 +31,13 @@ const MAX_TEXT_CHARS: usize = 480;
 /// padding after every word), which cost a fifth of the budget per word.
 fn collapse(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn exceeds_excerpt_window(text: &str) -> bool {
+    text.split_whitespace()
+        .flat_map(|word| word.chars().chain(std::iter::once(' ')))
+        .nth(MAX_TEXT_CHARS + 1)
+        .is_some()
 }
 
 /// A word as a search term: lowercase, edge punctuation trimmed.
@@ -63,6 +76,11 @@ fn window(text: &str, terms: &BTreeSet<String>) -> String {
         return text;
     }
     let words: Vec<&str> = text.split(' ').collect();
+    let selected = window_range(&words, terms, 0);
+    format_window(&words, selected)
+}
+
+fn window_range(words: &[&str], terms: &BTreeSet<String>, fallback: usize) -> Range<usize> {
     let width = |w: &str| w.chars().count() + 1;
     let hit = |w: &str| terms.contains(&term(w));
     let mut best: Option<(usize, usize, usize)> = None; // (distinct hits, start, end)
@@ -89,7 +107,7 @@ fn window(text: &str, terms: &BTreeSet<String>) -> String {
     let matched: Vec<usize> = (run_start..run_end).filter(|&i| hit(words[i])).collect();
     let centre = match (matched.first(), matched.last()) {
         (Some(&a), Some(&b)) => (a + b) / 2,
-        _ => run_start,
+        _ => fallback,
     };
     let (mut start, mut end, mut len) = (centre, centre + 1, width(words[centre]));
     loop {
@@ -107,14 +125,70 @@ fn window(text: &str, terms: &BTreeSet<String>) -> String {
             break;
         }
     }
-    let mut out = words[start..end].join(" ");
-    if start > 0 {
+    start..end
+}
+
+fn format_window(words: &[&str], selected: Range<usize>) -> String {
+    let mut out = words[selected.clone()].join(" ");
+    if selected.start > 0 {
         out = format!("\u{2026}{out}");
     }
-    if end < words.len() {
+    if selected.end < words.len() {
         out.push('\u{2026}');
     }
     out
+}
+
+/// Use spare context to cover the top passage when all passage hits are from
+/// one document. Start near the matching window, then sample unseen ranges.
+fn extend_single_passage(
+    facts: &mut Vec<Fact>,
+    (koid, ty, text): (&str, &str, &str),
+    terms: &BTreeSet<String>,
+    mut budget: usize,
+) {
+    let text = collapse(&aikoql_ingestion::redact_text(text));
+    if text.chars().count() <= MAX_TEXT_CHARS {
+        return;
+    }
+    let words: Vec<_> = text.split(' ').collect();
+    let first = window_range(&words, terms, 0);
+    let mut unseen = vec![0..first.start, first.end..words.len()];
+    let mut next_to_match = true;
+    while budget > 0 && facts.len() < MAX_FACTS {
+        let Some((index, range)) = unseen.iter().enumerate().max_by_key(|(_, r)| r.len()) else {
+            break;
+        };
+        if range.is_empty() {
+            break;
+        }
+        let range = unseen.swap_remove(index);
+        let fallback = if !next_to_match {
+            range.len() / 2
+        } else if range.start >= first.end {
+            0
+        } else {
+            range.len() - 1
+        };
+        next_to_match = false;
+        let next = window_range(&words[range.clone()], terms, fallback);
+        let next = range.start + next.start..range.start + next.end;
+        let statement = format!("{ty}: {}", format_window(&words, next.clone()));
+        push_fact(facts, &mut budget, koid, &statement);
+        unseen.extend([range.start..next.start, next.end..range.end]);
+    }
+}
+
+fn push_fact(out: &mut Vec<Fact>, budget: &mut usize, koid: &str, statement: &str) {
+    let statement: String = aikoql_ingestion::redact_text(statement)
+        .chars()
+        .take(*budget)
+        .collect();
+    *budget -= statement.chars().count();
+    out.push(Fact {
+        koid: koid.to_string(),
+        statement,
+    });
 }
 
 /// Ingestion bookkeeping that tells a model nothing about the subject.
@@ -132,6 +206,8 @@ pub(crate) fn facts_from_rows(rows: &serde_json::Value, question: &str) -> Vec<F
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     let mut budget = MAX_CONTEXT_CHARS;
+    let mut extra_passage = None;
+    let mut document_count = 0;
     for row in rows.as_array().into_iter().flatten() {
         if out.len() == MAX_FACTS || budget == 0 {
             break;
@@ -145,17 +221,43 @@ pub(crate) fn facts_from_rows(rows: &serde_json::Value, question: &str) -> Vec<F
         if passage.is_some_and(|p| !seen.insert(p)) {
             continue;
         }
-        let statement: String = aikoql_ingestion::redact_text(&statement)
-            .chars()
-            .take(budget)
-            .collect();
-        budget -= statement.chars().count();
-        out.push(Fact {
-            koid: koid.to_string(),
-            statement,
-        });
+        if let Some((ty, text)) = document_text(row) {
+            document_count += 1;
+            let document = row["properties"]["document"].as_str();
+            let tenant = row["tenant"].as_str();
+            extra_passage = match (document_count, extra_passage) {
+                (1, _) => Some((document, tenant, (koid, ty, text))),
+                (_, Some((Some(previous), previous_tenant, prior)))
+                    if document == Some(previous) && tenant == previous_tenant =>
+                {
+                    let passage = if exceeds_excerpt_window(prior.2) {
+                        prior
+                    } else {
+                        (koid, ty, text)
+                    };
+                    Some((document, tenant, passage))
+                }
+                _ => None,
+            };
+        }
+        push_fact(&mut out, &mut budget, koid, &statement);
+    }
+    if let Some((_, _, passage)) = extra_passage {
+        extend_single_passage(&mut out, passage, &terms, budget);
     }
     out
+}
+
+fn document_text(row: &serde_json::Value) -> Option<(&str, &str)> {
+    let ty = row.get("type_name")?.as_str()?;
+    if !matches!(ty, T_PAGE | T_CHUNK | T_FRAGMENT) {
+        return None;
+    }
+    let text = row.get("properties")?.get("text")?.as_str()?;
+    if text.trim().is_empty() {
+        return None;
+    }
+    Some((ty, text))
 }
 
 /// The statement, and for a passage of a document its duplicate key: the
@@ -181,13 +283,19 @@ fn render(row: &serde_json::Value, terms: &BTreeSet<String>) -> Option<(String, 
     let label = ["name", "title", "label"]
         .iter()
         .find_map(|k| props.get(*k).and_then(|v| v.as_str()));
-    if label.is_none() {
+    let is_document_passage = matches!(ty, T_PAGE | T_CHUNK | T_FRAGMENT);
+    if is_document_passage || label.is_none() {
         if let Some(t) = props.get("text").and_then(|v| v.as_str()) {
             let key = props
                 .get("document")
                 .and_then(|d| d.as_str())
                 .map(|d| format!("{d}\u{0}{}", collapse(t)));
-            return Some((format!("{ty}: {}", window(t, terms)), key));
+            let excerpt = if is_document_passage {
+                window(&aikoql_ingestion::redact_text(t), terms)
+            } else {
+                window(t, terms)
+            };
+            return Some((format!("{ty}: {excerpt}"), key));
         }
     }
     let mut body: Vec<String> = props
@@ -213,40 +321,140 @@ pub(crate) fn retrieve_fallback(
     tenant: Option<&str>,
     question: &str,
 ) -> Vec<Fact> {
+    try_retrieve_fallback(k, subject, roles, tenant, question).unwrap_or_default()
+}
+
+pub(crate) fn try_retrieve_fallback(
+    k: &Kernel,
+    subject: &str,
+    roles: &[String],
+    tenant: Option<&str>,
+    question: &str,
+) -> Result<Vec<Fact>, String> {
     let ctx =
         crate::session::subject_of(&json!({"subject": subject, "roles": roles, "tenant": tenant}));
+    retrieve_evidence(k, &ctx, question, None, None, |_| true)
+}
+
+pub(crate) fn retrieve_evidence(
+    k: &Kernel,
+    ctx: &crate::Subject,
+    question: &str,
+    reranker: Option<&dyn aikoql_semantic::Reranker>,
+    document: Option<&str>,
+    include: impl Fn(&aikoql_kernel::KnowledgeObject) -> bool,
+) -> Result<Vec<Fact>, String> {
     // hybrid, as `recall` and `memory_search`: the question's embedding
     // feeds the vector leg (text-only when no model is loaded)
     let (vector, _) = crate::tools::query::embed_query(k, question);
     let hits = k.find_similar(crate::SimilarityQuery {
         context: ctx.into(),
-        filter: None,
+        filter: document.map(|id| aikoql_kernel::PropertyFilter {
+            type_name: None,
+            required: vec![("document".into(), crate::Value::Text(id.into()))],
+        }),
         text: Some(question.to_string()),
         vector,
-        embedding_model: None,
+        embedding_model: crate::helpers::current_vector_model(),
         k: MAX_FACTS * 4,
         fusion: crate::helpers::parse_fusion(&json!({})),
     });
-    let Ok(hits) = hits else {
-        return Vec::new();
-    };
-    let rows: Vec<serde_json::Value> = hits
-        .iter()
-        .filter(|h| h.score > 0.0)
-        .map(|h| &h.ko)
-        .filter(|ko| !ko.metadata.type_name.starts_with("aikoql:"))
-        .filter(|ko| tenant.is_none_or(|t| ko.metadata.tenant.as_deref() == Some(t)))
-        .map(|ko| {
-            json!({
-                "koid": ko.koid.to_hex(),
-                "type_name": ko.metadata.type_name,
-                "properties": ko.properties.iter()
-                    .map(|(k, v)| (k.clone(), crate::helpers::value_to_json(v)))
-                    .collect::<serde_json::Map<_, _>>(),
-            })
+    let hits = hits.map_err(|_| "AikoQL could not retrieve document evidence".to_string())?;
+    let hits: Vec<_> = hits
+        .into_iter()
+        .filter(|h| h.score > 0.0 && !h.ko.metadata.type_name.starts_with("aikoql:"))
+        .filter(|h| {
+            ctx.tenant
+                .as_ref()
+                .is_none_or(|t| h.ko.metadata.tenant.as_ref() == Some(t))
         })
+        .filter(|h| document.is_none_or(|id| {
+            DOC_TYPES.contains(&h.ko.metadata.type_name.as_str())
+                && matches!(h.ko.properties.get("document"), Some(crate::Value::Text(source)) if source == id)
+        }))
+        .filter(|h| include(&h.ko))
         .collect();
-    facts_from_rows(&json!(rows), question)
+    let hits = match reranker {
+        Some(model) => crate::tools::query::rerank_hits(model, question, hits),
+        None => hits,
+    };
+    let mut rows: Vec<_> = hits.iter().map(|h| context_row(&h.ko)).collect();
+    prepare_document_rows(k, ctx, &mut rows);
+    Ok(facts_from_rows(&json!(rows), question))
+}
+
+fn prepare_document_rows(k: &Kernel, subject: &crate::Subject, rows: &mut Vec<serde_json::Value>) {
+    let Some(first) = rows.first() else { return };
+    if !first["type_name"]
+        .as_str()
+        .is_some_and(|ty| DOC_TYPES.contains(&ty))
+    {
+        return;
+    }
+    let Some(document) = first["properties"]["document"].as_str().map(str::to_owned) else {
+        return;
+    };
+    let tenant = first["tenant"].as_str().map(str::to_owned);
+    let same_document = |row: &serde_json::Value| {
+        row["properties"]["document"] == document.as_str()
+            && row["tenant"].as_str() == tenant.as_deref()
+    };
+    let is_passage = |row: &serde_json::Value| same_document(row) && document_text(row).is_some();
+    if !rows.iter().any(&is_passage) {
+        let Some(chunk) = first_chunk_for_document(k, subject, &document, tenant.as_deref()) else {
+            return;
+        };
+        rows.insert(0, context_row(&chunk));
+    } else {
+        rows.sort_by_key(|row| !is_passage(row));
+    }
+    let mut chunks = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| same_document(row) && row["type_name"] == T_CHUNK);
+    if let Some((index, row)) = chunks.next() {
+        if chunks.next().is_none() {
+            if let Some(chunk) = find_adjacent_chunk(k, subject, row) {
+                rows.insert(index + 1, context_row(&chunk));
+            }
+        }
+    }
+    let mut metadata = 0;
+    rows.retain(|row| {
+        if !same_document(row) || !matches!(row["type_name"].as_str(), Some(T_ENTITY | T_FACT)) {
+            true
+        } else {
+            metadata += 1;
+            metadata <= 2
+        }
+    });
+}
+
+pub(crate) fn context_row(ko: &KnowledgeObject) -> serde_json::Value {
+    json!({
+        "koid": ko.koid.to_hex(),
+        "tenant": ko.metadata.tenant,
+        "type_name": ko.metadata.type_name,
+        "properties": ko.properties.iter()
+            .map(|(k, v)| (k.clone(), crate::helpers::value_to_json(v)))
+            .collect::<serde_json::Map<_, _>>(),
+    })
+}
+
+fn find_adjacent_chunk(
+    k: &Kernel,
+    subject: &crate::Subject,
+    first: &serde_json::Value,
+) -> Option<KnowledgeObject> {
+    let props = &first["properties"];
+    adjacent_chunk(
+        k,
+        subject,
+        props["document"].as_str()?,
+        first["koid"].as_str()?,
+        props["ordinal"].as_u64()?,
+        first["tenant"].as_str(),
+    )
 }
 
 #[cfg(test)]
@@ -429,6 +637,70 @@ mod tests {
         );
         let koids: Vec<_> = f.iter().map(|x| x.koid.as_str()).collect();
         assert_eq!(koids, ["p1", "p2", "n1"], "one per document");
+    }
+
+    #[test]
+    fn named_upload_passages_use_document_windows_and_deduplicate() {
+        let passage = format!(
+            "Mira Lane Senior Engineering Manager {} Based in Delft, Netherlands.",
+            "Platform and operational delivery experience. ".repeat(5)
+        );
+        let rows = json!([
+            row(
+                "c1",
+                "DocumentChunk",
+                json!({
+                    "name": "Chunk 1", "document": "d1", "text": passage
+                })
+            ),
+            row(
+                "f1",
+                "DocumentFragment",
+                json!({
+                    "name": "Text fragment", "document": "d1", "text": passage
+                })
+            ),
+        ]);
+        let facts = facts_from_rows(&rows, "Where does Mira Lane live?");
+        assert_eq!(facts.len(), 1);
+        assert!(facts[0].statement.contains("Based in Delft, Netherlands."));
+    }
+
+    #[test]
+    fn a_lone_resume_chunk_can_supply_evidence_beyond_the_name_match() {
+        let text = format!(
+            concat!(
+                "Alex Example lives in Delft. {} Professional Experience: ",
+                "Engineering Manager at Northwind Bank. {} ",
+                "Earlier role: Software Engineer at Contoso Systems. Contact: alex@example.com"
+            ),
+            "Platform strategy and delivery. ".repeat(23),
+            "Led software delivery and service operations. ".repeat(12)
+        );
+        let rows = json!([row(
+            "resume-chunk",
+            T_CHUNK,
+            json!({"name": "Chunk 1", "document": "resume", "text": text})
+        )]);
+        let facts = facts_from_rows(&rows, "Where does Alex Example worked before?");
+        assert!(facts.iter().any(|f| f.statement.contains("Northwind Bank")));
+        assert!(facts
+            .iter()
+            .any(|f| f.statement.contains("Contoso Systems")));
+        assert!(facts.iter().all(|f| f.koid == "resume-chunk"));
+        assert!(facts
+            .iter()
+            .any(|f| f.statement.contains("[REDACTED:EMAIL]")));
+        assert!(facts
+            .iter()
+            .all(|f| !f.statement.contains("alex@example.com")));
+        assert!(
+            facts
+                .iter()
+                .map(|f| f.statement.chars().count())
+                .sum::<usize>()
+                <= MAX_CONTEXT_CHARS
+        );
     }
 
     #[test]
