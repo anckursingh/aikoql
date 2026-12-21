@@ -18,6 +18,7 @@ pub mod graph;
 pub mod odcs;
 pub mod ossie;
 pub mod ossie_import;
+pub mod turtle_import;
 
 pub const MAX_DOCUMENT_BYTES: usize = 1_048_576;
 /// JSON request envelopes may escape each document byte up to sixfold.
