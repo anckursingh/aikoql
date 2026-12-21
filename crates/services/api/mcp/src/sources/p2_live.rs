@@ -5,6 +5,7 @@
 //! [`aikoql_p2_connectors::env_secret`] — plaintext credentials in request bodies are
 //! refused and never logged, stored, or echoed in errors.
 
+use crate::Kernel;
 use aikoql_p2_connectors::bigquery::{BigQueryConfig, BigQueryConnector};
 use aikoql_p2_connectors::databricks::{DatabricksConfig, DatabricksConnector};
 use aikoql_p2_connectors::http_rest::{HttpRestConfig, HttpRestConnector};
@@ -13,6 +14,105 @@ use aikoql_p2_connectors::mysql::{MySqlConfig, MySqlConnector};
 use aikoql_p2_connectors::snowflake::{SnowflakeConfig, SnowflakeConnector};
 use aikoql_p2_connectors::{env_secret, TableSchema};
 use serde_json::{json, Value as J};
+
+const P2_SAVED_TYPE: &str = "aikoql:p2-source-config";
+const SAVED_FIELDS: &[&str] = &[
+    "name",
+    "kind",
+    "base_url",
+    "resource",
+    "auth_header",
+    "bearer_prefix",
+    "socrata_params",
+    "host",
+    "port",
+    "database",
+    "user",
+    "password_env",
+    "account_url",
+    "schema",
+    "warehouse",
+    "project_id",
+    "dataset_id",
+    "host_url",
+    "warehouse_id",
+    "catalog",
+    "catalog_url",
+    "namespace",
+    "table",
+    "token_env",
+];
+
+fn sanitized_config(args: &J, name: &str, kind: &str) -> J {
+    let mut obj = serde_json::Map::new();
+    for &key in SAVED_FIELDS {
+        if let Some(v) = args.get(key) {
+            obj.insert(key.to_string(), v.clone());
+        }
+    }
+    obj.insert("name".into(), json!(name));
+    obj.insert("kind".into(), json!(kind));
+    J::Object(obj)
+}
+
+/// Persist a verified, sanitized P2 connector configuration (env var refs only).
+pub(crate) fn save_p2_config(k: &Kernel, args: &J, name: &str, kind: &str) -> Result<J, String> {
+    let config = sanitized_config(args, name, kind);
+    let mut remember_args = json!({
+        "type_name": P2_SAVED_TYPE,
+        "properties": config,
+    });
+    for key in ["subject", "roles", "tenant"] {
+        if let Some(v) = args.get(key) {
+            remember_args[key] = v.clone();
+        }
+    }
+    crate::tools::tool_remember(k, &remember_args)
+}
+
+/// List saved P2 connector configurations for the caller's tenant.
+pub(crate) fn list_saved_p2_connections(k: &Kernel, args: &J) -> Result<J, String> {
+    let subject = crate::session::subject_of(args);
+    let page = k
+        .type_koids_page(P2_SAVED_TYPE, None, 200)
+        .map_err(|e| e.to_string())?;
+    let mut items = Vec::new();
+    for id in page.koids {
+        let Ok(ko) = k.get(&subject, &id) else {
+            continue;
+        };
+        if ko.metadata.tenant.as_deref() != subject.tenant.as_deref() {
+            continue;
+        }
+        let mut entry = serde_json::Map::new();
+        entry.insert("koid".into(), json!(ko.koid.to_hex()));
+        for (kname, val) in &ko.properties {
+            let jv = match val {
+                crate::Value::Text(s) => json!(s),
+                crate::Value::Int(i) => json!(i),
+                crate::Value::Float(f) => json!(f),
+                crate::Value::Bool(b) => json!(b),
+                _ => continue,
+            };
+            entry.insert(kname.clone(), jv);
+        }
+        items.push(J::Object(entry));
+    }
+    Ok(json!({ "saved": items }))
+}
+
+/// Remove a saved P2 connector configuration by `koid`.
+pub(crate) fn remove_saved_p2_connection(k: &Kernel, args: &J) -> Result<J, String> {
+    let hex = req_str(args, "koid")?;
+    let mut forget_args = json!({ "koid": hex });
+    for key in ["subject", "roles", "tenant"] {
+        if let Some(v) = args.get(key) {
+            forget_args[key] = v.clone();
+        }
+    }
+    crate::tools::tool_forget(k, &forget_args)?;
+    Ok(json!({ "removed": true, "koid": hex }))
+}
 
 fn req_str<'a>(args: &'a J, key: &str) -> Result<&'a str, String> {
     args.get(key)

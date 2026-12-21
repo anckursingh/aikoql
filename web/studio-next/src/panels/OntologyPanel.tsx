@@ -371,25 +371,165 @@ export function OntologyPanel({ tenant, onNotify }: OntologyPanelProps) {
         </div>
       )}
 
-      {validation !== null && (
-        <div className="overflow-hidden rounded-xl border border-[var(--green)]/30 bg-[var(--surface)]">
-          <div className="flex items-center justify-between border-b border-[var(--border)] px-3.5 py-2">
-            <span className="text-xs font-semibold text-[var(--green)]">
-              Validation report
-            </span>
-            <button
-              type="button"
-              onClick={() => setValidation(null)}
-              className="text-xs text-[var(--muted)] hover:text-[var(--text-strong)] cursor-pointer"
-            >
-              Dismiss
-            </button>
+      {validation !== null && (() => {
+        const vRoot =
+          validation && typeof validation === "object"
+            ? ((validation as Record<string, unknown>).data ?? validation)
+            : validation;
+        const vObj =
+          vRoot && typeof vRoot === "object"
+            ? (vRoot as Record<string, unknown>)
+            : {};
+        const health =
+          vObj.health && typeof vObj.health === "object"
+            ? (vObj.health as {
+                overall_score?: number;
+                grade?: string;
+                pillars?: {
+                  documentation?: number;
+                  mapping?: number;
+                  governance?: number;
+                  schema_rigor?: number;
+                };
+                unmapped_classes?: string[];
+                issues?: {
+                  severity?: string;
+                  code?: string;
+                  element?: string;
+                  message?: string;
+                }[];
+              })
+            : null;
+        const gradeColor =
+          health?.grade === "A"
+            ? "bg-[var(--green-soft)] text-[var(--green)]"
+            : health?.grade === "B"
+              ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+              : health?.grade === "C"
+                ? "bg-[var(--amber-soft)] text-[var(--amber)]"
+                : "bg-[var(--red-soft)] text-[var(--red)]";
+        const pillars = [
+          { label: "Documentation", value: health?.pillars?.documentation ?? 0, max: 25 },
+          { label: "Table Connections", value: health?.pillars?.mapping ?? 0, max: 30 },
+          { label: "Governance & Safety", value: health?.pillars?.governance ?? 0, max: 25 },
+          { label: "Schema Strictness", value: health?.pillars?.schema_rigor ?? 0, max: 20 },
+        ];
+        return (
+          <div className="space-y-3">
+            {health && typeof health.overall_score === "number" && (
+              <div className="rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] p-4 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <span
+                      className={`inline-flex h-11 w-11 items-center justify-center rounded-xl text-lg font-bold ${gradeColor}`}
+                    >
+                      {health.grade ?? "?"}
+                    </span>
+                    <div>
+                      <div className="text-sm font-semibold text-[var(--text-strong)]">
+                        Ontology Health Score: {health.overall_score} / 100
+                      </div>
+                      <div className="text-[11px] text-[var(--muted)]">
+                        Higher is better • {(health.issues ?? []).length} issue(s) found
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setValidation(null)}
+                    className="text-xs text-[var(--muted)] hover:text-[var(--text-strong)] cursor-pointer"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                  {pillars.map((p) => {
+                    const pct = Math.max(0, Math.min(100, Math.round((p.value / p.max) * 100)));
+                    return (
+                      <div
+                        key={p.label}
+                        className="rounded-lg border border-[var(--border)] bg-[var(--bg)] p-2.5"
+                      >
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="font-medium text-[var(--text)]">{p.label}</span>
+                          <span className="font-mono font-semibold text-[var(--text-strong)]">
+                            {p.value}/{p.max}
+                          </span>
+                        </div>
+                        <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-elevated)]">
+                          <div
+                            className="h-full rounded-full bg-[var(--accent)] transition-all"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {Array.isArray(health.unmapped_classes) &&
+                  health.unmapped_classes.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span className="font-medium text-[var(--amber)]">
+                        Unmapped concepts:
+                      </span>
+                      {health.unmapped_classes.map((c) => (
+                        <code
+                          key={c}
+                          className="rounded bg-[var(--amber-soft)] px-1.5 py-0.5 font-mono text-[var(--amber)]"
+                        >
+                          {c}
+                        </code>
+                      ))}
+                    </div>
+                  )}
+
+                {Array.isArray(health.issues) && health.issues.length > 0 && (
+                  <details className="rounded-lg border border-[var(--border)] bg-[var(--bg)]">
+                    <summary className="cursor-pointer px-3 py-2 text-[11px] font-medium text-[var(--text)]">
+                      View {health.issues.length} health issue(s)
+                    </summary>
+                    <ul className="divide-y divide-[var(--border)] border-t border-[var(--border)] text-[11px]">
+                      {health.issues.slice(0, 25).map((iss, i) => (
+                        <li key={`${iss.code}-${iss.element}-${i}`} className="flex items-start gap-2 px-3 py-1.5">
+                          <span className="font-mono text-[10px] uppercase text-[var(--muted)] shrink-0">
+                            {iss.severity ?? "info"}
+                          </span>
+                          <span className="font-mono text-[var(--accent)] shrink-0">
+                            {iss.code}
+                          </span>
+                          <span className="text-[var(--text)]">{iss.message}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+              </div>
+            )}
+
+            <div className="overflow-hidden rounded-xl border border-[var(--green)]/30 bg-[var(--surface)]">
+              <div className="flex items-center justify-between border-b border-[var(--border)] px-3.5 py-2">
+                <span className="text-xs font-semibold text-[var(--green)]">
+                  Validation report (raw JSON)
+                </span>
+                {!health && (
+                  <button
+                    type="button"
+                    onClick={() => setValidation(null)}
+                    className="text-xs text-[var(--muted)] hover:text-[var(--text-strong)] cursor-pointer"
+                  >
+                    Dismiss
+                  </button>
+                )}
+              </div>
+              <pre className="max-h-56 overflow-auto bg-[var(--bg)] p-3 font-mono text-xs text-[var(--text)]">
+                {JSON.stringify(validation, null, 2)}
+              </pre>
+            </div>
           </div>
-          <pre className="max-h-56 overflow-auto bg-[var(--bg)] p-3 font-mono text-xs text-[var(--text)]">
-            {JSON.stringify(validation, null, 2)}
-          </pre>
-        </div>
-      )}
+        );
+      })()}
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3.5">

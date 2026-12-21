@@ -161,9 +161,24 @@ export function SourcesPanel({ tenant, onNotify }: SourcesPanelProps) {
   const [connError, setConnError] = useState<string | null>(null);
   const [removingName, setRemovingName] = useState<string | null>(null);
   const [p2Values, setP2Values] = useState<Record<string, string>>({});
+  const [p2Save, setP2Save] = useState(true);
   const [p2Testing, setP2Testing] = useState(false);
   const [p2Error, setP2Error] = useState<string | null>(null);
   const [p2Result, setP2Result] = useState<unknown>(null);
+  const [savedP2, setSavedP2] = useState<Record<string, unknown>[]>([]);
+
+  const loadSavedP2 = useCallback(async () => {
+    try {
+      const qs = tenant ? `?tenant=${encodeURIComponent(tenant)}` : "";
+      const res = await apiGet<{ data?: { saved?: Record<string, unknown>[] }; saved?: Record<string, unknown>[] }>(
+        `/api/v1/sources/p2-saved${qs}`
+      );
+      const list = res?.data?.saved ?? res?.saved;
+      setSavedP2(Array.isArray(list) ? list : []);
+    } catch {
+      setSavedP2([]);
+    }
+  }, [tenant]);
 
   const openP2Modal = (conn: RealP2Connector) => {
     const defaults: Record<string, string> = {};
@@ -171,6 +186,7 @@ export function SourcesPanel({ tenant, onNotify }: SourcesPanelProps) {
       defaults[f.key] = f.defaultValue ?? "";
     }
     setP2Values(defaults);
+    setP2Save(true);
     setP2Error(null);
     setP2Result(null);
     setSelectedConnector(conn);
@@ -186,7 +202,9 @@ export function SourcesPanel({ tenant, onNotify }: SourcesPanelProps) {
       const payload: Record<string, unknown> = {
         kind: selectedConnector.kind,
         name: `p2_${selectedConnector.kind}`,
+        save: p2Save,
       };
+      if (tenant) payload.tenant = tenant;
       for (const f of P2_LIVE_FIELDS[selectedConnector.kind] ?? []) {
         const val = (p2Values[f.key] ?? "").trim();
         if (!val) continue;
@@ -199,14 +217,32 @@ export function SourcesPanel({ tenant, onNotify }: SourcesPanelProps) {
       setP2Result(res);
       onNotify(
         "success",
-        String(res.message ?? `Connected live to ${selectedConnector.kind}`)
+        String(
+          res.message ?? `Connected live to ${selectedConnector.kind}`
+        ) + (p2Save ? " (saved)" : "")
       );
+      if (p2Save) await loadSavedP2();
     } catch (err) {
       setP2Error(
         err instanceof Error ? err.message : "Live P2 connection failed."
       );
     } finally {
       setP2Testing(false);
+    }
+  };
+
+  const handleRemoveSavedP2 = async (koid: string) => {
+    try {
+      const body: Record<string, unknown> = { koid };
+      if (tenant) body.tenant = tenant;
+      await apiPost("/api/v1/sources/p2-remove", body);
+      onNotify("success", "Removed saved P2 connection.");
+      await loadSavedP2();
+    } catch (err) {
+      onNotify(
+        "error",
+        err instanceof Error ? err.message : "Failed to remove saved P2 connection"
+      );
     }
   };
 
@@ -319,7 +355,8 @@ export function SourcesPanel({ tenant, onNotify }: SourcesPanelProps) {
 
   useEffect(() => {
     load();
-  }, [load]);
+    loadSavedP2();
+  }, [load, loadSavedP2]);
 
   const runSourceAction = async (
     name: string,
@@ -540,6 +577,45 @@ export function SourcesPanel({ tenant, onNotify }: SourcesPanelProps) {
 
       {/* P2 Connector Catalog */}
       <section className="space-y-3">
+        {savedP2.length > 0 && (
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-[var(--text-strong)]">
+                Saved P2 Connections ({savedP2.length})
+              </span>
+              <span className="text-[10px] text-[var(--muted)]">
+                Persisted without plaintext secrets
+              </span>
+            </div>
+            <div className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3">
+              {savedP2.map((item) => (
+                <div
+                  key={String(item.koid)}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="truncate font-mono font-semibold text-[var(--text-strong)]">
+                      {String(item.name ?? item.kind)}
+                    </div>
+                    <div className="truncate text-[11px] text-[var(--muted)]">
+                      {String(item.kind ?? "")}
+                      {item.base_url ? ` • ${String(item.base_url)}` : ""}
+                      {item.host ? ` • ${String(item.host)}` : ""}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveSavedP2(String(item.koid))}
+                    className="rounded p-1 text-[var(--red)] hover:bg-[var(--red-soft)] cursor-pointer shrink-0"
+                    title="Remove saved P2 connection"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-strong)]">
             <Plug className="h-4 w-4 text-[var(--purple)]" />
@@ -753,10 +829,16 @@ export function SourcesPanel({ tenant, onNotify }: SourcesPanelProps) {
                         ))}
                       </div>
 
-                      <div className="flex items-center justify-between gap-2 pt-1">
-                        <span className="text-[10px] text-[var(--muted)]">
-                          Secrets resolved from env vars only (never sent in plaintext).
-                        </span>
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--text)] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={p2Save}
+                            onChange={(e) => setP2Save(e.target.checked)}
+                            className="rounded border-[var(--border)]"
+                          />
+                          Save connection after test (env refs only)
+                        </label>
                         <button
                           type="submit"
                           disabled={p2Testing}
@@ -770,7 +852,7 @@ export function SourcesPanel({ tenant, onNotify }: SourcesPanelProps) {
                           ) : (
                             <>
                               <CheckCircle2 className="h-3 w-3" />
-                              Test Live Connection
+                              {p2Save ? "Test & Save" : "Test Live Connection"}
                             </>
                           )}
                         </button>
