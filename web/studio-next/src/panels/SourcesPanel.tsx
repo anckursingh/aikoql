@@ -13,6 +13,10 @@ import {
   ChevronRight,
   Table2,
   FileBarChart,
+  Plus,
+  Trash2,
+  AlertCircle,
+  Loader2,
 } from "lucide-react";
 import { apiGet, apiPost } from "@/lib/api";
 import type { P2ConnectorInfo, SourceSummary } from "@/types";
@@ -32,8 +36,45 @@ interface RealP2Connector {
   [key: string]: unknown;
 }
 
+const CORE_KINDS = [
+  {
+    kind: "postgres",
+    label: "PostgreSQL",
+    placeholder: "env:POSTGRES_URL",
+    hint: "e.g. env:POSTGRES_URL or file:/run/secrets/pg_url",
+  },
+  {
+    kind: "sqlite",
+    label: "SQLite",
+    placeholder: "env:SQLITE_PATH",
+    hint: "e.g. env:SQLITE_PATH or file:/path/to/sqlite_ref",
+  },
+  {
+    kind: "clickhouse",
+    label: "ClickHouse",
+    placeholder: "env:CLICKHOUSE_URL",
+    hint: "e.g. env:CLICKHOUSE_URL or file:/run/secrets/ch_url",
+  },
+  {
+    kind: "mongodb",
+    label: "MongoDB",
+    placeholder: "env:MONGODB_URL",
+    hint: "e.g. env:MONGODB_URL or file:/run/secrets/mongo_url",
+  },
+  {
+    kind: "neo4j",
+    label: "Neo4j",
+    placeholder: "env:NEO4J_URL",
+    hint: "e.g. env:NEO4J_URL or file:/run/secrets/neo4j_url",
+  },
+] as const;
+
+type CoreKind = (typeof CORE_KINDS)[number]["kind"];
+
 function tomlSnippet(conn: RealP2Connector, tenant: string): string {
-  const envHint = conn.required_env?.[0]?.split(/\s+/)[0] || `${conn.kind.toUpperCase()}_URL`;
+  const envHint =
+    conn.required_env?.[0]?.split(/\s+/)[0] ||
+    `${conn.kind.toUpperCase()}_URL`;
   return `[[sources]]
 name = "src_${conn.kind}"
 kind = "${conn.kind}"
@@ -60,6 +101,88 @@ export function SourcesPanel({ tenant, onNotify }: SourcesPanelProps) {
   const [selectedSource, setSelectedSource] = useState<SourceSummary | null>(
     null
   );
+  const [connectOpen, setConnectOpen] = useState(false);
+  const [connName, setConnName] = useState("");
+  const [connKind, setConnKind] = useState<CoreKind>("postgres");
+  const [connRef, setConnRef] = useState("env:POSTGRES_URL");
+  const [connDatabase, setConnDatabase] = useState("");
+  const [connSampleLimit, setConnSampleLimit] = useState("100");
+  const [connTimeout, setConnTimeout] = useState("15");
+  const [connSubmitting, setConnSubmitting] = useState(false);
+  const [connError, setConnError] = useState<string | null>(null);
+  const [removingName, setRemovingName] = useState<string | null>(null);
+
+  const openConnectModal = (presetKind?: CoreKind) => {
+    const kind = presetKind ?? connKind;
+    setConnKind(kind);
+    const meta = CORE_KINDS.find((k) => k.kind === kind) ?? CORE_KINDS[0];
+    setConnRef(meta.placeholder);
+    setConnError(null);
+    setConnectOpen(true);
+  };
+
+  const handleRegisterSource = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setConnError(null);
+    const name = connName.trim();
+    const connection = connRef.trim();
+    if (!name) {
+      setConnError("Source name is required.");
+      return;
+    }
+    if (!connection.startsWith("env:") && !connection.startsWith("file:")) {
+      setConnError(
+        "Connection must be a secret reference: env:VAR_NAME or file:/path (plaintext URLs are refused by the server)."
+      );
+      return;
+    }
+    setConnSubmitting(true);
+    try {
+      const body: Record<string, unknown> = {
+        name,
+        kind: connKind,
+        connection,
+        sample_limit: Number(connSampleLimit) || 100,
+        timeout_secs: Number(connTimeout) || 15,
+      };
+      if (connDatabase.trim()) body.database = connDatabase.trim();
+      if (tenant) body.tenant = tenant;
+      await apiPost("/api/v1/sources/register", body);
+      onNotify(
+        "success",
+        `Connected & verified "${name}" (${connKind}) in real time.`
+      );
+      setConnName("");
+      setConnDatabase("");
+      setConnectOpen(false);
+      await load();
+    } catch (err) {
+      setConnError(
+        err instanceof Error ? err.message : "Connection test failed."
+      );
+    } finally {
+      setConnSubmitting(false);
+    }
+  };
+
+  const handleRemoveSource = async (name: string) => {
+    setRemovingName(name);
+    try {
+      const body: Record<string, unknown> = { name };
+      if (tenant) body.tenant = tenant;
+      await apiPost("/api/v1/sources/remove", body);
+      onNotify("success", `Disconnected source "${name}".`);
+      setSelectedSource(null);
+      await load();
+    } catch (err) {
+      onNotify(
+        "error",
+        err instanceof Error ? err.message : `Failed to remove "${name}"`
+      );
+    } finally {
+      setRemovingName(null);
+    }
+  };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -162,20 +285,30 @@ export function SourcesPanel({ tenant, onNotify }: SourcesPanelProps) {
             Sources &amp; Connectors
           </h2>
           <p className="text-xs text-[var(--muted)]">
-            Click any configured source to discover/inspect tables, or click any
-            P2 connector card for driver status and a ready-to-paste config
-            snippet.
+            Connect and test live data sources right from the UI — no{" "}
+            <code className="font-mono">aikoql.toml</code> editing required for
+            core connectors.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={load}
-          disabled={loading}
-          className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--text)] hover:border-[var(--border-strong)] hover:text-[var(--text-strong)] cursor-pointer"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-          Refresh
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => openConnectModal()}
+            className="inline-flex items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--on-accent)] hover:bg-[var(--accent-hover)] cursor-pointer"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Connect Source
+          </button>
+          <button
+            type="button"
+            onClick={load}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--text)] hover:border-[var(--border-strong)] hover:text-[var(--text-strong)] cursor-pointer"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            Refresh
+          </button>
+        </div>
       </div>
 
       {/* Configured Sources */}
@@ -186,14 +319,21 @@ export function SourcesPanel({ tenant, onNotify }: SourcesPanelProps) {
         </div>
 
         {sources.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--surface)] p-6 text-sm text-[var(--muted)]">
-            No data sources configured
-            {tenant ? ` for tenant "${tenant}"` : ""}. Add a{" "}
-            <code className="rounded bg-[var(--bg)] px-1.5 py-0.5 text-xs text-[var(--accent)]">
-              [[sources]]
-            </code>{" "}
-            block to <code className="font-mono text-xs">aikoql.toml</code> or
-            click a P2 connector below to copy its template.
+          <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--surface)] p-6 text-sm text-[var(--muted)]">
+            <span>
+              No data sources configured
+              {tenant ? ` for tenant "${tenant}"` : ""}. Connect a live
+              PostgreSQL, SQLite, ClickHouse, MongoDB, or Neo4j source right now
+              with zero config-file editing.
+            </span>
+            <button
+              type="button"
+              onClick={() => openConnectModal()}
+              className="inline-flex items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--on-accent)] hover:bg-[var(--accent-hover)] cursor-pointer shrink-0"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Connect Source
+            </button>
           </div>
         ) : (
           <div className="space-y-3">
@@ -466,28 +606,63 @@ export function SourcesPanel({ tenant, onNotify }: SourcesPanelProps) {
                     </div>
                   </div>
 
-                  <div>
-                    <div className="mb-1.5 flex items-center justify-between">
-                      <span className="text-[11px] font-semibold text-[var(--text-strong)]">
-                        aikoql.toml Snippet
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          copyText(
-                            tomlSnippet(selectedConnector, tenant),
-                            `${selectedConnector.kind} config snippet`
-                          )
-                        }
-                        className="inline-flex items-center gap-1 rounded bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent)] hover:opacity-90 cursor-pointer"
-                      >
-                        <Copy className="h-3 w-3" /> Copy TOML
-                      </button>
+                  <div className="rounded-lg border border-[var(--border)] bg-[var(--bg)] p-3 text-[11px] text-[var(--muted)]">
+                    <div className="font-semibold text-[var(--text-strong)]">
+                      Runtime Registration Status
                     </div>
-                    <pre className="overflow-auto rounded-lg border border-[var(--border)] bg-[var(--bg)] p-3 font-mono text-[11px] text-[var(--text)]">
-                      {tomlSnippet(selectedConnector, tenant)}
-                    </pre>
+                    <p className="mt-1">
+                      Live UI/REST registration (
+                      <code className="font-mono">
+                        POST /api/v1/sources/register
+                      </code>
+                      ) currently supports the 5 core connectors (
+                      <span className="font-mono">postgres</span>,{" "}
+                      <span className="font-mono">sqlite</span>,{" "}
+                      <span className="font-mono">clickhouse</span>,{" "}
+                      <span className="font-mono">mongodb</span>,{" "}
+                      <span className="font-mono">neo4j</span>). This P2
+                      connector is{" "}
+                      {selectedConnector.live_driver_bundled
+                        ? "driver-bundled in aikoql-p2-connectors but not yet wired into runtime SourceKind registration."
+                        : "contract/discovery-SQL only (no live driver bundled yet)."}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedConnector(null);
+                        openConnectModal();
+                      }}
+                      className="mt-2.5 inline-flex items-center gap-1 rounded-md bg-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-[var(--on-accent)] hover:bg-[var(--accent-hover)] cursor-pointer"
+                    >
+                      <Plus className="h-3 w-3" />
+                      Connect a Core Source →
+                    </button>
                   </div>
+
+                  <details className="rounded-lg border border-[var(--border)] bg-[var(--bg)]">
+                    <summary className="cursor-pointer px-3 py-2 text-[11px] font-medium text-[var(--muted)] hover:text-[var(--text-strong)]">
+                      Optional: operator aikoql.toml reference
+                    </summary>
+                    <div className="space-y-2 border-t border-[var(--border)] p-3">
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            copyText(
+                              tomlSnippet(selectedConnector, tenant),
+                              `${selectedConnector.kind} config snippet`
+                            )
+                          }
+                          className="inline-flex items-center gap-1 rounded bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent)] hover:opacity-90 cursor-pointer"
+                        >
+                          <Copy className="h-3 w-3" /> Copy TOML
+                        </button>
+                      </div>
+                      <pre className="overflow-auto rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3 font-mono text-[11px] text-[var(--text)]">
+                        {tomlSnippet(selectedConnector, tenant)}
+                      </pre>
+                    </div>
+                  </details>
                 </div>
               </>
             )}
@@ -562,10 +737,196 @@ export function SourcesPanel({ tenant, onNotify }: SourcesPanelProps) {
                     >
                       View Profiles
                     </button>
+                    <button
+                      type="button"
+                      disabled={removingName === selectedSource.name}
+                      onClick={() => handleRemoveSource(selectedSource.name)}
+                      className="ml-auto inline-flex items-center gap-1 rounded-md border border-[var(--red)]/40 bg-[var(--red-soft)] px-3 py-1.5 text-xs font-medium text-[var(--red)] hover:opacity-90 cursor-pointer disabled:opacity-50"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      {removingName === selectedSource.name
+                        ? "Removing..."
+                        : "Disconnect"}
+                    </button>
                   </div>
                 </div>
               </>
             )}
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+
+      {/* Real-Time Connect Source Modal */}
+      <Dialog.Root
+        open={connectOpen}
+        onOpenChange={(open) => {
+          setConnectOpen(open);
+          if (!open) setConnError(null);
+        }}
+      >
+        <Dialog.Portal>
+          <Dialog.Overlay className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[2px]" />
+          <Dialog.Content
+            aria-describedby={undefined}
+            className="fixed left-1/2 top-1/2 z-50 w-[min(520px,92vw)] -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-[var(--border)] px-5 py-4">
+              <div>
+                <Dialog.Title className="flex items-center gap-2 text-base font-semibold text-[var(--text-strong)]">
+                  <Plug className="h-4 w-4 text-[var(--accent)]" />
+                  Connect Live Source
+                </Dialog.Title>
+                <p className="mt-1 text-xs text-[var(--muted)]">
+                  Tests the live connection and registers it immediately — no
+                  server restart or <code className="font-mono">aikoql.toml</code>{" "}
+                  edit required.
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close modal"
+                onClick={() => setConnectOpen(false)}
+                className="rounded p-1 text-[var(--muted)] hover:bg-[var(--surface-elevated)] cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleRegisterSource} className="space-y-4 p-5 text-xs">
+              {connError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-lg border border-[var(--red)]/40 bg-[var(--red-soft)] px-3 py-2 text-[var(--red)]"
+                >
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span className="break-words">{connError}</span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label className="space-y-1">
+                  <span className="font-medium text-[var(--text-strong)]">
+                    Source Name *
+                  </span>
+                  <input
+                    type="text"
+                    required
+                    value={connName}
+                    onChange={(e) => setConnName(e.target.value)}
+                    placeholder="e.g. crm_prod"
+                    className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-strong)] focus:border-[var(--accent)] focus:outline-none"
+                  />
+                </label>
+
+                <label className="space-y-1">
+                  <span className="font-medium text-[var(--text-strong)]">
+                    Connector Kind *
+                  </span>
+                  <select
+                    value={connKind}
+                    onChange={(e) => {
+                      const k = e.target.value as CoreKind;
+                      setConnKind(k);
+                      const meta = CORE_KINDS.find((c) => c.kind === k);
+                      if (meta) setConnRef(meta.placeholder);
+                    }}
+                    className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-xs text-[var(--text-strong)] focus:border-[var(--accent)] focus:outline-none"
+                  >
+                    {CORE_KINDS.map((c) => (
+                      <option key={c.kind} value={c.kind}>
+                        {c.label} ({c.kind})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              <label className="block space-y-1">
+                <span className="font-medium text-[var(--text-strong)]">
+                  Connection Secret Reference *
+                </span>
+                <input
+                  type="text"
+                  required
+                  value={connRef}
+                  onChange={(e) => setConnRef(e.target.value)}
+                  placeholder="env:POSTGRES_URL or file:/run/secrets/pg_url"
+                  className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-strong)] focus:border-[var(--accent)] focus:outline-none"
+                />
+                <span className="block text-[11px] text-[var(--muted)]">
+                  {CORE_KINDS.find((c) => c.kind === connKind)?.hint}. Secrets
+                  are resolved server-side and never stored in plaintext.
+                </span>
+              </label>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <label className="space-y-1 sm:col-span-1">
+                  <span className="font-medium text-[var(--text-strong)]">
+                    Database (opt.)
+                  </span>
+                  <input
+                    type="text"
+                    value={connDatabase}
+                    onChange={(e) => setConnDatabase(e.target.value)}
+                    placeholder="default"
+                    className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-strong)] focus:border-[var(--accent)] focus:outline-none"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="font-medium text-[var(--text-strong)]">
+                    Sample Limit
+                  </span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={10000}
+                    value={connSampleLimit}
+                    onChange={(e) => setConnSampleLimit(e.target.value)}
+                    className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-strong)] focus:border-[var(--accent)] focus:outline-none"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="font-medium text-[var(--text-strong)]">
+                    Timeout (secs)
+                  </span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={300}
+                    value={connTimeout}
+                    onChange={(e) => setConnTimeout(e.target.value)}
+                    className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-strong)] focus:border-[var(--accent)] focus:outline-none"
+                  />
+                </label>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 border-t border-[var(--border)] pt-3">
+                <button
+                  type="button"
+                  onClick={() => setConnectOpen(false)}
+                  className="rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--text)] hover:text-[var(--text-strong)] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={connSubmitting}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 py-1.5 text-xs font-semibold text-[var(--on-accent)] hover:bg-[var(--accent-hover)] cursor-pointer disabled:opacity-50"
+                >
+                  {connSubmitting ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      Testing &amp; Connecting...
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      Test &amp; Connect
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
           </Dialog.Content>
         </Dialog.Portal>
       </Dialog.Root>
