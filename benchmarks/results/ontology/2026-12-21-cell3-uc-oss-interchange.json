@@ -1,0 +1,36 @@
+{
+  "what": "Cell 3 (UC OSS Turtle interoperability) + Ontology Health Engine scoring of Databricks Unity Catalog OSS showcase ontology (examples/knowledge-demo/ontology/acme-enterprise.ttl, commit b71d00c6).",
+  "command": "cargo test -p aikoql-ingestion --test uc_turtle_import -- --nocapture",
+  "date": "2026-12-21",
+  "fixture": "crates/ingestion/tests/fixtures/uc-acme-enterprise.ttl",
+  "source_bytes": 6261,
+  "import": {
+    "classes": 5,
+    "properties": 5,
+    "relationships": 5,
+    "mappings": 4,
+    "loss_entries": 1,
+    "dropped_reason_codes": [
+      "TTL_OWL_RESTRICTION_DROPPED"
+    ]
+  },
+  "health": {
+    "overall_score": 69,
+    "grade": "C",
+    "pillars": {
+      "documentation": 25,
+      "mapping": 24,
+      "governance": 8,
+      "schema_rigor": 12
+    },
+    "mapped_classes": 4,
+    "unmapped_classes": [
+      "RetailCustomer"
+    ],
+    "issue_count": 10
+  },
+  "export": {
+    "rdf_turtle_losses": 42,
+    "jsonld_losses": 42
+  }
+}

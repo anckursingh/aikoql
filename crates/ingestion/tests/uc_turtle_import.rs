@@ -64,4 +64,55 @@ fn imports_real_uc_oss_acme_enterprise_turtle_fixture_with_explicit_loss_report(
     assert!(imported.report.losses.iter().any(|e| {
         e.disposition == Disposition::Dropped && e.reason_code == "TTL_OWL_RESTRICTION_DROPPED"
     }));
+
+    // Run deterministic Ontology Health Engine on the imported UC OSS showcase ontology
+    let health = aikoql_kernel::knowledge::ontology_health::evaluate_ontology_health(def);
+    assert_eq!(health.total_classes, 5);
+    assert_eq!(health.mapped_classes, 4);
+
+    // Export back out to RDF Turtle and JSON-LD (measuring exact loss counts)
+    let encoded = def.to_property_map();
+    let ttl_out = aikoql_ingestion::interchange::graph::export(
+        &encoded,
+        aikoql_ingestion::interchange::Format::RdfTurtle,
+        true,
+        true,
+    )
+    .expect("RDF Turtle export of imported UC OSS ontology should succeed");
+    let jsonld_out = aikoql_ingestion::interchange::graph::export(
+        &encoded,
+        aikoql_ingestion::interchange::Format::JsonLd,
+        true,
+        true,
+    )
+    .expect("JSON-LD export of imported UC OSS ontology should succeed");
+
+    let summary = serde_json::json!({
+        "fixture": "uc-acme-enterprise.ttl",
+        "source_bytes": UC_ACME_TTL.len(),
+        "import": {
+            "classes": def.classes.len(),
+            "properties": def.property_defs.len(),
+            "relationships": def.relationships.len(),
+            "mappings": def.mappings.len(),
+            "loss_entries": imported.report.losses.len(),
+            "dropped_reason_codes": imported.report.losses.iter().map(|e| &e.reason_code).collect::<Vec<_>>(),
+        },
+        "health": {
+            "overall_score": health.overall_score,
+            "grade": health.grade,
+            "pillars": health.pillars,
+            "mapped_classes": health.mapped_classes,
+            "unmapped_classes": health.unmapped_classes,
+            "issue_count": health.issues.len(),
+        },
+        "export": {
+            "rdf_turtle_losses": ttl_out.report.losses.len(),
+            "jsonld_losses": jsonld_out.report.losses.len(),
+        }
+    });
+    println!(
+        "CELL3_REPORT={}",
+        serde_json::to_string_pretty(&summary).unwrap()
+    );
 }
