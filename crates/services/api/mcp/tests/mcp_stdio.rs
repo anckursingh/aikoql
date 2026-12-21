@@ -2246,7 +2246,7 @@ fn m_abrupt_kill_preserves_acked_writes() {
         // The abrupt close: TerminateProcess/SIGKILL — the server never sees
         // stdin EOF, its shutdown path never runs. Reap so the OS releases
         // the db handles before the reopen.
-        hard_kill(&c.child);
+        c.child.kill().expect("hard kill server");
         let status = c.child.wait().expect("reap killed server");
         assert!(
             !status.success(),
@@ -2276,25 +2276,6 @@ fn m_abrupt_kill_preserves_acked_writes() {
     let p = &ko["properties"];
     assert_eq!(p["revenue"], "$4.2B");
     assert_eq!(p["period"], "FY2025");
-}
-
-/// Hard-kill the server child: TerminateProcess (/F /T) on Windows, SIGKILL
-/// on Unix — no destructors, no flush, no shutdown path (the crash_kill.rs
-/// d05 idiom). Best-effort: an already-dead child is exactly the state the
-/// asserts want.
-fn hard_kill(child: &std::process::Child) {
-    #[cfg(windows)]
-    {
-        let _ = std::process::Command::new("taskkill")
-            .args(["/F", "/T", "/PID", &child.id().to_string()])
-            .status();
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = std::process::Command::new("kill")
-            .args(["-9", &child.id().to_string()])
-            .status();
-    }
 }
 
 /// AIKOQL-003: stdio refuses an argument a tool does not declare (-32602, INVALID_ARGUMENT),

@@ -126,7 +126,14 @@ pub fn route_v1(
             // batches are still running / were cut short by a restart
             let code = if msg == crate::chat::NOT_CONFIGURED {
                 503
+            } else if msg.starts_with("invalid chat configuration:") {
+                400
+            } else if msg.starts_with("chat provider connection failed:") {
+                502
             } else if msg.starts_with("question must be")
+                || msg.starts_with("invalid intelligence request:")
+                || msg.starts_with("generated query is")
+                || msg.starts_with("generated query must")
                 || msg.starts_with(crate::tool_registry::INVALID_ARGUMENT)
                 || (clean_path == "/api/v1/aikoql" && msg.starts_with("AIKOQL1"))
             {
@@ -141,6 +148,14 @@ pub fn route_v1(
             } else if msg.starts_with("ACCESS_DENIED") {
                 // signed in, but the object's rules do not let this caller do it
                 403
+            } else if msg == "intelligence ontology is unavailable" {
+                503
+            } else if msg == "intelligence execution concurrency limit reached" {
+                429
+            } else if msg.starts_with("CONTEXT_CHANGED:")
+                || msg.starts_with("intelligence ontology changed during generation")
+            {
+                409
             } else if msg.starts_with("NOT_FOUND") {
                 // an id nothing the caller reads is stored under (the id itself may spell "bad")
                 404
@@ -342,6 +357,17 @@ fn route_inner(
             })
             .ok_or("login required")
     };
+    let intelligence_subject = || {
+        let subject = scoped().map_err(str::to_owned)?;
+        if let Some(t) = tenant {
+            match tenant_access(token, sessions) {
+                Some(TenantAccess::Any) => {}
+                Some(TenantAccess::Only(ts)) if ts.iter().any(|allowed| allowed == t) => {}
+                _ => return Err("ACCESS_DENIED: tenant membership changed".into()),
+            }
+        }
+        Ok(subject)
+    };
 
     // routes match on the path alone; the graph route reads the query string itself
     match (method, path.split('?').next().unwrap_or(path)) {
@@ -454,6 +480,80 @@ fn route_inner(
         ("POST", "/api/v1/chat") => {
             need_auth()?;
             crate::chat::tool_chat(k, &args(), db_path)
+        }
+        ("GET", "/api/v1/chat/config") => {
+            need_auth()?;
+            Ok(crate::chat::chat_config())
+        }
+        ("GET", "/api/v1/chat/key-envelope") => {
+            need_auth()?;
+            crate::chat::envelope::issue_key()
+        }
+        ("POST", "/api/v1/chat/connect") => {
+            need_auth()?;
+            crate::chat::connect_model(body)
+        }
+        ("POST", "/api/v1/chat/disconnect") => {
+            need_auth()?;
+            Ok(crate::chat::disconnect_model())
+        }
+        ("POST", "/api/v1/intelligence/query") => {
+            need_auth()?;
+            let caller = intelligence_subject()?;
+            let request = intelligence_request_body(body)?;
+            let result = crate::intelligence::query_for_session(
+                k,
+                &caller,
+                &request.to_string(),
+                intelligence_subject,
+            );
+            let outcome = match result.as_ref().ok().and_then(|r| r["status"].as_str()) {
+                Some("preview_ready") => "preview",
+                Some("completed") => "execute",
+                Some("refused") => "refused",
+                _ => "error",
+            };
+            let context_id = result
+                .as_ref()
+                .ok()
+                .and_then(|payload| payload["validation"]["context_snapshot_id"].as_str())
+                .unwrap_or("unavailable");
+            let tenant_ref = caller
+                .tenant
+                .as_deref()
+                .map(|tenant| {
+                    use sha2::Digest;
+                    sha2::Sha256::digest(tenant.as_bytes())[..8]
+                        .iter()
+                        .map(|byte| format!("{byte:02x}"))
+                        .collect::<String>()
+                })
+                .unwrap_or_else(|| "global".into());
+            crate::audit::audit_log(
+                db_path,
+                &caller.name,
+                "intelligence_query",
+                outcome,
+                &format!("tenant_ref={tenant_ref} context_snapshot_id={context_id}"),
+            );
+            result
+        }
+        ("POST", "/api/v1/intelligence/ask") => {
+            need_auth()?;
+            let caller = intelligence_subject()?;
+            let input = intelligence_request_body(body)?;
+            let result = crate::intelligence::studio_ask(k, &caller, &input, intelligence_subject);
+            let outcome = match result
+                .as_ref()
+                .ok()
+                .and_then(|r| r["execution"]["kind"].as_str())
+            {
+                Some("database_rows") => "execute",
+                Some("document_evidence") => "evidence",
+                _ => "refused",
+            };
+            crate::audit::audit_log(db_path, &caller.name, "intelligence_ask", outcome, "");
+            result
         }
         ("GET", "/api/v1/chat/status") => {
             need_auth()?;
@@ -924,6 +1024,41 @@ fn route_inner(
     }
 }
 
+/// The tenant is REST routing metadata, already checked by the tenant gate.
+/// Preserve the strict payload contract by rejecting duplicate top-level keys
+/// before removing it; every other key reaches the intelligence parser.
+fn intelligence_request_body(body: &str) -> Result<J, String> {
+    use serde::de::{Error, MapAccess, Visitor};
+    struct Body;
+    impl<'de> Visitor<'de> for Body {
+        type Value = J;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an intelligence request object")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut input: A) -> Result<J, A::Error> {
+            let mut fields = serde_json::Map::new();
+            while let Some((key, value)) = input.next_entry::<String, J>()? {
+                if fields.insert(key, value).is_some() {
+                    return Err(A::Error::custom("duplicate request field"));
+                }
+            }
+            fields.remove("tenant");
+            Ok(J::Object(fields))
+        }
+    }
+
+    let mut parser = serde_json::Deserializer::from_str(body);
+    let invalid = |_| {
+        "invalid intelligence request: expected a single object without duplicate fields"
+            .to_string()
+    };
+    let value = serde::Deserializer::deserialize_map(&mut parser, Body).map_err(invalid)?;
+    parser.end().map_err(invalid)?;
+    Ok(value)
+}
+
 // ---------------------------------------------------------------------------
 // Enterprise (Task 8): the admin API — /api/license plus the user routes.
 // Root-level paths (outside /api/v1, which stays the untouched v0.4.0
@@ -1372,6 +1507,10 @@ fn is_admin_route(path: &str) -> bool {
             | "/api/v1/sources/resolve"
             | "/api/v1/sources/import"
             | "/api/v1/sources/proposals"
+            | "/api/v1/chat/config"
+            | "/api/v1/chat/key-envelope"
+            | "/api/v1/chat/connect"
+            | "/api/v1/chat/disconnect"
             | "/api/v1/ontology/interchange/import"
             | "/api/v1/ontology/interchange/adopt"
             | "/api/v1/sources/register"
@@ -1598,6 +1737,8 @@ fn openapi_spec() -> Result<J, String> {
             "/get/{koid}": {"get": {"summary": "Fetch KO by KOID"}},
             "/find-similar": {"post": {"summary": "Hybrid search"}},
             "/aikoql": {"post": {"summary": "Execute aikoql"}},
+            "/intelligence/query": {"post": {"summary": "Preview or run a bounded read-only KOQL query"}},
+            "/intelligence/ask": {"post": {"summary": "Return database rows or caller-visible document evidence"}},
             "/relate": {"post": {"summary": "Create relationship"}},
             "/traverse": {"post": {"summary": "Walk graph"}},
             "/reason": {"post": {"summary": "Class B: reason"}},
@@ -6664,6 +6805,18 @@ models:
     }
 
     #[test]
+    fn every_chat_connectivity_route_is_an_admin_route() {
+        for path in [
+            "/api/v1/chat/config",
+            "/api/v1/chat/key-envelope",
+            "/api/v1/chat/connect",
+            "/api/v1/chat/disconnect",
+        ] {
+            assert!(is_admin_route(path), "{path}");
+        }
+    }
+
+    #[test]
     fn legacy_schema_history_is_read_only_through_rest_after_restart() {
         use crate::sources::testkit::sqlite_source;
         use aikoql_ingestion::{ConnectorMetadata, ContainerInfo};
@@ -7128,8 +7281,58 @@ models:
         assert!(st.starts_with("200"), "{st} {out}");
         assert_eq!(
             out["data"],
-            serde_json::json!({"enabled": false, "model": null, "reachable": null})
+            serde_json::json!({
+                "enabled": false,
+                "provider": null,
+                "model": null,
+                "reachable": null
+            })
         );
+        m3_cleanup(k, db);
+    }
+
+    #[test]
+    fn m10_chat_connection_settings_are_admin_only_and_reject_nonlocal_http_targets() {
+        let (k, db) = m3_kernel("m10-chat-config");
+        let request = serde_json::json!({
+            "provider": "local",
+            "model": "llama3.1",
+            "endpoint": "http://10.0.0.8:11434",
+            "credential": null
+        });
+        let (viewer_status, _) = m10_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/chat/connect",
+            request.clone(),
+            Some(&["viewer"]),
+        );
+        assert!(viewer_status.starts_with("403"), "{viewer_status}");
+
+        let (admin_status, output) = m10_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/chat/connect",
+            request,
+            Some(&["admin"]),
+        );
+        assert!(admin_status.starts_with("400"), "{admin_status} {output}");
+        assert!(output["error"]
+            .as_str()
+            .unwrap()
+            .contains("must use HTTP loopback"));
+
+        let (viewer_config_status, _) = m10_call(
+            &k,
+            &db,
+            "GET",
+            "/api/v1/chat/config",
+            serde_json::json!({}),
+            Some(&["viewer"]),
+        );
+        assert!(viewer_config_status.starts_with("403"));
         m3_cleanup(k, db);
     }
 
@@ -7174,6 +7377,93 @@ models:
         );
         let (anon, _) = m10_call(&k, &db, "POST", "/api/v1/chat", body, None);
         assert!(anon.starts_with("401"), "{anon}");
+        m3_cleanup(k, db);
+    }
+
+    #[test]
+    fn intelligence_rest_requires_auth_and_rejects_forged_identity() {
+        let (k, db) = m3_kernel("intelligence-auth");
+        let request = serde_json::json!({
+            "schema_version": "2.0.0",
+            "question": "List customers",
+            "mode": "preview",
+            "principal": "mallory"
+        });
+        let (anonymous, _) = m10_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/intelligence/query",
+            request.clone(),
+            None,
+        );
+        assert!(anonymous.starts_with("401"), "{anonymous}");
+        let (forged, body) = m10_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/intelligence/query",
+            request,
+            Some(&["viewer"]),
+        );
+        assert!(forged.starts_with("400"), "{forged} {body}");
+        assert!(body["error"]
+            .as_str()
+            .unwrap()
+            .contains("invalid intelligence request"));
+        m3_cleanup(k, db);
+    }
+
+    #[test]
+    fn intelligence_rest_separates_checked_tenant_from_strict_payload() {
+        let payload = super::intelligence_request_body(
+            r#"{"tenant":"allowed","question":"List records","principal":"forged"}"#,
+        )
+        .unwrap();
+        assert!(payload.get("tenant").is_none());
+        assert_eq!(payload["principal"], "forged");
+        assert!(super::intelligence_request_body(r#"{"tenant":"a","tenant":"b"}"#).is_err());
+        assert!(super::intelligence_request_body(r#"{"question":"a","question":"b"}"#).is_err());
+    }
+
+    #[test]
+    fn intelligence_execute_requires_an_active_ontology() {
+        const MARKER: &str = "AIKOQL_ISOLATED_INTELLIGENCE_EXECUTE";
+        if std::env::var_os(MARKER).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "api_rest::tests::intelligence_execute_requires_an_active_ontology",
+                ])
+                .env(MARKER, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let (k, db) = m3_kernel("intelligence-execute-closed");
+        let (status, body) = m10_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/intelligence/query",
+            serde_json::json!({
+                "schema_version": "2.0.0",
+                "question": "List customers",
+                "mode": "execute"
+            }),
+            Some(&["viewer"]),
+        );
+        assert!(status.starts_with("503"), "{status} {body}");
+        assert!(body["error"]
+            .as_str()
+            .unwrap()
+            .contains("ontology is unavailable"));
         m3_cleanup(k, db);
     }
 }

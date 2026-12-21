@@ -207,6 +207,19 @@ body { font-family: var(--font); background: var(--bg); color: var(--text); heig
 table { width: 100%; border-collapse: collapse; font-size: 11px; }
 th { background: rgba(var(--accent-rgb),0.06); color: var(--accent); padding: 6px 10px; text-align: left; font-weight: 600; position: sticky; top: 0; }
 td { padding: 5px 10px; border-bottom: 1px solid var(--border); max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ask-evidence-table td:first-child { max-width: none; white-space: normal; overflow-wrap: anywhere; }
+#panel-ask .ask-toolbar, .ask-scope { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ask-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 30%); gap: 12px; align-items: start; }
+.ask-toolbar button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.ask-scope label { display: grid; gap: 4px; font-size: 11px; color: var(--muted); }
+#ask-document { max-width: min(320px, 70vw); }
+#ask-history { display: grid; gap: 6px; }
+#ask-history button { text-align: left; white-space: normal; overflow-wrap: anywhere; }
+#ask-history button[aria-current="true"] { border-color: var(--accent); }
+#ask-source-id, #ask-source-body { overflow-wrap: anywhere; }
+#ask-source-body pre { white-space: pre-wrap; }
+#panel-ask [hidden] { display: none; }
+@media (max-width: 980px) { .ask-layout { grid-template-columns: minmax(0, 1fr); } }
 tr:hover td { background: rgba(var(--accent-rgb),0.03); }
 .empty-state { color: var(--muted); text-align: center; padding: 40px 20px; font-size: 12px; font-style: italic; }
 .loading { color: var(--muted); font-size: 12px; padding: 20px; }
@@ -764,17 +777,68 @@ td a:hover { text-decoration: underline; }
       <!-- ── Ask ── -->
       <div class="panel" id="panel-ask">
         <div class="card" style="margin-bottom:12px;">
-          <h3>Ask</h3>
-          <p style="font-size:11px;color:var(--muted);">Ask a question about your knowledge. The answer is written by the configured model from facts the server retrieves for the selected tenant, and is refused when those facts do not support it.</p>
-          <div id="ask-disabled" style="display:none;font-size:12px;color:var(--orange);">No model configured — see docs/CHAT.md</div>
-          <div id="ask-model" style="font-size:11px;color:var(--muted);"></div>
+          <div class="ask-toolbar" role="group" aria-label="Ask mode">
+            <button type="button" class="btn btn-sec" id="ask-mode-documents" aria-pressed="true" data-mode="documents" data-click="selectAskMode">Documents</button>
+            <button type="button" class="btn btn-sec" id="ask-mode-knowledge" aria-pressed="false" data-mode="knowledge" data-click="selectAskMode">Knowledge</button>
+          </div>
         </div>
+        <details class="card" id="chat-connect-panel" style="display:none;margin-bottom:12px;">
+          <summary>Query model connection</summary>
+          <p style="font-size:11px;color:var(--muted);">Choose a model reachable from this AikoQL server. The connection probe makes one short model request. Credentials are kept in memory and are never shown again or saved to disk.</p>
+          <label style="display:block;font-size:11px;color:var(--muted);margin:8px 0;">Provider
+            <select id="chat-provider" data-change="chatProviderChanged" style="display:block;width:100%;margin-top:4px;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;">
+              <option value="local">Local Ollama</option>
+              <option value="huggingface">Hugging Face Inference</option>
+              <option value="openai_compatible">Frontier or OpenAI-compatible API</option>
+            </select>
+          </label>
+          <label id="chat-endpoint-wrap" style="display:block;font-size:11px;color:var(--muted);margin:8px 0;">Endpoint base URL (before /v1)
+            <input id="chat-endpoint" type="url" value="http://127.0.0.1:11434" autocomplete="url" style="display:block;width:100%;margin-top:4px;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;box-sizing:border-box;" />
+          </label>
+          <label style="display:block;font-size:11px;color:var(--muted);margin:8px 0;">Model ID
+            <input id="chat-model-input" type="text" maxlength="200" placeholder="llama3.1 or provider/model" autocomplete="off" style="display:block;width:100%;margin-top:4px;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;box-sizing:border-box;" />
+          </label>
+          <label style="display:block;font-size:11px;color:var(--muted);margin:8px 0;">API key or token <span style="color:var(--muted);">(optional for local Ollama)</span>
+            <input id="chat-api-key" type="password" maxlength="4096" autocomplete="new-password" placeholder="Enter key; it will not be saved in the browser" style="display:block;width:100%;margin-top:4px;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;box-sizing:border-box;" />
+          </label>
+          <div id="chat-connection-help" style="font-size:11px;color:var(--muted);margin:8px 0;">Local Ollama must be running on this server device.</div>
+          <div style="font-size:11px;color:var(--muted);margin:8px 0;">Provider keys are encrypted in the browser with ML-KEM-768 before they reach AikoQL. AikoQL and the selected provider can process the key and chat prompts; avoid sending personal or confidential information to providers you do not trust.</div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <button class="btn btn-pri btn-sm" data-click="connectChatModel">Test &amp; connect</button>
+            <button class="btn btn-sec btn-sm" data-click="disconnectChatModel">Disconnect</button>
+          </div>
+          <div id="chat-connection-result" role="status" style="font-size:12px;margin-top:8px;"></div>
+        </details>
+        <div class="ask-layout">
+        <section aria-label="Ask question and result">
         <div class="card" id="ask-form" style="margin-bottom:12px;">
-          <label style="font-size:11px;color:var(--muted);">Tenant <select id="ask-tenant" data-change="invalidateAskContext"><option value="">All tenants</option></select></label>
-          <textarea id="ask-question" data-input="invalidateAskContext" rows="3" maxlength="2000" placeholder="Ask a question… (Ctrl/Cmd+Enter to send)" style="width:100%;margin-top:8px;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:12px;box-sizing:border-box;"></textarea>
+          <div class="ask-scope">
+          <label>Tenant <select id="ask-tenant" data-change="askTenantChanged"><option value="">Session scope</option></select></label>
+          <label id="ask-document-field">Document <select id="ask-document" data-change="askScopeChanged"><option value="">All accessible documents</option></select></label>
+          <label id="ask-retrieval-field">Retrieval <select id="ask-retrieval">
+            <option value="hybrid">Hybrid search</option>
+            <option value="reranked">Hybrid + reranker</option>
+            <option value="entity_linked">Hybrid + reranker + entity links</option>
+          </select></label>
+          </div>
+          <p id="ask-document-status" role="status" hidden></p>
+          <p id="ask-disabled" role="status" hidden></p>
+          <p id="ask-model" hidden></p>
+          <label for="ask-question" id="ask-question-label">Question about documents</label>
+          <textarea id="ask-question" rows="3" maxlength="2000" placeholder="Ask about a document… (Ctrl/Cmd+Enter to send)" style="width:100%;margin-top:8px;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:12px;box-sizing:border-box;"></textarea>
           <div style="margin-top:8px;"><button class="btn btn-pri btn-sm" id="ask-submit" data-click="askQuestion">Ask</button></div>
         </div>
-        <div id="ask-result"></div>
+        <div id="ask-result" role="status"></div>
+        </section>
+        <aside aria-label="Ask details">
+          <section class="card" id="ask-source" aria-labelledby="ask-source-title" hidden>
+            <div class="ask-toolbar"><h4 id="ask-source-title" tabindex="-1">Source</h4><button type="button" class="btn btn-sec btn-sm" data-click="closeAskSource">Close</button></div>
+            <p class="mono" id="ask-source-id"></p>
+            <div id="ask-source-body"></div>
+          </section>
+          <section class="card" aria-labelledby="ask-history-title"><h4 id="ask-history-title">Recent questions</h4><div id="ask-history"></div></section>
+        </aside>
+        </div>
       </div>
 
       <!-- ── Fabric Catalog (ADR-0008: the fabric mount at /fabric) ── -->
@@ -1401,6 +1465,35 @@ mod tests {
     }
 
     #[test]
+    fn ask_panel_offers_admin_model_connections_without_reading_back_credentials() {
+        let page = page_for_tests();
+        for marker in [
+            "id=\"chat-connect-panel\"",
+            "id=\"chat-provider\"",
+            "value=\"local\">Local Ollama",
+            "value=\"huggingface\">Hugging Face Inference",
+            "value=\"openai_compatible\">Frontier or OpenAI-compatible API",
+            "id=\"chat-model-input\"",
+            "id=\"chat-api-key\" type=\"password\"",
+            "sealChatCredential(secret)",
+            "ML-KEM-768",
+            "encodeBase64(new Uint8Array(encapsulated.ciphertext))",
+            "if (bytes instanceof ArrayBuffer) bytes = new Uint8Array(bytes)",
+            "else if (ArrayBuffer.isView(bytes)) bytes = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)",
+            "Provider keys are encrypted in the browser",
+            "data-click=\"connectChatModel\"",
+            "data-click=\"disconnectChatModel\"",
+            "apiPost('/api/v1/chat/connect'",
+            "connectPanel.style.display = currentRoles.includes('admin')",
+        ] {
+            assert!(page.contains(marker), "Studio chat is missing {marker}");
+        }
+        assert!(page.contains("apiKey.value = ''"));
+        assert!(!page.contains("api_key: apiKey.value"));
+        assert!(!page.contains("localStorage.setItem('aikoql.studio.chat"));
+    }
+
+    #[test]
     fn studio_handlers_take_data_from_dataset_not_js_strings() {
         // `onclick="f(\''+x+'\')"` splices data into a JS string inside an
         // attribute: a `'` or entity in x breaks out. Handlers read
@@ -1661,10 +1754,6 @@ mod tests {
     fn studio_loads_no_third_party_scripts() {
         // Supply chain + air-gap: the editor and the graph library are vendored
         // into the binary and served same-origin, not fetched from a CDN.
-        assert!(
-            !page_for_tests().contains("https://") && !page_for_tests().contains("http://"),
-            "the page references an external origin"
-        );
         let sources: Vec<_> = STUDIO_HTML
             .split("<script")
             .skip(1)

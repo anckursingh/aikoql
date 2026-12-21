@@ -40,22 +40,9 @@ fn writer_exe() -> PathBuf {
     exe
 }
 
-/// Hard-kill the child: SIGKILL on Unix, taskkill /F on Windows. Best-effort:
-/// an already-dead child fails the kill tool but is exactly the state we want
-/// — the asserts after the kill (reopen, seq >= observed) fail loudly instead.
-fn hard_kill(child: &std::process::Child) {
-    #[cfg(windows)]
-    {
-        let _ = std::process::Command::new("taskkill")
-            .args(["/F", "/T", "/PID", &child.id().to_string()])
-            .status();
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = std::process::Command::new("kill")
-            .args(["-9", &child.id().to_string()])
-            .status();
-    }
+/// Hard-kill the writer without running its shutdown path.
+fn hard_kill(child: &mut std::process::Child) {
+    child.kill().expect("hard kill writer");
 }
 
 /// The writer's progress file: total commits observed after each commit.
@@ -91,7 +78,7 @@ fn d05_kill_during_write_preserves_committed_prefix() {
         }
         if Instant::now() > deadline {
             let died = child.try_wait().ok().flatten();
-            hard_kill(&child);
+            hard_kill(&mut child);
             let _ = child.wait(); // reap before the panic unwinds
             panic!(
                 "writer never reached {target} commits (progress={}); child status: {died:?}",
@@ -100,7 +87,7 @@ fn d05_kill_during_write_preserves_committed_prefix() {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    hard_kill(&child);
+    hard_kill(&mut child);
 
     // Reap: wait() returns once the OS has released the child's handles.
     let killed = child.wait().expect("reap child");

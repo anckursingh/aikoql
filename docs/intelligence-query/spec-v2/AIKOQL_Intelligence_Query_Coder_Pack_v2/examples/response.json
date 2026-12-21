@@ -1,0 +1,84 @@
+{
+  "request_id": "iq_example",
+  "status": "completed",
+  "intent": {
+    "summary": "Find customers located in Amsterdam",
+    "operation": "read"
+  },
+  "generated_query": {
+    "query": "MATCH Customer WHERE city == \"Amsterdam\" LIMIT 100 RETURN name, city"
+  },
+  "validation": {
+    "valid": true,
+    "read_only": true
+  },
+  "execution": {
+    "row_count": 2,
+    "duration_ms": 83,
+    "trace_ref": "trace_example"
+  },
+  "answer": {
+    "text": "The query returned two matching customers in Amsterdam.",
+    "claims": [
+      {
+        "text": "Two customers matched the requested location.",
+        "evidence_ids": [
+          "ev_001",
+          "ev_002"
+        ],
+        "support": "direct"
+      }
+    ],
+    "insufficient_evidence": false
+  },
+  "evidence": [
+    {
+      "evidence_id": "ev_001",
+      "koid": "ko_example_001",
+      "version": 3,
+      "class": "Customer",
+      "properties": {
+        "name": "Example Customer A",
+        "city": "Amsterdam"
+      },
+      "source_ref": "crm-source",
+      "provenance_ref": "prov_001",
+      "valid_time": null,
+      "epistemic_status": "verified",
+      "ontology_version": "crm-ontology@12",
+      "execution_trace_ref": "trace_example"
+    }
+  ],
+  "warnings": [],
+  "model": {
+    "manifest_version": "1.0.0",
+    "plugin_id": "aikoql.intelligence.query",
+    "capability": "query_generation",
+    "provider": "openai_compatible",
+    "model": "example-model",
+    "schemas": {
+      "request": "intelligence-query-request/2.0.0",
+      "response": "intelligence-query-response/2.0.0",
+      "generated_query": "generated-query/2.0.0"
+    },
+    "grammar": {
+      "version": "ast-1",
+      "features": ["match", "where", "projection", "limit"]
+    },
+    "data_handling": "caller-visible ontology metadata, question, locale/time-zone hints and row limit are sent to the configured endpoint; result rows are excluded and credentials never enter the prompt or manifest",
+    "resource_limits": {
+      "max_question_chars": 8000,
+      "max_context_bytes": 65536,
+      "max_rows": 1000,
+      "timeout_secs": 60,
+      "max_provider_response_bytes": 262144,
+      "max_concurrent_generations": 4
+    }
+  },
+  "timing": {
+    "generation_ms": 620,
+    "validation_ms": 12,
+    "execution_ms": 83,
+    "synthesis_ms": 410
+  }
+}

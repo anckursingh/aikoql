@@ -1,0 +1,8 @@
+{
+  "question": "Which customers are based in Amsterdam?",
+  "mode": "preview",
+  "response_format": "both",
+  "max_rows": 100,
+  "include_query": true,
+  "include_explain": true
+}

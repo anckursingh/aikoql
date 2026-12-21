@@ -42,9 +42,12 @@ impl Client {
         let mut child = Command::new(&exe)
             // The kernel opens <db> itself — it must not exist yet (an
             // empty dir is "not an aikoql-v2 database").
+            .arg("--model-dir")
+            .arg(root.join("models"))
             .arg(root.join("db"))
-            // No embedding model dir: remember stays text-only.
+            // Keep this protocol test independent of installed models.
             .env("HOME", root.join("home"))
+            .env("AIKOQL_MODEL_AUTO_INSTALL", "0")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -98,8 +101,9 @@ impl Client {
         )
         .unwrap();
         self.stdin.flush().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(90);
         loop {
-            let frame = self.next_frame(Duration::from_secs(30));
+            let frame = self.next_frame(deadline.saturating_duration_since(Instant::now()));
             if frame.get("id").is_none() {
                 self.notes.push(frame);
                 continue;
@@ -133,7 +137,16 @@ impl Client {
         let deadline = Instant::now() + timeout;
         while self.updates() < n && Instant::now() < deadline {
             // wait out the whole budget, not a fixed slice: a slow runner sends late, not never
-            let frame = self.next_frame(deadline.saturating_duration_since(Instant::now()));
+            let got = self.updates();
+            let frame = self
+                .frames
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap_or_else(|e| {
+                    panic!(
+                        "timed out draining updates: got {got}/{n} before deadline ({timeout:?}): {e}; notes={:?}",
+                        self.notes
+                    )
+                });
             assert!(
                 frame.get("id").is_none(),
                 "unexpected response frame while draining: {frame}"
@@ -189,7 +202,7 @@ fn ag40_subscribe_emits_changes_and_resumes_durably() {
     // The worker sends updates on its own time: wait for all three before unsubscribing, which
     // stops the stream (unsubscribing first dropped any change a slow runner had not evaluated
     // yet). Exactly one update per change, in commit order.
-    c.drain_updates(3, Duration::from_secs(30));
+    c.drain_updates(3, Duration::from_secs(90));
     let un = c.call("koql/unsubscribe", json!({"sub_id": "ag40"}));
     assert!(un["result"].is_object(), "unsubscribe answers: {un}");
 

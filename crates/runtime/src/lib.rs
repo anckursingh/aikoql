@@ -324,6 +324,7 @@ pub struct Interpreter {
     /// delegation — arbitrary predicates have no SimilarityQuery translation).
     scan_type: Option<String>,
     scan_len: Option<usize>,
+    scan_budget: Option<(usize, std::time::Instant)>,
 }
 
 impl Interpreter {
@@ -354,6 +355,36 @@ impl Interpreter {
     /// from the covering index (the CBO chose it, verified clean) — every
     /// other strategy is informational and the executor dispatches on the op.
     pub fn execute_physical(kernel: &Kernel, plan: &PhysicalPlan) -> KResult<RowSet> {
+        Self::execute_physical_inner(kernel, plan, None)
+    }
+
+    /// Execute a simple read pipeline with a candidate budget and a
+    /// cooperative deadline. Budget exhaustion returns no partial rows.
+    pub fn execute_bounded_read(
+        kernel: &Kernel,
+        plan: &IrPlan,
+        candidates: usize,
+        deadline: std::time::Instant,
+    ) -> KResult<RowSet> {
+        if !matches!(plan.operators.first(), Some(IrOp::Scan { .. }))
+            || !plan.operators[1..].iter().all(|op| {
+                matches!(
+                    op,
+                    IrOp::Filter { .. } | IrOp::Project { .. } | IrOp::Limit { .. }
+                )
+            })
+        {
+            return Err(KError::InvalidQuery("unsupported bounded read plan".into()));
+        }
+        let plan = PhysicalPlan::from_ops(plan.operators.clone());
+        Self::execute_physical_inner(kernel, &plan, Some((candidates, deadline)))
+    }
+
+    fn execute_physical_inner(
+        kernel: &Kernel,
+        plan: &PhysicalPlan,
+        scan_budget: Option<(usize, std::time::Instant)>,
+    ) -> KResult<RowSet> {
         kernel.refuse_hidden_plan(plan.operators.iter().map(|po| &po.op))?;
         let mut interp = Interpreter {
             cached_objects: None,
@@ -366,6 +397,7 @@ impl Interpreter {
             assist: None,
             scan_type: None,
             scan_len: None,
+            scan_budget,
         };
         let mut rows = RowSet::Objects(Vec::new());
         // P5-M21 (PR6 P0-07): re-pin before serving an index assist — the
@@ -381,6 +413,7 @@ impl Interpreter {
             None
         };
         for (i, po) in plan.operators.iter().enumerate() {
+            interp.check_read_deadline()?;
             // AG-21b: the assist re-reads the unapplied tail at execution
             // time (patched_eq), so a commit since the plan was pinned no
             // longer forces the full scan — the patch covers it
@@ -389,6 +422,49 @@ impl Interpreter {
             }
             rows = interp.exec_op(kernel, &po.op, rows)?;
             interp.assist = None;
+        }
+        interp.check_read_deadline()?;
+        Ok(rows)
+    }
+
+    fn check_read_deadline(&self) -> KResult<()> {
+        if self
+            .scan_budget
+            .is_some_and(|(_, deadline)| std::time::Instant::now() >= deadline)
+        {
+            return Err(KError::Cancelled);
+        }
+        Ok(())
+    }
+
+    fn bounded_scan(
+        &self,
+        kernel: &Kernel,
+        subject: &Subject,
+        ty: &str,
+        cap: usize,
+    ) -> KResult<Vec<KnowledgeObject>> {
+        let koids = kernel
+            .type_koids_page_for(subject, ty, None, cap.saturating_add(1))?
+            .koids;
+        if koids.len() > cap {
+            return Err(KError::InvalidQuery(
+                "bounded read candidate budget exceeded".into(),
+            ));
+        }
+        let at = kernel.snapshot_now();
+        let mut rows = Vec::new();
+        for batch in koids.chunks(64) {
+            self.check_read_deadline()?;
+            rows.extend(kernel.scan_by_type_range_at(subject, ty, batch, at)?);
+        }
+        self.check_read_deadline()?;
+        let current = kernel
+            .type_koids_page_for(subject, ty, None, cap.saturating_add(1))?
+            .koids;
+        self.check_read_deadline()?;
+        if current != koids {
+            return Err(KError::Cancelled);
         }
         Ok(rows)
     }
@@ -437,7 +513,9 @@ impl Interpreter {
                 // re-check, Deleted skip, ACL). O(matched), not O(store);
                 // scan_by_type_range walks the type/ index so the koid order
                 // matches the full scan — row-for-row parity (cbo_default_001).
-                let mut kos = if self.temporal_mode {
+                let mut kos = if let Some((cap, _)) = self.scan_budget {
+                    self.bounded_scan(kernel, &subj, type_name, cap)?
+                } else if self.temporal_mode {
                     // T-64 (G-002): temporal plans enumerate ALL koids of
                     // the type — tombstoned rows included — so AS_OF/
                     // HISTORICAL can reconstruct pre-retraction versions.

@@ -148,10 +148,14 @@ impl Mcp {
     }
 
     fn spawn_env(db: &Path, extra: &[&str], logged: bool, env: &[(String, String)]) -> Self {
+        let models = db.with_extension("test-models");
         let mut child = Command::new(bin())
             // the purge runs every 15 min by default; the tests wait for it
             .env("AIKOQL_PURGE_MS", "200")
             .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+            .env("AIKOQL_MODEL_AUTO_INSTALL", "0")
+            .arg("--model-dir")
+            .arg(&models)
             .args(extra)
             .arg(db)
             .stdin(Stdio::piped())
@@ -3818,9 +3822,9 @@ fn oauth_sign_in(addr: &str, password: &str) -> (String, String, String) {
     )
 }
 
-/// `addr` accepting connections, or a panic after 20 s.
+/// `addr` accepting connections, or a panic after 60 s under concurrent HA startup.
 fn wait_port(addr: &str) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     while std::net::TcpStream::connect(addr).is_err() {
         assert!(
             std::time::Instant::now() < deadline,

@@ -66,6 +66,20 @@ impl StorageEngine for EncryptedStore {
         self.decrypt_rows(self.inner.scan(prefix)?)
     }
 
+    fn scan_limit(&self, prefix: &[u8], limit: usize) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
+        self.inner
+            .scan_limit(prefix, limit)?
+            .into_iter()
+            .map(|(k, v)| {
+                let plaintext = self
+                    .crypto
+                    .decrypt(&self.key, &v, &k)
+                    .map_err(|e| crate::knowledge::kom::KError::Store(format!("decrypt: {e}")))?;
+                Ok((k, plaintext))
+            })
+            .collect()
+    }
+
     /// AG-21 — forward the seek (keys are plaintext; values decrypt as in scan).
     fn scan_from(&self, prefix: &[u8], start: &[u8]) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
         self.decrypt_rows(self.inner.scan_from(prefix, start)?)

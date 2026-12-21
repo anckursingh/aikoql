@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "QueryValidation",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "valid",
+    "read_only",
+    "resolved_entities",
+    "resolved_properties",
+    "resolved_relationships",
+    "warnings"
+  ],
+  "properties": {
+    "valid": {
+      "type": "boolean"
+    },
+    "read_only": {
+      "type": "boolean"
+    },
+    "parser_version": {
+      "type": "string"
+    },
+    "ontology_version": {
+      "type": "string"
+    },
+    "context_snapshot_id": {
+      "type": "string"
+    },
+    "resolved_entities": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "resolved_properties": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "resolved_relationships": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "explain_ref": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}
