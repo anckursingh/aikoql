@@ -15,31 +15,44 @@ fn disjoint_l0_segments_are_pruned_on_point_and_batch_reads() {
     }
     assert_eq!(db.stats().segments.count, 8);
 
-    // Single-key read examines only the single covering L0 segment.
+    // Single-key read examines the 5 newer-to-matching L0 segments, range-skips 4, and searches 1.
     let before = db.read_path_stats();
     assert_eq!(db.get(b"key-3").unwrap(), Some(vec![3]));
+    let after = db.read_path_stats();
+    assert_eq!(after.segments_considered - before.segments_considered, 5);
     assert_eq!(
-        db.read_path_stats().segments_considered - before.segments_considered,
+        after.segments_range_skipped - before.segments_range_skipped,
+        4
+    );
+    assert_eq!(
+        after.segments_index_searched - before.segments_index_searched,
         1
     );
 
-    // Gap key examines zero L0 segments.
+    // Gap key range-skips all 8 L0 segments and searches zero.
     let before = db.read_path_stats();
     assert_eq!(db.get(b"key-3a").unwrap(), None);
+    let after = db.read_path_stats();
+    assert_eq!(after.segments_considered - before.segments_considered, 8);
     assert_eq!(
-        db.read_path_stats().segments_considered - before.segments_considered,
+        after.segments_range_skipped - before.segments_range_skipped,
+        8
+    );
+    assert_eq!(
+        after.segments_index_searched - before.segments_index_searched,
         0
     );
 
-    // Two-key batch examines only the two covering L0 segments.
+    // Two-key batch index-searches only the two covering L0 segments.
     let before = db.read_path_stats();
     assert_eq!(
         db.get_many(&[b"key-1".as_slice(), b"key-6".as_slice()])
             .unwrap(),
         vec![Some(vec![1]), Some(vec![6])]
     );
+    let after = db.read_path_stats();
     assert_eq!(
-        db.read_path_stats().segments_considered - before.segments_considered,
+        after.segments_index_searched - before.segments_index_searched,
         2
     );
 }
@@ -62,11 +75,17 @@ fn trailing_l0_segments_are_pruned_when_compacted_l1_exists() {
         db.flush().unwrap();
     }
 
-    // Reading a-0 should only examine its single L1 chunk, skipping all 4 disjoint L0s.
+    // Reading a-0 range-skips all 4 disjoint L0s and searches only its single L1 chunk.
     let before = db.read_path_stats();
     assert_eq!(db.get(b"a-0").unwrap(), Some(vec![0]));
+    let after = db.read_path_stats();
+    assert_eq!(after.segments_considered - before.segments_considered, 5);
     assert_eq!(
-        db.read_path_stats().segments_considered - before.segments_considered,
+        after.segments_range_skipped - before.segments_range_skipped,
+        4
+    );
+    assert_eq!(
+        after.segments_index_searched - before.segments_index_searched,
         1
     );
 }

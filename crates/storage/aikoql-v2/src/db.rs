@@ -2171,6 +2171,9 @@ impl Db {
             if let Some(e) = seg.get(key)? {
                 if l0_skipped > 0 {
                     self.stats
+                        .segments_considered
+                        .fetch_add(l0_skipped, Ordering::Relaxed);
+                    self.stats
                         .segments_range_skipped
                         .fetch_add(l0_skipped, Ordering::Relaxed);
                 }
@@ -2182,6 +2185,9 @@ impl Db {
             }
         }
         if l0_skipped > 0 {
+            self.stats
+                .segments_considered
+                .fetch_add(l0_skipped, Ordering::Relaxed);
             self.stats
                 .segments_range_skipped
                 .fetch_add(l0_skipped, Ordering::Relaxed);

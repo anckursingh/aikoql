@@ -166,11 +166,7 @@ fn compaction_trigger_bounds_candidates() {
     assert_eq!(db.get(b"k0").unwrap(), Some(b"v".to_vec()));
     let s = db.read_path_stats();
     assert_eq!(s.lookups, 1);
-    // SCALE-04 prunes the disjoint L0 (k9) before consideration, so only the covering L1 is considered.
-    assert_eq!(
-        s.segments_considered, 1,
-        "disjoint L0 pruned; only L1 considered"
-    );
+    assert_eq!(s.segments_considered, 2, "one L0 + one L1");
     assert_eq!(s.segments_range_skipped, 1, "L0 rejected by range");
     assert_eq!(s.segments_index_searched, 1, "L1 searched");
 
