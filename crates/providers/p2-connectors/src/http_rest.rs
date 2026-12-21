@@ -95,10 +95,13 @@ impl HttpRestConnector {
         let resp = match req.call() {
             Ok(r) => r,
             Err(ureq::Error::Status(status, r)) => {
-                let body = r.into_string().unwrap_or_default();
+                use std::io::Read as _;
+                let mut buf = Vec::new();
+                let _ = r.into_reader().take(4096).read_to_end(&mut buf);
+                let body = String::from_utf8_lossy(&buf);
                 return Err(ConnectorError::HttpStatus {
                     status,
-                    detail: scrub_secret(&body, &secrets),
+                    detail: scrub_secret(body.trim(), &secrets),
                 });
             }
             Err(e) => {

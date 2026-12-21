@@ -102,8 +102,21 @@ pub(crate) fn list_saved_p2_connections(k: &Kernel, args: &J) -> Result<J, Strin
 }
 
 /// Remove a saved P2 connector configuration by `koid`.
+/// Verifies both `type_name == P2_SAVED_TYPE` and matching tenant BEFORE deleting,
+/// so arbitrary knowledge objects can never be deleted via this endpoint.
 pub(crate) fn remove_saved_p2_connection(k: &Kernel, args: &J) -> Result<J, String> {
     let hex = req_str(args, "koid")?;
+    let id = aikoql_kernel::KOID::from_hex(hex)
+        .map_err(|_| "bad argument: invalid koid".to_string())?;
+    let subject = crate::session::subject_of(args);
+    let ko = k
+        .get(&subject, &id)
+        .map_err(|_| "NOT_FOUND: saved P2 connection not found".to_string())?;
+    if ko.metadata.type_name != P2_SAVED_TYPE
+        || ko.metadata.tenant.as_deref() != subject.tenant.as_deref()
+    {
+        return Err("NOT_FOUND: saved P2 connection not found".to_string());
+    }
     let mut forget_args = json!({ "koid": hex });
     for key in ["subject", "roles", "tenant"] {
         if let Some(v) = args.get(key) {
@@ -130,11 +143,58 @@ fn opt_str<'a>(args: &'a J, key: &str) -> Option<&'a str> {
 }
 
 fn refuse_literal_secret(args: &J) -> Result<(), String> {
-    for forbidden in ["password", "token", "bearer_token", "auth_token", "secret"] {
-        if args.get(forbidden).is_some() {
-            return Err(format!(
-                "bad argument: plaintext '{forbidden}' is refused; pass an env var name (e.g. token_env / password_env)"
-            ));
+    if let Some(obj) = args.as_object() {
+        for (k, _) in obj {
+            let lower = k.to_ascii_lowercase();
+            let is_env_ref = lower == "token_env" || lower == "password_env";
+            if !is_env_ref
+                && (matches!(
+                    lower.as_str(),
+                    "password"
+                        | "passwd"
+                        | "pwd"
+                        | "token"
+                        | "bearer_token"
+                        | "auth_token"
+                        | "access_token"
+                        | "secret"
+                        | "client_secret"
+                        | "api_key"
+                        | "apikey"
+                        | "authorization"
+                        | "private_key"
+                ) || lower.contains("secret")
+                    || lower.contains("password")
+                    || lower.contains("token"))
+            {
+                return Err(format!(
+                    "bad argument: plaintext '{k}' is refused; pass an env var name (e.g. token_env / password_env)"
+                ));
+            }
+        }
+    }
+    // Refuse secret-like query parameters in resource paths so secrets are never persisted.
+    if let Some(res) = args.get("resource").and_then(J::as_str) {
+        if let Some((_, query)) = res.split_once('?') {
+            for pair in query.split('&') {
+                let key = pair.split('=').next().unwrap_or("").to_ascii_lowercase();
+                if matches!(
+                    key.as_str(),
+                    "api_key"
+                        | "apikey"
+                        | "token"
+                        | "access_token"
+                        | "key"
+                        | "secret"
+                        | "password"
+                        | "sig"
+                        | "signature"
+                ) {
+                    return Err(format!(
+                        "bad argument: secret-like query parameter '{key}' in resource is refused"
+                    ));
+                }
+            }
         }
     }
     Ok(())
@@ -198,11 +258,14 @@ pub(crate) fn test_p2_connection(args: &J) -> Result<J, String> {
         }
         "mysql" => {
             let host = req_str(args, "host")?;
-            let port = args
-                .get("port")
-                .and_then(J::as_u64)
-                .and_then(|p| u16::try_from(p).ok())
-                .unwrap_or(3306);
+            let port = match args.get("port") {
+                None | Some(J::Null) => 3306,
+                Some(v) => v
+                    .as_u64()
+                    .and_then(|p| u16::try_from(p).ok())
+                    .filter(|&p| p >= 1)
+                    .ok_or_else(|| "bad argument: port must be an integer in 1..=65535".to_string())?,
+            };
             let database = req_str(args, "database")?;
             let user = req_str(args, "user")?;
             let password_env = opt_str(args, "password_env").unwrap_or("MYSQL_PASSWORD");
@@ -401,6 +464,7 @@ mod tests {
 
     #[test]
     fn http_rest_connects_live_and_infers_schema() {
+        std::env::set_var("AIKOQL_ALLOW_PRIVATE_CONNECTOR_URLS", "1");
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let handle = std::thread::spawn(move || {

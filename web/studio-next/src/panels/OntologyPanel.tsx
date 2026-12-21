@@ -91,10 +91,14 @@ export function OntologyPanel({ tenant, onNotify }: OntologyPanelProps) {
           (Array.isArray(d?.history) && d.history) ||
           (Array.isArray(d) ? d : []);
         setHistoryRows(list as Record<string, unknown>[]);
+      } else {
+        setHistoryRows([]);
       }
       if (cRes.status === "fulfilled") {
         const list = cRes.value?.data?.certifications;
         setCertRows(Array.isArray(list) ? list : []);
+      } else {
+        setCertRows([]);
       }
     } finally {
       setLoadingMeta(false);
@@ -102,9 +106,12 @@ export function OntologyPanel({ tenant, onNotify }: OntologyPanelProps) {
   }, [tenant]);
 
   useEffect(() => {
+    setValidation(null);
+    setExportPreview(null);
+    setImportResult(null);
     load();
     loadHistoryAndCerts();
-  }, [load, loadHistoryAndCerts]);
+  }, [tenant, load, loadHistoryAndCerts]);
 
   const validate = async () => {
     setValidating(true);

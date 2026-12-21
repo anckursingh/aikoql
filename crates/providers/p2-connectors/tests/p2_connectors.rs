@@ -14,6 +14,7 @@ use std::net::TcpListener;
 use std::thread;
 
 fn spawn_one_shot_http(status: &str, body: String) -> String {
+    std::env::set_var("AIKOQL_ALLOW_PRIVATE_CONNECTOR_URLS", "1");
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let status_owned = status.to_owned();

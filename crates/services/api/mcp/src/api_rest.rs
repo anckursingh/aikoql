@@ -1301,6 +1301,8 @@ fn is_write_route(path: &str, body: &str) -> bool {
             | "/api/v1/agent/memory-store"
             | "/api/v1/agent/memory-update"
             | "/api/v1/agent/memory-delete"
+            | "/api/v1/sources/p2-connect"
+            | "/api/v1/sources/p2-remove"
     )
 }
 
@@ -1375,6 +1377,9 @@ fn is_admin_route(path: &str) -> bool {
             | "/api/v1/sources/register"
             | "/api/v1/sources/update"
             | "/api/v1/sources/remove"
+            | "/api/v1/sources/p2-connect"
+            | "/api/v1/sources/p2-saved"
+            | "/api/v1/sources/p2-remove"
     )
 }
 

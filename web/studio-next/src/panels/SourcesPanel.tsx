@@ -161,6 +161,7 @@ export function SourcesPanel({ tenant, onNotify }: SourcesPanelProps) {
   const [connError, setConnError] = useState<string | null>(null);
   const [removingName, setRemovingName] = useState<string | null>(null);
   const [p2Values, setP2Values] = useState<Record<string, string>>({});
+  const [p2ConnName, setP2ConnName] = useState("");
   const [p2Save, setP2Save] = useState(true);
   const [p2Testing, setP2Testing] = useState(false);
   const [p2Error, setP2Error] = useState<string | null>(null);
@@ -186,6 +187,7 @@ export function SourcesPanel({ tenant, onNotify }: SourcesPanelProps) {
       defaults[f.key] = f.defaultValue ?? "";
     }
     setP2Values(defaults);
+    setP2ConnName(`p2_${conn.kind}`);
     setP2Save(true);
     setP2Error(null);
     setP2Result(null);
@@ -201,24 +203,37 @@ export function SourcesPanel({ tenant, onNotify }: SourcesPanelProps) {
     try {
       const payload: Record<string, unknown> = {
         kind: selectedConnector.kind,
-        name: `p2_${selectedConnector.kind}`,
+        name: p2ConnName.trim() || `p2_${selectedConnector.kind}`,
         save: p2Save,
       };
       if (tenant) payload.tenant = tenant;
       for (const f of P2_LIVE_FIELDS[selectedConnector.kind] ?? []) {
         const val = (p2Values[f.key] ?? "").trim();
         if (!val) continue;
-        payload[f.key] = f.key === "port" ? Number(val) || 3306 : val;
+        if (f.key === "port") {
+          const parsed = Number(val);
+          if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
+            setP2Error("Port must be an integer between 1 and 65535.");
+            setP2Testing(false);
+            return;
+          }
+          payload.port = parsed;
+        } else {
+          payload[f.key] = val;
+        }
       }
       const res = await apiPost<Record<string, unknown>>(
         "/api/v1/sources/p2-connect",
         payload
       );
-      setP2Result(res);
+      const data = ((res?.data && typeof res.data === "object"
+        ? res.data
+        : res) ?? {}) as Record<string, unknown>;
+      setP2Result(data);
       onNotify(
         "success",
         String(
-          res.message ?? `Connected live to ${selectedConnector.kind}`
+          data.message ?? `Connected live to ${selectedConnector.kind}`
         ) + (p2Save ? " (saved)" : "")
       );
       if (p2Save) await loadSavedP2();
@@ -354,9 +369,13 @@ export function SourcesPanel({ tenant, onNotify }: SourcesPanelProps) {
   }, [tenant]);
 
   useEffect(() => {
+    setDetailOutput(null);
+    setSelectedSource(null);
+    setP2Result(null);
+    setP2Error(null);
     load();
     loadSavedP2();
-  }, [load, loadSavedP2]);
+  }, [tenant, load, loadSavedP2]);
 
   const runSourceAction = async (
     name: string,
@@ -806,6 +825,18 @@ export function SourcesPanel({ tenant, onNotify }: SourcesPanelProps) {
                       )}
 
                       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                        <label className="space-y-1 sm:col-span-2">
+                          <span className="text-[11px] font-medium text-[var(--text)]">
+                            Connection Name
+                          </span>
+                          <input
+                            type="text"
+                            value={p2ConnName}
+                            onChange={(e) => setP2ConnName(e.target.value)}
+                            placeholder={`p2_${selectedConnector.kind}`}
+                            className="w-full rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 font-mono text-[11px] text-[var(--text-strong)] focus:border-[var(--accent)] focus:outline-none"
+                          />
+                        </label>
                         {P2_LIVE_FIELDS[selectedConnector.kind].map((field) => (
                           <label key={field.key} className="space-y-1">
                             <span className="text-[11px] font-medium text-[var(--text)]">
