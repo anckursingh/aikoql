@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aikoql.dev/schemas/intelligence-query-request/2.0.0",
+  "title": "IntelligenceQueryRequestV2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "question", "mode"],
+  "properties": {
+    "schema_version": {"const": "2.0.0"},
+    "question": {"type": "string", "minLength": 1, "maxLength": 8000},
+    "mode": {"enum": ["preview", "execute"]},
+    "conversation_ref": {"type": "string", "minLength": 1, "maxLength": 256},
+    "clarification_token": {"type": "string", "minLength": 1, "maxLength": 512},
+    "clarification_answers": {
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 16,
+      "propertyNames": {"minLength": 1, "maxLength": 128},
+      "additionalProperties": {"type": "string", "maxLength": 1000}
+    },
+    "locale": {"type": "string", "minLength": 1, "maxLength": 35},
+    "time_zone": {"type": "string", "minLength": 1, "maxLength": 64},
+    "max_rows": {"type": "integer", "minimum": 1, "maximum": 1000},
+    "include_query": {"type": "boolean", "default": true},
+    "include_explain": {"type": "boolean", "default": true},
+    "response_format": {
+      "enum": ["natural_language", "structured", "both"],
+      "default": "both"
+    },
+    "client_request_id": {"type": "string", "minLength": 1, "maxLength": 128}
+  },
+  "dependentRequired": {
+    "clarification_answers": ["clarification_token"],
+    "clarification_token": ["clarification_answers"]
+  }
+}

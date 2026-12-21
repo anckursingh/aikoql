@@ -1,0 +1,26 @@
+{
+  "query": "MATCH Customer WHERE city == \"Amsterdam\" LIMIT 100 RETURN name, city",
+  "intent": {
+    "summary": "Find customers located in Amsterdam",
+    "operation": "read",
+    "entities": [
+      "Customer"
+    ],
+    "properties": [
+      "Customer.city",
+      "Customer.name"
+    ],
+    "relationships": [],
+    "filters": [
+      {
+        "property": "Customer.city",
+        "operator": "==",
+        "value_type": "string"
+      }
+    ],
+    "temporal": null,
+    "aggregation": null
+  },
+  "clarification": null,
+  "diagnostic_confidence": 0.91
+}

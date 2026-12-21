@@ -3,7 +3,7 @@
 // ═══════════════════════════════════════════
 // State
 // ═══════════════════════════════════════════
-let authToken = null, currentUser = null;
+let authToken = null, currentUser = null, currentRoles = [];
 let authEpoch = 0;
 let activePanel = 'query';
 let explorerData = null;       // cached schema for explorer tree
@@ -58,6 +58,9 @@ function showLogin() {
   document.getElementById('login-user').value = '';
   document.getElementById('login-pass').value = '';
   authToken = null; currentUser = null;
+  clearTimeout(draftTimer);
+  window.__cmSetValue?.('');
+  clearAskWorkspace();
   clearFabricWorkspace();
 }
 async function doLogin() {
@@ -202,12 +205,14 @@ function panelFromHash() {
 }
 window.addEventListener('hashchange', () => {
   const p = panelFromHash();
-  if (p && p !== activePanel) switchPanel(p, true);
+  if (p && (p === 'ask' || p !== activePanel)) switchPanel(p, true);
 });
 function switchPanel(name, fromRoute) {
   closeNav();
   activePanel = name;
-  if (!fromRoute && location.hash !== '#/' + name) history.pushState(null, '', '#/' + name);
+  if (name === 'ask' && fromRoute) askMode = askModeFromHash();
+  const route = name === 'ask' ? '#/ask/' + askMode : '#/' + name;
+  if (!fromRoute && location.hash !== route) history.pushState(null, '', route);
   document.querySelectorAll('#sidebar nav button').forEach(b => {
     const on = b.dataset.panel === name;
     b.classList.toggle('active', on);
@@ -230,7 +235,7 @@ function switchPanel(name, fromRoute) {
   if (name === 'benchmarks') loadBenchmarks();
   if (name === 'documents') loadDocuments();
   if (name === 'sources') loadSourcesPanel();
-  if (name === 'ask') loadAskPanel();
+  if (name === 'ask') { renderAskMode(); loadAskPanel(); loadAskDocuments(); }
   if (name === 'fabric') loadFabricCatalog();
   if (name === 'fabric-query') loadFabricQueryPanel();
 }
@@ -256,7 +261,8 @@ setInterval(updateStatus, 15000);
 function initApp() {
   // land where the address says (or where the person was), and make the address true
   const first = panelFromHash() || 'query';
-  if (location.hash !== '#/' + first && !/^#[a-z]+=/.test(location.hash)) history.replaceState(null, '', '#/' + first);
+  const route = first === 'ask' ? '#/ask/' + askModeFromHash() : '#/' + first;
+  if (location.hash !== route && !/^#[a-z]+=/.test(location.hash)) history.replaceState(null, '', route);
   switchPanel(first, true);
   updateStatus();
   loadTenants();
@@ -284,7 +290,10 @@ function applyTenantContext(preserve = null, previous = null) {
   const askBefore = before('ask-tenant');
   TENANT_SELECTS.forEach(id => {
     const sel = document.getElementById(id);
-    if (sel && sel.value !== tenantContext && !preserve?.has(id)) sel.value = tenantContext;
+    if (sel && sel.value !== tenantContext && !preserve?.has(id)) {
+      sel.value = tenantContext;
+      if (id === 'ask-tenant') resetAskDocuments();
+    }
   });
   const sourceAfter = document.getElementById('sources-tenant')?.value;
   if (sourceBefore !== sourceAfter) resetSourceScope(sourceAfter);
@@ -367,7 +376,7 @@ function loadTenants() {
     st.innerHTML = '<option value="">Global</option>' + [...tenants].map(t => '<option value="'+esc(t)+'">'+esc(t)+'</option>').join('');
     st.value = srcCur;
     const at = document.getElementById('ask-tenant'), askCur = at.value;
-    at.innerHTML = '<option value="">All tenants</option>' + [...tenants].map(t => '<option value="'+esc(t)+'">'+esc(t)+'</option>').join('');
+    at.innerHTML = '<option value="">Session scope</option>' + [...tenants].map(t => '<option value="'+esc(t)+'">'+esc(t)+'</option>').join('');
     at.value = askCur;
     const gctx = document.getElementById('tenant-context');
     gctx.innerHTML = '<option value="">Each panel’s default</option>' + [...tenants].map(t => '<option value="'+esc(t)+'">'+esc(t)+'</option>').join('');
@@ -382,10 +391,9 @@ function loadTenants() {
       if (activePanel === 'fabric') loadFabricCatalog();
       if (activePanel === 'fabric-query') loadFabricQueryPanel();
     }
-    // The active panel may already have loaded under its initial selector.
-    // Applying a remembered tenant programmatically does not fire change.
     if (activePanel === 'ontology' && ot.value !== cur) ot.dispatchEvent(new Event('change', {bubbles: true}));
     if (activePanel === 'sources' && st.value !== srcCur) st.dispatchEvent(new Event('change', {bubbles: true}));
+    if (activePanel === 'ask') askTenantChanged();
   }).catch(() => {});
 }
 
@@ -689,7 +697,7 @@ function wireDraft() {
     const ed = document.getElementById('query-editor');
     ['keyup', 'input'].forEach(ev => ed.addEventListener(ev, persistDraft));
     ed.addEventListener('input', invalidateQueryContext);
-    window.addEventListener('pagehide', () => store.set('draft', window.__cmGetValue()));
+    window.addEventListener('pagehide', () => { if (currentUser) store.set('draft', window.__cmGetValue()); });
   }
   const d = store.get('draft', '');
   if (typeof d === 'string' && d && !window.__cmGetValue()) window.__cmSetValue(d);
@@ -3967,31 +3975,315 @@ async function importSource(name) {
     out.innerHTML = '<div class="card" style="border-color:var(--red);">'+esc(e.message)+'</div>';
   }
 }
-// Panel: Ask (grounded answers; POST /api/v1/chat)
+// Panel: Ask (AikoQL records and document evidence)
 // ═══════════════════════════════════════════
-async function loadAskPanel() {
-  const off = document.getElementById('ask-disabled'), form = document.getElementById('ask-form'), model = document.getElementById('ask-model');
+let askMode = 'documents';
+let askDocumentRequest = 0;
+let askSourceTrigger = null;
+const askThreads = new Map();
+
+function askModeFromHash() {
+  return location.hash === '#/ask/knowledge' ? 'knowledge' : 'documents';
+}
+function askScope() {
+  const tenant = document.getElementById('ask-tenant').value;
+  const document_koid = askMode === 'documents' ? document.getElementById('ask-document').value : '';
+  return {mode: askMode, tenant, document_koid};
+}
+function askScopeKey(scope = askScope()) { return JSON.stringify(scope); }
+function clearAskWorkspace() {
+  askThreads.clear();
+  resetAskDocuments();
+  document.getElementById('ask-question').value = '';
+  renderAskWorkspace();
+}
+
+function selectAskMode(mode, question = '') {
+  if (mode !== 'documents' && mode !== 'knowledge') return;
+  askMode = mode;
+  switchPanel('ask');
+  if (question) document.getElementById('ask-question').value = question;
+}
+function renderAskMode() {
+  const documents = askMode === 'documents';
+  document.getElementById('ask-mode-documents').setAttribute('aria-pressed', String(documents));
+  document.getElementById('ask-mode-knowledge').setAttribute('aria-pressed', String(!documents));
+  document.getElementById('ask-document-field').hidden = !documents;
+  document.getElementById('ask-retrieval-field').hidden = !documents;
+  const notice = document.getElementById('ask-disabled');
+  notice.hidden = true;
+  document.getElementById('ask-model').hidden = true;
+  document.getElementById('chat-connect-panel').style.display = 'none';
+  document.getElementById('ask-document-status').hidden = !documents || !document.getElementById('ask-document-status').textContent;
+  const box = document.getElementById('ask-question');
+  box.placeholder = documents ? 'What does the document say?' : 'Which records match your question?';
+  document.getElementById('ask-question-label').textContent = documents ? 'Question about documents' : 'Question about knowledge objects';
+  askScopeChanged();
+}
+function askScopeChanged() {
+  document.getElementById('ask-question').value = '';
+  renderAskWorkspace();
+}
+function resetAskDocuments() {
+  askDocumentRequest++;
+  document.getElementById('ask-document').replaceChildren(new Option('All accessible documents', ''));
+  document.getElementById('ask-document-status').hidden = true;
+}
+function askTenantChanged() {
+  resetAskDocuments();
+  askScopeChanged();
+  loadAskDocuments();
+}
+async function loadAskDocuments() {
+  if (askMode !== 'documents') return;
+  const ticket = ++askDocumentRequest;
+  const tenant = askScope().tenant;
+  const list = document.getElementById('ask-document');
+  const selected = list.value;
+  const status = document.getElementById('ask-document-status');
+  status.hidden = true;
   try {
-    const st = (await api('/api/v1/chat/status')).data;
-    off.style.display = st.enabled ? 'none' : '';
-    form.style.display = st.enabled ? '' : 'none';
-    model.textContent = st.enabled ? 'Model: ' + st.model + (st.reachable === false ? ' — endpoint not reachable' : '') : '';
+    const url = '/api/v1/list-documents' + (tenant ? '?tenant=' + encodeURIComponent(tenant) : '');
+    const result = await api(url);
+    if (ticket !== askDocumentRequest || askMode !== 'documents' || tenant !== askScope().tenant) return;
+    const docs = (result.data?.documents || []).filter(d => d.graph?.status === 'saved');
+    list.replaceChildren(new Option('All accessible documents', ''), ...docs.map(d => new Option(d.filename, d.koid)));
+    list.value = docs.some(d => d.koid === selected) ? selected : '';
+    if (list.value !== selected) askScopeChanged();
+    status.textContent = docs.length ? '' : 'No saved documents in this scope. Upload and save a document in Documents.';
   } catch (e) {
+    if (ticket !== askDocumentRequest || askMode !== 'documents' || tenant !== askScope().tenant) return;
+    status.textContent = 'Could not load saved documents: ' + e.message;
+  }
+  status.hidden = !status.textContent;
+}
+
+async function loadAskPanel() {
+  if (askMode !== 'knowledge') return;
+  const threads = askDocumentRequest;
+  const user = currentUser;
+  const relevant = () => currentUser === user && askMode === 'knowledge' && askDocumentRequest === threads;
+  const off = document.getElementById('ask-disabled'), model = document.getElementById('ask-model');
+  const connectPanel = document.getElementById('chat-connect-panel');
+  try {
+    const me = await api('/api/session');
+    const st = (await api('/api/v1/chat/status')).data;
+    if (!relevant()) return;
+    currentRoles = Array.isArray(me.roles) ? me.roles : [];
+    off.textContent = st.enabled ? '' : 'Connect a query model to use Knowledge mode. Documents mode is available.';
+    off.hidden = st.enabled;
+    model.hidden = !st.enabled;
+    model.textContent = st.enabled ? 'Provider: ' + st.provider + ' · Model: ' + st.model + (st.reachable === false ? ' — endpoint not reachable' : '') : '';
+    connectPanel.style.display = currentRoles.includes('admin') ? '' : 'none';
+    if (currentRoles.includes('admin')) {
+      const config = (await api('/api/v1/chat/config')).data;
+      if (!relevant()) return;
+      if (config.configured) {
+        document.getElementById('chat-provider').value = config.provider;
+        document.getElementById('chat-model-input').value = config.model;
+      }
+      chatProviderChanged(document.getElementById('chat-provider'));
+    }
+  } catch (e) {
+    if (!relevant()) return;
     off.textContent = 'Could not read the chat status: ' + e.message;
-    off.style.display = ''; form.style.display = 'none'; model.textContent = '';
+    off.hidden = false; model.hidden = true;
+    connectPanel.style.display = 'none';
+  }
+}
+function chatProviderChanged(el) {
+  const provider = el.value;
+  const endpointWrap = document.getElementById('chat-endpoint-wrap');
+  const endpoint = document.getElementById('chat-endpoint');
+  const key = document.getElementById('chat-api-key');
+  const help = document.getElementById('chat-connection-help');
+  endpointWrap.style.display = provider === 'huggingface' ? 'none' : '';
+  if (provider === 'local') {
+    endpoint.value = 'http://127.0.0.1:11434';
+    key.required = false;
+    help.textContent = 'Local Ollama must be running on the AikoQL server device. The endpoint is restricted to loopback.';
+  } else if (provider === 'huggingface') {
+    key.required = true;
+    help.textContent = 'Uses the Hugging Face Inference Providers router. Enter a Hub model ID, optionally with a provider suffix such as :deepinfra.';
+  } else {
+    if (!endpoint.value || endpoint.value.startsWith('http://127.0.0.1')) endpoint.value = 'https://api.openai.com';
+    key.required = true;
+    help.textContent = 'Accepts OpenAI-compatible Chat Completions APIs, including OpenAI, OpenRouter and compatible frontier providers. Use HTTPS.';
+  }
+}
+async function connectChatModel() {
+  const button = document.querySelector('[data-click="connectChatModel"]');
+  const result = document.getElementById('chat-connection-result');
+  const provider = document.getElementById('chat-provider').value;
+  const apiKey = document.getElementById('chat-api-key');
+  button.disabled = true;
+  result.textContent = 'Testing provider connection…';
+  try {
+    const secret = apiKey.value;
+    apiKey.value = '';
+    const credential = secret ? await sealChatCredential(secret) : null;
+    const body = {
+      provider,
+      model: document.getElementById('chat-model-input').value.trim(),
+      endpoint: provider === 'huggingface' ? null : document.getElementById('chat-endpoint').value.trim(),
+      credential
+    };
+    const connected = (await apiPost('/api/v1/chat/connect', body)).data;
+    result.textContent = 'Connected to ' + connected.provider + ' · ' + connected.model;
+    await loadAskPanel();
+  } catch (e) {
+    result.textContent = 'Could not connect: ' + e.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+async function sealChatCredential(secret) {
+  if (!window.isSecureContext || !globalThis.SubtleCrypto?.supports ||
+      !SubtleCrypto.supports('encapsulateKey', 'ML-KEM-768', 'AES-GCM')) {
+    throw new Error('This browser cannot protect provider keys with ML-KEM-768. Use a supported, secure browser; the key was not sent.');
+  }
+  const envelope = (await api('/api/v1/chat/key-envelope')).data;
+  if (envelope.algorithm !== 'ML-KEM-768 + AES-256-GCM') throw new Error('Server offered an unsupported credential encryption method.');
+  const publicBytes = decodeBase64(envelope.public_key);
+  const publicKey = await crypto.subtle.importKey('raw-public', publicBytes, {name: 'ML-KEM-768'}, false, ['encapsulateKey']);
+  const encapsulated = await crypto.subtle.encapsulateKey('ML-KEM-768', publicKey, 'AES-GCM', false, ['encrypt']);
+  const nonce = crypto.getRandomValues(new Uint8Array(12));
+  const additionalData = new TextEncoder().encode('aikoql-studio-chat-key:v1:' + envelope.key_id);
+  const ciphertext = await crypto.subtle.encrypt({name: 'AES-GCM', iv: nonce, additionalData, tagLength: 128}, encapsulated.sharedKey, new TextEncoder().encode(secret));
+  return {
+    key_id: envelope.key_id,
+    kem_ciphertext: encodeBase64(new Uint8Array(encapsulated.ciphertext)),
+    nonce: encodeBase64(nonce),
+    ciphertext: encodeBase64(new Uint8Array(ciphertext))
+  };
+}
+function encodeBase64(bytes) {
+  if (bytes instanceof ArrayBuffer) bytes = new Uint8Array(bytes);
+  else if (ArrayBuffer.isView(bytes)) bytes = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  else if (bytes == null || typeof bytes[Symbol.iterator] !== 'function') {
+    throw new Error('Browser returned an unsupported byte buffer while encrypting the provider key.');
+  }
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+function decodeBase64(value) {
+  const binary = atob(value);
+  return Uint8Array.from(binary, character => character.charCodeAt(0));
+}
+async function disconnectChatModel() {
+  const result = document.getElementById('chat-connection-result');
+  try {
+    await apiPost('/api/v1/chat/disconnect', {});
+    document.getElementById('chat-api-key').value = '';
+    result.textContent = 'Chat model disconnected for this server session.';
+    await loadAskPanel();
+  } catch (e) {
+    result.textContent = 'Could not disconnect: ' + e.message;
   }
 }
 function renderAskResult(r) {
-  const ok = r.grounded && !r.refused;
-  return '<div class="card" id="ask-answer">'
-    + '<span class="badge '+esc(ok ? 'badge-green' : 'badge-orange')+'">'+esc(ok ? 'grounded' : 'refused')+'</span>'
-    + '<div style="margin-top:8px;white-space:pre-wrap;">'+esc(r.answer)+'</div>'
-    + '<details style="margin-top:10px;font-size:11px;"><summary style="cursor:pointer;color:var(--muted);">How I answered</summary>'
-    + '<div style="margin-top:6px;">Query: <code>'+esc(r.query || 'none (the model gave no usable query)')+'</code></div>'
-    + '<div>Facts from: '+esc(r.context_source)+' · model '+esc(r.model)+' · '+esc(r.ms)+' ms · '+esc((r.retrieved || []).length)+' fact(s)</div>'
-    + '<table style="margin-top:6px;font-size:11px;border-collapse:collapse;">'
-    + (r.retrieved || []).map((koid, i) => '<tr><td class="mono" style="padding:2px 8px 2px 0;"><a href="#" data-koid="'+esc(koid)+'" data-click="openInInspector" style="color:var(--accent);">'+esc(koid.substring(0, 16))+'...</a></td><td>'+esc((r.statements || [])[i])+'</td></tr>').join('')
-    + '</table></details></div>';
+  if (r.status !== 'completed') {
+    let h = '<div class="card"><p>'+esc(r.error?.message || 'No result was produced.')+'</p>';
+    if (r.error?.code === 'UNSUPPORTED_INTENT') h += '<button type="button" class="btn btn-sec" data-click="askInDocuments">Try in Documents</button>';
+    if (r.error?.code === 'ONTOLOGY_REQUIRED') h += '<button type="button" class="btn btn-sec" data-click="askOpenOntology">Open Ontology</button>';
+    return h + '</div>';
+  }
+  const isQuery = r.execution.kind === 'database_rows';
+  const entries = isQuery ? r.execution.rows : r.evidence;
+  const cell = value => value == null ? '' : typeof value === 'object' ? JSON.stringify(value) : String(value);
+  const retrieval = r.execution.retrieval;
+  let h = '<div class="card"><h4>'+esc(isQuery ? 'AikoQL query results' : 'Document evidence')+'</h4>';
+  if (r.execution.limit_reached) h += '<p>Row limit reached. Narrow the question to see a smaller result.</p>';
+  if (r.execution.partial) h += '<p>Access policy limited the visible result.</p>';
+  if (r.execution.trimmed) h += '<p>Evidence excerpts were limited to the context budget.</p>';
+  if (retrieval && retrieval.requested !== 'hybrid' && !retrieval.reranker_available) h += '<p>The local reranker is unavailable.</p>';
+  if (retrieval?.requested === 'entity_linked' && !retrieval.entity_model_available) h += '<p>The local entity model is unavailable.</p>';
+  for (const warning of r.warnings || []) h += '<p>'+esc(warning.message)+'</p>';
+  if (entries.length) {
+    h += '<table class="data-table '+esc(isQuery ? '' : 'ask-evidence-table')+'"><thead><tr><th>Result</th><th>Source</th></tr></thead><tbody>';
+    for (const [index, row] of entries.entries()) {
+      h += '<tr><td>';
+      for (const [name, value] of Object.entries(row.properties)) h += '<div>'+esc(isQuery ? name + ': ' : '')+esc(cell(value))+'</div>';
+      h += '</td><td class="mono"><button type="button" class="btn btn-sec btn-sm" data-index="'+esc(index)+'" data-koid="'+esc(row.koid)+'" data-click="openAskSource" aria-label="Inspect source '+esc(row.koid)+'">'+esc(row.koid.substring(0, 16))+'…</button>';
+      if (row.linked_from) h += '<br><button type="button" class="btn btn-sec btn-sm" data-index="'+esc(index)+'" data-linked="true" data-click="openAskSource">Linked from</button>';
+      h += '</td></tr>';
+    }
+    h += '</tbody></table>';
+  } else {
+    h += '<p>'+esc(isQuery ? 'Query returned no records.' : 'No relevant evidence was found.')+'</p>';
+  }
+  const query = r.generated_query?.query;
+  if (query) {
+    h += '<details><summary>Validated query</summary><code>'+esc(query)+'</code></details>';
+    h += '<button type="button" class="btn btn-sec btn-sm" data-click="askOpenQuery">Open in Query Editor</button>';
+  }
+  return h + '</div>';
+}
+function currentAskTurn() {
+  const thread = askThreads.get(askScopeKey());
+  return thread?.turns[thread.selected];
+}
+function renderAskWorkspace() {
+  closeAskSource(false);
+  const thread = askThreads.get(askScopeKey());
+  const turn = currentAskTurn();
+  const result = document.getElementById('ask-result');
+  document.getElementById('ask-submit').disabled = Boolean(thread?.pending);
+  if (turn) result.innerHTML = renderAskResult(turn.result);
+  else result.textContent = thread?.pending ? 'Working on your question…' : '';
+  const history = document.getElementById('ask-history');
+  history.replaceChildren();
+  for (const [index, item] of (thread?.turns || []).entries()) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn btn-sec btn-sm';
+    button.textContent = item.question.length > 100 ? item.question.slice(0, 100) + '…' : item.question;
+    button.dataset.click = 'selectAskTurn';
+    button.dataset.index = String(index);
+    if (thread.selected === index) button.setAttribute('aria-current', 'true');
+    history.append(button);
+  }
+  if (!history.childElementCount) history.textContent = 'No questions in this scope yet.';
+}
+function selectAskTurn(index) {
+  const thread = askThreads.get(askScopeKey());
+  if (!thread?.turns[index]) return;
+  thread.selected = index;
+  renderAskWorkspace();
+  document.getElementById('ask-history').children[index]?.focus();
+}
+function openAskSource(button) {
+  const result = currentAskTurn()?.result;
+  if (!result || result.status !== 'completed') return;
+  const rows = result.execution.kind === 'database_rows' ? result.execution.rows : result.evidence;
+  const row = rows[Number(button.dataset.index)];
+  if (!row) return;
+  const source = button.dataset.linked ? result.evidence.find(e => e.koid === row.linked_from) : row;
+  if (!source) return;
+  askSourceTrigger = button;
+  document.getElementById('ask-source-id').textContent = source.koid;
+  const content = document.createElement('pre');
+  content.textContent = source.properties.excerpt || JSON.stringify(source.properties, null, 2);
+  document.getElementById('ask-source-body').replaceChildren(content);
+  document.getElementById('ask-source').hidden = false;
+  document.getElementById('ask-source-title').focus();
+}
+function closeAskSource(restoreFocus = true) {
+  document.getElementById('ask-source').hidden = true;
+  document.getElementById('ask-source-id').textContent = '';
+  document.getElementById('ask-source-body').replaceChildren();
+  if (restoreFocus) askSourceTrigger?.focus();
+  askSourceTrigger = null;
+}
+function askOpenQuery() {
+  const query = currentAskTurn()?.result.generated_query?.query;
+  if (!query || !window.__cmSetValue) return;
+  document.getElementById('query-tenant').value = askScope().tenant;
+  document.getElementById('query-raw').checked = false;
+  switchPanel('query');
+  window.__cmSetValue(query);
+  persistDraft();
 }
 let askEpoch = 0;
 function invalidateAskContext() {
@@ -4000,25 +4292,35 @@ function invalidateAskContext() {
   document.getElementById('ask-submit').disabled = false;
 }
 async function askQuestion() {
-  const box = document.getElementById('ask-question'), btn = document.getElementById('ask-submit'), out = document.getElementById('ask-result');
-  if (btn.disabled) return;
+  const box = document.getElementById('ask-question');
   const question = box.value.trim();
-  if (!question) { out.innerHTML = '<div class="empty-state">Type a question first.</div>'; return; }
-  const epoch = ++askEpoch;
-  const tenant = document.getElementById('ask-tenant').value;
-  btn.disabled = true;
-  out.innerHTML = '<div class="loading">Thinking...</div>';
+  if (!question) { box.focus(); return; }
+  const scope = askScope();
+  const key = askScopeKey(scope);
+  const thread = askThreads.get(key) || {turns: [], selected: null, pending: false};
+  if (thread.pending) return;
+  askThreads.delete(key);
+  askThreads.set(key, thread);
+  if (askThreads.size > 12) askThreads.delete(askThreads.keys().next().value);
+  thread.pending = true;
+  thread.selected = null;
+  const body = {question, mode: scope.mode};
+  if (scope.tenant) body.tenant = scope.tenant;
+  if (scope.document_koid) body.document_koid = scope.document_koid;
+  if (scope.mode === 'documents') body.retrieval = document.getElementById('ask-retrieval').value;
+  renderAskWorkspace();
+  let result;
   try {
-    const r = (await apiPost('/api/v1/chat', tenant ? {question, tenant} : {question})).data;
-    if (epoch !== askEpoch || tenant !== document.getElementById('ask-tenant').value) return;
-    out.innerHTML = renderAskResult(r);
+    result = (await apiPost('/api/v1/intelligence/ask', body)).data;
   } catch (e) {
-    if (epoch !== askEpoch) return;
-    const msg = e.message === 'Failed to fetch' ? 'Could not reach the server.' : e.message;
-    out.innerHTML = '<div class="card" style="border-color:var(--red);">'+esc(msg)+'</div>';
-  } finally {
-    if (epoch === askEpoch) btn.disabled = false;
+    result = {status: 'error', error: {message: e.message === 'Failed to fetch' ? 'Could not reach the server.' : e.message}};
   }
+  if (askThreads.get(key) !== thread) return;
+  thread.pending = false;
+  thread.turns.unshift({question, result});
+  thread.turns.length = Math.min(thread.turns.length, 8);
+  thread.selected = 0;
+  if (activePanel === 'ask' && askScopeKey() === key) renderAskWorkspace();
 }
 document.getElementById('ask-question').addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') askQuestion(); });
 
@@ -4243,6 +4545,21 @@ const ACTIONS = Object.assign(Object.create(null), {
   applySourceOntology: el => applySourceOntology(),
   importSource: el => importSource(el.dataset.name),
   askQuestion: el => askQuestion(),
+  selectAskMode: el => selectAskMode(el.dataset.mode),
+  askInDocuments: el => selectAskMode('documents', currentAskTurn()?.question),
+  askTenantChanged: el => askTenantChanged(),
+  askScopeChanged: el => askScopeChanged(),
+  selectAskTurn: el => selectAskTurn(Number(el.dataset.index)),
+  openAskSource: el => openAskSource(el),
+  closeAskSource: el => closeAskSource(),
+  askOpenQuery: el => askOpenQuery(),
+  askOpenOntology: el => {
+    document.getElementById('ontology-tenant').value = askScope().tenant;
+    switchPanel('ontology');
+  },
+  chatProviderChanged: el => chatProviderChanged(el),
+  connectChatModel: el => connectChatModel(),
+  disconnectChatModel: el => disconnectChatModel(),
   fabricLoadCatalog: el => loadFabricCatalog(),
   fabricOpen: el => openFabricDataset(el.dataset.source),
   fabricPreview: el => previewFabricDataset(el.dataset.source),

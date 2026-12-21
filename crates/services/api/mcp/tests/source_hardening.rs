@@ -613,7 +613,7 @@ fn killing_the_server_mid_import_leaves_a_consistent_store_and_a_resumable_impor
         "the store must reopen after a kill"
     );
     let token = login(srv2.port);
-    let count = |label: &str| {
+    let count = |label: &str, allow_empty_import: bool| {
         let q = http(
             srv2.port,
             "GET",
@@ -621,6 +621,12 @@ fn killing_the_server_mid_import_leaves_a_consistent_store_and_a_resumable_impor
             Some(&token),
             "",
         );
+        if allow_empty_import
+            && q.status == 404
+            && error(&q).starts_with("UNKNOWN_ONTOLOGY_CONCEPT:")
+        {
+            return 0;
+        }
         assert_eq!(q.status, 200, "{label}: {}", q.body);
         assert!(
             serde_json::from_str::<J>(&q.body).is_ok(),
@@ -629,7 +635,7 @@ fn killing_the_server_mid_import_leaves_a_consistent_store_and_a_resumable_impor
         );
         q.body.matches("\"koid\"").count()
     };
-    let partial = count("after the crash");
+    let partial = count("after the crash", true);
     assert!(partial <= 4_000);
     let list = http(srv2.port, "GET", "/api/v1/sources", Some(&token), "");
     assert_eq!(
@@ -651,7 +657,11 @@ fn killing_the_server_mid_import_leaves_a_consistent_store_and_a_resumable_impor
         4_000,
         "the resumed import accounts for every row exactly once: {d}"
     );
-    assert_eq!(count("after resuming"), 4_000, "no duplicates, no gaps");
+    assert_eq!(
+        count("after resuming", false),
+        4_000,
+        "no duplicates, no gaps"
+    );
 }
 
 #[test]

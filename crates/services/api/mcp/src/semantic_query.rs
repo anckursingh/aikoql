@@ -153,6 +153,14 @@ pub(crate) fn compile_with_registry(
     fallback: &OntologyRegistry,
 ) -> Result<SemanticCompile, String> {
     let ont = hot.as_deref().unwrap_or(fallback);
+    compile_at(query, subject, ont)
+}
+
+pub(crate) fn compile_at(
+    query: &str,
+    subject: &Subject,
+    ont: &OntologyRegistry,
+) -> Result<SemanticCompile, String> {
     match aikoql_compiler::resolve::compile_semantic(
         query,
         &subject.name,
@@ -232,6 +240,39 @@ pub(crate) fn run(
     mode: Mode,
     shape: Shape,
     tenant: Option<&str>,
+) -> Result<Answer, String> {
+    run_inner(k, c, mode, shape, tenant, None)
+}
+
+pub(crate) fn run_bounded_read(
+    k: &Kernel,
+    c: &SemanticCompile,
+    candidates: usize,
+    deadline: std::time::Instant,
+) -> Result<Answer, String> {
+    if c.plans.len() != 1 {
+        return Err("bounded reads require a single source plan".into());
+    }
+    run_inner(
+        k,
+        c,
+        Mode::Semantic,
+        Shape {
+            extensions: false,
+            per_row_provenance: false,
+        },
+        None,
+        Some((candidates, deadline)),
+    )
+}
+
+fn run_inner(
+    k: &Kernel,
+    c: &SemanticCompile,
+    mode: Mode,
+    shape: Shape,
+    tenant: Option<&str>,
+    budget: Option<(usize, std::time::Instant)>,
 ) -> Result<Answer, String> {
     let started = std::time::Instant::now();
     let mut has_join = c.plans.iter().any(|p| p.join.is_some());
@@ -337,7 +378,12 @@ pub(crate) fn run(
             outcome.row_set
         } else {
             let _span = tracing::info_span!("aikoql.execute").entered();
-            match aikoql_runtime::Interpreter::execute(k, &plan) {
+            match match budget {
+                Some((candidates, deadline)) => aikoql_runtime::Interpreter::execute_bounded_read(
+                    k, &plan, candidates, deadline,
+                ),
+                None => aikoql_runtime::Interpreter::execute(k, &plan),
+            } {
                 Ok(r) => r,
                 Err(e) => {
                     crate::observability::record_semantic_query(has_join, started.elapsed(), 0);
