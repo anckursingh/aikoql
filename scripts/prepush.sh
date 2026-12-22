@@ -86,4 +86,4 @@ if [ ${#failed[@]} -gt 0 ]; then
   echo "FAILED:"; printf '  %s\n' "${failed[@]}"
   exit 1
 fi
-echo "all local gates green at $(git rev-parse --short HEAD) — re-stamp as the tip, run --fast on it, then push"
+echo "all local gates green at $(git rev-parse --short HEAD) — ready to push"
