@@ -545,11 +545,290 @@ pub fn link_from_json(j: &serde_json::Value) -> Option<LinkSuggestion> {
     })
 }
 
+struct LinkTarget {
+    source: String,
+    container: String,
+    snake: String,
+    named: String,
+    joined_named: String,
+    class: String,
+    column: String,
+    canonical_column: String,
+    data_type: Option<String>,
+}
+
+struct LinkIndex {
+    targets: Vec<LinkTarget>,
+    named: BTreeMap<String, Vec<usize>>,
+    named_local: BTreeMap<String, BTreeMap<String, Vec<usize>>>,
+    same_key: BTreeMap<String, Vec<usize>>,
+    same_local: BTreeMap<String, BTreeMap<String, Vec<usize>>>,
+    same_class: BTreeMap<String, BTreeMap<String, Vec<usize>>>,
+}
+
+const MAX_ROLE_NAME_BYTES: usize = 256;
+const MAX_ROLE_TOKENS: usize = 16;
+const MAX_AMBIGUOUS_TARGETS: usize = 64;
+
+fn add_by_source(
+    global: &mut BTreeMap<String, Vec<usize>>,
+    local: &mut BTreeMap<String, BTreeMap<String, Vec<usize>>>,
+    name: &str,
+    source: &str,
+    index: usize,
+) {
+    global.entry(name.to_string()).or_default().push(index);
+    local
+        .entry(name.to_string())
+        .or_default()
+        .entry(source.to_string())
+        .or_default()
+        .push(index);
+}
+
+impl LinkIndex {
+    fn new(targets: Vec<LinkTarget>) -> Self {
+        let mut named: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        let mut named_local: BTreeMap<String, BTreeMap<String, Vec<usize>>> = BTreeMap::new();
+        let mut same_key: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        let mut same_local: BTreeMap<String, BTreeMap<String, Vec<usize>>> = BTreeMap::new();
+        let mut same_class: BTreeMap<String, BTreeMap<String, Vec<usize>>> = BTreeMap::new();
+        for (i, target) in targets.iter().enumerate() {
+            add_by_source(
+                &mut named,
+                &mut named_local,
+                &target.named,
+                &target.source,
+                i,
+            );
+            if target.joined_named != target.named {
+                add_by_source(
+                    &mut named,
+                    &mut named_local,
+                    &target.joined_named,
+                    &target.source,
+                    i,
+                );
+            }
+            add_by_source(
+                &mut same_key,
+                &mut same_local,
+                &target.canonical_column,
+                &target.source,
+                i,
+            );
+            same_class
+                .entry(target.canonical_column.clone())
+                .or_default()
+                .entry(target.snake.clone())
+                .or_default()
+                .push(i);
+        }
+        Self {
+            targets,
+            named,
+            named_local,
+            same_key,
+            same_local,
+            same_class,
+        }
+    }
+}
+
+fn choose_target<'a>(matches: &[&'a LinkTarget], source: &str) -> Option<&'a LinkTarget> {
+    if let [target] = matches {
+        return Some(*target);
+    }
+    let local: Vec<_> = matches
+        .iter()
+        .filter(|target| target.source == source)
+        .collect();
+    let [target] = local.as_slice() else {
+        return None;
+    };
+    Some(**target)
+}
+
+fn parent_spans(child: &str) -> BTreeSet<String> {
+    if child.len() > MAX_ROLE_NAME_BYTES {
+        return BTreeSet::new();
+    }
+    let tokens: Vec<_> = child.split('_').filter(|token| !token.is_empty()).collect();
+    if tokens.len() > MAX_ROLE_TOKENS {
+        return BTreeSet::new();
+    }
+    let mut spans = BTreeSet::new();
+    for start in 0..tokens.len() {
+        for end in start + 1..=tokens.len() {
+            if start != 0 || end != tokens.len() {
+                spans.insert(tokens[start..end].join("_"));
+            }
+        }
+    }
+    spans
+}
+
+fn link_identity(
+    container: &ContainerInfo,
+    key: &str,
+    identities: &BTreeMap<String, Vec<String>>,
+) -> Vec<String> {
+    identities
+        .get(key)
+        .filter(|cols| {
+            !cols.is_empty()
+                && cols
+                    .iter()
+                    .all(|col| container.fields.iter().any(|field| field.name == *col))
+        })
+        .cloned()
+        .unwrap_or_else(|| declared_identity_why(container).0)
+}
+
+fn named_matches<'a>(
+    index: &'a LinkIndex,
+    from: &str,
+    child_class: &str,
+    name: &str,
+    sole_identity: bool,
+) -> Vec<&'a LinkTarget> {
+    index
+        .named
+        .get(name)
+        .into_iter()
+        .flatten()
+        .map(|&i| &index.targets[i])
+        .filter(|target| target.container != from)
+        .filter(|target| !sole_identity || child_class != target.snake)
+        .collect()
+}
+
+enum NamedTarget<'a> {
+    None,
+    One(&'a LinkTarget),
+    Ambiguous,
+}
+
+fn named_target<'a>(
+    index: &'a LinkIndex,
+    from: &str,
+    source: &str,
+    child_class: &str,
+    name: &str,
+    sole_identity: bool,
+) -> NamedTarget<'a> {
+    let Some(bucket) = index.named.get(name) else {
+        return NamedTarget::None;
+    };
+    if bucket.len() > MAX_AMBIGUOUS_TARGETS {
+        if !sole_identity {
+            let local = index
+                .named_local
+                .get(name)
+                .and_then(|by_source| by_source.get(source));
+            if let Some(target) = local.and_then(|ids| unique_other(index, ids, from)) {
+                return NamedTarget::One(target);
+            }
+        }
+        return NamedTarget::Ambiguous;
+    }
+    let matches = named_matches(index, from, child_class, name, sole_identity);
+    if matches.is_empty() {
+        NamedTarget::None
+    } else {
+        choose_target(&matches, source).map_or(NamedTarget::Ambiguous, NamedTarget::One)
+    }
+}
+
+fn unique_other<'a>(index: &'a LinkIndex, ids: &[usize], from: &str) -> Option<&'a LinkTarget> {
+    let mut others = ids
+        .iter()
+        .map(|&i| &index.targets[i])
+        .filter(|target| target.container != from);
+    let first = others.next()?;
+    others.next().is_none().then_some(first)
+}
+
+fn same_key_target<'a>(
+    index: &'a LinkIndex,
+    from: &str,
+    source: &str,
+    name: &str,
+    sole_identity: bool,
+    spans: &BTreeSet<String>,
+) -> Option<&'a LinkTarget> {
+    if !sole_identity {
+        if let Some(local) = index
+            .same_local
+            .get(name)
+            .and_then(|by_source| by_source.get(source))
+        {
+            if let Some(target) = unique_other(index, local, from) {
+                return Some(target);
+            }
+        }
+        return unique_other(index, index.same_key.get(name)?, from);
+    }
+    let by_class = index.same_class.get(name)?;
+    let mut ids = BTreeSet::new();
+    for span in spans {
+        let Some(group) = by_class.get(span) else {
+            continue;
+        };
+        if group.len() > MAX_AMBIGUOUS_TARGETS {
+            return None;
+        }
+        ids.extend(group.iter().copied());
+    }
+    let matches: Vec<_> = ids
+        .iter()
+        .map(|&i| &index.targets[i])
+        .filter(|target| target.container != from)
+        .collect();
+    choose_target(&matches, source)
+}
+
+fn link_target<'a>(
+    index: &'a LinkIndex,
+    from: &str,
+    source: &str,
+    child_class: &str,
+    spans: &BTreeSet<String>,
+    field: &FieldInfo,
+    sole_identity: bool,
+) -> Option<(&'a LinkTarget, String)> {
+    let name = canonical_property(&field.name);
+    if name == "id" {
+        return None;
+    }
+    match named_target(index, from, source, child_class, &name, sole_identity) {
+        NamedTarget::One(target) => {
+            return Some((
+                target,
+                format!(
+                    "{} names the key of {} ({}.{})",
+                    field.name, target.class, target.container, target.column,
+                ),
+            ))
+        }
+        NamedTarget::Ambiguous => return None,
+        NamedTarget::None => {}
+    }
+    let target = same_key_target(index, from, source, &name, sole_identity, spans)?;
+    Some((
+        target,
+        format!(
+            "{} is the key of {} ({})",
+            field.name, target.class, target.container
+        ),
+    ))
+}
+
 /// Columns that look like references to another container's key, from the keys
 /// the sources declare plus any the owner declares (`"source.container"` ->
-/// columns). A column matches when it has the key's own name, or is named
-/// `<thing>_id` for the container whose class is `<Thing>`. A container's own key
-/// is never linked to itself.
+/// columns). A named `<thing>_id` reference takes priority; a distinctive key
+/// name can match when the parent's direction is supported by the table names.
+/// Generic `id` matches and unresolved parent ties are left unproposed.
 pub fn suggest_links(
     sources: &[SourceInput],
     identities: &std::collections::BTreeMap<String, Vec<String>>,
@@ -558,67 +837,70 @@ pub fn suggest_links(
     let business = view.inputs(sources);
     let sources = &business[..];
     // (container key "src.container", class, class snake, key column)
-    let mut targets: Vec<(String, String, String, String)> = Vec::new();
+    let mut targets: Vec<LinkTarget> = Vec::new();
     for s in sources {
         for c in &s.meta.containers {
             let key = format!("{}.{}", s.name, c.name);
-            let cols = identities
-                .get(&key)
-                .cloned()
-                .unwrap_or_else(|| declared_identity_why(c).0);
+            let cols = link_identity(c, &key, identities);
             if let [one] = &cols[..] {
                 let class = class_name_for_container(&c.name);
-                targets.push((key, canonical_property(&class), class, one.clone()));
+                let snake = canonical_property(&class);
+                targets.push(LinkTarget {
+                    source: s.name.to_string(),
+                    container: key,
+                    named: format!("{snake}_id"),
+                    joined_named: format!("{}id", snake.replace('_', "")),
+                    snake,
+                    class,
+                    column: one.clone(),
+                    canonical_column: canonical_property(one),
+                    data_type: c
+                        .fields
+                        .iter()
+                        .find(|field| field.name == *one)
+                        .map(|field| field.data_type.clone()),
+                });
             }
         }
     }
-    let field_of = |container: &str, col: &str| {
-        sources
-            .iter()
-            .flat_map(|s| s.meta.containers.iter().map(move |c| (s, c)))
-            .find(|(s, c)| format!("{}.{}", s.name, c.name) == container)
-            .and_then(|(_, c)| c.fields.iter().find(|f| f.name == col))
-    };
+    let index = LinkIndex::new(targets);
     let mut out: Vec<LinkSuggestion> = Vec::new();
     for s in sources {
         for c in &s.meta.containers {
             let from_key = format!("{}.{}", s.name, c.name);
+            let child_class = canonical_property(&class_name_for_container(&c.name));
+            let own_key = link_identity(c, &from_key, identities);
+            let spans = if own_key.len() == 1 {
+                parent_spans(&child_class)
+            } else {
+                BTreeSet::new()
+            };
             let mut used: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
             for f in &c.fields {
-                let hit = targets
-                    .iter()
-                    .find(|(k, _, _, col)| k != &from_key && col == &f.name)
-                    .map(|t| (t, format!("{} is the key of {} ({})", f.name, t.2, t.0)))
-                    .or_else(|| {
-                        targets
-                            .iter()
-                            .find(|(k, snake, _, _)| {
-                                k != &from_key && f.name == format!("{snake}_id")
-                            })
-                            .map(|t| {
-                                (
-                                    t,
-                                    format!(
-                                        "{} names the key of {} ({}.{})",
-                                        f.name, t.2, t.0, t.3
-                                    ),
-                                )
-                            })
-                    });
-                let Some(((to_key, snake, _, to_col), why)) = hit else {
+                let sole_identity = own_key.len() == 1 && own_key[0] == f.name;
+                let Some((target, why)) = link_target(
+                    &index,
+                    &from_key,
+                    s.name,
+                    &child_class,
+                    &spans,
+                    f,
+                    sole_identity,
+                ) else {
                     continue;
                 };
-                let mut name = format!("for_{snake}");
+                let mut name = format!("for_{}", target.snake);
                 if !used.insert(name.clone()) {
-                    name = format!("for_{snake}_{}", f.name);
+                    name = format!("for_{}_{}", target.snake, f.name);
                     used.insert(name.clone());
                 }
-                let incompatible = field_of(to_key, to_col)
-                    .is_some_and(|k| !crate::link_candidates::comparable(f, k));
+                let incompatible = target.data_type.as_deref().is_some_and(|target_type| {
+                    !crate::link_candidates::comparable_types(&f.data_type, target_type)
+                });
                 out.push(LinkSuggestion {
                     name,
                     from: format!("{from_key}.{}", f.name),
-                    to: format!("{to_key}.{to_col}"),
+                    to: format!("{}.{}", target.container, target.column),
                     confidence: NAME_RULE_CONFIDENCE,
                     evidence: vec![why],
                     detail: None,
@@ -1025,6 +1307,339 @@ mod tests {
         );
         // the raw telemetry gets them too (a customer may import it elsewhere)
         assert_eq!(by("olap.visits.visitor_id").to, "olap.devices.visitor_id");
+    }
+
+    #[test]
+    fn generic_ids_do_not_link_unrelated_tables_but_named_references_do() {
+        let m = meta(
+            "sqlite",
+            "shop",
+            &[
+                ("customers", &[("id", "integer", true, false, true)]),
+                (
+                    "orders",
+                    &[
+                        ("id", "integer", true, false, true),
+                        ("Customer_ID", "integer", false, false, false),
+                    ],
+                ),
+                ("products", &[("id", "integer", true, false, true)]),
+            ],
+        );
+        let links = suggest_links(
+            &[SourceInput {
+                name: "shop",
+                kind: "sqlite",
+                meta: &m,
+                admit: &crate::NO_ADMIT,
+            }],
+            &BTreeMap::new(),
+        );
+        assert_eq!(links.len(), 1, "{links:?}");
+        assert_eq!(links[0].from, "shop.orders.Customer_ID");
+        assert_eq!(links[0].to, "shop.customers.id");
+    }
+
+    #[test]
+    fn case_and_joined_word_reference_names_find_the_same_parent() {
+        let m = meta(
+            "sqlite",
+            "sports",
+            &[
+                ("stadium", &[("ID", "integer", true, false, true)]),
+                (
+                    "events",
+                    &[
+                        ("Stadium_ID", "integer", false, false, false),
+                        ("stadiumId", "integer", false, false, false),
+                    ],
+                ),
+            ],
+        );
+        let links = suggest_links(
+            &[SourceInput {
+                name: "sports",
+                kind: "sqlite",
+                meta: &m,
+                admit: &crate::NO_ADMIT,
+            }],
+            &BTreeMap::new(),
+        );
+        assert_eq!(links.len(), 2, "{links:?}");
+        assert!(
+            links.iter().all(|link| link.to == "sports.stadium.ID"),
+            "{links:?}"
+        );
+    }
+
+    #[test]
+    fn two_same_source_parents_with_only_a_shared_key_name_are_ambiguous() {
+        let m = meta(
+            "sqlite",
+            "archive",
+            &[
+                ("documents", &[("code", "integer", true, false, true)]),
+                ("folders", &[("code", "integer", true, false, true)]),
+                ("log", &[("code", "integer", false, false, false)]),
+            ],
+        );
+        let links = suggest_links(
+            &[SourceInput {
+                name: "archive",
+                kind: "sqlite",
+                meta: &m,
+                admit: &crate::NO_ADMIT,
+            }],
+            &BTreeMap::new(),
+        );
+        assert!(
+            !links.iter().any(|link| link.from == "archive.log.code"),
+            "{links:?}"
+        );
+    }
+
+    #[test]
+    fn pathological_table_name_cannot_expand_shared_key_role_search() {
+        let long_name = format!("{}record", "parent_".repeat(200));
+        let m = meta(
+            "sqlite",
+            "huge",
+            &[
+                ("parent", &[("code", "integer", true, false, true)]),
+                (&long_name, &[("code", "integer", true, false, true)]),
+            ],
+        );
+        let links = suggest_links(
+            &[SourceInput {
+                name: "huge",
+                kind: "sqlite",
+                meta: &m,
+                admit: &crate::NO_ADMIT,
+            }],
+            &BTreeMap::new(),
+        );
+        assert!(links.is_empty(), "{links:?}");
+    }
+
+    #[test]
+    fn crowded_named_targets_keep_the_unique_local_parent() {
+        const CUSTOMER: &[Col] = &[("id", "integer", true, false, true)];
+        const ORDER: &[Col] = &[("customer_id", "integer", false, false, false)];
+        let names: Vec<_> = (0..70).map(|i| format!("source_{i:02}")).collect();
+        let metas: Vec<_> = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let mut tables = vec![("customers", CUSTOMER)];
+                if i == 0 {
+                    tables.push(("orders", ORDER));
+                }
+                meta("sqlite", name, &tables)
+            })
+            .collect();
+        let inputs: Vec<_> = names
+            .iter()
+            .zip(&metas)
+            .map(|(name, meta)| SourceInput {
+                name,
+                kind: "sqlite",
+                meta,
+                admit: &crate::NO_ADMIT,
+            })
+            .collect();
+        let links = suggest_links(&inputs, &BTreeMap::new());
+        assert!(
+            links
+                .iter()
+                .any(|link| link.from == "source_00.orders.customer_id"
+                    && link.to == "source_00.customers.id"),
+            "{links:?}"
+        );
+    }
+
+    #[test]
+    fn a_named_reference_beats_an_arbitrary_same_key_target() {
+        let m = meta(
+            "sqlite",
+            "school",
+            &[
+                (
+                    "attendance",
+                    &[("Student_ID", "integer", false, false, false)],
+                ),
+                (
+                    "student_events",
+                    &[("Student_ID", "integer", true, false, true)],
+                ),
+                ("students", &[("Student_ID", "integer", true, false, true)]),
+            ],
+        );
+        let links = suggest_links(
+            &[SourceInput {
+                name: "school",
+                kind: "sqlite",
+                meta: &m,
+                admit: &crate::NO_ADMIT,
+            }],
+            &BTreeMap::new(),
+        );
+        let attendance = links
+            .iter()
+            .find(|l| l.from == "school.attendance.Student_ID")
+            .unwrap();
+        assert_eq!(attendance.to, "school.students.Student_ID", "{links:?}");
+        assert!(
+            !links.iter().any(|l| l.from == "school.students.Student_ID"
+                && l.to == "school.student_events.Student_ID"),
+            "{links:?}"
+        );
+    }
+
+    #[test]
+    fn named_reference_prefers_its_source_over_an_equivalent_other_source() {
+        let crm = meta(
+            "sqlite",
+            "crm",
+            &[
+                ("customers", &[("id", "integer", true, false, true)]),
+                ("orders", &[("customer_id", "integer", false, false, false)]),
+            ],
+        );
+        let archive = meta(
+            "sqlite",
+            "archive",
+            &[("customers", &[("id", "integer", true, false, true)])],
+        );
+        let inputs = [
+            SourceInput {
+                name: "archive",
+                kind: "sqlite",
+                meta: &archive,
+                admit: &crate::NO_ADMIT,
+            },
+            SourceInput {
+                name: "eu_crm",
+                kind: "sqlite",
+                meta: &crm,
+                admit: &crate::NO_ADMIT,
+            },
+        ];
+        let links = suggest_links(&inputs, &BTreeMap::new());
+        assert!(
+            links
+                .iter()
+                .any(|link| link.from == "eu_crm.orders.customer_id"
+                    && link.to == "eu_crm.customers.id"),
+            "{links:?}"
+        );
+        let reversed = [
+            SourceInput {
+                name: "eu_crm",
+                kind: "sqlite",
+                meta: &crm,
+                admit: &crate::NO_ADMIT,
+            },
+            SourceInput {
+                name: "archive",
+                kind: "sqlite",
+                meta: &archive,
+                admit: &crate::NO_ADMIT,
+            },
+        ];
+        assert_eq!(links, suggest_links(&reversed, &BTreeMap::new()));
+    }
+
+    #[test]
+    fn a_substring_is_not_evidence_for_a_shared_identity_link() {
+        let m = meta(
+            "sqlite",
+            "inventory",
+            &[
+                ("products", &[("code", "integer", true, false, true)]),
+                ("byproducts", &[("code", "integer", true, false, true)]),
+            ],
+        );
+        let links = suggest_links(
+            &[SourceInput {
+                name: "inventory",
+                kind: "sqlite",
+                meta: &m,
+                admit: &crate::NO_ADMIT,
+            }],
+            &BTreeMap::new(),
+        );
+        assert!(links.is_empty(), "{links:?}");
+    }
+
+    #[test]
+    fn an_owner_declared_sole_identity_is_not_an_unrelated_reference() {
+        let m = meta(
+            "sqlite",
+            "inventory",
+            &[
+                ("products", &[("code", "integer", false, false, false)]),
+                ("orders", &[("code", "integer", true, false, true)]),
+            ],
+        );
+        let identities =
+            BTreeMap::from([("inventory.products".to_string(), vec!["code".to_string()])]);
+        let links = suggest_links(
+            &[SourceInput {
+                name: "inventory",
+                kind: "sqlite",
+                meta: &m,
+                admit: &crate::NO_ADMIT,
+            }],
+            &identities,
+        );
+        assert!(
+            !links
+                .iter()
+                .any(|link| link.from == "inventory.products.code"),
+            "{links:?}"
+        );
+    }
+
+    #[test]
+    fn composite_identity_components_keep_their_named_parent_links() {
+        let m = meta(
+            "sqlite",
+            "school",
+            &[
+                ("students", &[("id", "integer", true, false, true)]),
+                ("courses", &[("id", "integer", true, false, true)]),
+                (
+                    "enrollments",
+                    &[
+                        ("student_id", "integer", true, false, true),
+                        ("course_id", "integer", true, false, true),
+                    ],
+                ),
+            ],
+        );
+        let links = suggest_links(
+            &[SourceInput {
+                name: "school",
+                kind: "sqlite",
+                meta: &m,
+                admit: &crate::NO_ADMIT,
+            }],
+            &BTreeMap::new(),
+        );
+        assert!(
+            links
+                .iter()
+                .any(|link| link.from == "school.enrollments.student_id"
+                    && link.to == "school.students.id"),
+            "{links:?}"
+        );
+        assert!(
+            links
+                .iter()
+                .any(|link| link.from == "school.enrollments.course_id"
+                    && link.to == "school.courses.id"),
+            "{links:?}"
+        );
     }
 
     #[test]

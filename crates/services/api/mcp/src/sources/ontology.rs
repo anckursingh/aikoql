@@ -61,6 +61,46 @@ fn name_of(v: &J) -> String {
         .to_string()
 }
 
+fn valid_business_identities(
+    inputs: &[SourceInput],
+    identities: &BTreeMap<String, Vec<String>>,
+) -> BTreeMap<String, Vec<String>> {
+    if identities.is_empty() {
+        return BTreeMap::new();
+    }
+    let excluded = aikoql_ingestion::excluded_columns(inputs);
+    let excluded_names: std::collections::HashSet<_> = excluded
+        .iter()
+        .map(|item| {
+            (
+                item.source.as_str(),
+                item.container.as_str(),
+                item.field.as_str(),
+            )
+        })
+        .collect();
+    let mut valid = BTreeMap::new();
+    for source in inputs {
+        for container in &source.meta.containers {
+            let key = format!("{}.{}", source.name, container.name);
+            let Some(columns) = identities.get(&key) else {
+                continue;
+            };
+            if columns.iter().all(|column| {
+                container.fields.iter().any(|field| field.name == *column)
+                    && !excluded_names.contains(&(
+                        source.name,
+                        container.name.as_str(),
+                        column.as_str(),
+                    ))
+            }) {
+                valid.insert(key, columns.clone());
+            }
+        }
+    }
+    valid
+}
+
 /// Merge the discovered draft into the existing manual ontology: what a human
 /// wrote is never changed; discovered classes are added; classes that discovery
 /// itself wrote earlier are refreshed (properties unioned); existing mappings win.
@@ -507,6 +547,7 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
         };
 
     let mut unique = names.clone();
+    unique.sort();
     unique.dedup();
     let mut snapshots = Vec::new();
     for n in &unique {
@@ -524,6 +565,7 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
             admit: &s.admit_reserved,
         })
         .collect();
+    let valid_identities = valid_business_identities(&inputs, &identities);
     let draft = definition_from_sources_all(&inputs, &merges, &identities, &links, &asserts);
     if !draft.publishable() {
         return Err(format!("{NOTHING}: no containers were discovered"));
@@ -546,7 +588,7 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
         )
     });
     let active_version = existing.as_ref().map(|(ko, _)| ko.version);
-    let override_identities: std::collections::HashSet<String> = identities
+    let override_identities: std::collections::HashSet<String> = valid_identities
         .keys()
         .filter_map(|k| {
             k.split_once('.')
@@ -618,7 +660,7 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
         })
         .collect();
     // links: proposed from the keys; one already declared is not offered again
-    let chosen = store::choose_links(k, &snapshots, suggest_links(&inputs, &identities))?;
+    let chosen = store::choose_links(k, &snapshots, suggest_links(&inputs, &valid_identities))?;
     let link_suggestions: Vec<J> = chosen
         .links
         .iter()
@@ -794,39 +836,19 @@ mod tests {
     use crate::sources::testkit::*;
     use crate::sources::{with_test_sources, STALE};
 
-    /// The name rule's links on the crm + shop fixtures at the branch base (`id` to `id` included):
-    /// what schema and sample mode must keep showing.
+    /// The name rule's named link on the crm + shop fixtures. Bare `id` to `id`
+    /// matches are deliberately absent in both schema and sample mode.
     fn golden_links() -> J {
         let link = |name: &str, from: &str, to: &str, why: &str| {
             json!({"name": name, "from": from, "to": to, "confidence": 0.7_f32, "evidence": [why],
             "verification": {"status": "unchecked", "reason": "not_checked"}})
         };
-        json!([
-            link(
-                "for_order",
-                "crm.customers.id",
-                "crm.orders.id",
-                "id is the key of Order (crm.orders)"
-            ),
-            link(
-                "for_customer_customer_id",
-                "crm.orders.customer_id",
-                "crm.customers.id",
-                "customer_id names the key of Customer (crm.customers.id)"
-            ),
-            link(
-                "for_customer",
-                "crm.orders.id",
-                "crm.customers.id",
-                "id is the key of Customer (crm.customers)"
-            ),
-            link(
-                "for_customer",
-                "shop.clients.id",
-                "crm.customers.id",
-                "id is the key of Customer (crm.customers)"
-            ),
-        ])
+        json!([link(
+            "for_customer",
+            "crm.orders.customer_id",
+            "crm.customers.id",
+            "customer_id names the key of Customer (crm.customers.id)"
+        ),])
     }
 
     fn two_sources<R>(crm: &std::path::Path, shop: &std::path::Path, f: impl FnOnce() -> R) -> R {
@@ -882,6 +904,90 @@ mod tests {
                 assert_eq!(preview["links"], golden_links(), "{mode}");
             });
         }
+    }
+
+    #[test]
+    fn duplicate_or_reordered_sources_do_not_hide_a_named_link() {
+        let (crm, shop) = (crm_db("duplicate-crm"), shop_db("duplicate-shop"));
+        two_sources(&crm, &shop, || {
+            let k = kernel();
+            discover(&k, "crm");
+            discover(&k, "shop");
+            let preview = |sources: J| {
+                tool_sources_ontology(&k, &json!({"sources": sources, "preview": true}), "x")
+                    .unwrap()
+            };
+            let ordinary = preview(json!(["crm", "shop"]));
+            assert_eq!(ordinary["links"], golden_links());
+            assert_eq!(
+                preview(json!(["crm", "shop", "crm"]))["links"],
+                ordinary["links"]
+            );
+            assert_eq!(preview(json!(["shop", "crm"]))["links"], ordinary["links"]);
+        });
+    }
+
+    #[test]
+    fn invalid_identity_override_cannot_become_a_link_target() {
+        let (crm, shop) = (crm_db("bad-key-crm"), shop_db("bad-key-shop"));
+        two_sources(&crm, &shop, || {
+            let k = kernel();
+            discover(&k, "crm");
+            let preview = tool_sources_ontology(
+                &k,
+                &json!({"sources": ["crm"], "preview": true,
+                    "identities": {"crm.customers": ["missing_column"]}}),
+                "x",
+            )
+            .unwrap();
+            assert!(preview["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|warning| warning.as_str().unwrap_or("").contains("identity ignored")));
+            assert_eq!(
+                preview["links"],
+                json!([{
+                    "name": "for_customer", "from": "crm.orders.customer_id",
+                    "to": "crm.customers.id", "confidence": 0.7_f32,
+                    "evidence": ["customer_id names the key of Customer (crm.customers.id)"],
+                    "verification": {"status": "unchecked", "reason": "not_checked"}
+                }])
+            );
+        });
+    }
+
+    #[test]
+    fn excluded_loader_column_cannot_override_a_business_identity() {
+        let crm = tmp_db("reserved-key-crm");
+        make(
+            &crm,
+            "CREATE TABLE customers (id INTEGER PRIMARY KEY, _loader_id INTEGER);
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER);",
+        );
+        let shop = shop_db("reserved-key-shop");
+        two_sources(&crm, &shop, || {
+            let k = kernel();
+            discover(&k, "crm");
+            let preview = tool_sources_ontology(
+                &k,
+                &json!({"sources": ["crm"], "preview": true,
+                    "identities": {"crm.customers": ["_loader_id"]}}),
+                "x",
+            )
+            .unwrap();
+            assert!(preview["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|warning| warning.as_str().unwrap_or("").contains("identity ignored")));
+            assert_eq!(preview["links"][0]["to"], "crm.customers.id");
+            assert!(preview["links"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|link| link["to"] != "crm.customers._loader_id"));
+        });
     }
 
     #[test]

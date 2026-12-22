@@ -419,8 +419,17 @@ recorded in the published mapping.
   retires the twins an earlier content-keyed import left), and a key that is **not unique** or has **no
   value** is refused for that container, writing nothing, rather than silently collapsing rows.
 - **Links.** `relationships: [{"name": "for_account", "from": "olap.device_accounts.account_id",
-  "to": "crm.accounts.id"}]`. The preview proposes them in `links` (a column with another container's key
-  name, or `<thing>_id`). An import gives each row a relationship `name` to the **one** target row whose
+  "to": "crm.accounts.id"}]`. The preview proposes them in `links` when a column names the
+  target (`<thing>_id`, including case and joined-word variants), or has a distinctive target key
+  name. A bare `id` match is insufficient. A column that is its own sole identity needs table-name
+  evidence before a same-key match becomes a link. A unique same-source target wins over an
+  equivalent cross-source target; unresolved ties produce no proposal. These are unchecked hints,
+  and explicit owner-declared relationships remain available. Same-key role inference also abstains
+  for table names above 256 bytes or 16 words, and a name shared by more than 64 potential targets
+  is treated as ambiguous; a non-identity named column can still select a unique same-source
+  parent. These bounds prevent large
+  catalogs from turning preview into an unbounded candidate scan; they can cause false negatives.
+  An import gives each row a relationship `name` to the **one** target row whose
   key equals its column, across sources; the response reports `linked`, `dangling`, `ambiguous` and
   `no_value` per link, and no edge is ever guessed. Import the target container first (or re-import the
   referring one afterwards: only rows that gained an edge change). `TRAVERSE for_account` walks them.
@@ -714,10 +723,12 @@ mid-import then resume; a silent source; and route fuzz.
   ever the name rule's, unchecked.
 - Real data with more than 10% of a column's distinct values missing from its parent (a placeholder `0`
   or `''`, rows deleted from the parent) is rejected as dangling, though the link is real.
-- The name rule's links between generic keys (`a.id → b.id`) are kept in profile mode when the check
-  does not look at them; most such links are wrong.
-- Measured (Spider and BIRD, foreign keys stripped; release build): on the held-out split, profile mode
-  scores F1 0.838 on Spider against 0.829 for the name rule alone (recall 0.878 against 0.802,
+- Bare generic-key matches (`a.id → b.id`) are no longer name-rule proposals. A prior
+  recorded proposal remains historical; the `suggest_links/3` policy version produces new
+  proposals on a fresh run without silently reusing the old name-only rule.
+- Historical 2026-12-07 measurement, before `suggest_links/3` (Spider and BIRD, foreign keys
+  stripped; release build): on the held-out split, profile mode scored F1 0.838 on Spider against
+  0.829 for the old name rule alone (recall 0.878 against 0.802,
   precision 0.801 against 0.859), and 0.917 against 0.936 on BIRD's three held-out databases (one more
   wrong link; both find every true one). Record: `benchmarks/results/ontology/2026-12-07-links-heldout.json`.
 - A review decision does not publish a proposal. Source preview and publication
