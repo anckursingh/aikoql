@@ -13,6 +13,7 @@ use aikoql_kernel::knowledge::scoring::{cosine, jaccard, ko_text, tokenize};
 use aikoql_kernel::transaction::kernel::{
     Fusion, Kernel, KnowledgeContext, PropertyFilter, SimilarityQuery, Subject,
 };
+use std::borrow::Cow;
 use std::cmp::Ordering;
 
 pub mod backend;
@@ -69,6 +70,20 @@ fn values_equal(a: Option<&Value>, b: Option<&Value>) -> bool {
     match compare_values(a, b) {
         Some(o) => o == Ordering::Equal,
         None => a == b,
+    }
+}
+
+/// JOIN accepts canonical decimal integer text from imported SQLite columns.
+/// Other type boundaries remain exact, and SQL NULL cannot form a join key.
+fn join_key(value: Option<&Value>) -> Option<Cow<'_, Value>> {
+    let value = value?;
+    match value {
+        Value::Null => None,
+        Value::Text(text) if text.len() <= 20 => match text.parse::<i64>() {
+            Ok(number) if number.to_string() == *text => Some(Cow::Owned(Value::Int(number))),
+            _ => Some(Cow::Borrowed(value)),
+        },
+        other => Some(Cow::Borrowed(other)),
     }
 }
 
@@ -1153,15 +1168,22 @@ impl Interpreter {
                     }
                     sides.push((on, rows));
                 }
+                let keyed_sides: Vec<_> = sides
+                    .iter()
+                    .map(|(on, rows)| {
+                        rows.iter()
+                            .map(|row| (row, join_key(row.properties.get(*on))))
+                            .collect::<Vec<_>>()
+                    })
+                    .collect();
                 let mut out = Vec::new();
                 for l in &left {
                     let mut matched = false;
-                    let lk = l.properties.get(on_left);
-                    for (on, right) in &sides {
-                        for r in right {
-                            let rk = r.properties.get(*on);
-                            if lk.is_some() && rk.is_some() && lk == rk {
-                                out.push((l.clone(), Some(r.clone())));
+                    let lk = join_key(l.properties.get(on_left));
+                    for right in &keyed_sides {
+                        for (r, rk) in right {
+                            if lk.is_some() && lk == *rk {
+                                out.push((l.clone(), Some((*r).clone())));
                                 matched = true;
                             }
                         }
