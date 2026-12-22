@@ -1062,11 +1062,16 @@ jobs:
             echo "DAG VIOLATION: $DOGFOOD missing — the P1-8 review loop must exist"
             exit 1
           fi
-          DOC_COMMIT=$(git log -1 --format=%H -- docs/PR6-TDD-DISPOSITIONS.md)
-          DOC_BASE=$(git rev-parse "$DOC_COMMIT^")
-          if ! grep -q "^compiled-head: $DOC_BASE$" docs/PR6-TDD-DISPOSITIONS.md; then
-            echo "DAG VIOLATION: the dogfood compiled section is stale — re-run scripts/dogfood-review-loop.py full"
-            exit 1
+          # The PR6 document is historical. Check its compiled section only
+          # when this change alters the document relative to the target
+          # branch (first parent of the PR merge ref or main commit).
+          if ! git diff --quiet HEAD^1 HEAD -- docs/PR6-TDD-DISPOSITIONS.md; then
+            DOC_COMMIT=$(git log -1 --format=%H -- docs/PR6-TDD-DISPOSITIONS.md)
+            DOC_BASE=$(git rev-parse "$DOC_COMMIT^")
+            if ! grep -q "^compiled-head: $DOC_BASE$" docs/PR6-TDD-DISPOSITIONS.md; then
+              echo "DAG VIOLATION: the dogfood compiled section is stale — re-run scripts/dogfood-review-loop.py full"
+              exit 1
+            fi
           fi
           # CI-04: the architecture hygiene gate (S-01 storage legs +
           # CI-01 workflow legs + the S-04 language leg) joins the dag —
