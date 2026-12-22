@@ -6,4 +6,4 @@ Text with leading zeros, a leading plus sign, whitespace, or an out-of-range val
 
 The runtime checks text length before attempting integer parsing. A signed 64-bit integer's canonical decimal spelling is at most 20 bytes, so longer text stays text without numeric parsing.
 
-This reconciles imported SQLite tables where one source declares an ID as `TEXT` and another declares the matching ID as `INTEGER`. It does not claim full SQLite affinity or SQL type coercion. The production interpreter tests in `crates/runtime/tests/semantic_join.rs` pin the positive and negative cases.
+This reconciles SQLite tables where one source declares an ID as `TEXT` and another declares the matching ID as `INTEGER`, including live federated queries across sources. It does not claim full SQLite affinity or SQL type coercion. The production interpreter tests in `crates/runtime/tests/semantic_join.rs` and the cross-database public query test in `crates/services/api/mcp/src/sources/federated.rs` pin the behavior.

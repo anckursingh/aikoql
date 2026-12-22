@@ -13,7 +13,6 @@ use aikoql_kernel::knowledge::scoring::{cosine, jaccard, ko_text, tokenize};
 use aikoql_kernel::transaction::kernel::{
     Fusion, Kernel, KnowledgeContext, PropertyFilter, SimilarityQuery, Subject,
 };
-use std::borrow::Cow;
 use std::cmp::Ordering;
 
 pub mod backend;
@@ -70,20 +69,6 @@ fn values_equal(a: Option<&Value>, b: Option<&Value>) -> bool {
     match compare_values(a, b) {
         Some(o) => o == Ordering::Equal,
         None => a == b,
-    }
-}
-
-/// JOIN accepts canonical decimal integer text from imported SQLite columns.
-/// Other type boundaries remain exact, and SQL NULL cannot form a join key.
-fn join_key(value: Option<&Value>) -> Option<Cow<'_, Value>> {
-    let value = value?;
-    match value {
-        Value::Null => None,
-        Value::Text(text) if text.len() <= 20 => match text.parse::<i64>() {
-            Ok(number) if number.to_string() == *text => Some(Cow::Owned(Value::Int(number))),
-            _ => Some(Cow::Borrowed(value)),
-        },
-        other => Some(Cow::Borrowed(other)),
     }
 }
 

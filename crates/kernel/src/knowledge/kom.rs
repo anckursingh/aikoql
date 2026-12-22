@@ -211,6 +211,22 @@ pub enum Value {
 
 pub type PropertyMap = BTreeMap<String, Value>;
 
+/// Canonical JOIN key for SQLite integer IDs imported from text columns.
+/// SQL NULL and missing keys never match. Other value types remain exact.
+pub fn join_key(value: Option<&Value>) -> Option<std::borrow::Cow<'_, Value>> {
+    let value = value?;
+    match value {
+        Value::Null => None,
+        Value::Text(text) if text.len() <= 20 => match text.parse::<i64>() {
+            Ok(number) if number.to_string() == *text => {
+                Some(std::borrow::Cow::Owned(Value::Int(number)))
+            }
+            _ => Some(std::borrow::Cow::Borrowed(value)),
+        },
+        other => Some(std::borrow::Cow::Borrowed(other)),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Value type introspection (MRFC-0060 Phase C1)
 // ---------------------------------------------------------------------------
