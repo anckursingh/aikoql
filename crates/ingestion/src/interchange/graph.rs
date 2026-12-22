@@ -17,7 +17,25 @@ const OWL_ONTOLOGY: &str = "http://www.w3.org/2002/07/owl#Ontology";
 const OWL_CLASS: &str = "http://www.w3.org/2002/07/owl#Class";
 const OWL_DATA_PROPERTY: &str = "http://www.w3.org/2002/07/owl#DatatypeProperty";
 const OWL_OBJECT_PROPERTY: &str = "http://www.w3.org/2002/07/owl#ObjectProperty";
+const OWL_FUNCTIONAL_PROPERTY: &str = "http://www.w3.org/2002/07/owl#FunctionalProperty";
 const OWL_VERSION_INFO: &str = "http://www.w3.org/2002/07/owl#versionInfo";
+const RDFS_RANGE: &str = "http://www.w3.org/2000/01/rdf-schema#range";
+const SKOS_IN_SCHEME: &str = "http://www.w3.org/2004/02/skos/core#inScheme";
+const UC_TABLE: &str = "https://unitycatalog.io/ns/knowledge#Table";
+const UC_FULL_NAME: &str = "https://unitycatalog.io/ns/knowledge#fullName";
+const UC_MAPS_TO: &str = "https://unitycatalog.io/ns/knowledge#mapsTo";
+
+fn xsd_for_value_type(value_type: &str) -> Option<&'static str> {
+    match value_type {
+        "Text" => Some("http://www.w3.org/2001/XMLSchema#string"),
+        "Bool" => Some("http://www.w3.org/2001/XMLSchema#boolean"),
+        "Int" => Some("http://www.w3.org/2001/XMLSchema#integer"),
+        "Float" => Some("http://www.w3.org/2001/XMLSchema#double"),
+        "Date" => Some("http://www.w3.org/2001/XMLSchema#date"),
+        "Timestamp" => Some("http://www.w3.org/2001/XMLSchema#dateTime"),
+        _ => None,
+    }
+}
 const AIKOQL_DECLARED_ON: &str = "urn:aikoql:vocab:declaredOn";
 const AIKOQL_DOMAIN: &str = "urn:aikoql:vocab:declaredDomain";
 const AIKOQL_RANGE: &str = "urn:aikoql:vocab:declaredRange";
@@ -239,6 +257,19 @@ pub fn export(
         if let Some(description) = &class.description {
             literal(&mut triples, &id, RDFS_COMMENT, description);
         }
+        if let Some(domain) = &class.domain {
+            let domain_iri = format!("{root}:domain:{}", hex(domain));
+            iri(&mut triples, &id, SKOS_IN_SCHEME, domain_iri.clone());
+            literal(&mut triples, &domain_iri, RDFS_LABEL, domain);
+        }
+        if class.classification.is_some() || class.sensitivity.is_some() {
+            report.losses.push(loss(
+                format!("/classes/{name}/governance"),
+                "class_governance",
+                Disposition::Dropped,
+                "GRAPH_GOVERNANCE_UNSUPPORTED",
+            ));
+        }
         for property in &class.properties {
             iri(
                 &mut triples,
@@ -278,14 +309,20 @@ pub fn export(
             Disposition::Mapped,
             "RDF_OWL_DECLARATION",
         ));
-        if !property.value_type.is_empty()
+        let xsd_mapped = xsd_for_value_type(&property.value_type);
+        if let Some(xsd_iri) = xsd_mapped {
+            iri(&mut triples, &id, RDFS_RANGE, xsd_iri.into());
+        }
+        let has_extra_sem = (!property.value_type.is_empty() && xsd_mapped.is_none())
             || property.required
             || property.nullable
             || property.unit.is_some()
             || property.currency.is_some()
             || property.currency_property.is_some()
             || property.decimal.is_some()
-        {
+            || property.classification.is_some()
+            || property.sensitivity.is_some();
+        if has_extra_sem {
             report.losses.push(loss(
                 format!("/property_defs/{name}/semantics"),
                 "property_semantics",
@@ -330,7 +367,19 @@ pub fn export(
                 "AIKOQL_GRAPH_ANNOTATION",
             ));
         }
-        if rel.cardinality.is_some() || rel.max_count.is_some() || !rel.extra.is_empty() {
+        let functional_mapped = matches!(
+            rel.cardinality,
+            Some(aikoql_kernel::knowledge::ontology::Cardinality::ManyToOne)
+                | Some(aikoql_kernel::knowledge::ontology::Cardinality::OneToOne)
+        );
+        if functional_mapped {
+            iri(&mut triples, &id, RDF_TYPE, OWL_FUNCTIONAL_PROPERTY.into());
+        }
+        let has_extra_rel_sem = (rel.cardinality.is_some() && !functional_mapped)
+            || rel.max_count.is_some()
+            || rel.dangling_policy.is_some()
+            || !rel.extra.is_empty();
+        if has_extra_rel_sem {
             report.losses.push(loss(
                 format!("/relationships/{index}/semantics"),
                 "relationship_semantics",
@@ -339,12 +388,26 @@ pub fn export(
             ));
         }
     }
-    for index in 0..def.mappings.len() {
+    for (index, mapping) in def.mappings.iter().enumerate() {
+        let table_id = format!("{root}:table:{index}");
+        iri(&mut triples, &table_id, RDF_TYPE, UC_TABLE.into());
+        literal(
+            &mut triples,
+            &table_id,
+            UC_FULL_NAME,
+            &mapping.physical_type,
+        );
+        iri(
+            &mut triples,
+            &class_iri(&root, &mapping.class),
+            UC_MAPS_TO,
+            table_id,
+        );
         report.losses.push(loss(
             format!("/mappings/{index}"),
             "mappings",
-            Disposition::Dropped,
-            "GRAPH_SECTION_UNSUPPORTED",
+            Disposition::Approximated,
+            "AIKOQL_GRAPH_ANNOTATION",
         ));
     }
     for (section, count) in [

@@ -46,6 +46,7 @@ pub mod knowledge {
     pub mod metric_plan;
     pub mod notify;
     pub mod ontology;
+    pub mod ontology_health;
     pub mod proposal;
     pub mod scope;
     pub mod scoring;
