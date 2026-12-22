@@ -45,6 +45,24 @@ fn tmp_db(suffix: &str) -> String {
     p.to_string_lossy().into_owned()
 }
 
+/// AS_OF accepts millisecond timestamps, so two writes in the same millisecond
+/// cannot be distinguished by a timestamp captured from the first write.
+fn wait_past_commit_ms(commit_ms: u64) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system clock before Unix epoch")
+        .as_millis() as u64
+        <= commit_ms
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "wall clock did not advance beyond commit timestamp {commit_ms}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
 /// tmp_db hands every call its own path. A shared one (the per-server
 /// "ctx-model" store every Mcp::start asked for) was deleted under a
 /// running server whenever another test's thread exited and swept it.
@@ -116,7 +134,7 @@ impl McpClient {
     fn start_capture_stderr(db_path: &str) -> Self {
         let model_dir = tmp_db("ctx-model");
         std::fs::create_dir_all(&model_dir).expect("create empty model dir");
-        Self::start_inner(db_path, Some(&model_dir), &[], true)
+        Self::start_inner(db_path, Some(&model_dir), &[("RUST_LOG", "info")], true)
     }
 
     fn start_inner(
@@ -3319,6 +3337,7 @@ fn superseded_generations_stay_out_of_plain_match() {
                 &json!({"subject": "admin", "roles": ["admin"], "koid": &old}),
             );
             mid_ts = got["commit_ts"].as_u64().unwrap();
+            wait_past_commit_ms(mid_ts);
         }
     }
     assert!(mid_ts > 0, "gen3 commit instant must be captured");
@@ -3397,6 +3416,9 @@ fn between_windows_retire_superseded_generations() {
     );
     let old = first["koid"].as_str().unwrap().to_string();
     let gen1_ts = first["commit_ts"].as_u64().unwrap();
+
+    // Keep the successor in a later millisecond so AS_OF can address gen1.
+    wait_past_commit_ms(gen1_ts);
 
     let sup = c.call(
         "supersede",
@@ -3483,6 +3505,9 @@ fn between_enumerates_asserted_closed_generations() {
     );
     let old = first["koid"].as_str().unwrap().to_string();
     let gen1_ts = first["commit_ts"].as_u64().unwrap();
+
+    // Keep the successor in a later millisecond so AS_OF can address gen1.
+    wait_past_commit_ms(gen1_ts);
 
     let sup = c.call(
         "supersede",
