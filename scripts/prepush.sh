@@ -3,8 +3,7 @@
 # costs one CI round, not five. Mirrors ci.yml's lint, helm and
 # dependency-dag jobs plus the Linux test step, and — when a Chrome is
 # available — the Studio browser e2e. Runs ALL gates and
-# summarises (the disposition-head gate is expected red until the dogfood
-# re-stamp is the tip). Windows-only, Docker/MinIO and coverage jobs are
+# summarises. Windows-only, Docker/MinIO and coverage jobs are
 # left to CI.
 #   scripts/prepush.sh          everything
 #   scripts/prepush.sh --fast   skip cargo test
@@ -50,7 +49,7 @@ else
   skip "advisories" "cargo-audit not installed"
 fi
 
-for s in check-disposition-head check-red-archives check-red-archive-tooling \
+for s in check-red-archives check-red-archive-tooling \
   check-skip-drift check-strong-claims check-test-env-hygiene \
   check-shuffle-wiring check-sdk-compat check-ontology-bench check-governance-bypass; do
   gate "$s" bash "scripts/$s.sh"

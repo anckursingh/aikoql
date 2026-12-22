@@ -901,11 +901,10 @@ jobs:
     name: Verify Dependency DAG
     runs-on: ubuntu-latest
     steps:
-      # Full history: the R3-005 stamp gate and the P1-8 compiled-head
+      # Full history: the P1-8 compiled-head
       # grep walk the doc's commit chain — on the shallow PR merge-ref
-      # checkout (the default depth 1) the merge commit masquerades as
-      # the doc's last modifier (R3-005 passes vacuously) and
-      # `rev-parse DOC_COMMIT^` errors outright (F8 dies with a fatal).
+      # checkout (the default depth 1) `rev-parse DOC_COMMIT^`
+      # errors outright (F8 dies with a fatal).
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -924,13 +923,6 @@ jobs:
             echo "DAG VIOLATION: kernel must not depend on runtime/compiler"
             exit 1
           fi
-          # PR6-R3-005: the dispositions doc must be stamped at the reviewed
-          # tip — its evidence is verified at a specific head, and any
-          # change that moves the tip must re-stamp it in the same change
-          # (RED proven against origin/main and against the pre-stamp branch
-          # head through the same script).
-          echo "Checking dispositions doc stamped at head..."
-          bash scripts/check-disposition-head.sh
           # PR6-F1 (P0-1): every red-archive artifact must be a complete
           # RED — manifest fields + a non-zero exit marker in the log
           # (docs/ARCHITECT-REVIEW-2026-09.md).

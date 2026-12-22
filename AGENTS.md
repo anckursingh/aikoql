@@ -23,7 +23,7 @@ the architect review.
 | `docs/IMPLEMENTATION-PLAN-LAUNCH.md` | **the active plan** (branch `feature/aikoql-db-launch`) — launch factors + phases S (storage-V2-only consolidation), CI (three-workflow redesign), L (TDD-001..034 correctness matrices) |
 | `docs/TESTING-PLAN-LAUNCH.md` | the active test plan — RED→GREEN mechanics, standing rules, benchmark schema |
 | `docs/IMPLEMENTATION-PLAN-AGENTIC.md`, `docs/TESTING-PLAN-AGENTIC.md` | **the next plan** (2026-10-30, post-launch) — AG-01..62: agent surface (tool profiles, one `recall`), one memory store + scopes + sampling extraction, ANN/indexed filters at 1M, trust debt (Ed25519, KEK rotation), multi-agent, platform, ecosystem; each milestone with its evidence, RED and gate |
-| `docs/PR6-TDD-DISPOSITIONS.md` | the review-disposition state machine (R3-001..005, R2-008, follow-up milestones); CI gates pin its freshness |
+| `docs/PR6-TDD-DISPOSITIONS.md` | historical PR6 review dispositions (R3-001..005, R2-008, follow-up milestones) |
 | `docs/PRODUCTION_READINESS_AUDIT.md`, `docs/SUPPORTED_DEPLOYMENT_MODES.md`, `docs/HA_FAILURE_MATRIX.md` | productionisation Phase 0 (2026-11-11): evidence-based gap audit, what may be run together, and fault scenarios vs tests — read before any HA/identity/ops hardening |
 | `docs/RUNBOOKS.md`, `deploy/prometheus/aikoql-alerts.yaml` | operator runbooks, one section per alert rule (PROD-7); `tests/helm_chart.rs` pins that every alert links a section and reads a series the server exports |
 | `docs/ARCHITECT-REVIEW-2026-09.md` | project-level assessment vs the agentic-DB field (2026-09-20) |
@@ -46,15 +46,13 @@ the architect review.
 - **TDD**: RED first (real failing evidence — an assert or a measured
   counter), then GREEN, then docs. One milestone = one commit set
   (test(RED) → feat → docs).
-- **The re-stamp ritual**: `scripts/check-disposition-head.sh` fails any
-  commit that moves the branch tip without re-stamping
-  `docs/PR6-TDD-DISPOSITIONS.md` (R3-005) and its dogfood-compiled section
-  (F8). ANY new commit — including CI fixes — must be followed by:
-  `python scripts/dogfood-review-loop.py full`, then commit the re-emitted
-  doc AS THE TIP. The tip commit is always the re-stamp.
+- **PR6 disposition evidence**: `docs/PR6-TDD-DISPOSITIONS.md` is a historical
+  review record. Run `python scripts/dogfood-review-loop.py full` when updating
+  its compiled section; CI checks the section against the doc edit. Ordinary
+  feature commits do not re-stamp this document.
 - **Gates** (run before declaring anything done): the `scripts/check-*.sh`
   chain (architecture hygiene, red archives, skip drift, test-env hygiene,
-  shuffle wiring, disposition head, RustSec advisories — `cargo install cargo-audit --locked` to run it locally) + `cargo fmt --check` +
+  shuffle wiring, RustSec advisories — `cargo install cargo-audit --locked` to run it locally) + `cargo fmt --check` +
   `cargo clippy --workspace --all-targets -- -D warnings`.
 - **Test hygiene**: no unseeded RNG or bare `set_var` in test code
   (`scripts/check-test-env-hygiene.sh`); env-gated cells register in
