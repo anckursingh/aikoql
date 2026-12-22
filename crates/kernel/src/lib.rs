@@ -31,6 +31,7 @@ pub mod relationship;
 pub mod statistics;
 
 pub mod knowledge {
+    pub mod acl_sync;
     pub mod authority;
     pub mod codec;
     pub mod decimal;
@@ -40,6 +41,7 @@ pub mod knowledge {
     pub mod evolution;
     pub mod governance;
     pub mod kom;
+    pub mod learning_loop;
     pub mod metric;
     pub(crate) mod metric_check;
     pub mod metric_eval;
