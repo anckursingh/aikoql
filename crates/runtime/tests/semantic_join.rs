@@ -347,3 +347,33 @@ fn missing_join_keys_never_match_null_or_each_other() {
         vec![("missing-left".into(), None)]
     );
 }
+
+#[test]
+fn noncanonical_and_long_text_keys_keep_exact_text_equality() {
+    let k = mk();
+    let long_digits = "123456789012345678901234567890";
+    for (label, key) in [
+        ("leading_zero", "010"),
+        ("plus", "+10"),
+        ("space", " 10"),
+        ("negative_zero", "-0"),
+        ("overflow", "9223372036854775808"),
+        ("long_digits", long_digits),
+    ] {
+        put_typed(&k, "typed_orders", label, Value::Text(key.into()));
+        put_typed(&k, "typed_customers", label, Value::Text(key.into()));
+    }
+    put_typed(&k, "typed_customers", "integer_ten", Value::Int(10));
+    put_typed(&k, "typed_customers", "integer_zero", Value::Int(0));
+    assert_eq!(
+        typed_pairs(&k, JoinKind::Inner),
+        vec![
+            ("leading_zero".into(), Some("leading_zero".into())),
+            ("long_digits".into(), Some("long_digits".into())),
+            ("negative_zero".into(), Some("negative_zero".into())),
+            ("overflow".into(), Some("overflow".into())),
+            ("plus".into(), Some("plus".into())),
+            ("space".into(), Some("space".into())),
+        ]
+    );
+}
