@@ -85,7 +85,7 @@ fn propose(links: &[LinkSuggestion]) -> Vec<Proposed> {
 }
 
 #[test]
-fn a_name_rule_link_keeps_its_proposal_id() {
+fn a_name_rule_link_versions_its_proposal_and_evidence() {
     let meta = shop();
     let inputs = [SourceInput {
         name: "shop",
@@ -102,11 +102,18 @@ fn a_name_rule_link_keeps_its_proposal_id() {
         sources: &inputs,
         snapshots: &snaps,
     };
-    let p = &link_proposals(&[name_rule()], &ctx).unwrap()[0].proposal;
-    assert_eq!(p.policy_version, "suggest_links/1");
+    let proposed = link_proposals(&[name_rule()], &ctx).unwrap();
+    let p = &proposed[0].proposal;
+    assert_eq!(p.policy_version, "suggest_links/3");
+    assert_eq!(p.method_version, "3");
+    assert!(p.signals.iter().all(|signal| signal.version == "3"));
+    assert!(proposed[0]
+        .evidence
+        .iter()
+        .all(|evidence| evidence.method_version == "3"));
     assert_eq!(
         p.id(Some("acme")).unwrap().to_hex(),
-        "544541467a867417a46c866a64d0ebb6"
+        "c43d604fae903588f25b3537b2682d34"
     );
 }
 

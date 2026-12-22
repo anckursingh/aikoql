@@ -336,6 +336,10 @@ fn value_key(v: &aikoql_kernel::Value) -> Option<String> {
     }
 }
 
+fn join_value_key(v: &aikoql_kernel::Value) -> Option<String> {
+    aikoql_kernel::knowledge::kom::join_key(Some(v)).and_then(|key| value_key(key.as_ref()))
+}
+
 fn compute_agg(
     func: &aikoql_kernel::ir::AggFunc,
     field: &Option<String>,
@@ -575,7 +579,7 @@ pub(crate) fn execute_pipeline(
             let mut map: std::collections::HashMap<String, Vec<usize>> =
                 std::collections::HashMap::new();
             for (idx, ko) in rows.iter().enumerate() {
-                if let Some(key) = ko.properties.get(on_col).and_then(value_key) {
+                if let Some(key) = ko.properties.get(on_col).and_then(join_value_key) {
                     map.entry(key).or_default().push(idx);
                 }
             }
@@ -585,7 +589,7 @@ pub(crate) fn execute_pipeline(
         let mut pairs = Vec::new();
         for l in &base_objects {
             let mut matched = false;
-            if let Some(key) = l.properties.get(on_left).and_then(value_key) {
+            if let Some(key) = l.properties.get(on_left).and_then(join_value_key) {
                 for (side_idx, (_, rrows)) in sides.iter().enumerate() {
                     if let Some(hits) = indexed[side_idx].get(&key) {
                         for &ridx in hits {
@@ -944,8 +948,8 @@ mod tests {
         {
             let c1 = rusqlite::Connection::open(&db_orders).unwrap();
             c1.execute_batch(
-                "CREATE TABLE orders (order_id INTEGER PRIMARY KEY, cust_id INTEGER, region TEXT, amount INTEGER);
-                 INSERT INTO orders VALUES (1, 10, 'west', 100), (2, 10, 'west', 50), (3, 20, 'east', 200), (4, 99, 'east', 25);",
+                "CREATE TABLE orders (order_id INTEGER PRIMARY KEY, cust_id TEXT, region TEXT, amount INTEGER);
+                 INSERT INTO orders VALUES (1, '10', 'west', 100), (2, '10', 'west', 50), (3, '20', 'east', 200), (4, '99', 'east', 25);",
             )
             .unwrap();
             let c2 = rusqlite::Connection::open(&db_custs).unwrap();

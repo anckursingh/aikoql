@@ -176,3 +176,204 @@ fn a_hidden_column_in_any_right_source_refuses_the_join() {
         other => panic!("{other:?}"),
     }
 }
+
+fn put_typed(k: &Kernel, ty: &str, label: &str, key: Value) {
+    let mut req = RememberRequest::create(
+        admin(),
+        Metadata {
+            type_name: ty.into(),
+            tenant: None,
+            schema_version: 1,
+            tags: vec![],
+        },
+    );
+    req.properties
+        .insert("label".into(), Value::Text(label.into()));
+    req.properties.insert("join_key".into(), key);
+    k.remember(req).unwrap();
+}
+
+fn typed_pairs(k: &Kernel, kind: JoinKind) -> Vec<(String, Option<String>)> {
+    let plan = IrPlan::new(vec![
+        IrOp::Scan {
+            type_name: "typed_orders".into(),
+            subject: "root".into(),
+            roles: vec!["admin".into()],
+            tenant: None,
+        },
+        IrOp::Join {
+            right_type: "typed_customers".into(),
+            on_left: "join_key".into(),
+            on_right: "join_key".into(),
+            kind,
+            also: vec![],
+        },
+    ]);
+    let RowSet::Joined(rows) = Interpreter::execute(k, &plan).unwrap() else {
+        panic!("expected joined rows");
+    };
+    let mut pairs: Vec<_> = rows
+        .iter()
+        .map(|(left, right)| {
+            (
+                text(left, "label"),
+                right.as_ref().map(|r| text(r, "label")),
+            )
+        })
+        .collect();
+    pairs.sort();
+    pairs
+}
+
+#[test]
+fn canonical_integer_text_keys_join_without_broad_numeric_coercion() {
+    let k = mk();
+    for (label, key) in [
+        ("canonical", Value::Text("10".into())),
+        ("leading_zero", Value::Text("010".into())),
+        ("space", Value::Text(" 10".into())),
+        ("plus", Value::Text("+10".into())),
+        ("overflow", Value::Text("9223372036854775808".into())),
+        ("reverse", Value::Int(20)),
+        ("float", Value::Float(3.0)),
+        ("bool", Value::Bool(true)),
+    ] {
+        put_typed(&k, "typed_orders", label, key);
+    }
+    for (label, key) in [
+        ("int10", Value::Int(10)),
+        ("text20", Value::Text("20".into())),
+        ("int3", Value::Int(3)),
+        ("booltrue", Value::Bool(true)),
+    ] {
+        put_typed(&k, "typed_customers", label, key);
+    }
+    assert_eq!(
+        typed_pairs(&k, JoinKind::Inner),
+        vec![
+            ("bool".into(), Some("booltrue".into())),
+            ("canonical".into(), Some("int10".into())),
+            ("reverse".into(), Some("text20".into())),
+        ]
+    );
+}
+
+#[test]
+fn explicit_null_join_keys_never_match() {
+    let k = mk();
+    put_typed(&k, "typed_orders", "null-left", Value::Null);
+    put_typed(&k, "typed_customers", "null-right", Value::Null);
+    assert!(typed_pairs(&k, JoinKind::Inner).is_empty());
+    assert_eq!(
+        typed_pairs(&k, JoinKind::Left),
+        vec![("null-left".into(), None)]
+    );
+}
+
+#[test]
+fn signed_integer_boundaries_and_noncanonical_spellings() {
+    let k = mk();
+    for (label, key) in [
+        ("zero", Value::Text("0".into())),
+        ("negative_zero", Value::Text("-0".into())),
+        ("minus_one", Value::Text("-1".into())),
+        ("min", Value::Text(i64::MIN.to_string())),
+        ("max", Value::Text(i64::MAX.to_string())),
+        ("negative_leading_zero", Value::Text("-01".into())),
+        ("trailing_space", Value::Text("1 ".into())),
+        (
+            "positive_overflow",
+            Value::Text("9223372036854775808".into()),
+        ),
+        (
+            "negative_overflow",
+            Value::Text("-9223372036854775809".into()),
+        ),
+    ] {
+        put_typed(&k, "typed_orders", label, key);
+    }
+    for (label, key) in [
+        ("int_zero", Value::Int(0)),
+        ("int_minus_one", Value::Int(-1)),
+        ("int_min", Value::Int(i64::MIN)),
+        ("int_max", Value::Int(i64::MAX)),
+        ("int_one", Value::Int(1)),
+    ] {
+        put_typed(&k, "typed_customers", label, key);
+    }
+    assert_eq!(
+        typed_pairs(&k, JoinKind::Inner),
+        vec![
+            ("max".into(), Some("int_max".into())),
+            ("min".into(), Some("int_min".into())),
+            ("minus_one".into(), Some("int_minus_one".into())),
+            ("zero".into(), Some("int_zero".into())),
+        ]
+    );
+}
+
+#[test]
+fn missing_join_keys_never_match_null_or_each_other() {
+    let k = mk();
+    let mut left = RememberRequest::create(
+        admin(),
+        Metadata {
+            type_name: "typed_orders".into(),
+            tenant: None,
+            schema_version: 1,
+            tags: vec![],
+        },
+    );
+    left.properties
+        .insert("label".into(), Value::Text("missing-left".into()));
+    k.remember(left).unwrap();
+    let mut right = RememberRequest::create(
+        admin(),
+        Metadata {
+            type_name: "typed_customers".into(),
+            tenant: None,
+            schema_version: 1,
+            tags: vec![],
+        },
+    );
+    right
+        .properties
+        .insert("label".into(), Value::Text("missing-right".into()));
+    k.remember(right).unwrap();
+    put_typed(&k, "typed_customers", "null-right", Value::Null);
+    assert!(typed_pairs(&k, JoinKind::Inner).is_empty());
+    assert_eq!(
+        typed_pairs(&k, JoinKind::Left),
+        vec![("missing-left".into(), None)]
+    );
+}
+
+#[test]
+fn noncanonical_and_long_text_keys_keep_exact_text_equality() {
+    let k = mk();
+    let long_digits = "123456789012345678901234567890";
+    for (label, key) in [
+        ("leading_zero", "010"),
+        ("plus", "+10"),
+        ("space", " 10"),
+        ("negative_zero", "-0"),
+        ("overflow", "9223372036854775808"),
+        ("long_digits", long_digits),
+    ] {
+        put_typed(&k, "typed_orders", label, Value::Text(key.into()));
+        put_typed(&k, "typed_customers", label, Value::Text(key.into()));
+    }
+    put_typed(&k, "typed_customers", "integer_ten", Value::Int(10));
+    put_typed(&k, "typed_customers", "integer_zero", Value::Int(0));
+    assert_eq!(
+        typed_pairs(&k, JoinKind::Inner),
+        vec![
+            ("leading_zero".into(), Some("leading_zero".into())),
+            ("long_digits".into(), Some("long_digits".into())),
+            ("negative_zero".into(), Some("negative_zero".into())),
+            ("overflow".into(), Some("overflow".into())),
+            ("plus".into(), Some("plus".into())),
+            ("space".into(), Some("space".into())),
+        ]
+    );
+}

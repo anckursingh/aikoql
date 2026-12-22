@@ -1153,15 +1153,22 @@ impl Interpreter {
                     }
                     sides.push((on, rows));
                 }
+                let keyed_sides: Vec<_> = sides
+                    .iter()
+                    .map(|(on, rows)| {
+                        rows.iter()
+                            .map(|row| (row, join_key(row.properties.get(*on))))
+                            .collect::<Vec<_>>()
+                    })
+                    .collect();
                 let mut out = Vec::new();
                 for l in &left {
                     let mut matched = false;
-                    let lk = l.properties.get(on_left);
-                    for (on, right) in &sides {
-                        for r in right {
-                            let rk = r.properties.get(*on);
-                            if lk.is_some() && rk.is_some() && lk == rk {
-                                out.push((l.clone(), Some(r.clone())));
+                    let lk = join_key(l.properties.get(on_left));
+                    for right in &keyed_sides {
+                        for (r, rk) in right {
+                            if lk.is_some() && lk == *rk {
+                                out.push((l.clone(), Some((*r).clone())));
                                 matched = true;
                             }
                         }

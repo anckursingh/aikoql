@@ -466,7 +466,7 @@ const DRIFT_METHOD: &str = "schema_drift";
 /// with its dictionary version.
 const POLICIES: [&str; 4] = [
     "suggest_identities/1",
-    "suggest_links/1",
+    "suggest_links/3",
     "suggest_merges/1",
     "definition_from_sources/1",
 ];
@@ -974,7 +974,7 @@ mod tests {
             .collect();
         let policies: Vec<String> = [
             "suggest_identities/1",
-            "suggest_links/1",
+            "suggest_links/3",
             "definition_from_sources/1",
         ]
         .map(String::from)
@@ -1432,6 +1432,55 @@ mod tests {
             }
         }
         assert!(grew > 0 && kept > 0, "grew {grew}, kept {kept}");
+    }
+
+    fn old_name_link_input() -> RunInput {
+        let mut old = input(None, "fp-crm", 1_000);
+        old.policies[1] = "suggest_links/1".into();
+        let old_id = run_id(None, &old.sources, &old.policies);
+        for proposed in &mut old.proposals {
+            proposed.proposal.run = old_id;
+            if proposed.proposal.method == "suggest_links" {
+                proposed.proposal.policy_version = "suggest_links/1".into();
+                proposed.proposal.method_version = "1".into();
+                for signal in &mut proposed.proposal.signals {
+                    signal.version = "1".into();
+                }
+                for evidence in &mut proposed.evidence {
+                    evidence.method_version = "1".into();
+                }
+                proposed.proposal.evidence_refs = proposed
+                    .evidence
+                    .iter()
+                    .map(|evidence| evidence.id(None).unwrap())
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+            }
+        }
+        old
+    }
+
+    #[test]
+    fn new_name_link_policy_records_beside_an_old_run_on_the_same_snapshot() {
+        let k = kernel();
+        let old = old_name_link_input();
+        let old_id = run_id(None, &old.sources, &old.policies);
+        assert!(!record_run(&k, &ctx(None), &old).unwrap().already_recorded);
+        let current = input(None, "fp-crm", 2_000);
+        assert_eq!(current.sources, old.sources);
+        let report = record_run(&k, &ctx(None), &current).unwrap();
+        assert!(!report.already_recorded);
+        assert_ne!(report.run, old_id);
+        assert_eq!(stored(&k, None, RUN_TYPE).len(), 2);
+        let prior = k.get(ctx(None), &old_id).unwrap();
+        let prior = RunDef::from_property_map(&prior.properties).unwrap();
+        assert!(prior.policies.contains(&"suggest_links/1".to_string()));
+        assert!(
+            record_run(&k, &ctx(None), &current)
+                .unwrap()
+                .already_recorded
+        );
     }
 
     #[test]
@@ -2924,15 +2973,15 @@ mod tests {
     #[test]
     fn links_offered_from_one_table_never_share_a_name() {
         use crate::sources::testkit::{make, tmp_db};
-        // the check verifies wrestler_id against wrestlers (text keys); the name rule also links it
-        // to wrestler (an integer key the check cannot compare): two links, one column
+        // Two profile checks evaluate the same child column against distinct parent tables.
+        // Their proposed names must stay unique without relying on an ambiguous name rule.
         let db = tmp_db("two-parents");
         make(
             &db,
-            "CREATE TABLE wrestler (wrestler_id INT, name TEXT, PRIMARY KEY (wrestler_id));
+            "CREATE TABLE wrestler (wrestler_id TEXT, name TEXT, PRIMARY KEY (wrestler_id));
              CREATE TABLE wrestlers (wrestler_id TEXT, alias TEXT, PRIMARY KEY (wrestler_id));
              CREATE TABLE elimination (elimination_id TEXT, wrestler_id TEXT, PRIMARY KEY (elimination_id));
-             INSERT INTO wrestler VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd');
+             INSERT INTO wrestler VALUES ('1', 'a'), ('2', 'b'), ('3', 'c'), ('4', 'd');
              INSERT INTO wrestlers VALUES ('1', 'a'), ('2', 'b'), ('3', 'c'), ('4', 'd');
              INSERT INTO elimination VALUES ('e1', '1'), ('e2', '2'), ('e3', '4'), ('e4', '1');",
         );
@@ -2946,6 +2995,11 @@ mod tests {
                 for l in p["links"].as_array().unwrap() {
                     let from = l["from"].as_str().unwrap();
                     let table = from.rsplit_once('.').unwrap().0.to_string();
+                    if from == "shop.elimination.wrestler_id" {
+                        assert_eq!(l["policy_version"], "suggest_links/2");
+                        assert_eq!(l["verification"]["method"], "in_memory");
+                        assert!(l["verification"]["checked"].as_u64().unwrap_or(0) > 0);
+                    }
                     assert!(
                         seen.insert((table, l["name"].as_str().unwrap().to_string())),
                         "two links from one table share a name: {}",

@@ -47,8 +47,20 @@ struct Method<'m> {
 }
 
 const VERSION: &str = "1";
+/// A name-only link changed its target-selection and identity direction rules.
+const NAME_LINKS_VERSION: &str = "3";
 /// The version of a link checked against its source's values (`LINKS_POLICY`).
 const LINKS_VERSION: &str = "2";
+
+impl Method<'_> {
+    fn version(&self) -> &'static str {
+        if self.name == "suggest_links" {
+            NAME_LINKS_VERSION
+        } else {
+            VERSION
+        }
+    }
+}
 
 impl ProposalContext<'_> {
     fn snapshot(&self, source: &str) -> Option<String> {
@@ -115,12 +127,12 @@ impl ProposalContext<'_> {
             source_refs,
             evidence_refs: ids.keys().copied().collect(),
             method: m.name.to_string(),
-            method_version: VERSION.into(),
+            method_version: m.version().into(),
             basis: m.basis.clone(),
             score,
-            policy_version: format!("{}/{VERSION}", m.name),
+            policy_version: format!("{}/{}", m.name, m.version()),
             signals: score
-                .map(|s| signal(m.name, VERSION, s))
+                .map(|s| signal(m.name, m.version(), s))
                 .into_iter()
                 .collect(),
             created_at: self.created_at,
@@ -150,7 +162,7 @@ impl ProposalContext<'_> {
             kind,
             source_ref,
             method: m.name.to_string(),
-            method_version: VERSION.into(),
+            method_version: m.version().into(),
             observed_at: self.created_at,
             summary,
             signals,
