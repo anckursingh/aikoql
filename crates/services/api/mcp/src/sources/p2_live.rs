@@ -106,8 +106,8 @@ pub(crate) fn list_saved_p2_connections(k: &Kernel, args: &J) -> Result<J, Strin
 /// so arbitrary knowledge objects can never be deleted via this endpoint.
 pub(crate) fn remove_saved_p2_connection(k: &Kernel, args: &J) -> Result<J, String> {
     let hex = req_str(args, "koid")?;
-    let id = aikoql_kernel::KOID::from_hex(hex)
-        .map_err(|_| "bad argument: invalid koid".to_string())?;
+    let id =
+        aikoql_kernel::KOID::from_hex(hex).map_err(|_| "bad argument: invalid koid".to_string())?;
     let subject = crate::session::subject_of(args);
     let ko = k
         .get(&subject, &id)
