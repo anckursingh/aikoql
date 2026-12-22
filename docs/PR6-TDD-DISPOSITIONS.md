@@ -253,5 +253,5 @@ follow-up, not this milestone.
 | R3-005 | 01a288d8575d0000000000000000a9c9 | FIXED | closed |
 | R2-008 | 01a288d857a30000000000000000a9c9 | CLOSED | closed |
 
-compiled-head: 9c731e04f9134f6d7140fd1a20cd9df3fa6cf85b
+compiled-head: a6d4e47e48939b6eb16bfd7dbd4e28876abd68e9
 <!-- DOGFOOD-COMPILED-END -->

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # PR6-R3-005 — docs/PR6-TDD-DISPOSITIONS.md records evidence verified at a
 # specific head; its last-modified commit is the stamp. Any change that
-# moves the reviewed tip must re-stamp the doc in the same change, or CI
-# fails here — a reviewer must never read evidence claimed at an older head.
+# moves the reviewed tip must re-stamp the doc to pass this optional
+# historical check. CI no longer requires a PR6 document re-stamp for
+# unrelated commits.
 #
 # The tip under review: on a two-parent HEAD (a PR merge ref, or a pushed
 # merge commit — this repo merges with merge commits) it is the second
