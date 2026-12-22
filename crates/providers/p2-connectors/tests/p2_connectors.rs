@@ -13,7 +13,11 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::thread;
 
+static PRIVATE_URLS: std::sync::Once = std::sync::Once::new();
+
 fn spawn_one_shot_http(status: &str, body: String) -> String {
+    // Every local-HTTP test in this integration binary needs the same flag.
+    PRIVATE_URLS.call_once(|| std::env::set_var("AIKOQL_ALLOW_PRIVATE_CONNECTOR_URLS", "1"));
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let status_owned = status.to_owned();

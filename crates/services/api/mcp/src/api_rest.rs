@@ -425,6 +425,34 @@ fn route_inner(
             need_auth()?;
             Ok(serde_json::json!({ "connectors": aikoql_p2_connectors::list_p2_connectors() }))
         }
+        ("POST", "/api/v1/sources/p2-connect") => {
+            need_auth()?;
+            let subj = scoped()?;
+            if !subj.roles.iter().any(|r| r == "admin") {
+                return Err("ACCESS_DENIED: admin role required to test/connect P2 sources".into());
+            }
+            let a = args();
+            let mut res = crate::sources::p2_live::test_p2_connection(&a)?;
+            if a.get("save").and_then(J::as_bool).unwrap_or(false) {
+                let kind = res["kind"].as_str().unwrap_or("p2");
+                let name = res["name"].as_str().unwrap_or(kind);
+                let saved = crate::sources::p2_live::save_p2_config(k, &a, name, kind)?;
+                res["saved"] = saved;
+            }
+            Ok(res)
+        }
+        ("GET", "/api/v1/sources/p2-saved") => {
+            need_auth()?;
+            crate::sources::p2_live::list_saved_p2_connections(k, &args())
+        }
+        ("POST", "/api/v1/sources/p2-remove") => {
+            need_auth()?;
+            let subj = scoped()?;
+            if !subj.roles.iter().any(|r| r == "admin") {
+                return Err("ACCESS_DENIED: admin role required to remove P2 sources".into());
+            }
+            crate::sources::p2_live::remove_saved_p2_connection(k, &args())
+        }
         ("POST", "/api/v1/sources/entity-related-docs") => {
             need_auth()?;
             crate::sources::resolve::tool_entity_related_docs(k, &args())
@@ -1408,6 +1436,8 @@ fn is_write_route(path: &str, body: &str) -> bool {
             | "/api/v1/agent/memory-store"
             | "/api/v1/agent/memory-update"
             | "/api/v1/agent/memory-delete"
+            | "/api/v1/sources/p2-connect"
+            | "/api/v1/sources/p2-remove"
     )
 }
 
@@ -1486,6 +1516,9 @@ fn is_admin_route(path: &str) -> bool {
             | "/api/v1/sources/register"
             | "/api/v1/sources/update"
             | "/api/v1/sources/remove"
+            | "/api/v1/sources/p2-connect"
+            | "/api/v1/sources/p2-saved"
+            | "/api/v1/sources/p2-remove"
     )
 }
 

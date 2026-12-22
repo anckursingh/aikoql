@@ -20,6 +20,7 @@ cd "$root"
 
 allowed() { # file|token -> 0 if pinned (patterns fully quoted: the | is literal)
   case "$1|$2" in
+    'crates/providers/p2-connectors/tests/p2_connectors.rs|"AIKOQL_ALLOW_PRIVATE_CONNECTOR_URLS"') return 0 ;; # one Once-guarded flag for the integration binary's loopback HTTP fixtures
     'crates/kernel/tests/index_subsystem.rs|"INDEX_REBUILD_PARK"') return 0 ;; # crash park armed in-process for the sibling binary under test
     'crates/kernel/tests/index_subsystem.rs|"INDEX_REBUILD_PARK_AT"') return 0 ;; # the park's armed-at timestamp, polled by the same sibling
     'crates/runtime/tests/cbo.rs|"INDEX_DROP_PARK"') return 0 ;; # crash park armed in-process; dropped thread consumes it before cleanup

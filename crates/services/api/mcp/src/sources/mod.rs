@@ -6,6 +6,7 @@ pub(crate) mod federated;
 pub(crate) mod import;
 pub(crate) mod introspect;
 pub(crate) mod ontology;
+pub(crate) mod p2_live;
 pub(crate) mod proposals;
 pub(crate) mod registry;
 #[cfg(test)]
