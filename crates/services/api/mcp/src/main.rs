@@ -1051,12 +1051,7 @@ fn main() {
             std::process::exit(2);
         };
         info!("serving as an HA standby — reads only until this node wins the lease");
-        replication::catch_up_loop(
-            kernel.clone(),
-            a.clone(),
-            std::path::PathBuf::from(db_path.as_str()),
-            "this node is an HA standby",
-        );
+        replication::catch_up_loop(kernel.clone());
         thread::spawn(move || ha::stand_by(ha, a));
     }
     if let Some(leader) = cfg.follow.clone() {

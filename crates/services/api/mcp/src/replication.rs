@@ -139,7 +139,7 @@ impl Replica for dyn StorageAdminApi {
                     | "this node is a read replica"
                     | "this node is an HA standby"
             ) {
-                self.fence(format!("{role} (leader={addr})"));
+                self.replace_fence_reason(&reason, format!("{role} (leader={addr})"));
             }
         }
     }
@@ -679,6 +679,9 @@ fn serve_standby(
                         standby = id,
                         "replication log gap ({e}): shipping a snapshot"
                     );
+                    if load_leader(dir) != advertised_leader {
+                        return Ok(());
+                    }
                     return send_snapshot(&mut w, source, dir, id);
                 }
             };
@@ -708,6 +711,9 @@ fn serve_standby(
             if let Some(c) = checkpoint {
                 if last_ckpt_look.elapsed() >= CHECKPOINT_POLL {
                     last_ckpt_look = Instant::now();
+                    if load_leader(dir) != advertised_leader {
+                        return Ok(());
+                    }
                     if let Some(water) = send_checkpoint(&mut w, c, shipped_water)? {
                         shipped_water = Some(water);
                         last_send = Instant::now();
@@ -1002,7 +1008,7 @@ pub(crate) fn serve_replica(
             std::process::exit(1);
         }
     });
-    catch_up_loop(kernel, admin, dir, "this node is a read replica");
+    catch_up_loop(kernel);
 }
 
 /// A serving standby's stream into its open engine, until `stop`. A
@@ -1037,29 +1043,13 @@ pub(crate) fn follow_into(
     }
 }
 
-/// A serving standby's kernel follows its store: `catch_up` every 100 ms,
-/// and the NOT_LEADER hint (`role` + the leader's address) refreshed
-/// whenever the leader changes.
-pub(crate) fn catch_up_loop(
-    kernel: Arc<aikoql_kernel::Kernel>,
-    admin: Arc<dyn StorageAdminApi>,
-    dir: PathBuf,
-    role: &'static str,
-) {
-    std::thread::spawn(move || {
-        let mut hint = None;
-        loop {
-            std::thread::sleep(Duration::from_millis(100));
-            let now = load_leader(&dir);
-            if now != hint {
-                if let Some(addr) = &now {
-                    admin.note_leader(addr);
-                }
-                hint = now;
-            }
-            if let Err(e) = kernel.catch_up() {
-                warn!("standby: catch up ({role}): {e}");
-            }
+/// A serving standby's kernel follows its store: `catch_up` every 100 ms.
+/// The replication handshake publishes the leader hint before any frames.
+pub(crate) fn catch_up_loop(kernel: Arc<aikoql_kernel::Kernel>) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_millis(100));
+        if let Err(e) = kernel.catch_up() {
+            warn!("standby: catch up: {e}");
         }
     });
 }

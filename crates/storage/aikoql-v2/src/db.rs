@@ -4205,3 +4205,17 @@ fn rlog_files(dir: &Path) -> Result<Vec<(u64, PathBuf)>, FormatError> {
     files.sort();
     Ok(files)
 }
+
+// A hint refresh changes only an already-fenced reason. The same lock used
+// by fence() excludes a concurrent replacement from losing a newer fence.
+impl Db {
+    pub fn replace_fence_reason(&self, expected: &str, replacement: String) -> bool {
+        // justified: RwLock poison is unrecoverable
+        let mut reason = self.fenced.write().unwrap();
+        if reason.as_deref() != Some(expected) {
+            return false;
+        }
+        *reason = Some(replacement);
+        true
+    }
+}
