@@ -58,6 +58,9 @@ use std::sync::{mpsc, Arc, Mutex, RwLock};
 // kernel.rs's private fields (pipe/auth/clock) without widening their scope.
 mod ops;
 pub use ops::*;
+mod memory_evidence;
+use memory_evidence::reserved_memory_type;
+pub use memory_evidence::*;
 
 // P5-M10 (ND-10): the public transaction contract (begin/stage/commit/
 // rollback + idempotent retry + metrics). Child module — same pattern as ops.
@@ -490,6 +493,7 @@ enum Writer {
     SourceRegistry,
     /// The import path: per-container freshness records (AIKOQL P1-1).
     Freshness,
+    MemoryEvidence,
 }
 
 /// A recorded source-schema commit is reserved to the connector writer or kernel maintenance.
@@ -807,6 +811,8 @@ pub struct Kernel {
     pipe: Arc<Mutex<Pipeline>>,
     events: Arc<Mutex<EventManager>>,
     auth: Arc<RwLock<AuthManager>>,
+    memory_auth_generation: Arc<AtomicU64>,
+    memory_index_cache: Arc<Mutex<memory_evidence::MemoryIndexCache>>,
     indexes: Arc<RwLock<Option<Arc<IndexCoordinator>>>>,
     /// P5-M8 — the live property-index registry: declarations load from the
     /// catalog at open; contents replay through the async maintainer and are
@@ -1118,6 +1124,8 @@ impl Kernel {
             })),
             events: Arc::new(Mutex::new(events)),
             auth: Arc::new(RwLock::new(auth)),
+            memory_auth_generation: Arc::new(AtomicU64::new(0)),
+            memory_index_cache: Arc::new(Mutex::new(memory_evidence::MemoryIndexCache::default())),
             indexes: Arc::new(RwLock::new(Some(IndexCoordinator::new()))),
             property_indexes: Arc::new(RwLock::new(Vec::new())),
             schemas,
@@ -1183,7 +1191,11 @@ impl Kernel {
         let auth = AuthManager::load(&self.repo)?;
         let schemas = load_schemas(&self.repo)?;
         // justified: lock poison is unrecoverable
-        *self.auth.write().unwrap() = auth;
+        {
+            let mut current = self.auth.write().unwrap();
+            *current = auth;
+            self.memory_auth_generation.fetch_add(1, Ordering::AcqRel);
+        }
         *self.schemas.write().unwrap() = schemas;
         {
             let mut pipe = self.pipe.lock().unwrap();
@@ -1862,6 +1874,8 @@ impl Kernel {
             pipe: self.pipe.clone(),
             events: self.events.clone(),
             auth: self.auth.clone(),
+            memory_auth_generation: self.memory_auth_generation.clone(),
+            memory_index_cache: self.memory_index_cache.clone(),
             indexes: self.indexes.clone(),
             property_indexes: self.property_indexes.clone(),
             schemas: self.schemas.clone(),
@@ -2484,7 +2498,10 @@ impl Kernel {
     // ---- verify (MRFC-0011 §6.8) ------------------------------------------
 
     fn refresh_auth_cache(&self) -> KResult<()> {
-        self.auth.write().unwrap().refresh(&self.repo)
+        let mut auth = self.auth.write().unwrap();
+        auth.refresh(&self.repo)?;
+        self.memory_auth_generation.fetch_add(1, Ordering::AcqRel);
+        Ok(())
     }
 
     pub fn verify(
@@ -2718,6 +2735,8 @@ impl Kernel {
         // release/handoff ops write them, so no caller can forge a holder.
         "claim_holder",
         "claim_until",
+        "memory_evidence_key",
+        "memory_evidence_digest",
     ];
 
     /// AG-32: the live per-tenant object count the quota check enforces —
@@ -3026,6 +3045,7 @@ impl Kernel {
             .unwrap()
             .authorize(&ctx.subject, &head, Action::Write)?;
         // a governed record's version is its editors' compare-and-swap: only publication moves it
+        memory_evidence::check_memory_head(&head)?;
         crate::knowledge::governance::check_governed_head(&head)?;
         if is_source_schema_type(&head.metadata.type_name) {
             return Err(KError::InvalidObject(
@@ -3092,6 +3112,7 @@ impl Kernel {
         // Enrichment never versions a governed record: its version is the compare-and-swap its
         // editors name, and only publication moves it. Checked after authorization, so a caller
         // out of the record's tenant gets the same NotFound as for an id nothing was stored under.
+        memory_evidence::check_memory_head(&head)?;
         crate::knowledge::governance::check_governed_head(&head)?;
         if is_source_schema_type(&head.metadata.type_name) {
             return Err(KError::InvalidObject(
@@ -3265,6 +3286,11 @@ impl Kernel {
         grant: Option<&ImportGrant>,
         source_grant: bool,
     ) -> KResult<Remembered> {
+        if reserved_memory_type(&req.metadata.type_name) {
+            return Err(KError::InvalidObject(
+                "memory evidence requires its dedicated writer".into(),
+            ));
+        }
         if (is_recorded_source_type(&req.metadata.type_name) && !source_grant)
             || (source_grant && req.idempotency_key.is_some())
         {
@@ -3358,6 +3384,16 @@ impl Kernel {
         let cur_v = head.as_ref().map(|h| h.version).unwrap_or(0);
         let expected = req.expected_version.unwrap_or(cur_v);
         self.check_version(&req.context.subject, head.as_ref(), koid, expected)?;
+        if let Some(h) = head
+            .as_ref()
+            .filter(|h| reserved_memory_type(&h.metadata.type_name))
+        {
+            self.auth
+                .read()
+                .unwrap()
+                .authorize(&req.context.subject, h, Action::Write)?;
+            return Err(KError::InvalidObject("memory evidence is immutable".into()));
+        }
         let recorded_write = is_recorded_source_type(&req.metadata.type_name)
             || head
                 .as_ref()
@@ -5274,6 +5310,26 @@ impl Kernel {
             let cur_v = head.as_ref().map(|h| h.version).unwrap_or(0);
             let expected = op.request.expected_version.unwrap_or(cur_v);
             self.check_version(&op.context.subject, head.as_ref(), koid, expected)?;
+            if let Some(h) = head
+                .as_ref()
+                .filter(|h| reserved_memory_type(&h.metadata.type_name))
+            {
+                self.auth
+                    .read()
+                    .unwrap()
+                    .authorize(&op.context.subject, h, Action::Write)?;
+            }
+            if (reserved_memory_type(&op.request.metadata.type_name)
+                != (writer == Writer::MemoryEvidence))
+                || head
+                    .as_ref()
+                    .is_some_and(|h| reserved_memory_type(&h.metadata.type_name))
+                || (writer == Writer::MemoryEvidence && head.is_some())
+            {
+                return Err(KError::InvalidObject(
+                    "memory evidence requires an immutable dedicated write".into(),
+                ));
+            }
             if is_recorded_source_type(&op.request.metadata.type_name)
                 || head
                     .as_ref()
@@ -5382,6 +5438,12 @@ impl Kernel {
         // AG-32: batch creates are all-or-nothing — tenants are recorded
         // only after the batch write succeeds below.
         let mut created_tenants: Vec<Option<String>> = Vec::new();
+        // Dedicated memory writes intersect live ACLs with the persisted policy view under the commit lock.
+        let memory_auth = if writer == Writer::MemoryEvidence {
+            Some(AuthManager::load(&self.repo)?)
+        } else {
+            None
+        };
         for r in &resolved {
             let req = &r.op.request;
             if r.creating {
@@ -5399,6 +5461,39 @@ impl Kernel {
                         action: Action::Write,
                         koid: r.koid,
                     });
+                }
+                if let Some(fresh) = &memory_auth {
+                    self.refuse_hidden_request(req)?;
+                    fresh.check_create(
+                        &r.op.context.subject,
+                        &req.metadata.tenant,
+                        r.koid,
+                        &req.metadata.type_name,
+                    )?;
+                    let mask = fresh.property_mask(
+                        &r.op.context.subject,
+                        req.metadata.tenant.as_deref(),
+                        &req.metadata.type_name,
+                    );
+                    let hidden: Vec<_> = req
+                        .properties
+                        .keys()
+                        .filter(|k| mask.hides(k))
+                        .cloned()
+                        .collect();
+                    if !hidden.is_empty() {
+                        return Err(KError::PropertyDenied {
+                            subject: r.op.context.subject.name.clone(),
+                            type_name: req.metadata.type_name.clone(),
+                            properties: hidden,
+                        });
+                    }
+                    self.auth.read().unwrap().check_create(
+                        &r.op.context.subject,
+                        &req.metadata.tenant,
+                        r.koid,
+                        &req.metadata.type_name,
+                    )?;
                 }
                 s
             } else {
@@ -5828,6 +5923,14 @@ impl Kernel {
                 &ko.metadata.type_name,
                 &koid,
             );
+            if writer == Writer::MemoryEvidence {
+                self.repo.record_memory_evidence_writer(&mut batch, &koid);
+                if self.field_crypto.is_none() && ko.metadata.type_name == MEMORY_EVIDENCE_TYPE {
+                    if let Some(bytes) = memory_evidence::encode_memory_lexical(&ko)? {
+                        self.repo.put_memory_lexical(&mut batch, &koid, bytes);
+                    }
+                }
+            }
             if writer == Writer::SourceRegistry {
                 self.repo
                     .record_source_registration_trust(&mut batch, &koid, ko.version)?;
@@ -5930,6 +6033,7 @@ impl Kernel {
             .read()
             .unwrap()
             .authorize(&ctx.subject, &head, Action::Evolve)?;
+        memory_evidence::check_memory_head(&head)?;
         crate::knowledge::governance::check_governed_head(&head)?;
         // a record's state is discovery's to change, like its content
         if crate::knowledge::proposal::is_record_type(&head.metadata.type_name) {
@@ -6051,6 +6155,7 @@ impl Kernel {
             .read()
             .unwrap()
             .authorize(&ctx.subject, &head, Action::Write)?;
+        memory_evidence::check_memory_head(&head)?;
         crate::knowledge::governance::check_governed_head(&head)?;
         let from = head.epistemic_status();
         if !from.can_transition(to) {
@@ -6251,6 +6356,11 @@ impl Kernel {
             .read()
             .unwrap()
             .authorize(&ctx.subject, &head, Action::Delete)?;
+        if head.metadata.type_name == MEMORY_BATCH_TYPE && self.memory_writer_recorded(koid)? {
+            return Err(KError::InvalidObject(
+                "memory batch receipt is immutable".into(),
+            ));
+        }
         let recorded_source = is_recorded_source_type(&head.metadata.type_name);
         let trusted_source =
             recorded_source && self.repo.source_schema_trust_version(koid)?.is_some();
@@ -6395,6 +6505,9 @@ impl Kernel {
                     self.repo.delete_note(&mut batch, r.seq);
                 }
                 self.repo.delete_head(&mut batch, koid);
+                if reserved_memory_type(&head.metadata.type_name) {
+                    self.repo.delete_memory_evidence_writer(&mut batch, koid);
+                }
                 // R9: the head is gone — drop the type-index entries of every (tenant, type) it
                 // ever had (a re-type leaves the old entry behind, and AK-7 leaves no row naming it)
                 types.insert((

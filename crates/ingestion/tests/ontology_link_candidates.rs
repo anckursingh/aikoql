@@ -341,6 +341,27 @@ fn past_the_cap_candidates_are_cut_and_counted() {
     assert_eq!((c.len(), cut), (4, 6));
 }
 
+#[test]
+fn bounded_candidate_queue_returns_exact_ranked_prefix_even_for_ties() {
+    let mut tables = Vec::new();
+    for i in 0..50 {
+        tables.push(table(
+            &format!("parent_{i:02}"),
+            &[("shared_id", "integer", true)],
+        ));
+    }
+    tables.push(table("logs", &[("shared_id", "integer", false)]));
+    let m = meta(tables);
+    let k = keys(&m);
+    let (all, cut_all) = link_candidates(&m, &k, 10_000);
+    assert_eq!(cut_all, 0);
+    for cap in [0, 1, 7, 25] {
+        let (limited, cut) = link_candidates(&m, &k, cap);
+        assert_eq!(limited, all[..cap.min(all.len())]);
+        assert_eq!(limited.len() + cut, all.len());
+    }
+}
+
 struct Rng(u64);
 impl Rng {
     fn below(&mut self, n: u64) -> u64 {
@@ -422,4 +443,38 @@ fn seeded_schemas_give_bounded_deterministic_candidates_in_any_order() {
             "seed {seed}"
         );
     }
+}
+
+#[test]
+fn compact_owned_key_beats_an_unrelated_shared_key() {
+    let m = meta(vec![
+        table("accounts", &[("accid", "integer", true)]),
+        table("archives", &[("accid", "integer", true)]),
+        table("transactions", &[("accid", "integer", false)]),
+    ]);
+    let got = found(&m);
+    assert!(got.contains(&t("transactions", "accid", "accounts", "accid")));
+    assert!(!got.contains(&t("transactions", "accid", "archives", "accid")));
+}
+
+#[test]
+fn role_qualified_mixed_affinity_id_needs_exact_evidence() {
+    let m = meta(vec![
+        table("locations", &[("location_code", "text", true)]),
+        table(
+            "trips",
+            &[
+                ("start_location", "integer", false),
+                ("count", "integer", false),
+            ],
+        ),
+    ]);
+    let (candidates, _) = link_candidates(&m, &keys(&m), 100);
+    let candidate = candidates
+        .iter()
+        .find(|c| c.child_cols == ["start_location"])
+        .unwrap();
+    assert_eq!(candidate.parent, "locations");
+    assert!(candidate.requires_exact_evidence());
+    assert!(!candidates.iter().any(|c| c.child_cols == ["count"]));
 }

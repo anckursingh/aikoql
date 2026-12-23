@@ -1047,6 +1047,13 @@ pub(crate) fn tool_find_experiences(k: &Kernel, args: &J) -> Result<J, String> {
         .and_then(|l| l.as_u64())
         .unwrap_or(5)
         .min(50) as usize;
+    let mode = args.get("mode").and_then(J::as_str).unwrap_or("reuse");
+    if mode == "evidence" {
+        return find_experience_evidence(k, args, task, limit);
+    }
+    if mode != "reuse" {
+        return Err("mode must be reuse or evidence".into());
+    }
     let matches = k
         .match_experiences(subject_of(args), task, limit)
         .map_err(|e| e.to_string())?;
@@ -1066,4 +1073,277 @@ pub(crate) fn tool_find_experiences(k: &Kernel, args: &J) -> Result<J, String> {
             }))
             .collect::<Vec<_>>()
     }))
+}
+
+fn find_experience_evidence(k: &Kernel, args: &J, task: &str, limit: usize) -> Result<J, String> {
+    let matches = k
+        .search_experience_evidence(subject_of(args), task, limit)
+        .map_err(|e| e.to_string())?;
+    let fence = Fence::new();
+    let mut rows = Vec::new();
+    for (ko, score) in matches {
+        let content = |key| {
+            ko.properties.get(key).map(value_to_json).map(|mut value| {
+                mask_credentials(&mut value);
+                if trust_is_untrusted(ko.trust_class()) {
+                    fence_experience_text(&mut value, &fence);
+                }
+                value
+            })
+        };
+        let mut row = json!({
+            "koid": ko.koid.to_hex(), "version": ko.version, "relevance": score,
+            "actor": content("actor"), "goal": content("goal"), "action": content("action"),
+            "outcome": content("outcome"), "lesson": content("lesson"),
+            "causal_explanation": content("causal_explanation"), "preconditions": content("preconditions"),
+            "reuse_conditions": content("reuse_conditions"),
+            "epistemic_status": ko.epistemic_status().as_str(), "authority": ko.extensions.get("authority").map(value_to_json),
+            "confidence": ko.confidence_context().map(|c| c.score), "trust": ko.trust_class(),
+            "valid_from": ko.valid_from(), "valid_to": ko.valid_to(),
+            "evidence": ko.extensions.get(KnowledgeObject::EXT_EVIDENCE).map(value_to_json)
+        });
+        mask_credentials(&mut row);
+        if trust_is_untrusted(ko.trust_class()) {
+            if let Some(items) = row.get_mut("evidence").and_then(J::as_array_mut) {
+                for item in items {
+                    for field in ["source_artifact", "location", "revision"] {
+                        if let Some(value) = item.get_mut(field) {
+                            fence_experience_text(value, &fence);
+                        }
+                    }
+                }
+            }
+        }
+        rows.push(row);
+    }
+    Ok(json!({"task": task, "mode": "evidence", "matches": rows, "fence": fence.json()}))
+}
+
+fn fence_experience_text(value: &mut J, fence: &Fence) {
+    match value {
+        J::String(text) => *text = fence.wrap(text),
+        J::Array(items) => items
+            .iter_mut()
+            .for_each(|item| fence_experience_text(item, fence)),
+        _ => {}
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct MemoryEvidenceWire {
+    source_id: String,
+    event_id: Option<String>,
+    content: String,
+    modality: String,
+    kind: Option<String>,
+    observed_at_ms: Option<u64>,
+    #[serde(default)]
+    entities: Vec<String>,
+    asset_sha256: Option<String>,
+    vector: Option<aikoql_kernel::MemoryVector>,
+}
+
+fn parse_memory_record(value: &J) -> Result<aikoql_kernel::MemoryEvidenceRecord, String> {
+    let wire: MemoryEvidenceWire =
+        serde_json::from_value(value.clone()).map_err(|_| "invalid memory evidence record")?;
+    if let Some(items) = value.get("evidence").and_then(J::as_array) {
+        for item in items {
+            if item
+                .get("confidence")
+                .is_some_and(|c| c.as_f64().is_none_or(|v| !(0.0..=1.0).contains(&v)))
+            {
+                return Err("invalid memory evidence confidence".into());
+            }
+        }
+    }
+    Ok(aikoql_kernel::MemoryEvidenceRecord {
+        source_id: wire.source_id,
+        event_id: wire.event_id,
+        content: wire.content,
+        modality: wire.modality,
+        kind: wire.kind,
+        observed_at_ms: wire.observed_at_ms,
+        entities: wire.entities,
+        asset_sha256: wire.asset_sha256,
+        vector: wire.vector,
+        evidence: parse_evidence(value)?,
+    })
+}
+
+pub(crate) fn tool_append_memory_evidence(k: &Kernel, args: &J) -> Result<J, String> {
+    let id = args
+        .get("batch_id")
+        .and_then(J::as_str)
+        .ok_or("batch_id is required")?;
+    let rows = args
+        .get("records")
+        .and_then(J::as_array)
+        .ok_or("records are required")?;
+    if rows.len() > 500 {
+        return Err("memory batch exceeds 500 records".into());
+    }
+    let records = rows
+        .iter()
+        .map(parse_memory_record)
+        .collect::<Result<Vec<_>, _>>()?;
+    let result = k
+        .append_memory_evidence(subject_of(args), id, records)
+        .map_err(|e| e.to_string())?;
+    Ok(json!(result))
+}
+
+pub(crate) fn tool_memory_lexical_backfill(
+    k: &Kernel,
+    args: &J,
+    admin: Option<&dyn aikoql_storage_v2::engine::StorageAdminApi>,
+) -> Result<J, String> {
+    if admin.is_some_and(|storage| storage.fence_reason().is_some()) {
+        return Err("lexical backfill requires an unfenced primary".into());
+    }
+    let field_bool = |key: &str, default| -> Result<bool, String> {
+        args.get(key)
+            .map(|value| {
+                value
+                    .as_bool()
+                    .ok_or_else(|| format!("{key} must be a boolean"))
+            })
+            .transpose()
+            .map(|value| value.unwrap_or(default))
+    };
+    let target_tenant = args
+        .get("target_tenant")
+        .filter(|value| !value.is_null())
+        .map(|value| {
+            value
+                .as_str()
+                .map(str::to_owned)
+                .ok_or("target_tenant must be a string")
+        })
+        .transpose()?;
+    let after = args
+        .get("after")
+        .filter(|value| !value.is_null())
+        .map(|value| {
+            let text = value.as_str().ok_or("after must be a KOID")?;
+            KOID::from_hex(text).map_err(|_| "after must be a KOID")
+        })
+        .transpose()?;
+    let query = aikoql_kernel::MemoryLexicalBackfillQuery {
+        target_tenant,
+        dry_run: field_bool("dry_run", true)?,
+        after,
+        restart: field_bool("restart", false)?,
+    };
+    let result = k
+        .backfill_memory_lexical(&subject_of(args), &query)
+        .map_err(|err| err.to_string())?;
+    Ok(json!(result))
+}
+
+fn memory_passage_json(ko: &KnowledgeObject, fence: &Fence) -> J {
+    let mut row = json!({"koid":ko.koid.to_hex(),"version":ko.version,"epistemic_status":ko.epistemic_status().as_str(),"trust":"untrusted","verification_eligible":false});
+    for key in [
+        "content",
+        "event_id",
+        "modality",
+        "kind",
+        "observed_at_ms",
+        "entities",
+        "asset_sha256",
+    ] {
+        if let Some(value) = ko.properties.get(key) {
+            row[key] = value_to_json(value);
+        }
+    }
+    row["evidence"] = ko
+        .extensions
+        .get(KnowledgeObject::EXT_EVIDENCE)
+        .map(value_to_json)
+        .unwrap_or(J::Null);
+    let original_content = row.get("content").cloned();
+    mask_credentials(&mut row);
+    let complete = original_content
+        .as_ref()
+        .is_some_and(|value| value.is_string() && row.get("content") == Some(value));
+    row["model_assessment_eligible"] = json!(
+        complete
+            && matches!(ko.properties.get("kind"), Some(Value::Text(kind)) if kind == "observation")
+            && !ko.evidence().is_empty()
+    );
+    for key in ["content", "event_id", "entities"] {
+        if let Some(value) = row.get_mut(key) {
+            fence_experience_text(value, fence);
+        }
+    }
+    if let Some(items) = row.get_mut("evidence").and_then(J::as_array_mut) {
+        for item in items {
+            for key in ["source_artifact", "location", "revision"] {
+                if let Some(value) = item.get_mut(key) {
+                    fence_experience_text(value, fence);
+                }
+            }
+        }
+    }
+    row
+}
+
+pub(crate) fn tool_search_memory_evidence(k: &Kernel, args: &J) -> Result<J, String> {
+    let mut args = args.clone();
+    if args.get("limit").is_none() {
+        args["limit"] = json!(10);
+    }
+    let query: aikoql_kernel::MemoryEvidenceQuery =
+        serde_json::from_value(args.clone()).map_err(|_| "invalid memory evidence query")?;
+    let result = k
+        .search_memory_evidence_with_diagnostics(subject_of(&args), &query)
+        .map_err(|e| e.to_string())?;
+    let diagnostics = result.diagnostics;
+    let hits = result.sources;
+    let fence = Fence::new();
+    let sources: Vec<_> = hits
+        .into_iter()
+        .map(|hit| {
+            let mut source = json!(hit.source_id);
+            mask_credentials(&mut source);
+            fence_experience_text(&mut source, &fence);
+            let passages: Vec<_> = hit
+                .passages
+                .iter()
+                .map(|ko| memory_passage_json(ko, &fence))
+                .collect();
+            json!({"source_id":source,"source_key":hit.source_key,"score":hit.score,"passages":passages})
+        })
+        .collect();
+    let mut response = json!({"sources":sources,"fence":fence.json()});
+    if args.get("diagnostics").and_then(J::as_bool) == Some(true) {
+        response["diagnostics"] = json!(diagnostics);
+    }
+    Ok(response)
+}
+
+pub(crate) fn tool_walk_memory_context(k: &Kernel, args: &J) -> Result<J, String> {
+    let query: aikoql_kernel::MemoryContextQuery =
+        serde_json::from_value(args.clone()).map_err(|_| "invalid memory context query")?;
+    let result = k
+        .walk_memory_context(subject_of(args), &query)
+        .map_err(|e| e.to_string())?;
+    let fence = Fence::new();
+    let nodes:Vec<_>=result.nodes.into_iter().map(|node| {
+        let mut entities=json!(node.shared_entities);
+        mask_credentials(&mut entities);
+        fence_experience_text(&mut entities,&fence);
+        json!({"evidence":memory_passage_json(&node.evidence,&fence),"source_key":node.source_key,"parent_koid":node.parent_koid.map(|id|id.to_hex()),"relation":node.relation,"hop":node.hop,"shared_entities":entities})
+    }).collect();
+    Ok(json!({"nodes":nodes,"fence":fence.json()}))
+}
+
+pub(crate) fn tool_assess_memory_evidence(k: &Kernel, args: &J) -> Result<J, String> {
+    let query: aikoql_kernel::MemoryAssessmentQuery =
+        serde_json::from_value(args.clone()).map_err(|_| "invalid memory assessment query")?;
+    let result = k
+        .assess_memory_evidence(subject_of(args), &query)
+        .map_err(|e| e.to_string())?;
+    let mut response = json!(result);
+    mask_credentials(&mut response);
+    Ok(response)
 }

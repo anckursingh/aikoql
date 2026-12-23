@@ -516,6 +516,8 @@ pub(crate) struct Profiles {
 pub(crate) struct LinkRecord {
     pub verified: aikoql_ingestion::Verified,
     pub candidates_cut: usize,
+    /// The bounded complete-data recovery pass abstained because coverage was incomplete.
+    pub recovery_limited: bool,
     /// Containers whose rows were not kept, past the memory cap.
     pub kept_cut: usize,
     /// (`source.container.field`, `source.container`) of every child column and parent the check
@@ -918,6 +920,26 @@ impl aikoql_ingestion::KeyProbe for NoProbe {
 struct SqliteProbe<'a>(&'a mut aikoql_sqlite::SqliteConnector);
 
 impl aikoql_ingestion::KeyProbe for SqliteProbe<'_> {
+    fn unique_key(&mut self, parent: &str, column: &str, ms: u64) -> Option<bool> {
+        self.0.column_is_unique(parent, column, ms).ok().flatten()
+    }
+    fn full_relationship(
+        &mut self,
+        candidate: &aikoql_ingestion::LinkCandidate,
+        ms: u64,
+    ) -> Option<(u64, u64)> {
+        let ([child], [parent]) = (
+            candidate.child_cols.as_slice(),
+            candidate.parent_cols.as_slice(),
+        ) else {
+            return None;
+        };
+        self.0
+            .relationship_counts(&candidate.child, child, &candidate.parent, parent, ms)
+            .ok()
+            .flatten()
+    }
+
     fn probe(
         &mut self,
         parent: &str,
@@ -987,8 +1009,12 @@ fn verify_source(
         .map(|c| (c.name.clone(), aikoql_ingestion::declared_identity(c)))
         .filter(|(_, k)| !k.is_empty())
         .collect();
-    let (candidates, candidates_cut) =
+    let (mut candidates, candidates_cut) =
         aikoql_ingestion::link_candidates(&meta, &keys, aikoql_ingestion::MAX_CANDIDATES);
+    if candidates_cut > 0 {
+        // A truncated candidate set cannot establish a unique parent for a weak name.
+        candidates.retain(|c| !c.requires_exact_evidence());
+    }
     let excluded = |t: &str, f: &str| is_excluded(&a.exclude, same, t, f);
     let input = aikoql_ingestion::VerifyInput {
         source: &a.source,
@@ -1002,26 +1028,126 @@ fn verify_source(
         max_probes: MAX_PROBES,
         ms: PROBE_MS,
     };
-    let verified = aikoql_ingestion::verify_links(&input, &candidates, probe);
+    let mut verified = aikoql_ingestion::verify_links_with_coverage(
+        &input,
+        &candidates,
+        probe,
+        candidates_cut == 0,
+    );
+    let recovery = if candidates_cut == 0 {
+        aikoql_ingestion::recover_complete_candidates(
+            &input,
+            &candidates,
+            &verified,
+            aikoql_ingestion::MAX_CANDIDATES.saturating_sub(candidates.len()),
+        )
+    } else {
+        aikoql_ingestion::RecoveryPlan {
+            candidates: Vec::new(),
+            limited: true,
+        }
+    };
+    let mut recovery_limited = recovery.limited;
+    if !recovery.candidates.is_empty() {
+        let recovery_input = aikoql_ingestion::VerifyInput {
+            max_probes: 0,
+            ..input
+        };
+        let extra = aikoql_ingestion::verify_links_with_coverage(
+            &recovery_input,
+            &recovery.candidates,
+            probe,
+            true,
+        );
+        if extra.links.len() < recovery.candidates.len()
+            && std::time::Instant::now() >= recovery_input.deadline
+        {
+            recovery_limited = true;
+        }
+        verified.links.extend(extra.links);
+        verified.junctions.extend(extra.junctions);
+        verified.junctions.sort();
+        verified.junctions.dedup();
+        candidates.extend(recovery.candidates);
+    }
+    if candidates_cut == 0 {
+        type RecoveryFn = fn(
+            &aikoql_ingestion::VerifyInput<'_>,
+            &[aikoql_ingestion::LinkCandidate],
+            &aikoql_ingestion::Verified,
+            &mut dyn aikoql_ingestion::KeyProbe,
+            usize,
+            usize,
+        ) -> aikoql_ingestion::SampledRecovery;
+        let recoveries: [RecoveryFn; 2] = [
+            aikoql_ingestion::recover_sampled_alternates,
+            aikoql_ingestion::recover_role_companions,
+        ];
+        for recover in recoveries {
+            let remaining = MAX_PROBES.saturating_sub(verified.probes);
+            let plan = recover(
+                &input,
+                &candidates,
+                &verified,
+                probe,
+                remaining / 2,
+                aikoql_ingestion::MAX_CANDIDATES.saturating_sub(candidates.len()),
+            );
+            recovery_limited |= plan.limited;
+            verified.probes += plan.probes;
+            if plan.candidates.is_empty() {
+                continue;
+            }
+            let recovery_input = aikoql_ingestion::VerifyInput {
+                max_probes: MAX_PROBES.saturating_sub(verified.probes),
+                ..input
+            };
+            let extra = aikoql_ingestion::verify_links_with_coverage(
+                &recovery_input,
+                &plan.candidates,
+                probe,
+                true,
+            );
+            verified.probes += extra.probes;
+            verified.probes_cut += extra.probes_cut;
+            verified.links.extend(extra.links);
+            verified.junctions.extend(extra.junctions);
+            verified.junctions.sort();
+            verified.junctions.dedup();
+            candidates.extend(plan.candidates);
+        }
+    }
     let kept_cut = profiles
         .containers
         .iter()
         .filter(|(n, p)| p.profile.rows_read > 0 && !kept.contains_key(*n))
         .count();
     // a column that is only part of a composite key is not the name rule's whole link: it stands
+    let resolved_pairs: std::collections::BTreeSet<(&str, &str)> = verified
+        .links
+        .iter()
+        .chain(&verified.rejected)
+        .map(|l| (l.from.as_str(), l.to.as_str()))
+        .collect();
     let considered: std::collections::BTreeSet<(String, String)> = candidates
         .iter()
         .filter(|c| c.child_cols.len() == 1)
-        .map(|c| {
-            (
-                format!("{}.{}.{}", a.source, c.child, c.child_cols[0]),
-                format!("{}.{}", a.source, c.parent),
-            )
+        .filter_map(|c| {
+            let from = format!("{}.{}.{}", a.source, c.child, c.child_cols[0]);
+            let parent = format!("{}.{}", a.source, c.parent);
+            if c.requires_exact_evidence() {
+                let to = format!("{parent}.{}", c.parent_cols[0]);
+                if !resolved_pairs.contains(&(from.as_str(), to.as_str())) {
+                    return None;
+                }
+            }
+            Some((from, parent))
         })
         .collect();
     profiles.links = Some(LinkRecord {
         verified,
         candidates_cut,
+        recovery_limited,
         kept_cut,
         considered: considered.into_iter().collect(),
     });

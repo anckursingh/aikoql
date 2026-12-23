@@ -243,16 +243,20 @@ pub(crate) fn record_profiles(
 
 /// The record of a link check, as stored. Its digest leaves out when it was observed, so the same
 /// verdict on the same data is the same record.
+const VERIFY_POLICY: &str = "verify_links/4";
+
 fn links_body(r: &super::introspect::LinkRecord) -> (J, String) {
     let all = |ls: &[aikoql_ingestion::LinkSuggestion]| -> Vec<J> {
         ls.iter().map(aikoql_ingestion::link_json).collect()
     };
     let v = &r.verified;
     let body = json!({
+        "policy": VERIFY_POLICY,
         "links": all(&v.links),
         "rejected": all(&v.rejected),
         "junctions": v.junctions,
         "candidates_cut": r.candidates_cut,
+        "recovery_limited": r.recovery_limited,
         "kept_cut": r.kept_cut,
         "considered": r.considered,
         "probes": v.probes,
@@ -306,6 +310,7 @@ pub(crate) struct StoredLinks {
     pub junctions: Vec<String>,
     pub considered: Vec<(String, String)>,
     pub digest: String,
+    pub policy: String,
 }
 
 /// The source's stored link check, if it was made on the schema `fingerprint`; one made on another
@@ -343,6 +348,11 @@ pub(crate) fn latest_links(
         considered: serde_json::from_value(record["considered"].clone())
             .map_err(|_| unreadable())?,
         digest: text(&ko, "digest").unwrap_or_default().to_string(),
+        policy: match record.get("policy") {
+            None => "verify_links/1",
+            Some(p) => p.as_str().ok_or_else(unreadable)?,
+        }
+        .to_string(),
     }))
 }
 
@@ -357,8 +367,8 @@ pub(crate) struct ChosenLinks {
     pub composite: Vec<aikoql_ingestion::LinkSuggestion>,
     pub rejected: Vec<aikoql_ingestion::LinkSuggestion>,
     pub junctions: Vec<String>,
-    /// (source, digest) of each link check used.
-    pub checks: Vec<(String, String)>,
+    /// (source, digest, verification policy) of each link check used.
+    pub checks: Vec<(String, String, String)>,
 }
 
 pub(crate) fn choose_links(
@@ -418,6 +428,20 @@ pub(crate) fn choose_links(
         stored.rejected.retain(|l| !names_reserved(l));
         stored.considered.retain(|(f, _)| !reserved.contains(f));
         stored.junctions.retain(|j| !lost_tables.contains(j));
+        // A profile may confirm a new relationship, or retain an existing name-rule link. An
+        // unverified profile-only candidate has no additional evidence to justify a new proposal.
+        let established: std::collections::BTreeSet<(&str, &str)> = out
+            .links
+            .iter()
+            .map(|l| (l.from.as_str(), l.to.as_str()))
+            .collect();
+        stored.links.retain(|l| {
+            l.detail
+                .as_ref()
+                .is_some_and(|d| d.status == aikoql_ingestion::LinkStatus::Verified)
+                || (l.detail.as_ref().is_none_or(|d| d.join_from.len() == 1)
+                    && established.contains(&(l.from.as_str(), l.to.as_str())))
+        });
         // field path -> container path, by whole path: a source name may itself hold a dot
         let container_of: std::collections::BTreeMap<String, String> = meta
             .containers
@@ -475,7 +499,8 @@ pub(crate) fn choose_links(
         out.composite.extend(composite);
         out.rejected.extend(stored.rejected);
         out.junctions.extend(stored.junctions);
-        out.checks.push((src.name.clone(), stored.digest));
+        out.checks
+            .push((src.name.clone(), stored.digest, stored.policy));
     }
     Ok(out)
 }

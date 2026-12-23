@@ -6,7 +6,9 @@
 //! every text path (BM25, the embedder, the reranker) that a text property would feed.
 
 use aikoql_kernel::{KnowledgeObject, Value, KOID};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// The id of an entity: the hash of its normalised name, or `None` for a name with nothing in it. 63 bits, so it fits
 /// the signed integer property it is stored in.
@@ -119,8 +121,11 @@ impl EntityGraph {
         }
         p0.iter_mut().for_each(|x| *x /= total);
         let mut p = p0.clone();
+        let mut next = vec![0.0; n];
         for _ in 0..STEPS {
-            let mut next: Vec<f32> = p0.iter().map(|x| ALPHA * x).collect();
+            for (value, start) in next.iter_mut().zip(&p0) {
+                *value = ALPHA * start;
+            }
             for (i, nbrs) in self.adj.iter().enumerate() {
                 if nbrs.is_empty() || p[i] == 0.0 {
                     continue;
@@ -130,7 +135,7 @@ impl EntityGraph {
                     next[j] += share;
                 }
             }
-            p = next;
+            std::mem::swap(&mut p, &mut next);
         }
         let mut order: Vec<usize> = (0..self.memories.len())
             .filter(|&i| p[i] > 0.0 && (keep_seeds || !seeds.contains(&self.memories[i])))
@@ -147,11 +152,58 @@ impl EntityGraph {
 /// The graph over the memories one caller may read, for one question: the memories themselves (so a memory the walk
 /// reaches can be returned), the question's entities, and how many memories carry entities at all.
 pub(crate) struct EntityLeg {
-    graph: EntityGraph,
+    graph: Arc<EntityGraph>,
     kos: HashMap<KOID, KnowledgeObject>,
     question: Vec<i64>,
     pub(crate) with_entities: usize,
     pub(crate) total: usize,
+}
+
+/// Cache topology only, keyed by the exact authorized, masked graph inputs.
+/// Every call still performs the current access-checked scan and keeps only
+/// its own knowledge objects. A policy, expiry or entity change therefore
+/// cannot reuse an obsolete topology containing unreadable memories.
+#[derive(Default)]
+struct TopologyCache {
+    entry: Mutex<Option<([u8; 32], Arc<EntityGraph>)>>,
+}
+
+impl TopologyCache {
+    fn graph(&self, rows: Vec<(KOID, Vec<i64>)>, model: i64) -> Arc<EntityGraph> {
+        const MAX_MEMORIES: usize = 50_000;
+        const MAX_EDGES: usize = 500_000;
+        if rows.len() > MAX_MEMORIES
+            || rows
+                .iter()
+                .map(|(_, entities)| entities.len())
+                .sum::<usize>()
+                > MAX_EDGES
+        {
+            return Arc::new(EntityGraph::build(rows));
+        }
+        let mut digest = Sha256::new();
+        digest.update(model.to_le_bytes());
+        for (koid, entities) in &rows {
+            digest.update(koid.as_bytes());
+            digest.update((entities.len() as u64).to_le_bytes());
+            for entity in entities {
+                digest.update(entity.to_le_bytes());
+            }
+        }
+        let key: [u8; 32] = digest.finalize().into();
+        if let Ok(entry) = self.entry.lock() {
+            if let Some((cached_key, graph)) = &*entry {
+                if *cached_key == key {
+                    return Arc::clone(graph);
+                }
+            }
+        }
+        let graph = Arc::new(EntityGraph::build(rows));
+        if let Ok(mut entry) = self.entry.lock() {
+            *entry = Some((key, Arc::clone(&graph)));
+        }
+        graph
+    }
 }
 
 impl EntityLeg {
@@ -167,8 +219,9 @@ impl EntityLeg {
                 (ko.koid, ents)
             })
             .collect();
+        static CACHE: OnceLock<TopologyCache> = OnceLock::new();
         EntityLeg {
-            graph: EntityGraph::build(rows),
+            graph: CACHE.get_or_init(TopologyCache::default).graph(rows, model),
             kos: memories.into_iter().map(|ko| (ko.koid, ko)).collect(),
             question,
             with_entities,
@@ -205,6 +258,22 @@ mod tests {
         assert_eq!(entity_key("!!"), None);
         assert!(entity_key("Ed Wood").unwrap() >= 0);
         assert_ne!(model_key("a"), model_key("b"));
+    }
+
+    #[test]
+    fn identical_authorized_topology_is_reused_and_removed_members_are_not_reused() {
+        let cache = TopologyCache::default();
+        let rows = vec![
+            (k(1), keys(&["shared entity"])),
+            (k(2), keys(&["shared entity"])),
+        ];
+        let first = cache.graph(rows.clone(), 1);
+        assert!(Arc::ptr_eq(&first, &cache.graph(rows.clone(), 1)));
+        let restricted = cache.graph(vec![rows[0].clone()], 1);
+        assert!(!Arc::ptr_eq(&first, &restricted));
+        assert!(restricted.rank(&[k(1)], &[], 10, false).is_empty());
+        let changed = cache.graph(vec![(k(1), keys(&["another entity"]))], 1);
+        assert!(!Arc::ptr_eq(&restricted, &changed));
     }
 
     // a: "Ed Wood (film)" mentions Bela Lugosi; b: "Bela Lugosi" mentions Dracula; c: unrelated

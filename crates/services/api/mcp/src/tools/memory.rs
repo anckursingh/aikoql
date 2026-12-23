@@ -765,8 +765,8 @@ fn entity_leg(
     trust_want: Option<&str>,
 ) -> Option<entity_graph::EntityLeg> {
     let ex = crate::tools::query::entity_extractor()?;
-    // shortcut: the graph is rebuilt from a full scan of the caller's memories on every search (9-21 ms at 1k-5k memories,
-    // linear after that), upgrade to a graph cached per caller and invalidated by the journal head when that shows up in a profile
+    // The full authorized scan remains the security boundary. EntityLeg can
+    // reuse identical masked topology across requests, without caching readable content.
     // current truth, as the first stage answers: a superseded or expired memory (its valid time ended) neither returns
     // nor carries the walk, and neither does one the caller may not read (the scan is access-checked)
     let now = k.clock_now();

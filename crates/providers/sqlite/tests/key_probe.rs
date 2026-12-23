@@ -164,3 +164,24 @@ fn more_values_than_one_statement_may_bind_are_all_counted() {
         .unwrap();
     assert_eq!(got.found, Some(10_000));
 }
+
+#[test]
+fn observed_key_proof_rejects_nulls_and_duplicates() {
+    let path = db("unique", "CREATE TABLE p (k INTEGER, d INTEGER, n INTEGER); INSERT INTO p VALUES (1, 8, 1), (2, 8, NULL), (3, 9, 3);");
+    let mut c = SqliteConnector::open_read_only(&path, 1000).unwrap();
+    assert_eq!(c.column_is_unique("p", "k", 1000).unwrap(), Some(true));
+    assert_eq!(c.column_is_unique("p", "d", 1000).unwrap(), Some(false));
+    assert_eq!(c.column_is_unique("p", "n", 1000).unwrap(), Some(false));
+    assert_eq!(c.column_is_unique("p", "k", 0).unwrap(), None);
+}
+
+#[test]
+fn full_reference_counts_deduplicate_child_values_and_ignore_nulls() {
+    let path = db("full-relationship", "CREATE TABLE p (k INTEGER); CREATE TABLE c (r INTEGER); INSERT INTO p VALUES (1), (2); INSERT INTO c VALUES (1), (1), (2), (3), (NULL);");
+    let mut c = SqliteConnector::open_read_only(&path, 1000).unwrap();
+    assert_eq!(
+        c.relationship_counts("c", "r", "p", "k", 1000).unwrap(),
+        Some((3, 2))
+    );
+    assert_eq!(c.relationship_counts("c", "r", "p", "k", 0).unwrap(), None);
+}

@@ -311,9 +311,15 @@ mod link_candidates;
 pub use link_candidates::{
     junction_tables, link_candidates, LinkCandidate, MAX_CANDIDATES, MIN_DISTINCT,
 };
+mod link_recovery;
 mod link_verify;
+pub use link_recovery::{
+    recover_complete_candidates, recover_role_companions, recover_sampled_alternates, RecoveryPlan,
+    SampledRecovery,
+};
 pub use link_verify::{
-    verify_links, KeptRows, KeyProbe, Probed, Verified, VerifyInput, UNVERIFIED_MAX,
+    verify_links, verify_links_with_coverage, KeptRows, KeyProbe, Probed, Verified, VerifyInput,
+    UNVERIFIED_MAX,
 };
 mod ontology_suggest;
 mod profile;

@@ -537,6 +537,64 @@ impl SqliteConnector {
         })
     }
 
+    /// Prove the potential key is non-null and unique in the complete table.
+    /// The progress handler makes an expensive distinct scan abstain on timeout.
+    pub fn column_is_unique(
+        &mut self,
+        table: &str,
+        column: &str,
+        max_ms: u64,
+    ) -> Result<Option<bool>, String> {
+        let quote = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
+        let (table, column) = (quote(table), quote(column));
+        let sql = format!("SELECT COUNT(*) > 0 AND COUNT(*) = COUNT({column}) AND COUNT(*) = COUNT(DISTINCT {column}) FROM {table}");
+        self.bounded_key_query(&sql, max_ms, |row| row.get::<_, bool>(0))
+    }
+
+    /// Count distinct references and exact matches without reading source values into memory.
+    /// Both key columns must have comparable declared affinity.
+    pub fn relationship_counts(
+        &mut self,
+        child: &str,
+        reference: &str,
+        parent: &str,
+        key: &str,
+        max_ms: u64,
+    ) -> Result<Option<(u64, u64)>, String> {
+        let quote = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
+        let (child, reference, parent, key) =
+            (quote(child), quote(reference), quote(parent), quote(key));
+        let sql = format!("WITH reference_values AS (SELECT DISTINCT {reference} AS value FROM main.{child} WHERE {reference} IS NOT NULL), missing AS (SELECT value FROM reference_values EXCEPT SELECT {key} FROM main.{parent}) SELECT (SELECT COUNT(*) FROM reference_values), (SELECT COUNT(*) FROM missing)");
+        self.bounded_key_query(&sql, max_ms, |row| {
+            let checked = row.get::<_, i64>(0)? as u64;
+            let missing = row.get::<_, i64>(1)? as u64;
+            Ok((checked, checked.saturating_sub(missing)))
+        })
+    }
+
+    fn bounded_key_query<T>(
+        &mut self,
+        sql: &str,
+        max_ms: u64,
+        read: impl FnOnce(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    ) -> Result<Option<T>, String> {
+        let start = std::time::Instant::now();
+        let budget = std::time::Duration::from_millis(max_ms);
+        self.conn
+            .progress_handler(1_000, Some(move || start.elapsed() >= budget))
+            .map_err(|e| format!("key probe: {e}"))?;
+        let result = self.conn.query_row(sql, [], read);
+        self.conn
+            .progress_handler(0, None::<fn() -> bool>)
+            .map_err(|e| format!("clear key probe: {e}"))?;
+        match result {
+            Ok(value) if start.elapsed() < budget => Ok(Some(value)),
+            Ok(_) => Ok(None),
+            Err(_) if start.elapsed() >= budget => Ok(None),
+            Err(e) => Err(format!("key probe: {e}")),
+        }
+    }
+
     fn read_sample(
         &self,
         sql: &str,

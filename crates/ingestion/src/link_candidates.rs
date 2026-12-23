@@ -1,15 +1,16 @@
 //! Link candidates within one source, before any value is checked.
 //!
 //! A candidate ties a child's columns to a parent's unique key. It is admitted by a name that
-//! ties the child to that parent (its class, its key, or both), or, for a text identifier only,
-//! by the two columns' profiles. Integer columns are never admitted by values alone: small
+//! ties the child to that parent (its class, its key, or both), or by a text column's profile.
+//! Integer columns are never admitted by values alone: small
 //! integers overlap any parent's key range, so only a name can say which parent they mean.
 //! Verification, not this module, decides whether a candidate holds.
 
 use crate::ontology_draft::canonical_property;
-use crate::ontology_suggest::{class_tokens, tokens, GENERIC};
+use crate::ontology_suggest::{class_tokens, fold_entity_synonyms, tokens, GENERIC};
 use crate::{ConnectorMetadata, ContainerInfo, FieldInfo, SemanticType};
-use std::collections::{BTreeMap, BTreeSet};
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 /// A child's columns that may reference a parent's unique key.
 #[derive(Clone, Debug, PartialEq)]
@@ -28,11 +29,42 @@ pub struct LinkCandidate {
     pub score: f64,
 }
 
+impl LinkCandidate {
+    /// Weak names and value-only candidates need exact, unambiguous verification before use.
+    pub fn requires_exact_evidence(&self) -> bool {
+        matches!(
+            self.rule,
+            ABBREVIATED_KEY_RULE
+                | TEXT_DOMAIN_RULE
+                | "values"
+                | "recovered_parent"
+                | "observed_key"
+                | "observed_full_key"
+                | "role_companion"
+                | "hierarchy"
+                | "role_title"
+                | "qualified_suffix"
+                | "role_interfix"
+                | "short_initial"
+                | "partition_subtype"
+                | "role_entity"
+                | "alternate_unique"
+                | "qualified_composite"
+                | "qualified_alias"
+        )
+    }
+}
+
 /// Distinct values a child column needs before its profile alone can make it a candidate.
 pub const MIN_DISTINCT: u64 = 3;
 
 /// The most candidates one source gives; the rest are counted, best first kept.
 pub const MAX_CANDIDATES: usize = 2000;
+
+/// A weak name match that must be corroborated by exact value inclusion.
+pub(crate) const ABBREVIATED_KEY_RULE: &str = "abbreviated_key";
+pub(crate) const TEXT_DOMAIN_RULE: &str = "text_domain";
+pub(crate) const MIN_DOMAIN_DISTINCT: u64 = 4;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Affinity {
@@ -76,7 +108,7 @@ pub(crate) fn comparable_types(a: &str, b: &str) -> bool {
     }
 }
 
-fn name_tokens(name: &str) -> Vec<String> {
+pub(crate) fn name_tokens(name: &str) -> Vec<String> {
     tokens(&canonical_property(name))
 }
 
@@ -100,7 +132,7 @@ fn ends_with(t: &[String], tail: &[String]) -> bool {
 }
 
 /// The single-column name rules, best first: (rule, score, predicate).
-fn name_match(
+pub(crate) fn name_match(
     child: &[String],
     class: &[String],
     table: &[String],
@@ -117,8 +149,20 @@ fn name_match(
     if !generic(key) {
         // the key's own name: best for the parent the key belongs to
         if c == key {
-            let own = key.starts_with(class) || key.starts_with(table);
+            let own = owns_key(key, class) || owns_key(key, table);
             return Some(("same_key", if own { 0.9 } else { 0.8 }, class_name));
+        }
+        // A connector may spell the same entity-owned key with different separators.
+        if c.concat() == key.concat() && (owns_key(key, class) || owns_key(key, table)) {
+            return Some(("qualified_alias", 0.8, class_name));
+        }
+        let normalized_key = fold_entity_synonyms(key);
+        if normalized_key.last().is_some_and(|t| t == "id")
+            && fold_entity_synonyms(&c) == normalized_key
+            && c != key
+            && owns_key(&normalized_key, class)
+        {
+            return Some(("qualified_alias", 0.4, class_name));
         }
         // a role before the key: recorded_by_staff_id -> staff.staff_id
         if ends_with(&c, key) {
@@ -131,11 +175,71 @@ fn name_match(
             return Some(("role_key", 0.8, c[..c.len() - whole.len()].join("_")));
         }
     }
+    // A multi-word role may sit between an explicitly owned entity and its key.
+    if c.starts_with(class)
+        && c.len() > class.len() + 2
+        && c.last().is_some_and(|t| t == "id")
+        && key.last().is_some_and(|t| t == "id")
+        && !generic(key)
+        && owns_key(key, class)
+    {
+        return Some(("role_interfix", 0.45, class_name));
+    }
+    // A qualified entity name may drop the domain qualifier in a reference.
+    if class.len() > 1
+        && c.len() == 1
+        && c[0].len() >= 4
+        && class.last() == c.first()
+        && generic(key)
+    {
+        return Some(("qualified_suffix", 0.45, class_name));
+    }
     // the column is named for the class: team -> team.team_id
     if c == class || c == table {
         return Some(("class_name", 0.6, class_name));
     }
     None
+}
+
+/// A compact identifier may use a shortened entity stem (e.g. acctid).
+fn owns_key(key: &[String], entity: &[String]) -> bool {
+    if key.starts_with(entity) {
+        return true;
+    }
+    let (Some(key), [entity]) = (key.concat().strip_suffix("id").map(str::to_owned), entity) else {
+        return false;
+    };
+    key.len() >= 3 && entity.starts_with(&key)
+}
+
+/// The entity name and key suffix both have to be present in an abbreviated reference.
+/// A role may replace the explicit key suffix only when the parent key names its entity.
+fn qualified_alias(child: &[String], class: &[String], key: &[String]) -> bool {
+    let entity = class.concat();
+    let child = child.concat();
+    let key = key.concat();
+    if entity.len() < 4 || !key.starts_with(&entity) {
+        return false;
+    }
+    let role = child.strip_suffix(&entity).is_some_and(|r| r.len() >= 3);
+    let shortened = child.strip_suffix("id").is_some_and(|prefix| {
+        prefix.len() >= 4
+            && entity.starts_with(prefix)
+            && prefix.len() < entity.len()
+            && key.ends_with("id")
+    });
+    (role && ["id", "code", "number"].contains(&&key[entity.len()..])) || shortened
+}
+
+/// A shortened entity name with a complete key suffix (cust_id -> customer.id).
+/// Require a real prefix of at least three characters and an explicit key token.
+fn abbreviated_key(child: &[String], target: &[String]) -> bool {
+    child.len() == target.len()
+        && target.last().is_some_and(|t| GENERIC.contains(&t.as_str()))
+        && child.iter().zip(target).all(|(c, t)| {
+            c == t || (!GENERIC.contains(&t.as_str()) && c.len() >= 3 && t.starts_with(c))
+        })
+        && child != target
 }
 
 fn semantic(f: &FieldInfo) -> Vec<SemanticType> {
@@ -168,8 +272,131 @@ fn value_match(child: &FieldInfo, parent: &FieldInfo) -> bool {
     shared && distinct >= MIN_DISTINCT
 }
 
+fn text_domain_match(child: &FieldInfo, parent: &FieldInfo) -> bool {
+    if child.is_primary_key
+        || affinity(&child.data_type) != Affinity::Text
+        || affinity(&parent.data_type) != Affinity::Text
+        || child.profile.as_ref().and_then(|p| p.distinct).unwrap_or(0) < MIN_DOMAIN_DISTINCT
+    {
+        return false;
+    }
+    let types = semantic(child);
+    !types.contains(&SemanticType::Boolean)
+        && !types.contains(&SemanticType::Unit)
+        && !(types.contains(&SemanticType::Enumeration)
+            && (types.contains(&SemanticType::Identifier) || types.contains(&SemanticType::Uuid)))
+}
+
 fn field<'a>(c: &'a ContainerInfo, name: &str) -> Option<&'a FieldInfo> {
     c.fields.iter().find(|f| f.name == name)
+}
+
+fn candidate_order(a: &LinkCandidate, b: &LinkCandidate) -> Ordering {
+    b.score.total_cmp(&a.score).then_with(|| {
+        (&a.child, &a.child_cols, &a.parent).cmp(&(&b.child, &b.child_cols, &b.parent))
+    })
+}
+
+struct Ranked(LinkCandidate);
+
+impl PartialEq for Ranked {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+impl Eq for Ranked {}
+impl PartialOrd for Ranked {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for Ranked {
+    fn cmp(&self, other: &Self) -> Ordering {
+        candidate_order(&self.0, &other.0)
+    }
+}
+
+fn retain_candidate(out: &mut BinaryHeap<Ranked>, candidate: LinkCandidate, max: usize) {
+    if out.len() < max {
+        out.push(Ranked(candidate));
+    } else if out
+        .peek()
+        .is_some_and(|worst| candidate_order(&candidate, &worst.0).is_lt())
+    {
+        out.pop();
+        out.push(Ranked(candidate));
+    }
+}
+
+#[derive(Default)]
+struct BestCandidates {
+    score: Option<f64>,
+    kept: Vec<LinkCandidate>,
+    count: usize,
+}
+
+struct ParentTarget<'a> {
+    name: &'a str,
+    key: &'a Vec<String>,
+    fields: Vec<&'a FieldInfo>,
+    class: Vec<String>,
+    table: Vec<String>,
+    key_tokens: Vec<String>,
+    class_key: Vec<String>,
+    table_key: Vec<String>,
+}
+
+impl ParentTarget<'_> {
+    fn named_match(
+        &self,
+        child: &str,
+        f: &FieldInfo,
+        child_tokens: &[String],
+    ) -> Option<(&'static str, f64, String)> {
+        let [kf] = self.fields.as_slice() else {
+            return None;
+        };
+        if child == self.name && f.name == kf.name {
+            return None;
+        }
+        let alias = child != self.name
+            && !f.is_primary_key
+            && qualified_alias(child_tokens, &self.class, &self.key_tokens);
+        if !comparable(f, kf) {
+            let numeric_text = matches!(
+                (affinity(&f.data_type), affinity(&kf.data_type)),
+                (Affinity::Int, Affinity::Text) | (Affinity::Text, Affinity::Int)
+            );
+            return (alias && numeric_text).then(|| ("qualified_alias", 0.4, String::new()));
+        }
+        let role_entity = child != self.name
+            && !f.is_primary_key
+            && self.class.len() == 1
+            && self.class[0].len() >= 4
+            && child_tokens
+                .concat()
+                .strip_suffix(&self.class[0])
+                .is_some_and(|prefix| prefix.len() >= 3);
+        name_match(child_tokens, &self.class, &self.table, &self.key_tokens)
+            .filter(|(rule, _, _)| *rule != "role_interfix" || !f.is_primary_key)
+            .or_else(|| alias.then(|| ("qualified_alias", 0.4, String::new())))
+            .or_else(|| role_entity.then(|| ("role_entity", 0.35, String::new())))
+            .or_else(|| value_match(f, kf).then(|| ("values", 0.5, String::new())))
+            .or_else(|| {
+                [
+                    self.class_key.as_slice(),
+                    self.table_key.as_slice(),
+                    self.key_tokens.as_slice(),
+                ]
+                .iter()
+                .any(|target| abbreviated_key(child_tokens, target))
+                .then(|| (ABBREVIATED_KEY_RULE, 0.4, String::new()))
+            })
+            .or_else(|| {
+                (child != self.name && text_domain_match(f, kf))
+                    .then(|| (TEXT_DOMAIN_RULE, 0.3, String::new()))
+            })
+    }
 }
 
 /// Every candidate of one source, best first, at most `max`; and how many more were cut.
@@ -185,90 +412,120 @@ pub fn link_candidates(
         .iter()
         .map(|c| (c.name.as_str(), c))
         .collect();
-    let mut out: Vec<LinkCandidate> = Vec::new();
-    for (child_name, child) in &by_name {
-        // per child column, the parents its best rule names (ties kept: verification decides)
-        let mut best: BTreeMap<&str, Vec<LinkCandidate>> = BTreeMap::new();
-        for (parent_name, key) in keys {
-            let Some(parent) = by_name.get(parent_name.as_str()) else {
-                continue;
-            };
-            let Some(key_fields) = key
+    let mut out: BinaryHeap<Ranked> = BinaryHeap::new();
+    let mut total = 0usize;
+    let parents: Vec<_> = keys
+        .iter()
+        .filter_map(|(name, key)| {
+            if key.is_empty() {
+                return None;
+            }
+            let parent = by_name.get(name.as_str())?;
+            let fields = key
                 .iter()
                 .map(|k| field(parent, k))
-                .collect::<Option<Vec<&FieldInfo>>>()
-            else {
-                continue;
-            };
-            if let [kf] = key_fields[..] {
-                let class = class_tokens(parent_name);
-                let table = name_tokens(parent_name);
-                let kt = name_tokens(&kf.name);
-                for f in &child.fields {
-                    // a key never references itself
-                    if *child_name == parent_name.as_str() && f.name == kf.name {
-                        continue;
-                    }
-                    if !comparable(f, kf) {
-                        continue;
-                    }
-                    let found = name_match(&name_tokens(&f.name), &class, &table, &kt)
-                        .or_else(|| value_match(f, kf).then(|| ("values", 0.5, String::new())));
-                    let Some((rule, score, predicate)) = found else {
-                        continue;
-                    };
-                    let here = best.entry(f.name.as_str()).or_default();
-                    let top = here.first().map_or(f64::MIN, |c| c.score);
-                    if score > top {
-                        here.clear();
-                    }
-                    if score >= top {
-                        here.push(LinkCandidate {
-                            child: child_name.to_string(),
-                            child_cols: vec![f.name.clone()],
-                            parent: parent_name.clone(),
-                            parent_cols: key.clone(),
-                            predicate: if predicate.is_empty() {
-                                class.join("_")
-                            } else {
-                                predicate
-                            },
-                            rule,
-                            score,
-                        });
-                    }
+                .collect::<Option<Vec<_>>>()?;
+            let class = class_tokens(name);
+            let table = name_tokens(name);
+            let key_tokens = fields
+                .first()
+                .map_or_else(Vec::new, |f| name_tokens(&f.name));
+            let class_key = [class.as_slice(), key_tokens.as_slice()].concat();
+            let table_key = [table.as_slice(), key_tokens.as_slice()].concat();
+            Some(ParentTarget {
+                name,
+                key,
+                fields,
+                class,
+                table,
+                key_tokens,
+                class_key,
+                table_key,
+            })
+        })
+        .collect();
+    for (child_name, child) in &by_name {
+        // Only one column's tied best candidates and the global top-k queue are held at once.
+        for f in &child.fields {
+            let child_tokens = name_tokens(&f.name);
+            let mut here = BestCandidates::default();
+            for parent in &parents {
+                let Some((rule, score, predicate)) =
+                    parent.named_match(child_name, f, &child_tokens)
+                else {
+                    continue;
+                };
+                let top = here.score.unwrap_or(f64::MIN);
+                if score > top {
+                    here.kept.clear();
+                    here.count = 0;
+                    here.score = Some(score);
                 }
-            } else if *child_name != parent_name.as_str() {
+                if score >= top {
+                    here.count += 1;
+                    if here.kept.len() == max {
+                        continue;
+                    }
+                    here.kept.push(LinkCandidate {
+                        child: child_name.to_string(),
+                        child_cols: vec![f.name.clone()],
+                        parent: parent.name.to_string(),
+                        parent_cols: parent.key.clone(),
+                        predicate: if predicate.is_empty() {
+                            parent.class.join("_")
+                        } else {
+                            predicate
+                        },
+                        rule,
+                        score,
+                    });
+                }
+            }
+            total += here.count;
+            for candidate in here.kept {
+                retain_candidate(&mut out, candidate, max);
+            }
+        }
+        for parent in &parents {
+            if parent.fields.len() != 1 && *child_name != parent.name {
                 // a composite key the child names column for column
-                let cols: Option<Vec<&FieldInfo>> = key
+                let cols: Option<Vec<&FieldInfo>> = parent
+                    .key
                     .iter()
                     .map(|k| child.fields.iter().find(|f| f.name.eq_ignore_ascii_case(k)))
                     .collect();
                 let Some(cols) = cols else {
                     continue;
                 };
-                if cols.iter().zip(&key_fields).all(|(c, k)| comparable(c, k)) {
-                    out.push(LinkCandidate {
-                        child: child_name.to_string(),
-                        child_cols: cols.iter().map(|f| f.name.clone()).collect(),
-                        parent: parent_name.clone(),
-                        parent_cols: key.clone(),
-                        predicate: class_tokens(parent_name).join("_"),
-                        rule: "composite_names",
-                        score: 0.9,
-                    });
+                if cols
+                    .iter()
+                    .zip(&parent.fields)
+                    .all(|(c, k)| comparable(c, k))
+                {
+                    total += 1;
+                    retain_candidate(
+                        &mut out,
+                        LinkCandidate {
+                            child: child_name.to_string(),
+                            child_cols: cols.iter().map(|f| f.name.clone()).collect(),
+                            parent: parent.name.to_string(),
+                            parent_cols: parent.key.clone(),
+                            predicate: parent.class.join("_"),
+                            rule: "composite_names",
+                            score: 0.9,
+                        },
+                        max,
+                    );
                 }
             }
         }
-        out.extend(best.into_values().flatten());
     }
-    out.sort_by(|a, b| {
-        b.score.total_cmp(&a.score).then_with(|| {
-            (&a.child, &a.child_cols, &a.parent).cmp(&(&b.child, &b.child_cols, &b.parent))
-        })
-    });
-    let cut = out.len().saturating_sub(max);
-    out.truncate(max);
+    let cut = total.saturating_sub(out.len());
+    let out = out
+        .into_sorted_vec()
+        .into_iter()
+        .map(|ranked| ranked.0)
+        .collect();
     (out, cut)
 }
 

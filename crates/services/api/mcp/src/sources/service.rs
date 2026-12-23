@@ -822,6 +822,7 @@ fn discover(k: &Kernel, args: &J) -> Result<J, String> {
                 "rejected": v.rejected.len(),
                 "junctions": v.junctions.len(),
                 "candidates_cut": r.candidates_cut,
+                "recovery_limited": r.recovery_limited,
                 "kept_cut": r.kept_cut,
                 "probes": v.probes,
                 "probes_cut": v.probes_cut,

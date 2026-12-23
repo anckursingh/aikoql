@@ -12,7 +12,7 @@ use aikoql_kernel::{
     Direction, KError, Kernel, KnowledgeContext, KnowledgeObject, Metadata, RelationshipRef,
     RememberRequest, TransactionOp, Value, KOID,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The most proposals one run records. A run is one transaction, so this bounds its size. All
 /// 166 Spider databases in one run make 6,626 proposals and 6,770 pieces of evidence as
@@ -471,9 +471,6 @@ const POLICIES: [&str; 4] = [
     "definition_from_sources/1",
 ];
 
-/// The policy that checks a source's links against its values; named in a run that used a check.
-const VERIFY_POLICY: &str = "verify_links/1";
-
 /// The published ontology a run compares against is one of its inputs: a publish in between
 /// makes the next run a new one.
 const PUBLISHED: &str = "aikoql:published-ontology";
@@ -746,11 +743,15 @@ fn record_sources(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
     let chosen = store::choose_links(k, &snapshots, suggest_links(&inputs, &declared))?;
     // a link check is one of the run's inputs: a new verdict on the same schema is a new run
     if !chosen.checks.is_empty() {
-        policies.extend([
-            aikoql_ingestion::LINKS_POLICY.to_string(),
-            VERIFY_POLICY.to_string(),
-        ]);
-        sources.extend(chosen.checks.iter().map(|(s, digest)| SourceRef {
+        policies.push(aikoql_ingestion::LINKS_POLICY.to_string());
+        policies.extend(
+            chosen
+                .checks
+                .iter()
+                .map(|(_, _, policy)| policy.clone())
+                .collect::<BTreeSet<_>>(),
+        );
+        sources.extend(chosen.checks.iter().map(|(s, digest, _)| SourceRef {
             source: s.clone(),
             container: Some(store::T_LINKS.into()),
             snapshot: Some(digest.clone()),
@@ -2971,6 +2972,35 @@ mod tests {
     }
 
     #[test]
+    fn a_profile_only_unverified_candidate_is_not_offered_or_recorded() {
+        use crate::sources::testkit::{make, tmp_db};
+        let db = tmp_db("unverified-parents");
+        make(
+            &db,
+            "CREATE TABLE wrestler (wrestler_id TEXT PRIMARY KEY);
+             CREATE TABLE wrestlers (wrestler_id TEXT PRIMARY KEY);
+             CREATE TABLE elimination (elimination_id TEXT PRIMARY KEY, wrestler_id TEXT);
+             INSERT INTO wrestler VALUES ('1'), ('2'), ('3');
+             INSERT INTO wrestlers SELECT * FROM wrestler;
+             INSERT INTO elimination VALUES ('a', '1'), ('b', '2'), ('c', '3');",
+        );
+        with_shop(
+            &db,
+            |_| {},
+            |k| {
+                let from = "shop.elimination.wrestler_id";
+                discover(k, "schema", None);
+                assert!(link_in(&preview(k, None)["links"], from).is_none());
+                let reply = discover(k, "profile", None);
+                assert!(reply["links"]["unverified"].as_u64().unwrap_or(0) >= 2);
+                assert!(link_in(&preview(k, None)["links"], from).is_none());
+                record_shop(k);
+                assert!(link_proposals_of(k).iter().all(|p| cand(p, "from") != from));
+            },
+        );
+    }
+
+    #[test]
     fn links_offered_from_one_table_never_share_a_name() {
         use crate::sources::testkit::{make, tmp_db};
         // Two profile checks evaluate the same child column against distinct parent tables.
@@ -2981,9 +3011,10 @@ mod tests {
             "CREATE TABLE wrestler (wrestler_id TEXT, name TEXT, PRIMARY KEY (wrestler_id));
              CREATE TABLE wrestlers (wrestler_id TEXT, alias TEXT, PRIMARY KEY (wrestler_id));
              CREATE TABLE elimination (elimination_id TEXT, wrestler_id TEXT, PRIMARY KEY (elimination_id));
-             INSERT INTO wrestler VALUES ('1', 'a'), ('2', 'b'), ('3', 'c'), ('4', 'd');
-             INSERT INTO wrestlers VALUES ('1', 'a'), ('2', 'b'), ('3', 'c'), ('4', 'd');
-             INSERT INTO elimination VALUES ('e1', '1'), ('e2', '2'), ('e3', '4'), ('e4', '1');",
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<12)
+             INSERT INTO wrestler SELECT CAST(i AS TEXT), 'name' || i FROM n;
+             INSERT INTO wrestlers SELECT wrestler_id, name FROM wrestler;
+             INSERT INTO elimination SELECT 'e' || wrestler_id, wrestler_id FROM wrestler;",
         );
         with_shop(
             &db,
@@ -3069,8 +3100,9 @@ mod tests {
             &db,
             "CREATE TABLE block (floor INTEGER, code INTEGER, PRIMARY KEY (floor, code));
              CREATE TABLE room (room_id INTEGER PRIMARY KEY, floor INTEGER, code INTEGER);
-             INSERT INTO block VALUES (1, 1), (1, 2), (2, 1);
-             INSERT INTO room VALUES (1, 1, 1), (2, 1, 2), (3, 2, 1), (4, 1, 1);",
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<12)
+             INSERT INTO block SELECT i, i+1 FROM n;
+             INSERT INTO room SELECT floor, floor, code FROM block;",
         );
         with_shop(
             &db,
