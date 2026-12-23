@@ -28,6 +28,7 @@ pub mod jobs;
 pub mod metric_exec;
 pub mod object;
 pub mod relationship;
+pub mod routing;
 pub mod statistics;
 
 pub mod knowledge {

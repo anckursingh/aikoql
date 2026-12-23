@@ -41,3 +41,37 @@ pip install aikoql
 - Install from source: `pip install .` (maturin builds the Rust core; one abi3 wheel covers Python 3.9+)
 - Tests (the fuzz estate included): `python -m pytest tests/`
 - License: AGPL-3.0-only
+
+### Default deterministic native query routing
+
+The `find_similar` MCP tool and Python SDK can select an execution strategy
+without a model-based router. Omitting `route` selects `auto`. Existing explicit
+`fusion` choices and legacy requests outside the routed `k` range (1-100) retain their established execution path when `route` is omitted.
+
+```python
+client.find_similar(text="Find dependencies for Invoice ZX", route="auto",
+                    linked_entities=[invoice_koid], rel_type="references")
+client.find_similar(text=invoice_koid, route="auto")
+client.find_similar(vector=embedding, route="vector", embedding_model="model@revision")
+```
+
+Available routes are `auto`, `exact`, `vector`, `hybrid`, `graph`, and
+`hybrid_plus_graph`. Automatic routing uses exact KOIDs, whole-word aliases,
+deterministic relationship cues. The alias matcher is built from up to 16
+caller-supplied candidate KOIDs after checking their current readable stored
+names and aliases. An exact identity lookup bypasses embedding and similarity;
+a graph-only request uses authorized indexed adjacency. Hybrid combines lexical
+and dense retrieval when a vector is available. Automatic Hybrid then checks
+query-linked and current graph-backed top-three hits. Two distinct linked seeds
+or relational/comparative intent can trigger one-hop enrichment. Automatic
+enrichment keeps the flat ranking intact and returns additional evidence in
+`graph_context`. Explicit `hybrid_plus_graph` retains reciprocal-rank fusion. Unresolved auto
+routes and empty graph-only or graph-enriched auto results fall back to hybrid. Vector-only requires an explicit override.
+
+Graph routing is limited to one hop and at most 100 returned candidates. The
+current adjacency API materializes a seed's readable edges before the candidate
+cap, so high-degree nodes may still be expensive. Routing diagnostics include
+requested, selected, and effective routes; fallback; embedding and candidate
+counts; and resolution, graph and similarity timing. Automatic routing is the default for `find_similar`. Explicit `hybrid`, `vector`,
+`graph`, and other route overrides remain available. Existing memory/controller,
+persistent lexical, and BEIR defaults are unchanged.

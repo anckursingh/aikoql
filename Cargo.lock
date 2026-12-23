@@ -232,6 +232,7 @@ name = "aikoql-kernel"
 version = "0.5.2"
 dependencies = [
  "aes-gcm",
+ "aho-corasick",
  "aikoql-compiler",
  "aikoql-graph",
  "aikoql-runtime",
