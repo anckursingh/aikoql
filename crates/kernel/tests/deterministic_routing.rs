@@ -178,3 +178,15 @@ fn creator_and_sibling_relations_enrich_single_linked_queries() {
         assert_eq!(refine_after_hybrid(&graphless, &[]), Route::Hybrid);
     }
 }
+
+#[test]
+fn alias_index_rejects_excess_aliases_and_ignores_oversize_labels() {
+    let labels: Vec<_> = (0..1025).map(|i| format!("alias {i}")).collect();
+    assert!(AliasIndex::new(labels[..1024].iter().map(|name| (id(1), name.as_str()))).is_ok());
+    assert!(AliasIndex::new(labels.iter().map(|name| (id(1), name.as_str()))).is_err());
+    let oversize = "x".repeat(257);
+    let valid = "y".repeat(256);
+    let index = AliasIndex::new([(id(1), oversize.as_str()), (id(2), valid.as_str())]).unwrap();
+    assert!(index.resolve(&oversize).is_empty());
+    assert_eq!(index.resolve(&valid), vec![id(2)]);
+}

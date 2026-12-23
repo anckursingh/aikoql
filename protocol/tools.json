@@ -3,7 +3,7 @@
  "api_major": 1,
  "minimum_server_version": "0.5.2",
  "server_version": "0.5.2",
- "digest": "sha256:33adb7637ca7d5776731b6d3efbff82020117fca7ba4d9d62a0ffe467dc90bc9",
+ "digest": "sha256:fef6cada22cfe7586f53aa034eaef14cb34e521c870d4245b52dacff6daba793",
  "tools": [
   {
    "name": "abi_version",
@@ -127,6 +127,91 @@
    }
   },
   {
+   "name": "append_memory_evidence",
+   "description": "Atomically append owner-scoped source observations with provenance. Replay the same batch ID safely. Evidence remains untrusted.",
+   "inputSchema": {
+    "properties": {
+     "batch_id": {
+      "type": "string"
+     },
+     "records": {
+      "items": {
+       "properties": {
+        "asset_sha256": {
+         "type": "string"
+        },
+        "content": {
+         "type": "string"
+        },
+        "entities": {
+         "items": {
+          "type": "string"
+         },
+         "type": "array"
+        },
+        "event_id": {
+         "type": "string"
+        },
+        "evidence": {
+         "items": {
+          "type": "object"
+         },
+         "type": "array"
+        },
+        "kind": {
+         "type": "string"
+        },
+        "modality": {
+         "type": "string"
+        },
+        "observed_at_ms": {
+         "type": "integer"
+        },
+        "source_id": {
+         "type": "string"
+        },
+        "vector": {
+         "properties": {
+          "model": {
+           "type": "string"
+          },
+          "values": {
+           "items": {
+            "type": "number"
+           },
+           "type": "array"
+          }
+         },
+         "required": [
+          "model",
+          "values"
+         ],
+         "type": "object"
+        }
+       },
+       "required": [
+        "source_id",
+        "content",
+        "modality",
+        "evidence"
+       ],
+       "type": "object"
+      },
+      "type": "array"
+     },
+     "subject": {
+      "description": "calling principal (default: mcp-agent)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "batch_id",
+     "records"
+    ],
+    "type": "object"
+   }
+  },
+  {
    "name": "approve_job",
    "description": "Commit a completed reason job's claims into the knowledge store (MRFC-0011 §7 Determinism Law: Class-B outputs enter Class A only as approved claims). Stamps origin=reason, epistemic=inferred. Re-approval is exact-once.",
    "inputSchema": {
@@ -177,6 +262,89 @@
      "type_name",
      "authority",
      "evidence"
+    ],
+    "type": "object"
+   }
+  },
+  {
+   "name": "assess_memory_evidence",
+   "description": "Apply a pinned model's calibrated selective decision policy to caller-supplied NLI probabilities for currently authorized immutable observations. Returns a model diagnostic and never mutates epistemic status.",
+   "inputSchema": {
+    "properties": {
+     "claim": {
+      "type": "string"
+     },
+     "policy": {
+      "properties": {
+       "calibration": {
+        "type": [
+         "object",
+         "null"
+        ]
+       },
+       "contradiction_threshold": {
+        "type": [
+         "number",
+         "null"
+        ]
+       },
+       "model_id": {
+        "type": "string"
+       },
+       "support_threshold": {
+        "type": [
+         "number",
+         "null"
+        ]
+       }
+      },
+      "required": [
+       "model_id"
+      ],
+      "type": "object"
+     },
+     "scores": {
+      "items": {
+       "properties": {
+        "chunks": {
+         "items": {
+          "items": {
+           "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+         },
+         "type": "array"
+        },
+        "complete": {
+         "type": "boolean"
+        },
+        "koid": {
+         "type": "string"
+        },
+        "version": {
+         "type": "integer"
+        }
+       },
+       "required": [
+        "koid",
+        "version",
+        "chunks"
+       ],
+       "type": "object"
+      },
+      "type": "array"
+     },
+     "subject": {
+      "description": "calling principal (default: mcp-agent)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "claim",
+     "policy",
+     "scores"
     ],
     "type": "object"
    }
@@ -1417,19 +1585,27 @@
   },
   {
    "name": "find_experiences",
-   "description": "Match recorded agent experiences for reuse against a task description — reuse-condition gating, confidence-weighted ranking, expired/invalidated experiences filtered, ACL-scoped to what the caller may read. (v0.3 K5)",
+   "description": "Find recorded agent experiences. Reuse mode gates on reuse conditions; evidence mode searches recorded observations and outcomes with source provenance and relevance. Both filter expired/invalidated records and enforce read authorization.",
    "inputSchema": {
     "properties": {
      "limit": {
       "default": 5,
       "type": "integer"
      },
+     "mode": {
+      "default": "reuse",
+      "enum": [
+       "reuse",
+       "evidence"
+      ],
+      "type": "string"
+     },
      "subject": {
       "description": "calling principal (default: mcp-agent)",
       "type": "string"
      },
      "task": {
-      "description": "Natural language task description",
+      "description": "Natural language task or evidence question",
       "type": "string"
      }
     },
@@ -1444,6 +1620,13 @@
    "description": "Hybrid recall: vector + text + filters with RRF/weighted fusion.",
    "inputSchema": {
     "properties": {
+     "direction": {
+      "enum": [
+       "inbound",
+       "outbound"
+      ],
+      "type": "string"
+     },
      "embedding_model": {
       "description": "When set, only vectors from this embedding model are considered",
       "type": "string"
@@ -1453,6 +1636,35 @@
      },
      "k": {
       "type": "integer"
+     },
+     "linked_entities": {
+      "items": {
+       "type": "string"
+      },
+      "maxItems": 16,
+      "type": "array"
+     },
+     "max_hops": {
+      "enum": [
+       1
+      ],
+      "type": "integer"
+     },
+     "rel_type": {
+      "type": "string"
+     },
+     "route": {
+      "default": "auto",
+      "description": "Deterministic retrieval routing; defaults to auto. Explicit legacy fusion or a legacy k outside 1-100 keeps its established path when route is omitted.",
+      "enum": [
+       "auto",
+       "exact",
+       "vector",
+       "hybrid",
+       "graph",
+       "hybrid_plus_graph"
+      ],
+      "type": "string"
      },
      "subject": {
       "description": "calling principal (default: mcp-agent)",
@@ -1865,6 +2077,39 @@
     "required": [
      "name"
     ],
+    "type": "object"
+   }
+  },
+  {
+   "name": "memory_lexical_backfill",
+   "description": "Platform-admin primary-only lexical maintenance. Defaults to dry_run=true. Preview or apply one 128-record / 4 MiB page; apply resumes a durable per-tenant checkpoint. Omit target_tenant for untenanted records. after is a preview-only KOID cursor; restart begins a new scan.",
+   "inputSchema": {
+    "properties": {
+     "after": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "dry_run": {
+      "default": true,
+      "type": "boolean"
+     },
+     "restart": {
+      "default": false,
+      "type": "boolean"
+     },
+     "subject": {
+      "description": "calling principal (default: mcp-agent)",
+      "type": "string"
+     },
+     "target_tenant": {
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    },
     "type": "object"
    }
   },
@@ -3490,6 +3735,62 @@
    }
   },
   {
+   "name": "search_memory_evidence",
+   "description": "Rank owner-scoped sources with lexical and model-matched dense retrieval and return up to three provenance-bearing passages per source.",
+   "inputSchema": {
+    "properties": {
+     "diagnostics": {
+      "type": "boolean"
+     },
+     "limit": {
+      "default": 10,
+      "type": "integer"
+     },
+     "observed_before_ms": {
+      "type": "integer"
+     },
+     "observed_from_ms": {
+      "type": "integer"
+     },
+     "source_id": {
+      "type": "string"
+     },
+     "source_key": {
+      "type": "string"
+     },
+     "subject": {
+      "description": "calling principal (default: mcp-agent)",
+      "type": "string"
+     },
+     "text": {
+      "type": "string"
+     },
+     "vectors": {
+      "items": {
+       "properties": {
+        "model": {
+         "type": "string"
+        },
+        "values": {
+         "items": {
+          "type": "number"
+         },
+         "type": "array"
+        }
+       },
+       "required": [
+        "model",
+        "values"
+       ],
+       "type": "object"
+      },
+      "type": "array"
+     }
+    },
+    "type": "object"
+   }
+  },
+  {
    "name": "session_init",
    "description": "Establish agent session identity. Subsequent calls in this connection inherit agent_id, run_id, tenant, roles. (MRFC-0040)",
    "inputSchema": {
@@ -4222,6 +4523,43 @@
     "required": [
      "koid",
      "evidence"
+    ],
+    "type": "object"
+   }
+  },
+  {
+   "name": "walk_memory_context",
+   "description": "Walk owner-visible observed chronology and exact entity bridges around an evidence KOID, with bounded hops and explicit provenance.",
+   "inputSchema": {
+    "properties": {
+     "anchor_koid": {
+      "type": "string"
+     },
+     "entity_branches": {
+      "maximum": 4,
+      "type": "integer"
+     },
+     "max_hops": {
+      "maximum": 4,
+      "type": "integer"
+     },
+     "max_nodes": {
+      "maximum": 100,
+      "type": "integer"
+     },
+     "observed_before_ms": {
+      "type": "integer"
+     },
+     "observed_from_ms": {
+      "type": "integer"
+     },
+     "subject": {
+      "description": "calling principal (default: mcp-agent)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "anchor_koid"
     ],
     "type": "object"
    }
