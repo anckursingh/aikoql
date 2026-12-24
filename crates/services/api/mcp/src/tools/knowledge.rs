@@ -144,6 +144,35 @@ pub(crate) fn native_tags(
     Ok(tags)
 }
 
+fn parse_relationships(args: &J) -> Result<Vec<RelationshipRef>, String> {
+    let Some(value) = args.get("relationships").filter(|value| !value.is_null()) else {
+        return Ok(Vec::new());
+    };
+    value
+        .as_array()
+        .ok_or("relationships must be an array")?
+        .iter()
+        .map(|pair| {
+            let rel_type = pair["rel_type"]
+                .as_str()
+                .filter(|value| !value.trim().is_empty())
+                .ok_or("relationships[].rel_type must be a nonempty string")?;
+            let target = pair["target"]
+                .as_str()
+                .filter(|target| {
+                    target.len() == 32 && target.bytes().all(|byte| byte.is_ascii_hexdigit())
+                })
+                .and_then(|target| KOID::from_hex(target).ok())
+                .ok_or("relationships[].target must be a valid KOID")?;
+            Ok(RelationshipRef {
+                rel_type: rel_type.into(),
+                target,
+                direction: Direction::Outbound,
+            })
+        })
+        .collect()
+}
+
 pub(crate) fn tool_remember(k: &Kernel, args: &J) -> Result<J, String> {
     let _span = info_span!(
         "remember",
@@ -215,23 +244,7 @@ pub(crate) fn tool_remember(k: &Kernel, args: &J) -> Result<J, String> {
             );
         }
     }
-    // Parse optional relationships array.
-    if let Some(rels) = args.get("relationships").and_then(|r| r.as_array()) {
-        for rel in rels {
-            if let (Some(rt), Some(target_hex)) = (
-                rel.get("rel_type").and_then(|v| v.as_str()),
-                rel.get("target").and_then(|v| v.as_str()),
-            ) {
-                if let Ok(target) = KOID::from_hex(target_hex) {
-                    req.relationships.push(RelationshipRef {
-                        rel_type: rt.into(),
-                        target,
-                        direction: aikoql_kernel::knowledge::kom::Direction::Outbound,
-                    });
-                }
-            }
-        }
-    }
+    req.relationships = parse_relationships(args)?;
     // AG-11: visibility — private (owner only) or shared (every principal in
     // the tenant may read; only the owner writes). Absent: the kernel's
     // default on create, the current descriptor on update.
@@ -272,11 +285,11 @@ pub(crate) fn tool_remember(k: &Kernel, args: &J) -> Result<J, String> {
         .and_then(|v| v.as_str())
         .map(String::from);
     let embed_requested = args.get("embed").and_then(|v| v.as_bool()).unwrap_or(false);
-    let r = match args.get("retention_ms").and_then(|v| v.as_u64()) {
-        // G13: declarative retention — the kernel stamps the expiry horizon
-        // from its own clock; callers cannot forge valid_to.
-        Some(ms) => k.remember_retained(req, ms),
-        None => k.remember(req),
+    let retention_ms = args.get("retention_ms").and_then(|v| v.as_u64());
+    let r = match (req.relationships.is_empty(), retention_ms) {
+        (false, retention_ms) => k.remember_with_readable_links(req, retention_ms),
+        (true, Some(ms)) => k.remember_retained(req, ms),
+        (true, None) => k.remember(req),
     }
     .map_err(|e| e.to_string())?;
     let mut resp = json!({

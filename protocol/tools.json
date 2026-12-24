@@ -3435,6 +3435,26 @@
      "properties": {
       "type": "object"
      },
+     "relationships": {
+      "description": "Outbound links committed with the object",
+      "items": {
+       "properties": {
+        "rel_type": {
+         "type": "string"
+        },
+        "target": {
+         "description": "32-char hex KOID",
+         "type": "string"
+        }
+       },
+       "required": [
+        "rel_type",
+        "target"
+       ],
+       "type": "object"
+      },
+      "type": "array"
+     },
      "retention_ms": {
       "description": "Declare automatic expiry: the kernel stamps valid_to = now + retention_ms (ms). Expired memory drops out of default-time retrieval but stays readable via get/lineage.",
       "type": "integer"

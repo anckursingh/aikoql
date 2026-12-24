@@ -216,7 +216,7 @@ pub(crate) fn tools_list() -> J {
         "tenant": {"type": "string", "description": "Tenant to ask in (stdio only); over the network the token's tenant applies, and naming another is refused"}}, "required": ["metric"], "additionalProperties": false});
     let mut all = json!({
         "tools": [
-            {"name": "remember", "description": "Commit a knowledge object (or new version) with provenance. Returns KOID+version.", "inputSchema": {"type": "object", "properties": {"subject": subj, "type_name": {"type": "string"}, "koid": koid, "properties": {"type": "object"}, "semantic": {"type": "object"}, "embed": {"type": "boolean", "description": "Request auto-embedding via configured AI provider (MRFC-0040)"}, "expected_version": {"type": "integer"}, "idempotency_key": {"type": "string"}, "note": {"type": "string"}, "trust": trust_prop, "visibility": {"type": "string", "enum": ["private", "shared"], "description": "private: only you (the default for new objects); shared: everyone in your tenant may read, only you write. Omit to keep the current visibility"}, "retention_ms": {"type": "integer", "description": "Declare automatic expiry: the kernel stamps valid_to = now + retention_ms (ms). Expired memory drops out of default-time retrieval but stays readable via get/lineage."}, "valid_from": {"type": "integer", "description": "Validity start (epoch millis) of the claim in the world (T-60): same surface as extensions.valid_from, which wins when both are given"}, "origin": {"type": "string"}, "extensions": {"type": "object"}, "tags": {"type": "array", "items": {"type": "string"}}}, "required": ["type_name"]}},
+            {"name": "remember", "description": "Commit a knowledge object (or new version) with provenance. Returns KOID+version.", "inputSchema": {"type": "object", "properties": {"subject": subj, "type_name": {"type": "string"}, "koid": koid, "properties": {"type": "object"}, "relationships": {"type": "array", "description": "Outbound links committed with the object", "items": {"type": "object", "properties": {"rel_type": {"type": "string"}, "target": koid}, "required": ["rel_type", "target"]}}, "semantic": {"type": "object"}, "embed": {"type": "boolean", "description": "Request auto-embedding via configured AI provider (MRFC-0040)"}, "expected_version": {"type": "integer"}, "idempotency_key": {"type": "string"}, "note": {"type": "string"}, "trust": trust_prop, "visibility": {"type": "string", "enum": ["private", "shared"], "description": "private: only you (the default for new objects); shared: everyone in your tenant may read, only you write. Omit to keep the current visibility"}, "retention_ms": {"type": "integer", "description": "Declare automatic expiry: the kernel stamps valid_to = now + retention_ms (ms). Expired memory drops out of default-time retrieval but stays readable via get/lineage."}, "valid_from": {"type": "integer", "description": "Validity start (epoch millis) of the claim in the world (T-60): same surface as extensions.valid_from, which wins when both are given"}, "origin": {"type": "string"}, "extensions": {"type": "object"}, "tags": {"type": "array", "items": {"type": "string"}}}, "required": ["type_name"]}},
             {"name": "forget", "description": "Tombstone a knowledge object, or erase it (mode erase): an erased object is unreachable at once and the audit chain records the erasure; a background purge then removes its bytes from this server's storage files, standbys and new archive snapshots (purge_status reports it; older archive snapshots keep them until pruned).", "inputSchema": {"type": "object", "properties": {"subject": subj, "koid": koid, "mode": {"type": "string", "enum": ["tombstone", "erase"]}}, "required": ["koid"]}},
             {"name": "summarize_conversation", "description": "Summarize a conversation into a structured summary KO (G13 §38-39). Deterministic verbatim extraction — never invents facts. Buckets: facts/decisions/actions/open_issues/constraints/outcomes/entities, each item carrying speaker + message range + timestamp provenance.", "inputSchema": {"type": "object", "properties": {"subject": subj, "conversation_id": {"type": "string", "description": "Identity of the conversation being summarized (the provenance root)"}, "messages": {"type": "array", "items": {"type": "object", "properties": {"speaker": {"type": "string"}, "ts_ms": {"type": "integer"}, "text": {"type": "string"}}}}, "evidence": {"type": "array", "items": {"type": "object"}, "description": "Canonical evidence entries: {source_artifact, method, location?, revision?, confidence?} — mandatory"}, "note": {"type": "string"}}, "required": ["conversation_id", "messages", "evidence"]}},
             {"name": "evolve", "description": "Transition a knowledge object along its lifecycle (draft->active->verified->archived->deleted).", "inputSchema": {"type": "object", "properties": {"subject": subj, "koid": koid, "to": {"type": "string"}}, "required": ["koid", "to"]}},
@@ -923,6 +923,78 @@ pub(crate) fn call_tool(
 
 #[cfg(test)]
 mod aikoql_tool_help_tests {
+    #[test]
+    fn remember_relationships_are_validated_and_committed_with_the_record() {
+        use serde_json::json;
+
+        let kernel = crate::Kernel::open(
+            std::sync::Arc::new(aikoql_kernel::MemoryEngine::new()),
+            std::sync::Arc::new(aikoql_kernel::ManualClock::new(10000)),
+            21,
+        )
+        .unwrap();
+        let create = |args: serde_json::Value| {
+            super::validate_args("remember", &args)?;
+            super::tool_remember(&kernel, &args)
+        };
+        let target = create(json!({"subject":"alice","type_name":"Note"})).unwrap();
+        let malformed = json!({"subject":"alice","type_name":"Note","relationships":[
+            {"rel_type":"references","target":target["koid"]}, {"rel_type":"references","target":"invalid"}
+        ]});
+        assert!(create(malformed).unwrap_err().contains("valid KOID"));
+        let unicode_target = json!({"subject":"alice","type_name":"Note","relationships":[
+            {"rel_type":"references","target":"é".repeat(30)}
+        ]});
+        assert!(create(unicode_target).unwrap_err().contains("valid KOID"));
+        let private_link = |target: serde_json::Value| {
+            create(json!({"subject":"bob","type_name":"Note",
+                "relationships":[{"rel_type":"references","target":target}]
+            }))
+            .unwrap_err()
+        };
+        for label in [
+            "derived_from",
+            "derived_from/example",
+            "supersedes",
+            "contradicts",
+        ] {
+            let error = create(json!({"subject":"alice","type_name":"Note",
+                "relationships":[{"rel_type":label,"target":target["koid"]}]
+            }))
+            .unwrap_err();
+            assert!(error.contains("managed relationship type"), "{error}");
+        }
+        let missing = json!("0123456789abcdef0123456789abcdef");
+        assert_eq!(private_link(target["koid"].clone()), private_link(missing));
+        let source = create(json!({"subject":"alice","type_name":"Note","semantic":{"embedding_model":"test","embedding":[1.0,0.0]},
+            "relationships":[{"rel_type":"references","target":target["koid"]}]
+        })).unwrap();
+        let record =
+            super::tool_get(&kernel, &json!({"subject":"alice","koid":source["koid"]})).unwrap();
+        assert_eq!(record["relationships"][0]["target"], target["koid"]);
+        assert_eq!(record["relationships"][0]["rel_type"], "references");
+        assert_eq!(record["semantic"]["embedding_dims"], 2);
+        assert_eq!(record["version"], 1);
+        assert_eq!(
+            source["journal_seq"].as_u64().unwrap(),
+            target["journal_seq"].as_u64().unwrap() + 1
+        );
+        let graph_query = json!({"subject":"alice","route":"graph","text":source["koid"],
+            "linked_entities":[source["koid"]],"rel_type":"references","max_hops":1,"k":5
+        });
+        super::validate_args("find_similar", &graph_query).unwrap();
+        let lineage = super::tool_find_similar(&kernel, &graph_query).unwrap();
+        assert_eq!(lineage["results"][0]["koid"], target["koid"]);
+        crate::tools::knowledge::tool_forget_at(
+            &kernel,
+            &json!({"subject":"alice","koid":target["koid"],"mode":"erase"}),
+            None,
+        )
+        .unwrap();
+        let lineage = super::tool_find_similar(&kernel, &graph_query).unwrap();
+        assert_eq!(lineage["results"], json!([]));
+    }
+
     #[test]
     fn intelligence_query_contract_rejects_client_supplied_identity() {
         let base = serde_json::json!({

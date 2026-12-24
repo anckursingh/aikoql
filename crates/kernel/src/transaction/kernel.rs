@@ -3203,6 +3203,11 @@ impl Kernel {
         mut req: RememberRequest,
         retention_ms: u64,
     ) -> KResult<Remembered> {
+        self.stamp_retention(&mut req, retention_ms)?;
+        self.remember_trusted(req)
+    }
+
+    fn stamp_retention(&self, req: &mut RememberRequest, retention_ms: u64) -> KResult<()> {
         let now = self.clock_now();
         // Same checked arithmetic as record_experience (Review P1-6): a
         // hostile u64::MAX retention must be rejected, not wrapped.
@@ -3234,7 +3239,37 @@ impl Kernel {
             KnowledgeObject::EXT_VALID_TO.into(),
             Value::Int(valid_to as i64),
         );
-        self.remember_trusted(req)
+        Ok(())
+    }
+
+    /// Atomic public write with caller-authored outbound links to readable objects.
+    pub fn remember_with_readable_links(
+        &self,
+        mut req: RememberRequest,
+        retention_ms: Option<u64>,
+    ) -> KResult<Remembered> {
+        Self::refuse_managed_extensions(&req)?;
+        self.refuse_hidden_request(&req)?;
+        if let Some(retention_ms) = retention_ms {
+            self.stamp_retention(&mut req, retention_ms)?;
+        }
+        let mut pipe = self.pipe.lock().unwrap();
+        for link in &req.relationships {
+            if link.direction != Direction::Outbound
+                || link.rel_type.trim().is_empty()
+                || link.rel_type.contains('/')
+                || [DERIVED_FROM, SUPERSEDES, CONTRADICTS]
+                    .iter()
+                    .any(|managed| link.rel_type.eq_ignore_ascii_case(managed))
+            {
+                return Err(KError::InvalidObject(
+                    "invalid or managed relationship type".into(),
+                ));
+            }
+            self.get(req.context.subject.clone(), &link.target)
+                .map_err(|_| KError::InvalidObject("relationship target is unavailable".into()))?;
+        }
+        self.remember_locked(&mut pipe, &req)
     }
 
     /// remember() without the managed-extension guard — for the semantic
