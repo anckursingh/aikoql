@@ -912,13 +912,13 @@ evidence = "run_warnings_ride_the_record_but_never_its_id"
 
 [[claim]]
 file = "crates/kernel/src/transaction/kernel.rs"
-line = 6824
+line = 6858
 text = "    /// A bounded page of source-table schema revisions. Discovery writes these with one fixed"
 evidence = "source_schema_page_seeks_and_crosses_tombstones"
 
 [[claim]]
 file = "crates/kernel/src/transaction/kernel.rs"
-line = 7346
+line = 7380
 text = "    /// An exact tenant/type page with a KOID cursor, for bounded read-only"
 evidence = "legacy_catalog_pages_past_other_sources_without_cross_tenant_rows"
 
@@ -945,3 +945,9 @@ file = "crates/kernel/src/routing.rs"
 line = 234
 text = "/// A bounded Aho-Corasick index of caller-visible object names and aliases."
 evidence = "alias_index_rejects_excess_aliases_and_ignores_oversize_labels"
+
+[[claim]]
+file = "crates/kernel/src/transaction/kernel.rs"
+line = 1231
+text = "    /// Pin the journal state for a bounded read that uses the standby's"
+evidence = "standby_bounded_read_waits_for_replicated_property_policy"
