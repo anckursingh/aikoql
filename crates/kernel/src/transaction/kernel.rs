@@ -809,6 +809,8 @@ pub struct Kernel {
     hlc: Arc<Hlc>,
     idgen: Arc<Mutex<IdGen>>,
     pipe: Arc<Mutex<Pipeline>>,
+    /// Present only on a standby. Serialize catch-up across cloned handles.
+    standby_catch_up: Option<Arc<Mutex<()>>>,
     events: Arc<Mutex<EventManager>>,
     auth: Arc<RwLock<AuthManager>>,
     memory_auth_generation: Arc<AtomicU64>,
@@ -1122,6 +1124,7 @@ impl Kernel {
                 prev_sig: [0u8; 64],
                 pair_pin: None,
             })),
+            standby_catch_up: standby.then(|| Arc::new(Mutex::new(()))),
             events: Arc::new(Mutex::new(events)),
             auth: Arc::new(RwLock::new(auth)),
             memory_auth_generation: Arc::new(AtomicU64::new(0)),
@@ -1179,6 +1182,10 @@ impl Kernel {
     /// Returns the journal head. Index declarations are not reloaded (a
     /// replica sees a new one at restart).
     pub fn catch_up(&self) -> KResult<u64> {
+        let _catch_up = self
+            .standby_catch_up
+            .as_ref()
+            .map(|gate| gate.lock().unwrap());
         let Some((head, audit, last_ts)) = self.repo.journal_head()? else {
             return Ok(0);
         };
@@ -1188,26 +1195,52 @@ impl Kernel {
             return Ok(from);
         }
         let events = self.repo.scan_events_after(from)?;
-        let auth = AuthManager::load(&self.repo)?;
-        let schemas = load_schemas(&self.repo)?;
-        // justified: lock poison is unrecoverable
-        {
-            let mut current = self.auth.write().unwrap();
-            *current = auth;
-            self.memory_auth_generation.fetch_add(1, Ordering::AcqRel);
-        }
-        *self.schemas.write().unwrap() = schemas;
+        self.reload_replicated_metadata()?;
+        self.hlc.observe(last_ts);
         {
             let mut pipe = self.pipe.lock().unwrap();
             pipe.seq = head;
             pipe.audit = audit;
         }
-        self.hlc.observe(last_ts);
         let mut subscribers = self.events.lock().unwrap();
         for ke in events.iter().filter(|ke| ke.seq <= head) {
             subscribers.broadcast(ke);
         }
         Ok(head)
+    }
+
+    fn reload_replicated_metadata(&self) -> KResult<()> {
+        let auth = AuthManager::load(&self.repo)?;
+        let schemas = load_schemas(&self.repo)?;
+        {
+            let mut current = self.auth.write().unwrap();
+            current.install_loaded(auth);
+            self.memory_auth_generation.fetch_add(1, Ordering::AcqRel);
+        }
+        *self.schemas.write().unwrap() = schemas;
+        Ok(())
+    }
+
+    fn require_replicated_head(&self, applied: (u64, [u8; 32])) -> KResult<()> {
+        if self.journal_head()? != applied {
+            return Err(KError::Retryable("standby is catching up".into()));
+        }
+        Ok(())
+    }
+
+    /// Pin the journal state for a bounded read that uses the standby's
+    /// cached authorization and the live replicated store. Primary reads
+    /// continue to use their existing snapshot and per-scan consistency checks.
+    pub fn bounded_read_checkpoint(&self) -> KResult<Option<(u64, [u8; 32])>> {
+        if self.standby_catch_up.is_none() {
+            return Ok(None);
+        }
+        let applied = {
+            let pipe = self.pipe.lock().unwrap();
+            (pipe.seq, pipe.audit)
+        };
+        self.require_replicated_head(applied)?;
+        Ok(Some(applied))
     }
 
     /// Enable at-rest HMAC-SHA256 version signatures. Idempotent and safe to
@@ -1872,6 +1905,7 @@ impl Kernel {
             hlc: self.hlc.clone(),
             idgen: self.idgen.clone(),
             pipe: self.pipe.clone(),
+            standby_catch_up: self.standby_catch_up.clone(),
             events: self.events.clone(),
             auth: self.auth.clone(),
             memory_auth_generation: self.memory_auth_generation.clone(),

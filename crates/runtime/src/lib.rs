@@ -376,8 +376,13 @@ impl Interpreter {
         {
             return Err(KError::InvalidQuery("unsupported bounded read plan".into()));
         }
+        let checkpoint = kernel.bounded_read_checkpoint()?;
         let plan = PhysicalPlan::from_ops(plan.operators.clone());
-        Self::execute_physical_inner(kernel, &plan, Some((candidates, deadline)))
+        let result = Self::execute_physical_inner(kernel, &plan, Some((candidates, deadline)));
+        if checkpoint.is_some() && kernel.bounded_read_checkpoint()? != checkpoint {
+            return Err(KError::Cancelled);
+        }
+        result
     }
 
     fn execute_physical_inner(
