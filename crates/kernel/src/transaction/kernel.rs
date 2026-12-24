@@ -9184,6 +9184,219 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// Field ciphertext from before governed writes left in live governed heads (see
+/// [`Kernel::legacy_ciphertext`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LegacyCiphertext {
+    /// Legacy ontologies: the migration republishes them and the DEK roll waits for them.
+    pub ontologies: Vec<KOID>,
+    /// Other governed records with legacy ciphertext: readable by id under
+    /// `[encryption.legacy_decrypt]`, kept under a retained generation; nothing waits for them.
+    pub other: Vec<KOID>,
+    /// Governed records with a value that starts like field ciphertext but that no retained key
+    /// opens: left as they are, reported only.
+    pub unopened: Vec<KOID>,
+}
+
+/// The tenants whose key a write before governed writes could have used for `ko`: its own, then
+/// the default one a tenant-less caller encrypted under.
+fn legacy_tenants(ko: &KnowledgeObject) -> Vec<String> {
+    match &ko.metadata.tenant {
+        Some(t) if t != "default" => vec![t.clone(), "default".into()],
+        _ => vec!["default".into()],
+    }
+}
+
+/// A governed record's legacy fields: each top-level value a retained key opens, with its
+/// plaintext, and whether some other value starts like field ciphertext but opens under none.
+fn legacy_fields(fc: &FieldCrypto, ko: &KnowledgeObject) -> (Vec<(String, Value)>, bool) {
+    let tenants = legacy_tenants(ko);
+    let tenants: Vec<&str> = tenants.iter().map(String::as_str).collect();
+    let mut opened = Vec::new();
+    let mut unopened = false;
+    for (field, v) in &ko.properties {
+        let Value::Bytes(b) = v else { continue };
+        if b.first() != Some(&0x01) {
+            continue;
+        }
+        match fc.open_field(&tenants, field, b) {
+            Some(plain) => opened.push((field.clone(), plain)),
+            None => unopened = true,
+        }
+    }
+    (opened, unopened)
+}
+
+/// A registry writer must not turn caller-built properties into trusted provenance. The server
+/// additionally checks the scope's allow-list and tests the live connector before calling it.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KernelSourceConfig {
+    name: String,
+    kind: String,
+    #[serde(default)]
+    url_env: String,
+    #[serde(default)]
+    url_file: Option<String>,
+    database: Option<String>,
+    tenant: Option<String>,
+    sample_limit: u64,
+    max_containers: u64,
+    timeout_secs: u64,
+    import_max_rows: u64,
+    profile_max_bytes: u64,
+    exclude: BTreeMap<String, Vec<String>>,
+    reveal: BTreeMap<String, Vec<String>>,
+    admit_reserved: BTreeMap<String, Vec<String>>,
+}
+
+fn source_registration_looks_secret(s: &str) -> bool {
+    let lower = s.to_ascii_lowercase();
+    lower.contains("://")
+        || s.split_once('@').is_some_and(|(user, _)| {
+            user.rfind(':').is_some_and(|colon| {
+                user.rfind(['/', '\\'])
+                    .is_none_or(|separator| colon > separator)
+            })
+        })
+        || [
+            "password=",
+            "passwd=",
+            "pwd=",
+            "secret=",
+            "token=",
+            "apikey=",
+            "api_key=",
+        ]
+        .iter()
+        .any(|word| lower.contains(word))
+}
+
+fn validate_source_registration_properties(
+    subject: &Subject,
+    name: &str,
+    props: &PropertyMap,
+) -> KResult<()> {
+    use sha2::{Digest, Sha256};
+    let bad = || KError::InvalidObject("invalid source registration properties".into());
+    const KEYS: [&str; 9] = [
+        "name",
+        "kind",
+        "connection",
+        "config",
+        "state",
+        "operation",
+        "actor",
+        "fingerprint",
+        "schema_version",
+    ];
+    if props.len() != KEYS.len() || props.keys().any(|key| !KEYS.contains(&key.as_str())) {
+        return Err(bad());
+    }
+    let get = |key| match props.get(key) {
+        Some(Value::Text(value)) => Some(value.as_str()),
+        _ => None,
+    };
+    let kind = get("kind").ok_or_else(bad)?;
+    if get("name") != Some(name)
+        || !["postgres", "mongodb", "neo4j", "sqlite", "clickhouse"].contains(&kind)
+        || get("actor") != Some(subject.name.as_str())
+        || source_registration_looks_secret(&subject.name)
+        || !matches!(props.get("schema_version"), Some(Value::Int(1)))
+    {
+        return Err(bad());
+    }
+    let state = get("state").ok_or_else(bad)?;
+    let operation = get("operation").ok_or_else(bad)?;
+    if !matches!(
+        (state, operation),
+        ("active", "register" | "update") | ("removed", "remove")
+    ) {
+        return Err(bad());
+    }
+    let connection = get("connection").ok_or_else(bad)?;
+    let env = connection.strip_prefix("env:").filter(|word| {
+        word.len() <= 128
+            && word
+                .bytes()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
+            && word.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+    });
+    let file = connection.strip_prefix("file:").filter(|path| {
+        path.len() <= 4096
+            && !path.chars().any(char::is_control)
+            && std::path::Path::new(path).is_absolute()
+            && !path
+                .split(['/', '\\'])
+                .any(|part| part == "." || part == "..")
+    });
+    if (env.is_none() && file.is_none()) || source_registration_looks_secret(connection) {
+        return Err(bad());
+    }
+    let config = get("config")
+        .filter(|s| s.len() <= 8 << 20)
+        .ok_or_else(bad)?;
+    let cfg: KernelSourceConfig = serde_json::from_str(config).map_err(|_| bad())?;
+    if cfg.name != name
+        || cfg.kind != kind
+        || cfg.tenant.is_some()
+        || (env.is_none() && !cfg.url_env.is_empty())
+        || (env.is_some() && Some(cfg.url_env.as_str()) != env)
+        || cfg.url_file.as_deref() != file
+    {
+        return Err(bad());
+    }
+    let plain =
+        |s: &str| !s.is_empty() && s.chars().count() <= 128 && !s.chars().any(char::is_control);
+    if cfg
+        .database
+        .as_deref()
+        .is_some_and(|d| !plain(d) || source_registration_looks_secret(d))
+    {
+        return Err(bad());
+    }
+    if cfg.database.is_none() && ["mongodb", "clickhouse"].contains(&kind) {
+        return Err(bad());
+    }
+    for (value, max) in [
+        (cfg.sample_limit, 10_000),
+        (cfg.max_containers, 100_000),
+        (cfg.timeout_secs, 600),
+        (cfg.import_max_rows, 100_000_000),
+        (cfg.profile_max_bytes, 64 << 20),
+    ] {
+        if !(1..=max).contains(&value) {
+            return Err(bad());
+        }
+    }
+    for map in [&cfg.exclude, &cfg.reveal, &cfg.admit_reserved] {
+        let mut count = map.len();
+        if count > 10_000 {
+            return Err(bad());
+        }
+        for (container, columns) in map {
+            if !plain(container) || source_registration_looks_secret(container) {
+                return Err(bad());
+            }
+            count = count.saturating_add(columns.len());
+            if count > 10_000
+                || columns
+                    .iter()
+                    .any(|v| !plain(v) || source_registration_looks_secret(v))
+            {
+                return Err(bad());
+            }
+        }
+    }
+    let digest = Sha256::digest(config.as_bytes());
+    let fingerprint: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+    if get("fingerprint") != Some(fingerprint.as_str()) {
+        return Err(bad());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -10317,217 +10530,4 @@ mod tests {
             .expect_err("the policy changed under it");
         assert!(err.to_string().contains("ONT-GOV-011"), "{err}");
     }
-}
-
-/// Field ciphertext from before governed writes left in live governed heads (see
-/// [`Kernel::legacy_ciphertext`]).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct LegacyCiphertext {
-    /// Legacy ontologies: the migration republishes them and the DEK roll waits for them.
-    pub ontologies: Vec<KOID>,
-    /// Other governed records with legacy ciphertext: readable by id under
-    /// `[encryption.legacy_decrypt]`, kept under a retained generation; nothing waits for them.
-    pub other: Vec<KOID>,
-    /// Governed records with a value that starts like field ciphertext but that no retained key
-    /// opens: left as they are, reported only.
-    pub unopened: Vec<KOID>,
-}
-
-/// The tenants whose key a write before governed writes could have used for `ko`: its own, then
-/// the default one a tenant-less caller encrypted under.
-fn legacy_tenants(ko: &KnowledgeObject) -> Vec<String> {
-    match &ko.metadata.tenant {
-        Some(t) if t != "default" => vec![t.clone(), "default".into()],
-        _ => vec!["default".into()],
-    }
-}
-
-/// A governed record's legacy fields: each top-level value a retained key opens, with its
-/// plaintext, and whether some other value starts like field ciphertext but opens under none.
-fn legacy_fields(fc: &FieldCrypto, ko: &KnowledgeObject) -> (Vec<(String, Value)>, bool) {
-    let tenants = legacy_tenants(ko);
-    let tenants: Vec<&str> = tenants.iter().map(String::as_str).collect();
-    let mut opened = Vec::new();
-    let mut unopened = false;
-    for (field, v) in &ko.properties {
-        let Value::Bytes(b) = v else { continue };
-        if b.first() != Some(&0x01) {
-            continue;
-        }
-        match fc.open_field(&tenants, field, b) {
-            Some(plain) => opened.push((field.clone(), plain)),
-            None => unopened = true,
-        }
-    }
-    (opened, unopened)
-}
-
-/// A registry writer must not turn caller-built properties into trusted provenance. The server
-/// additionally checks the scope's allow-list and tests the live connector before calling it.
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct KernelSourceConfig {
-    name: String,
-    kind: String,
-    #[serde(default)]
-    url_env: String,
-    #[serde(default)]
-    url_file: Option<String>,
-    database: Option<String>,
-    tenant: Option<String>,
-    sample_limit: u64,
-    max_containers: u64,
-    timeout_secs: u64,
-    import_max_rows: u64,
-    profile_max_bytes: u64,
-    exclude: BTreeMap<String, Vec<String>>,
-    reveal: BTreeMap<String, Vec<String>>,
-    admit_reserved: BTreeMap<String, Vec<String>>,
-}
-
-fn source_registration_looks_secret(s: &str) -> bool {
-    let lower = s.to_ascii_lowercase();
-    lower.contains("://")
-        || s.split_once('@').is_some_and(|(user, _)| {
-            user.rfind(':').is_some_and(|colon| {
-                user.rfind(['/', '\\'])
-                    .is_none_or(|separator| colon > separator)
-            })
-        })
-        || [
-            "password=",
-            "passwd=",
-            "pwd=",
-            "secret=",
-            "token=",
-            "apikey=",
-            "api_key=",
-        ]
-        .iter()
-        .any(|word| lower.contains(word))
-}
-
-fn validate_source_registration_properties(
-    subject: &Subject,
-    name: &str,
-    props: &PropertyMap,
-) -> KResult<()> {
-    use sha2::{Digest, Sha256};
-    let bad = || KError::InvalidObject("invalid source registration properties".into());
-    const KEYS: [&str; 9] = [
-        "name",
-        "kind",
-        "connection",
-        "config",
-        "state",
-        "operation",
-        "actor",
-        "fingerprint",
-        "schema_version",
-    ];
-    if props.len() != KEYS.len() || props.keys().any(|key| !KEYS.contains(&key.as_str())) {
-        return Err(bad());
-    }
-    let get = |key| match props.get(key) {
-        Some(Value::Text(value)) => Some(value.as_str()),
-        _ => None,
-    };
-    let kind = get("kind").ok_or_else(bad)?;
-    if get("name") != Some(name)
-        || !["postgres", "mongodb", "neo4j", "sqlite", "clickhouse"].contains(&kind)
-        || get("actor") != Some(subject.name.as_str())
-        || source_registration_looks_secret(&subject.name)
-        || !matches!(props.get("schema_version"), Some(Value::Int(1)))
-    {
-        return Err(bad());
-    }
-    let state = get("state").ok_or_else(bad)?;
-    let operation = get("operation").ok_or_else(bad)?;
-    if !matches!(
-        (state, operation),
-        ("active", "register" | "update") | ("removed", "remove")
-    ) {
-        return Err(bad());
-    }
-    let connection = get("connection").ok_or_else(bad)?;
-    let env = connection.strip_prefix("env:").filter(|word| {
-        word.len() <= 128
-            && word
-                .bytes()
-                .next()
-                .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
-            && word.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
-    });
-    let file = connection.strip_prefix("file:").filter(|path| {
-        path.len() <= 4096
-            && !path.chars().any(char::is_control)
-            && std::path::Path::new(path).is_absolute()
-            && !path
-                .split(['/', '\\'])
-                .any(|part| part == "." || part == "..")
-    });
-    if (env.is_none() && file.is_none()) || source_registration_looks_secret(connection) {
-        return Err(bad());
-    }
-    let config = get("config")
-        .filter(|s| s.len() <= 8 << 20)
-        .ok_or_else(bad)?;
-    let cfg: KernelSourceConfig = serde_json::from_str(config).map_err(|_| bad())?;
-    if cfg.name != name
-        || cfg.kind != kind
-        || cfg.tenant.is_some()
-        || (env.is_none() && !cfg.url_env.is_empty())
-        || (env.is_some() && Some(cfg.url_env.as_str()) != env)
-        || cfg.url_file.as_deref() != file
-    {
-        return Err(bad());
-    }
-    let plain =
-        |s: &str| !s.is_empty() && s.chars().count() <= 128 && !s.chars().any(char::is_control);
-    if cfg
-        .database
-        .as_deref()
-        .is_some_and(|d| !plain(d) || source_registration_looks_secret(d))
-    {
-        return Err(bad());
-    }
-    if cfg.database.is_none() && ["mongodb", "clickhouse"].contains(&kind) {
-        return Err(bad());
-    }
-    for (value, max) in [
-        (cfg.sample_limit, 10_000),
-        (cfg.max_containers, 100_000),
-        (cfg.timeout_secs, 600),
-        (cfg.import_max_rows, 100_000_000),
-        (cfg.profile_max_bytes, 64 << 20),
-    ] {
-        if !(1..=max).contains(&value) {
-            return Err(bad());
-        }
-    }
-    for map in [&cfg.exclude, &cfg.reveal, &cfg.admit_reserved] {
-        let mut count = map.len();
-        if count > 10_000 {
-            return Err(bad());
-        }
-        for (container, columns) in map {
-            if !plain(container) || source_registration_looks_secret(container) {
-                return Err(bad());
-            }
-            count = count.saturating_add(columns.len());
-            if count > 10_000
-                || columns
-                    .iter()
-                    .any(|v| !plain(v) || source_registration_looks_secret(v))
-            {
-                return Err(bad());
-            }
-        }
-    }
-    let digest = Sha256::digest(config.as_bytes());
-    let fingerprint: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
-    if get("fingerprint") != Some(fingerprint.as_str()) {
-        return Err(bad());
-    }
-    Ok(())
 }

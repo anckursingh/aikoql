@@ -95,19 +95,19 @@ evidence = "comp001_physical_type_index_answers_in_one_probe"
 
 [[claim]]
 file = "crates/kernel/src/storage/repository.rs"
-line = 530
+line = 500
 text = "    /// the first index layout removes its keys in bounded pages. Historical actor names are"
 evidence = "encrypted_source_identity_requires_rediscovery_after_index_upgrade"
 
 [[claim]]
 file = "crates/kernel/src/storage/repository.rs"
-line = 1450
+line = 1420
 text = "/// P4-M4 — bounded predecessor lookup (TDD-KERNEL-002): the newest"
 evidence = "ker002_version_count_sweep_latency_cell"
 
 [[claim]]
 file = "crates/kernel/src/storage/repository.rs"
-line = 1635
+line = 1605
 text = "/// the first seq past `after_seq` — no whole-journal scan, bounded by"
 evidence = "ker003_event_replay_cell"
 

@@ -81,36 +81,6 @@ fn obj_key(k: &KOID, commit_ts: u64) -> Vec<u8> {
     v
 }
 
-#[cfg(test)]
-mod review_decision_index_tests {
-    use super::*;
-    use crate::storage::store::MemoryEngine;
-
-    #[test]
-    fn newest_decision_uses_decided_at_then_koid_not_koid_alone() {
-        let repo = KnowledgeRepository::new(Arc::new(MemoryEngine::new()));
-        let target = KOID([0x11; KOID_LEN]);
-        let earlier_high_id = KOID([0xee; KOID_LEN]);
-        let later_low_id = KOID([0x01; KOID_LEN]);
-        let mut batch = WriteBatch::new();
-        repo.write_review_decision_index(&mut batch, &target, 100, &earlier_high_id);
-        repo.write_review_decision_index(&mut batch, &target, 200, &later_low_id);
-        repo.put_review_decision_index_marker(&mut batch);
-        repo.write_batch(&batch).unwrap();
-        assert_eq!(
-            repo.latest_review_decision(&target).unwrap(),
-            Some(later_low_id)
-        );
-        let same_time_high_id = KOID([0xff; KOID_LEN]);
-        let mut tie = WriteBatch::new();
-        repo.write_review_decision_index(&mut tie, &target, 200, &same_time_high_id);
-        repo.write_batch(&tie).unwrap();
-        assert_eq!(
-            repo.latest_review_decision(&target).unwrap(),
-            Some(same_time_high_id)
-        );
-    }
-}
 fn obj_prefix(k: &KOID) -> Vec<u8> {
     let mut v = Vec::with_capacity(3 + KOID_LEN);
     v.extend_from_slice(P_OBJ);
@@ -1805,5 +1775,36 @@ impl KnowledgeRepository {
             out.push((id, decode_sub(&v)?));
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod review_decision_index_tests {
+    use super::*;
+    use crate::storage::store::MemoryEngine;
+
+    #[test]
+    fn newest_decision_uses_decided_at_then_koid_not_koid_alone() {
+        let repo = KnowledgeRepository::new(Arc::new(MemoryEngine::new()));
+        let target = KOID([0x11; KOID_LEN]);
+        let earlier_high_id = KOID([0xee; KOID_LEN]);
+        let later_low_id = KOID([0x01; KOID_LEN]);
+        let mut batch = WriteBatch::new();
+        repo.write_review_decision_index(&mut batch, &target, 100, &earlier_high_id);
+        repo.write_review_decision_index(&mut batch, &target, 200, &later_low_id);
+        repo.put_review_decision_index_marker(&mut batch);
+        repo.write_batch(&batch).unwrap();
+        assert_eq!(
+            repo.latest_review_decision(&target).unwrap(),
+            Some(later_low_id)
+        );
+        let same_time_high_id = KOID([0xff; KOID_LEN]);
+        let mut tie = WriteBatch::new();
+        repo.write_review_decision_index(&mut tie, &target, 200, &same_time_high_id);
+        repo.write_batch(&tie).unwrap();
+        assert_eq!(
+            repo.latest_review_decision(&target).unwrap(),
+            Some(same_time_high_id)
+        );
     }
 }
