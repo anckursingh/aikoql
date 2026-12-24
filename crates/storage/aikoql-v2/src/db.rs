@@ -3393,38 +3393,6 @@ fn batch_segment_indices(
     candidates
 }
 
-#[cfg(test)]
-mod l1_router_tests {
-    use super::{routed_l1_prefix, SegmentRecord};
-
-    fn record(level: u8, min: &[u8], max: &[u8]) -> SegmentRecord {
-        SegmentRecord {
-            segment_id: 0,
-            level,
-            key_min: min.to_vec(),
-            key_max: max.to_vec(),
-            seq_lo: 0,
-            seq_hi: 0,
-            record_count: 0,
-            file_size: 0,
-            checksum: 0,
-        }
-    }
-
-    #[test]
-    fn routing_falls_back_for_overlap_or_interleaved_levels() {
-        let a = record(1, b"a", b"c");
-        let b = record(1, b"c", b"e");
-        let l0 = record(0, b"a", b"z");
-        assert_eq!(
-            routed_l1_prefix(&[a.clone(), b.clone(), l0.clone()]),
-            Some(2)
-        );
-        assert_eq!(routed_l1_prefix(&[a.clone(), record(1, b"b", b"d")]), None);
-        assert_eq!(routed_l1_prefix(&[a, l0, b]), None);
-    }
-}
-
 /// P5-M40 — the backlog recomputation, now the DEBUG VALIDATOR (the
 /// write trigger reads the authoritative State counters in O(1) — this
 /// function exists for `Db::debug_scan_l0` and the parity pins). One
@@ -4217,5 +4185,37 @@ impl Db {
         }
         *reason = Some(replacement);
         true
+    }
+}
+
+#[cfg(test)]
+mod l1_router_tests {
+    use super::{routed_l1_prefix, SegmentRecord};
+
+    fn record(level: u8, min: &[u8], max: &[u8]) -> SegmentRecord {
+        SegmentRecord {
+            segment_id: 0,
+            level,
+            key_min: min.to_vec(),
+            key_max: max.to_vec(),
+            seq_lo: 0,
+            seq_hi: 0,
+            record_count: 0,
+            file_size: 0,
+            checksum: 0,
+        }
+    }
+
+    #[test]
+    fn routing_falls_back_for_overlap_or_interleaved_levels() {
+        let a = record(1, b"a", b"c");
+        let b = record(1, b"c", b"e");
+        let l0 = record(0, b"a", b"z");
+        assert_eq!(
+            routed_l1_prefix(&[a.clone(), b.clone(), l0.clone()]),
+            Some(2)
+        );
+        assert_eq!(routed_l1_prefix(&[a.clone(), record(1, b"b", b"d")]), None);
+        assert_eq!(routed_l1_prefix(&[a, l0, b]), None);
     }
 }
