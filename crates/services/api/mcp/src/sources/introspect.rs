@@ -1666,7 +1666,11 @@ fn neo4j_meta(
                                 .unwrap_or_default();
                             let p = FieldProfile {
                                 types,
-                                presence_ratio: (n > 0).then(|| present as f64 / n as f64),
+                                presence_ratio: if n == 0 {
+                                    None
+                                } else {
+                                    Some(present as f64 / n as f64)
+                                },
                                 null_ratio: (n > 0).then_some(0.0),
                                 samples: n,
                                 ..Default::default()
