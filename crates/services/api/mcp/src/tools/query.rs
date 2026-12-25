@@ -811,6 +811,56 @@ fn parse_memory_type(args: &J) -> Result<Option<&'static str>, String> {
     }
 }
 
+/// Zero-dependency BPE-aware token estimator tuned for JSON recall items:
+/// prose words split into ~4-char subwords, digits/hex runs into ~2-char chunks,
+/// structural JSON punctuation counts individually, and multibyte UTF-8 chars
+/// count at ~1 token per 2 bytes. More accurate than flat `bytes / 4` when
+/// KOIDs, punctuation, or non-ASCII text dominate the response.
+pub(crate) fn count_tokens_approx(text: &str) -> usize {
+    let mut tokens = 0usize;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c.is_ascii_whitespace() {
+            continue;
+        }
+        if c.is_ascii_hexdigit() || c.is_ascii_digit() {
+            let mut len = 1usize;
+            while let Some(&next) = chars.peek() {
+                if next.is_ascii_hexdigit() || next.is_ascii_digit() {
+                    len += 1;
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            // If purely numeric or long hex (like a 32-char KOID), ~2 chars/token;
+            // short identifiers fall back to ~4 chars/token.
+            tokens += if len >= 8 {
+                len.div_ceil(2)
+            } else {
+                len.div_ceil(4)
+            };
+        } else if c.is_ascii_alphabetic() {
+            let mut len = 1usize;
+            while let Some(&next) = chars.peek() {
+                if next.is_ascii_alphanumeric() || next == '_' {
+                    len += 1;
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            tokens += len.div_ceil(4);
+        } else if c.is_ascii() {
+            // Structural JSON / punctuation characters (`{`, `}`, `:`, `"`, `,`, etc.).
+            tokens += 1;
+        } else {
+            tokens += c.len_utf8().div_ceil(2);
+        }
+    }
+    tokens
+}
+
 /// Boost candidates connected via `relationships` to another positive-scoring
 /// candidate in the same recall pool (`+0.05 * max_neighbor_score`). Purely
 /// in-memory with zero extra I/O.
@@ -973,8 +1023,8 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
             (c.koid.to_hex(), side("claim_a"), side("claim_b"))
         })
         .collect();
-    let budget = max_tokens * 4; // ~4 bytes per token
-                                 // AG-33: agents may filter by trust class; untrusted content is fenced
+    let budget = max_tokens;
+    // AG-33: agents may filter by trust class; untrusted content is fenced
     let fence = Fence::new();
     let (mut items, mut used, mut truncated, mut seen) = (Vec::new(), 2usize, false, Vec::new());
     for hit in hits {
@@ -1039,7 +1089,7 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
             "conflicts": open.iter().filter(|(_, a, b)| *a == koid || *b == koid).map(|(c, _, _)| c).collect::<Vec<_>>(),
             "related": ko.relationships.iter().take(5).map(|r| json!({"rel_type": r.rel_type, "target": r.target.to_hex()})).collect::<Vec<_>>(),
         });
-        let size = item.to_string().len() + 1;
+        let size = count_tokens_approx(&item.to_string()) + 1;
         if used + size > budget {
             truncated = true;
             break;
@@ -1059,8 +1109,14 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
     if !open.is_empty() {
         crate::observability::record_recall(crate::observability::RecallOutcome::Conflict);
     }
-    let mut out =
-        json!({ "query": query, "semantic": semantic, "items": items, "truncated": truncated });
+    let mut out = json!({
+        "query": query,
+        "semantic": semantic,
+        "items": items,
+        "truncated": truncated,
+        "tokens_used": used,
+        "token_budget": max_tokens,
+    });
     // AG-33: the fence this response used, so a caller can strip it exactly
     out["fence"] = fence.json();
     if let Some(note) = semantic_note {
@@ -2241,5 +2297,25 @@ mod tests {
             boosted[2].ko.koid,
             aikoql_kernel::KOID::from_bytes([3u8; 16])
         );
+    }
+
+    #[test]
+    fn count_tokens_approx_handles_prose_koids_json_and_utf8() {
+        assert_eq!(count_tokens_approx(""), 0);
+        assert_eq!(count_tokens_approx("   \n\t "), 0);
+        // Simple English sentence: close to word count / subwords, not zero.
+        let prose = count_tokens_approx("AikoQL stores memories with provenance.");
+        assert!((7..=16).contains(&prose), "prose tokens={prose}");
+        // A 32-hex KOID tokenizes far more densely than bytes/4 (8).
+        let koid_tok = count_tokens_approx("01a2ad94f9670000000000000000a9c9");
+        assert!(koid_tok >= 14, "koid tokens={koid_tok}");
+        // JSON structure counts punctuation realistically.
+        let json_item = r#"{"koid":"01a2ad94f9670000000000000000a9c9","status":"asserted"}"#;
+        assert!(
+            count_tokens_approx(json_item) > json_item.len() / 4,
+            "JSON should count more tokens than flat bytes/4"
+        );
+        // Multibyte UTF-8 text is counted non-trivially.
+        assert!(count_tokens_approx("日本語メモリ") >= 6);
     }
 }
