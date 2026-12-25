@@ -1,4 +1,7 @@
 {{- if .Values.proxy.enabled -}}
+{{- if not .Values.proxy.shards -}}
+{{- fail "proxy.shards must contain at least one shard group when proxy.enabled is true" -}}
+{{- end -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -12,6 +15,7 @@ data:
     max_body_bytes = {{ .Values.proxy.maxBodyBytes }}
     timeout_ms = {{ .Values.proxy.timeoutMs }}
     max_retries = {{ .Values.proxy.maxRetries }}
+    max_connections = {{ .Values.proxy.maxConnections }}
     {{- range .Values.proxy.shards }}
 
     [[shards]]
@@ -48,9 +52,12 @@ spec:
       annotations:
         checksum/proxy-config: {{ toYaml .Values.proxy | sha256sum }}
     spec:
+      automountServiceAccountToken: false
       terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
       securityContext:
         runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: aikoql-proxy
           image: "{{ .Values.proxy.image.repository }}:{{ .Values.proxy.image.tag }}"
@@ -62,12 +69,15 @@ spec:
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
           livenessProbe:
             httpGet:
               path: /proxy/healthz
               port: http
             initialDelaySeconds: 5
             periodSeconds: 10
+          # /proxy/healthz is a process-alive readiness probe (does not probe shard reachability).
           readinessProbe:
             httpGet:
               path: /proxy/healthz

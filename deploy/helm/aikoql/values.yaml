@@ -52,9 +52,12 @@ resources: {}
 nodeSelector: {}
 tolerations: []
 
-# Option A: optional tenant-routed cluster proxy (aikoql-proxy) in front of
-# one or more HA shard groups. Disabled by default so existing single-group
-# HA deployments are unchanged. Terminate TLS at your Ingress / mTLS mesh.
+# Option A (experimental): optional tenant-routed cluster proxy (aikoql-proxy)
+# in front of one or more HA shard groups. Disabled by default so existing
+# single-group HA deployments are unchanged.
+# NOTE: aikoql-proxy currently speaks plaintext HTTP/1.1 — terminate TLS in a
+# sidecar/service mesh (do not point plaintext directly at a TLS-only port)
+# and build your image with `cargo build --release -p aikoql-proxy`.
 proxy:
   enabled: false
   replicas: 2
@@ -66,11 +69,14 @@ proxy:
   maxBodyBytes: 8388608
   timeoutMs: 15000
   maxRetries: 2
+  maxConnections: 256
   # Each entry maps a shard id to the host:port addresses of its HA replica group.
-  # Example:
+  # Required when enabled. Example (via headless Service DNS):
   # shards:
   #   - id: shard-0
-  #     addrs: ["aikoql-0.aikoql:4318", "aikoql-1.aikoql:4318"]
+  #     addrs:
+  #       - "aikoql-0.aikoql-headless.default.svc:4318"
+  #       - "aikoql-1.aikoql-headless.default.svc:4318"
   shards: []
   # Optional explicit tenant -> shard id pins (e.g. dedicated enterprise tenants).
   tenantOverrides: {}
