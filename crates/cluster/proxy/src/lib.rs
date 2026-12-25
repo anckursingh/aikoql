@@ -126,9 +126,9 @@ fn valid_host_port(addr: &str) -> bool {
         && !addr.contains('/')
         && !addr.contains('@')
         && !addr.chars().any(|c| c.is_whitespace() || c.is_control())
-        && addr.rsplit_once(':').is_some_and(|(h, p)| {
-            !h.is_empty() && p.parse::<u16>().is_ok_and(|port| port > 0)
-        })
+        && addr
+            .rsplit_once(':')
+            .is_some_and(|(h, p)| !h.is_empty() && p.parse::<u16>().is_ok_and(|port| port > 0))
 }
 
 pub struct ProxyRouter {
@@ -267,7 +267,10 @@ fn json_error(status: u16, reason: &str, msg: &str) -> Vec<u8> {
     .into_bytes()
 }
 
-fn read_http_request(stream: &mut TcpStream, max_body: usize) -> Result<HttpRequest, (u16, String)> {
+fn read_http_request(
+    stream: &mut TcpStream,
+    max_body: usize,
+) -> Result<HttpRequest, (u16, String)> {
     let mut buf = Vec::with_capacity(4096);
     let mut tmp = [0u8; 4096];
     let header_end = loop {
@@ -654,11 +657,9 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         thread::spawn(move || {
-            for incoming in listener.incoming().take(6) {
-                if let Ok(stream) = incoming {
-                    let r = router.clone();
-                    thread::spawn(move || handle_connection(r, stream));
-                }
+            for stream in listener.incoming().take(6).flatten() {
+                let r = router.clone();
+                thread::spawn(move || handle_connection(r, stream));
             }
         });
         addr
@@ -682,7 +683,9 @@ mod tests {
             id: "s0".into(),
             addrs: vec!["127.0.0.1:9001".into()],
         }]);
-        bad_ovr.tenant_overrides.insert("acme".into(), "missing".into());
+        bad_ovr
+            .tenant_overrides
+            .insert("acme".into(), "missing".into());
         assert!(bad_ovr.validate().is_err());
     }
 
@@ -700,7 +703,10 @@ mod tests {
         ]);
         cfg.tenant_overrides.insert("vip".into(), "s1".into());
         let router = ProxyRouter::new(cfg).unwrap();
-        assert_eq!(router.shard_for_tenant("acme"), router.shard_for_tenant("acme"));
+        assert_eq!(
+            router.shard_for_tenant("acme"),
+            router.shard_for_tenant("acme")
+        );
         assert_eq!(router.shard_for_tenant("vip").unwrap(), 1);
         assert!(router.shard_for_tenant("../evil").is_err());
     }

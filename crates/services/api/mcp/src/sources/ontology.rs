@@ -425,6 +425,8 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
                 | "tenant"
                 | "subject"
                 | "roles"
+                | "confine_paths"
+                | "run_id"
         ) {
             return Err(format!(
                 "{INVALID}unknown argument '{key}' (use preview: false to publish; accepted: sources, preview, merges, identities, relationships, assertions, fingerprints, expected_version, tenant)"

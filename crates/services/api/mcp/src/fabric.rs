@@ -717,13 +717,25 @@ mod tests {
             ("GET", "/fabric/v1/data-products/dp.nyc360/versions"),
             ("POST", "/fabric/v1/data-products/dp.nyc360/versions"),
             ("GET", "/fabric/v1/data-products/dp.nyc360/versions/1"),
-            ("GET", "/fabric/v1/data-products/dp.nyc360/versions/1/manifest"),
-            ("GET", "/fabric/v1/data-products/dp.nyc360/versions/1/certifications"),
-            ("POST", "/fabric/v1/data-products/dp.nyc360/versions/1/certifications"),
+            (
+                "GET",
+                "/fabric/v1/data-products/dp.nyc360/versions/1/manifest",
+            ),
+            (
+                "GET",
+                "/fabric/v1/data-products/dp.nyc360/versions/1/certifications",
+            ),
+            (
+                "POST",
+                "/fabric/v1/data-products/dp.nyc360/versions/1/certifications",
+            ),
             ("GET", "/fabric/v1/certifications/cert-1"),
             ("POST", "/fabric/v1/certifications/cert-1/revoke"),
             ("GET", "/fabric/v1/registry/resources/ndg.registry/versions"),
-            ("GET", "/fabric/v1/registry/resources/ndg.registry/versions/2/manifest"),
+            (
+                "GET",
+                "/fabric/v1/registry/resources/ndg.registry/versions/2/manifest",
+            ),
             ("GET", "/fabric/v1/insights/check-results"),
             ("GET", "/fabric/v1/insights/findings"),
         ] {
@@ -748,14 +760,27 @@ mod tests {
             ("GET", "/fabric/v1/data-products/dp.a/versions/01/manifest"),
             ("GET", "/fabric/v1/data-products/dp.a/versions/-1/manifest"),
             ("GET", "/fabric/v1/data-products/dp.a/versions/abc/manifest"),
-            ("GET", "/fabric/v1/data-products/dp.a/versions/1/manifest/extra"),
+            (
+                "GET",
+                "/fabric/v1/data-products/dp.a/versions/1/manifest/extra",
+            ),
             ("GET", "/fabric/v1/certifications/cert-1/extra"),
-            ("GET", "/fabric/v1/registry/resources/ndg.registry/versions/0"),
+            (
+                "GET",
+                "/fabric/v1/registry/resources/ndg.registry/versions/0",
+            ),
             ("POST", "/fabric/v1/registry/promotion-candidates"),
-            ("POST", "/fabric/v1/registry/promotion-candidates/cand-1/promote"),
+            (
+                "POST",
+                "/fabric/v1/registry/promotion-candidates/cand-1/promote",
+            ),
         ] {
             assert!(!allowed(method, route), "expected block: {method} {route}");
         }
-        assert!(target("http://127.0.0.1:8088", "/fabric/v1/data-products?token=secret").is_none());
+        assert!(target(
+            "http://127.0.0.1:8088",
+            "/fabric/v1/data-products?token=secret"
+        )
+        .is_none());
     }
 }
