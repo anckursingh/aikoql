@@ -208,11 +208,21 @@ export function OntologyPanel({ tenant, onNotify }: OntologyPanelProps) {
     obj.ontology && typeof obj.ontology === "object"
       ? (obj.ontology as Record<string, unknown>)
       : obj;
+  const ontologyProps =
+    ontology.properties &&
+    typeof ontology.properties === "object" &&
+    !Array.isArray(ontology.properties)
+      ? (ontology.properties as Record<string, unknown>)
+      : ontology;
 
-  const classes = Array.isArray(ontology.classes)
+  const classes = Array.isArray(ontologyProps.classes)
+    ? (ontologyProps.classes as Record<string, unknown>[])
+    : Array.isArray(ontology.classes)
     ? (ontology.classes as Record<string, unknown>[])
     : [];
-  const relationships = Array.isArray(ontology.relationships)
+  const relationships = Array.isArray(ontologyProps.relationships)
+    ? (ontologyProps.relationships as Record<string, unknown>[])
+    : Array.isArray(ontology.relationships)
     ? (ontology.relationships as Record<string, unknown>[])
     : [];
 
