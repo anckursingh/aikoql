@@ -234,9 +234,11 @@ fn detect_secret(text: &str) -> Option<SecretKind> {
     // API keys: common patterns. "sk-" matches on a word boundary —
     // "disk-", "task-" etc. must not trigger it.
     let lower = text.to_lowercase();
-    let sk_api_key = lower
-        .match_indices("sk-")
-        .any(|(i, _)| i == 0 || !lower[..i].chars().last().unwrap_or('a').is_alphanumeric());
+    let sk_api_key = lower.match_indices("sk-").any(|(i, _)| {
+        i == 0
+            || !lower[..i].chars().last().unwrap_or('a').is_alphanumeric()
+            || (i >= 2 && matches!(&lower[i - 2..i], "\\n" | "\\r" | "\\t"))
+    });
     if sk_api_key && text.len() > 20 {
         return Some(SecretKind::ApiKey);
     }
