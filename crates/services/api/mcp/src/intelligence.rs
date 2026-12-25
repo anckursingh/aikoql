@@ -265,7 +265,7 @@ pub(crate) fn studio_ask(
     let evidence = || {
         ensure_same_caller(caller, &reauthorize()?)?;
         let head = execution::journal_head(kernel)?;
-        let result = document_evidence::answer(
+        let mut result = document_evidence::answer(
             kernel,
             caller,
             &request.question,
@@ -277,13 +277,39 @@ pub(crate) fn studio_ask(
         if execution::journal_head(kernel)? != head {
             return Err("CONTEXT_CHANGED: data or policy changed during retrieval; retry".into());
         }
+        let redacted_count = count_redacted_markers(&result["evidence"]);
+        result["boundary"] = serde_json::json!({
+            "rows_sent_externally": 0,
+            "secrets_redacted": redacted_count,
+            "prompt_bytes_sent": 0,
+            "mode": "evidence_only",
+            "verified_cache_hit": false,
+            "repair_attempts": 0,
+            "ontology_version": serde_json::Value::Null,
+            "context_snapshot_id": serde_json::Value::Null,
+        });
         Ok(result)
     };
     if request.evidence_only || request.mode == Some(StudioAskMode::Documents) {
         return evidence();
     }
-    let has_ontology = crate::http::registry_for(caller.tenant.as_deref())
-        .is_some_and(|registry| registry.identity().is_some());
+    let ontology_opt = crate::http::registry_for(caller.tenant.as_deref())
+        .filter(|registry| registry.identity().is_some());
+    let has_ontology = ontology_opt.is_some();
+    if let Some(ontology) = ontology_opt.as_ref() {
+        if let Some(cached_query) =
+            lookup_verified_query(kernel, caller, &request.question, ontology)
+        {
+            return execute_verified_query(
+                kernel,
+                caller,
+                &request.question,
+                &cached_query,
+                ontology,
+                &reauthorize,
+            );
+        }
+    }
     let has_model = crate::chat::client::runtime_config().is_some();
     if !has_ontology || !has_model {
         if request.mode.is_none() {
@@ -329,10 +355,20 @@ fn preview_request(
     load_current_ontology: impl Fn() -> Result<std::sync::Arc<crate::OntologyRegistry>, String>,
 ) -> Result<serde_json::Value, String> {
     let context = context::build_context(kernel, caller, ontology)?;
-    let generated = generate_query(request, &context, model)?;
+    let (generated, gen_meta) = generate_query(request, &context, model)?;
     let current_ontology = load_current_ontology()?;
     ensure_context_current(kernel, caller, &context, &current_ontology)?;
     let request_id = make_request_id(request, &context.snapshot_id);
+    let boundary = serde_json::json!({
+        "rows_sent_externally": 0,
+        "secrets_redacted": 0,
+        "prompt_bytes_sent": gen_meta.prompt_bytes_sent,
+        "mode": "schema_only",
+        "verified_cache_hit": false,
+        "repair_attempts": gen_meta.repair_attempts,
+        "ontology_version": context.ontology_version,
+        "context_snapshot_id": context.snapshot_id,
+    });
     match generated.intent.operation {
         IntentOperation::Read => {
             let query = generated
@@ -366,9 +402,10 @@ fn preview_request(
                 response["execution"] = executed.summary;
                 response["evidence"] = serde_json::json!(executed.evidence);
                 response["warnings"] = serde_json::json!(executed.warnings);
+                response["boundary"] = boundary;
                 return Ok(response);
             }
-            response_json(
+            let mut response = response_json(
                 request,
                 generated,
                 request_id,
@@ -383,32 +420,42 @@ fn preview_request(
                     "explain": explain,
                 }),
                 None,
-            )
+            )?;
+            response["boundary"] = boundary;
+            Ok(response)
         }
-        IntentOperation::Ambiguous => response_json(
-            request,
-            generated,
-            request_id,
-            &context,
-            "refused",
-            serde_json::json!({"valid": false, "read_only": null}),
-            Some(serde_json::json!({
-                "code": "CLARIFICATION_STATE_UNAVAILABLE",
-                "message": "Rephrase the question; caller-bound clarification state is not available yet."
-            })),
-        ),
-        IntentOperation::Unsupported => response_json(
-            request,
-            generated,
-            request_id,
-            &context,
-            "refused",
-            serde_json::json!({"valid": false, "read_only": false}),
-            Some(serde_json::json!({
-                "code": "UNSUPPORTED_INTENT",
-                "message": "This request is outside the supported read-only query surface."
-            })),
-        ),
+        IntentOperation::Ambiguous => {
+            let mut response = response_json(
+                request,
+                generated,
+                request_id,
+                &context,
+                "refused",
+                serde_json::json!({"valid": false, "read_only": null}),
+                Some(serde_json::json!({
+                    "code": "CLARIFICATION_STATE_UNAVAILABLE",
+                    "message": "Rephrase the question; caller-bound clarification state is not available yet."
+                })),
+            )?;
+            response["boundary"] = boundary;
+            Ok(response)
+        }
+        IntentOperation::Unsupported => {
+            let mut response = response_json(
+                request,
+                generated,
+                request_id,
+                &context,
+                "refused",
+                serde_json::json!({"valid": false, "read_only": false}),
+                Some(serde_json::json!({
+                    "code": "UNSUPPORTED_INTENT",
+                    "message": "This request is outside the supported read-only query surface."
+                })),
+            )?;
+            response["boundary"] = boundary;
+            Ok(response)
+        }
     }
 }
 
@@ -491,11 +538,16 @@ fn validate_request_options(request: &contracts::IntelligenceRequest) -> Result<
     Ok(())
 }
 
+struct GenerationMeta {
+    prompt_bytes_sent: usize,
+    repair_attempts: u8,
+}
+
 fn generate_query(
     request: &contracts::IntelligenceRequest,
     context: &context::ContextSnapshot,
     model: &dyn Generate,
-) -> Result<GeneratedQuery, String> {
+) -> Result<(GeneratedQuery, GenerationMeta), String> {
     let prompt = generation_prompt(
         &request.question,
         context,
@@ -503,15 +555,269 @@ fn generate_query(
         request.locale.as_deref(),
         request.time_zone.as_deref(),
     )?;
+    let mut prompt_bytes_sent = prompt.system.len() + prompt.user.len();
     let reply = {
         let _permit = GENERATION_GATE.try_acquire()?;
         model
             .generate_with_system(&prompt.system, &prompt.user)
             .map_err(|error| format!("intelligence provider failed: {error}"))?
     };
-    let generated = parse_generated_output(&reply)?;
+    let first_err = match parse_generated_output(&reply)
+        .and_then(|g| validate_intent_against_context(&g.intent, context).map(|()| g))
+    {
+        Ok(generated) => {
+            return Ok((
+                generated,
+                GenerationMeta {
+                    prompt_bytes_sent,
+                    repair_attempts: 0,
+                },
+            ));
+        }
+        Err(err) => err,
+    };
+    // One-shot schema-only self-repair: send only the sanitized rejection reason,
+    // never database rows or unadvertised schema identifiers.
+    let repair_user = format!(
+        "{}\n\n[SELF-REPAIR]\nThe previous JSON output was rejected: {first_err}\nReturn ONE corrected JSON object matching the required schema only.",
+        prompt.user
+    );
+    prompt_bytes_sent += prompt.system.len() + repair_user.len();
+    let repaired_reply = {
+        let _permit = GENERATION_GATE.try_acquire()?;
+        model
+            .generate_with_system(&prompt.system, &repair_user)
+            .map_err(|error| format!("intelligence provider failed: {error}"))?
+    };
+    let generated = parse_generated_output(&repaired_reply)?;
     validate_intent_against_context(&generated.intent, context)?;
-    Ok(generated)
+    Ok((
+        generated,
+        GenerationMeta {
+            prompt_bytes_sent,
+            repair_attempts: 1,
+        },
+    ))
+}
+
+const VERIFIED_QUERY_TYPE: &str = "aikoql:verified_query";
+
+fn count_redacted_markers(evidence: &serde_json::Value) -> usize {
+    let text = evidence.to_string();
+    text.matches("[REDACTED:").count()
+}
+
+fn normalize_question(question: &str) -> String {
+    question
+        .trim()
+        .trim_end_matches('?')
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn lookup_verified_query(
+    kernel: &Kernel,
+    caller: &Subject,
+    question: &str,
+    ontology: &crate::OntologyRegistry,
+) -> Option<String> {
+    let norm = normalize_question(question);
+    if norm.is_empty() {
+        return None;
+    }
+    let ontology_version = ontology
+        .identity()
+        .map(|id| id.version.to_string())
+        .unwrap_or_default();
+    let items = kernel.scan_by_type(caller, VERIFIED_QUERY_TYPE).ok()?;
+    let mut best: Option<(u64, String)> = None;
+    for ko in items {
+        if ko.metadata.tenant != caller.tenant {
+            continue;
+        }
+        let q_norm = match ko.properties.get("normalized_question") {
+            Some(aikoql_kernel::Value::Text(s)) => s.as_str(),
+            _ => continue,
+        };
+        if q_norm != norm {
+            continue;
+        }
+        let ver = match ko.properties.get("ontology_version") {
+            Some(aikoql_kernel::Value::Text(s)) => s.as_str(),
+            _ => "",
+        };
+        if !ontology_version.is_empty() && ver != ontology_version {
+            continue;
+        }
+        let Some(aikoql_kernel::Value::Text(query)) = ko.properties.get("query") else {
+            continue;
+        };
+        if best.as_ref().is_none_or(|(ts, _)| ko.commit_ts >= *ts) {
+            best = Some((ko.commit_ts, query.clone()));
+        }
+    }
+    best.map(|(_, q)| q)
+}
+
+fn execute_verified_query(
+    kernel: &Kernel,
+    caller: &Subject,
+    question: &str,
+    query: &str,
+    ontology: &crate::OntologyRegistry,
+    reauthorize: &impl Fn() -> Result<Subject, String>,
+) -> Result<serde_json::Value, String> {
+    ensure_same_caller(caller, &reauthorize()?)?;
+    let request = contracts::IntelligenceRequest {
+        schema_version: contracts::SCHEMA_VERSION.to_string(),
+        mode: contracts::QueryMode::Execute,
+        question: question.to_string(),
+        response_format: Some(contracts::ResponseFormat::Structured),
+        include_explain: false,
+        include_query: true,
+        max_rows: Some(100),
+        client_request_id: None,
+        locale: None,
+        time_zone: None,
+        clarification_token: None,
+        clarification_answers: None,
+        conversation_ref: None,
+    };
+    let context = context::build_context(kernel, caller, ontology)?;
+    preflight_query(kernel, caller, ontology, &request, query)?;
+    let explain = build_explain(kernel, caller, ontology, &request, query)
+        .map_err(|_| "verified query could not be safely explained".to_string())?;
+    let executed = execution::read(kernel, caller, ontology, &request, query, &context)?;
+    ensure_same_caller(caller, &reauthorize()?)?;
+    if executed.read_head != execution::journal_head(kernel)? {
+        return Err("CONTEXT_CHANGED: data or policy changed during execution; retry".into());
+    }
+    let request_id = make_request_id(&request, &context.snapshot_id);
+    let generated = GeneratedQuery {
+        query: Some(query.to_string()),
+        intent: GeneratedIntent {
+            summary: "Executed verified cached query".into(),
+            operation: IntentOperation::Read,
+            entities: Vec::new(),
+            properties: Vec::new(),
+            relationships: Vec::new(),
+            filters: Vec::new(),
+            temporal: None,
+            aggregation: None,
+        },
+        clarification: None,
+        diagnostic_confidence: Some(1.0),
+    };
+    let mut response = response_json(
+        &request,
+        generated,
+        request_id,
+        &context,
+        "completed",
+        serde_json::json!({"valid": true, "read_only": true, "explain": explain, "verified_cache": true}),
+        None,
+    )?;
+    response["execution"] = executed.summary;
+    response["evidence"] = serde_json::json!(executed.evidence);
+    response["warnings"] = serde_json::json!(executed.warnings);
+    response["boundary"] = serde_json::json!({
+        "rows_sent_externally": 0,
+        "secrets_redacted": 0,
+        "prompt_bytes_sent": 0,
+        "mode": "verified_cache",
+        "verified_cache_hit": true,
+        "repair_attempts": 0,
+        "ontology_version": context.ontology_version,
+        "context_snapshot_id": context.snapshot_id,
+    });
+    Ok(response)
+}
+
+pub(crate) fn verify_and_cache_query(
+    kernel: &Kernel,
+    caller: &Subject,
+    body: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let question = body
+        .get("question")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| (1..=2000).contains(&s.chars().count()))
+        .ok_or_else(|| "question must be 1-2000 characters".to_string())?;
+    let query = body
+        .get("query")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.chars().count() <= MAX_GENERATED_QUERY_CHARS)
+        .ok_or_else(|| "query is required".to_string())?;
+    let ontology = crate::http::registry_for(caller.tenant.as_deref())
+        .filter(|registry| registry.identity().is_some())
+        .ok_or_else(|| {
+            "ONTOLOGY_REQUIRED: publish an ontology before verifying queries".to_string()
+        })?;
+    let request = contracts::IntelligenceRequest {
+        schema_version: contracts::SCHEMA_VERSION.to_string(),
+        mode: contracts::QueryMode::Preview,
+        question: question.to_string(),
+        response_format: Some(contracts::ResponseFormat::Structured),
+        include_explain: false,
+        include_query: true,
+        max_rows: Some(100),
+        client_request_id: None,
+        locale: None,
+        time_zone: None,
+        clarification_token: None,
+        clarification_answers: None,
+        conversation_ref: None,
+    };
+    preflight_query(kernel, caller, &ontology, &request, query)?;
+    let norm = normalize_question(question);
+    let ontology_version = ontology
+        .identity()
+        .map(|id| id.version.to_string())
+        .unwrap_or_default();
+    let mut req = aikoql_kernel::RememberRequest::create(
+        caller.clone(),
+        aikoql_kernel::Metadata {
+            type_name: VERIFIED_QUERY_TYPE.to_string(),
+            tenant: caller.tenant.clone(),
+            schema_version: 1,
+            tags: vec!["verified_query".to_string()],
+        },
+    );
+    req.properties.insert(
+        "question".to_string(),
+        aikoql_kernel::Value::Text(question.to_string()),
+    );
+    req.properties.insert(
+        "normalized_question".to_string(),
+        aikoql_kernel::Value::Text(norm.clone()),
+    );
+    req.properties.insert(
+        "query".to_string(),
+        aikoql_kernel::Value::Text(query.to_string()),
+    );
+    req.properties.insert(
+        "ontology_version".to_string(),
+        aikoql_kernel::Value::Text(ontology_version.clone()),
+    );
+    req.properties.insert(
+        "verified_by".to_string(),
+        aikoql_kernel::Value::Text(caller.name.clone()),
+    );
+    let stored = kernel
+        .remember(req)
+        .map_err(|e| format!("failed to store verified query: {e}"))?;
+    Ok(serde_json::json!({
+        "koid": stored.koid.to_hex(),
+        "question": question,
+        "normalized_question": norm,
+        "query": query,
+        "ontology_version": ontology_version,
+        "verified": true,
+    }))
 }
 
 fn validate_intent_against_context(

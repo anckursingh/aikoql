@@ -590,6 +590,19 @@ fn route_inner(
             crate::audit::audit_log(db_path, &caller.name, "intelligence_ask", outcome, "");
             result
         }
+        ("POST", "/api/v1/intelligence/verify") => {
+            need_auth()?;
+            let caller = intelligence_subject()?;
+            let input = intelligence_request_body(body)?;
+            let result = crate::intelligence::verify_and_cache_query(k, &caller, &input);
+            let outcome = if result.is_ok() {
+                "verified"
+            } else {
+                "refused"
+            };
+            crate::audit::audit_log(db_path, &caller.name, "intelligence_verify", outcome, "");
+            result
+        }
         ("GET", "/api/v1/chat/status") => {
             need_auth()?;
             Ok(crate::chat::chat_status())

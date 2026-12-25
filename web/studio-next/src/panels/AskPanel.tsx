@@ -7,6 +7,9 @@ import {
   FileText,
   MessageSquare,
   Settings2,
+  CheckCircle2,
+  Lock,
+  Zap,
 } from "lucide-react";
 import { apiGet, apiPost } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -19,6 +22,17 @@ type AskMode = "smart" | "evidence" | "chat";
 
 interface AskPanelProps {
   tenant: string;
+}
+
+interface BoundaryReceipt {
+  rows_sent_externally?: number;
+  secrets_redacted?: number;
+  prompt_bytes_sent?: number;
+  mode?: string;
+  verified_cache_hit?: boolean;
+  repair_attempts?: number;
+  ontology_version?: string | null;
+  context_snapshot_id?: string | null;
 }
 
 interface AskTurn {
@@ -35,6 +49,8 @@ export function AskPanel({ tenant }: AskPanelProps) {
   const [showModelConfig, setShowModelConfig] = useState(false);
   const [turns, setTurns] = useState<AskTurn[]>([]);
   const [asking, setAsking] = useState(false);
+  const [verifyingKey, setVerifyingKey] = useState<string | null>(null);
+  const [verifiedMsg, setVerifiedMsg] = useState<Record<string, string>>({});
   const requestSeqRef = useRef(0);
   const statusSeqRef = useRef(0);
   const mountedRef = useRef(true);
@@ -50,8 +66,35 @@ export function AskPanel({ tenant }: AskPanelProps) {
     // Invalidate any in-flight request from the previous tenant and clear prior turns.
     requestSeqRef.current += 1;
     setTurns([]);
+    setVerifiedMsg({});
+    setVerifyingKey(null);
     setAsking(false);
   }, [tenant]);
+
+  const verifyQuery = async (turnKey: string, q: string, aql: string) => {
+    setVerifyingKey(turnKey);
+    const headers = tenant ? { "X-Aikoql-Tenant": tenant } : undefined;
+    try {
+      await apiPost(
+        "/api/v1/intelligence/verify",
+        { question: q, query: aql },
+        { headers, skipAuthRedirect: true }
+      );
+      if (!mountedRef.current) return;
+      setVerifiedMsg((prev) => ({
+        ...prev,
+        [turnKey]: "Cached — future asks run at 0 LLM tokens",
+      }));
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setVerifiedMsg((prev) => ({
+        ...prev,
+        [turnKey]: err instanceof Error ? err.message : "Could not verify query",
+      }));
+    } finally {
+      if (mountedRef.current) setVerifyingKey(null);
+    }
+  };
 
   const refreshStatus = useCallback(() => {
     const seq = ++statusSeqRef.current;
@@ -250,15 +293,28 @@ export function AskPanel({ tenant }: AskPanelProps) {
               t.result && typeof t.result === "object"
                 ? (t.result as Record<string, unknown>)
                 : null;
+            const genObj =
+              obj &&
+              obj.generated_query &&
+              typeof obj.generated_query === "object"
+                ? (obj.generated_query as Record<string, unknown>)
+                : null;
             const query =
               obj && typeof obj.query === "string"
                 ? obj.query
+                : genObj && typeof genObj.query === "string"
+                ? genObj.query
                 : obj &&
                   obj.execution &&
                   typeof obj.execution === "object" &&
                   typeof (obj.execution as Record<string, unknown>).query === "string"
                 ? String((obj.execution as Record<string, unknown>).query)
                 : null;
+            const boundary =
+              obj && obj.boundary && typeof obj.boundary === "object"
+                ? (obj.boundary as BoundaryReceipt)
+                : null;
+            const turnKey = `${i}-${t.question}`;
             const answerText =
               obj && typeof obj.answer === "string" ? obj.answer : null;
 
@@ -271,8 +327,40 @@ export function AskPanel({ tenant }: AskPanelProps) {
                   <span className="text-sm font-medium text-[var(--text-strong)]">
                     {t.question}
                   </span>
-                  {renderBadge(t.mode)}
+                  <div className="flex items-center gap-1.5">
+                    {boundary?.verified_cache_hit && (
+                      <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                        <Zap className="h-3 w-3" /> verified cache · 0 tokens
+                      </span>
+                    )}
+                    {renderBadge(t.mode)}
+                  </div>
                 </div>
+                {boundary && (
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-[var(--border)] bg-[var(--bg)]/60 px-4 py-1.5 text-[10px] text-[var(--muted)]">
+                    <span className="inline-flex items-center gap-1 font-medium text-emerald-700 dark:text-emerald-300">
+                      <Lock className="h-3 w-3" />
+                      {boundary.rows_sent_externally ?? 0} rows sent externally
+                    </span>
+                    <span>
+                      Prompt: {boundary.prompt_bytes_sent ?? 0} B
+                    </span>
+                    <span>
+                      Redacted: {boundary.secrets_redacted ?? 0}
+                    </span>
+                    {boundary.repair_attempts ? (
+                      <span>Self-repairs: {boundary.repair_attempts}</span>
+                    ) : null}
+                    {boundary.ontology_version && (
+                      <span>Ontology v{boundary.ontology_version}</span>
+                    )}
+                    {boundary.context_snapshot_id && (
+                      <span className="font-mono">
+                        snap {boundary.context_snapshot_id.slice(0, 10)}
+                      </span>
+                    )}
+                  </div>
+                )}
                 <div className="space-y-2.5 p-4">
                   {t.error ? (
                     <div className="flex items-start gap-2 text-xs text-[var(--red)]">
@@ -287,13 +375,31 @@ export function AskPanel({ tenant }: AskPanelProps) {
                         </div>
                       )}
                       {query && (
-                        <div className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2">
-                          <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--muted)]">
-                            Generated AikoQL Query
+                        <div className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2 space-y-1.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+                              Generated AikoQL Query
+                            </div>
+                            {!boundary?.verified_cache_hit && (
+                              <button
+                                type="button"
+                                disabled={verifyingKey === turnKey}
+                                onClick={() => void verifyQuery(turnKey, t.question, query)}
+                                className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[10px] font-medium text-[var(--text)] hover:border-emerald-500/50 hover:text-emerald-700 dark:hover:text-emerald-300 cursor-pointer disabled:opacity-50"
+                              >
+                                <CheckCircle2 className="h-3 w-3" />
+                                {verifyingKey === turnKey ? "Verifying..." : "Verify & Cache"}
+                              </button>
+                            )}
                           </div>
-                          <code className="font-mono text-xs text-[var(--accent)]">
+                          <code className="block font-mono text-xs text-[var(--accent)] break-all">
                             {query}
                           </code>
+                          {verifiedMsg[turnKey] && (
+                            <div className="text-[10px] text-emerald-700 dark:text-emerald-300">
+                              {verifiedMsg[turnKey]}
+                            </div>
+                          )}
                         </div>
                       )}
                       {(() => {
