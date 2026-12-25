@@ -3,7 +3,7 @@
  "api_major": 1,
  "minimum_server_version": "0.5.2",
  "server_version": "0.5.2",
- "digest": "sha256:ae840ba9f8472d25f94e600df7f6163395c507949dc4f9f140fdd5cdc05bf355",
+ "digest": "sha256:d016e538699d6491b552068835c2068abdaa4a59799ea5de6e6a73e005f2fe55",
  "tools": [
   {
    "name": "abi_version",
@@ -2997,11 +2997,11 @@
   },
   {
    "name": "recall",
-   "description": "Hybrid text + semantic search over current knowledge with status, authority, trust, provenance, and open conflicts (fits max_tokens). Untrusted content (tool_output, web, document, undeclared) is fenced with fence.nonce.",
+   "description": "Hybrid text + semantic recall with status, memory_type, authority, trust, provenance, conflicts (fits max_tokens). Untrusted content is nonce-fenced.",
    "inputSchema": {
     "properties": {
      "fusion": {
-      "description": "Default: vector when the query could be embedded, else text. rrf adds keyword matching — useful for exact identifiers",
+      "description": "Default: vector if embedded else text; rrf adds keywords",
       "enum": [
        "vector",
        "text",
@@ -3009,16 +3009,30 @@
       ],
       "type": "string"
      },
+     "graph_boost": {
+      "description": "Boost linked hits in pool (default true without fusion)",
+      "type": "boolean"
+     },
      "k": {
-      "description": "Most items to return (default 10, max 50)",
+      "description": "Max items (default 10, max 50)",
       "type": "integer"
      },
      "max_tokens": {
-      "description": "Answer budget in tokens (default 2000, estimated at ~4 bytes/token)",
+      "description": "Token budget (default 2000)",
       "type": "integer"
      },
+     "memory_type": {
+      "description": "Memory layer filter",
+      "enum": [
+       "working",
+       "episodic",
+       "semantic",
+       "procedural"
+      ],
+      "type": "string"
+     },
      "query": {
-      "description": "What to recall, in natural language",
+      "description": "Natural-language query",
       "type": "string"
      },
      "subject": {
@@ -3030,7 +3044,7 @@
       "type": "string"
      },
      "wait_for_freshness_ms": {
-      "description": "Wait up to this long for just-written knowledge to be indexed (default 1000)",
+      "description": "Freshness wait ms (default 1000)",
       "type": "integer"
      }
     },

@@ -542,8 +542,8 @@ fn https_accept(
 }
 
 /// Build graph JSON: { nodes: [...], edges: [...] }.
-/// Query params: ?koid=<hex> to center on a node, &detail=1 for properties.
-/// Without koid, returns all heads + their outbound relationships.
+/// Query params: ?koid=<hex> to center on a node (direct point read + immediate outbound neighbors), &detail=1 for properties.
+/// Without koid, returns a paginated slice of heads (`?limit=200&offset=0`, clamped 1..=2000) + their outbound relationships, plus `total`/`offset`/`limit`/`truncated`.
 pub(crate) fn graph_api(k: &Kernel, path: &str, subject: &Subject) -> Result<String, String> {
     let mut center_koid: Option<KOID> = None;
     let mut detail = false;
@@ -603,62 +603,77 @@ pub(crate) fn graph_api(k: &Kernel, path: &str, subject: &Subject) -> Result<Str
         );
     }
 
-    let heads = k.scan_heads().map_err(|e| format!("scan: {}", e))?;
     let mut nodes: Vec<J> = Vec::new();
     let mut edges: Vec<J> = Vec::new();
     let mut nodes_added: HashSet<String> = HashSet::new(); // to avoid duplicate nodes
     let mut edges_done: HashSet<(String, String)> = HashSet::new(); // to avoid duplicate edges
     let mut edge_counts: HashMap<String, usize> = HashMap::new();
-
-    // Collect all heads (non-deleted), optionally filtered by tenant and type.
-    let mut head_koids: Vec<KOID> = Vec::new();
     let mut hidden_document_objects = 0usize;
-    for (koid, _ver, _ts, state) in &heads {
-        if *state == LifecycleState::Deleted {
-            continue;
-        }
-        let ko = match k.get(browser_ctx.clone(), koid) {
-            Ok(ko) => ko,
-            Err(_) => continue,
-        };
-        if let Some(ref tf) = tenant_filter {
-            if ko.metadata.tenant.as_deref() != Some(tf.as_str()) {
-                continue;
-            }
-        }
-        // saved document objects are drawn per document (`?document=`), never all at once here
-        if type_filter.is_none()
-            && crate::tools::doc_graph::DOC_TYPES.contains(&ko.metadata.type_name.as_str())
-        {
-            hidden_document_objects += 1;
-            continue;
-        }
-        if let Some(ref tf) = type_filter {
-            if ko.metadata.type_name != *tf {
-                continue;
-            }
-        }
-        head_koids.push(*koid);
-    }
+    let total_heads: usize;
+    let truncated: bool;
+    let applied_limit: usize;
 
-    // If a center KOID is specified, start traversal from it first.
+    // When a specific KOID is requested (e.g. Inspector detail view), do a direct
+    // point read + immediate neighbor traversal instead of scanning and returning
+    // the entire database.
     let start_koids: Vec<KOID> = if let Some(c) = center_koid {
+        applied_limit = 1;
+        let mut v = Vec::new();
         if let Ok(ko) = k.get(browser_ctx.clone(), &c) {
-            if tenant_filter
-                .as_ref()
-                .is_none_or(|tf| ko.metadata.tenant.as_deref() == Some(tf.as_str()))
+            if ko.lifecycle.state != LifecycleState::Deleted
+                && tenant_filter
+                    .as_ref()
+                    .is_none_or(|tf| ko.metadata.tenant.as_deref() == Some(tf.as_str()))
             {
                 add_node_api(&mut nodes, &mut nodes_added, &ko, detail);
+                v.push(c);
             }
         }
-        let mut v = vec![c];
-        v.extend(head_koids.iter().filter(|k| **k != c).cloned());
+        total_heads = v.len();
+        truncated = false;
         v
     } else {
-        head_koids
+        let heads = k.scan_heads().map_err(|e| format!("scan: {}", e))?;
+        let mut head_koids: Vec<KOID> = Vec::new();
+        for (koid, _ver, _ts, state) in &heads {
+            if *state == LifecycleState::Deleted {
+                continue;
+            }
+            let ko = match k.get(browser_ctx.clone(), koid) {
+                Ok(ko) => ko,
+                Err(_) => continue,
+            };
+            if let Some(ref tf) = tenant_filter {
+                if ko.metadata.tenant.as_deref() != Some(tf.as_str()) {
+                    continue;
+                }
+            }
+            // saved document objects are drawn per document (`?document=`), never all at once here
+            if type_filter.is_none()
+                && crate::tools::doc_graph::DOC_TYPES.contains(&ko.metadata.type_name.as_str())
+            {
+                hidden_document_objects += 1;
+                continue;
+            }
+            if let Some(ref tf) = type_filter {
+                if ko.metadata.type_name != *tf {
+                    continue;
+                }
+            }
+            head_koids.push(*koid);
+        }
+        total_heads = head_koids.len();
+        applied_limit = doc_limit.clamp(1, 2000);
+        let page: Vec<KOID> = head_koids
+            .into_iter()
+            .skip(doc_offset)
+            .take(applied_limit)
+            .collect();
+        truncated = doc_offset.saturating_add(page.len()) < total_heads;
+        page
     };
 
-    // Phase 1: add all head nodes (respecting tenant filter).
+    // Phase 1: add all starting nodes (respecting tenant filter).
     for koid in &start_koids {
         let hex = koid.to_hex();
         if nodes_added.contains(&hex) {
@@ -734,6 +749,10 @@ pub(crate) fn graph_api(k: &Kernel, path: &str, subject: &Subject) -> Result<Str
         "tenants": tenants,
         "tenant_filter": tenant_filter,
         "hidden": {"document_objects": hidden_document_objects},
+        "total": total_heads,
+        "offset": if center_koid.is_some() { 0 } else { doc_offset },
+        "limit": applied_limit,
+        "truncated": truncated,
     })
     .to_string())
 }

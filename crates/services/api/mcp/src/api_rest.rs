@@ -238,6 +238,14 @@ const REST_TOOLS: &[(&str, &str, &str)] = &[
     ("POST", "/api/v1/ontology/adopt", "adopt_term"),
     ("POST", "/api/v1/ontology/rollback", "rollback_ontology"),
     ("POST", "/api/v1/remember", "remember"),
+    ("POST", "/api/v1/experiences/distill", "record_experience"),
+    ("POST", "/api/v1/experiences/search", "find_experiences"),
+    ("POST", "/api/v1/conflicts/resolve", "resolve_conflict"),
+    (
+        "POST",
+        "/api/v1/conflicts/resolve-by-authority",
+        "resolve_conflict_by_authority",
+    ),
     ("POST", "/api/v1/evolve", "evolve"),
     ("POST", "/api/v1/verify", "verify"),
     ("POST", "/api/v1/find-similar", "find_similar"),
@@ -621,6 +629,41 @@ fn route_inner(
         ("GET", "/api/v1/capability-manifest") => {
             need_auth()?;
             crate::tools::tool_capability_manifest(k, &args())
+        }
+        ("POST", "/api/v1/experiences/distill") => {
+            need_auth()?;
+            let mut a = args();
+            if let Some(obj) = a.as_object_mut() {
+                let has_lesson = obj
+                    .get("lesson")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|s| !s.trim().is_empty());
+                if !has_lesson {
+                    let goal = obj
+                        .get("goal")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim();
+                    let outcome = obj
+                        .get("outcome")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim();
+                    if !goal.is_empty() && !outcome.is_empty() {
+                        obj.insert(
+                            "lesson".to_string(),
+                            json!(format!("When attempting '{goal}', outcome was: {outcome}")),
+                        );
+                    }
+                }
+            }
+            audited(db_path, "record_experience", &a, |a| {
+                crate::tools::tool_record_experience(k, a)
+            })
+        }
+        ("POST", "/api/v1/experiences/search") => {
+            need_auth()?;
+            crate::tools::tool_find_experiences(k, &args())
         }
         ("POST", "/api/v1/ontology") => {
             need_auth()?;
@@ -1013,6 +1056,14 @@ fn route_inner(
         ("POST", "/api/v1/agent/find-conflicts") => {
             need_auth()?;
             tool_find_conflicts(k, &args(), db_path)
+        }
+        ("POST", "/api/v1/conflicts/resolve") => {
+            need_auth()?;
+            crate::tools::tool_resolve_conflict(k, &args())
+        }
+        ("POST", "/api/v1/conflicts/resolve-by-authority") => {
+            need_auth()?;
+            crate::tools::tool_resolve_conflict_by_authority(k, &args())
         }
         ("POST", "/api/v1/agent/find-stale") => {
             need_auth()?;

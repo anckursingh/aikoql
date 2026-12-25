@@ -39,6 +39,7 @@ import { AdminPanel } from "@/panels/AdminPanel";
 import { GraphPreviewPanel } from "@/panels/GraphPreviewPanel";
 import { FabricPanel } from "@/panels/FabricPanel";
 import { QueryGuidePanel } from "@/panels/QueryGuidePanel";
+import { MemoryPanel } from "@/panels/MemoryPanel";
 
 const THEME_KEY = "aikoql.studio.theme";
 const TENANT_KEY = "aikoql.studio-next.tenant";
@@ -56,6 +57,13 @@ const NAV_ITEMS: {
     group: "Explore & Query",
     description: "Run AIKOQL, explain plans, history & exports",
     icon: TerminalSquare,
+  },
+  {
+    id: "memory",
+    label: "Agent Memory",
+    group: "Explore & Query",
+    description: "Working, episodic, semantic, procedural memory & conflicts",
+    icon: Sparkles,
   },
   {
     id: "guide",
@@ -483,6 +491,17 @@ export function App() {
             <QueryPanel
               tenant={tenant}
               onInspectKoid={handleInspectKoid}
+              onNotify={notify}
+            />
+          )}
+          {activePanel === "memory" && (
+            <MemoryPanel
+              tenant={tenant}
+              onInspectKoid={handleInspectKoid}
+              onQuery={(q) => {
+                storageSet("aikoql.studio-next.query.draft", q);
+                navigate("query");
+              }}
               onNotify={notify}
             />
           )}

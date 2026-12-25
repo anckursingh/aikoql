@@ -69,6 +69,60 @@ impl crate::AiProvider for EmbeddingEnricher {
             confidence: None,
         })
     }
+
+    fn enrich_batch(
+        &self,
+        kos: &[&KnowledgeObject],
+        model: Option<&str>,
+    ) -> KResult<Vec<crate::EnrichmentResult>> {
+        let model_id = model.unwrap_or(&self.model);
+        let mut results: Vec<crate::EnrichmentResult> = (0..kos.len())
+            .map(|_| crate::EnrichmentResult {
+                embedding_model: None,
+                embedding: None,
+                summary: None,
+                confidence: None,
+            })
+            .collect();
+        let mut texts: Vec<String> = Vec::new();
+        let mut idxs: Vec<usize> = Vec::new();
+        for (i, ko) in kos.iter().enumerate() {
+            let text: String = ko
+                .properties
+                .values()
+                .filter_map(|v| match v {
+                    Value::Text(s) => Some(s.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            if !text.is_empty() {
+                texts.push(text);
+                idxs.push(i);
+            }
+        }
+        if texts.is_empty() {
+            return Ok(results);
+        }
+        let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+        let vecs = self.provider.embed_batch(&refs, Some(model_id))?;
+        if vecs.len() != idxs.len() {
+            return Err(KError::Store(format!(
+                "embed_batch returned {} vectors for {} inputs",
+                vecs.len(),
+                idxs.len()
+            )));
+        }
+        for (i, emb) in idxs.into_iter().zip(vecs) {
+            results[i] = crate::EnrichmentResult {
+                embedding_model: Some(model_id.to_string()),
+                embedding: Some(emb),
+                summary: None,
+                confidence: None,
+            };
+        }
+        Ok(results)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -100,11 +154,21 @@ impl EmbeddingProvider for MockEmbeddingProvider {
     fn embed(&self, _text: &str, _model: Option<&str>) -> KResult<Vec<f32>> {
         Ok(vec![0.1; self.dim])
     }
+
+    fn embed_batch(&self, texts: &[&str], _model: Option<&str>) -> KResult<Vec<Vec<f32>>> {
+        Ok(vec![vec![0.1; self.dim]; texts.len()])
+    }
 }
 
 // ---------------------------------------------------------------------------
-// OpenAiCompatible — Ollama, OpenAI, any /v1/embeddings endpoint
+// OpenAiCompatible — Ollama, OpenAI, Gemini OpenAI-compat, any /v1/embeddings
 // ---------------------------------------------------------------------------
+
+#[cfg(feature = "embedding-openai")]
+pub const OPENAI_API_BASE: &str = "https://api.openai.com";
+
+#[cfg(feature = "embedding-openai")]
+pub const GEMINI_OPENAI_BASE: &str = "https://generativelanguage.googleapis.com/v1beta/openai";
 
 #[cfg(feature = "embedding-openai")]
 pub struct OpenAiEmbeddingProvider {
@@ -115,12 +179,31 @@ pub struct OpenAiEmbeddingProvider {
 
 #[cfg(feature = "embedding-openai")]
 impl OpenAiEmbeddingProvider {
-    /// `base_url` without `/v1` — we append `/v1/embeddings`.
+    /// `base_url` without `/v1` — we append `/v1/embeddings` (unless the URL
+    /// already ends with `/openai`, where Gemini serves `/embeddings`).
     pub fn new(base_url: &str, model: &str, api_key: Option<&str>) -> Self {
         OpenAiEmbeddingProvider {
             base_url: base_url.trim_end_matches('/').to_string(),
             model: model.to_string(),
             api_key: api_key.map(|s| s.to_string()),
+        }
+    }
+
+    /// OpenAI `/v1/embeddings` endpoint (e.g. `text-embedding-3-small`).
+    pub fn openai(model: &str, api_key: &str) -> Self {
+        Self::new(OPENAI_API_BASE, model, Some(api_key))
+    }
+
+    /// Gemini OpenAI-compatible embeddings endpoint (e.g. `gemini-embedding-001`).
+    pub fn gemini(model: &str, api_key: &str) -> Self {
+        Self::new(GEMINI_OPENAI_BASE, model, Some(api_key))
+    }
+
+    fn embeddings_url(&self) -> String {
+        if self.base_url.ends_with("/openai") {
+            format!("{}/embeddings", self.base_url)
+        } else {
+            format!("{}/v1/embeddings", self.base_url)
         }
     }
 }
@@ -134,13 +217,22 @@ impl EmbeddingProvider for OpenAiEmbeddingProvider {
     }
 
     fn embed(&self, text: &str, model: Option<&str>) -> KResult<Vec<f32>> {
+        let mut out = self.embed_batch(&[text], model)?;
+        out.pop()
+            .ok_or_else(|| KError::Store("embedding response missing data[0].embedding".into()))
+    }
+
+    fn embed_batch(&self, texts: &[&str], model: Option<&str>) -> KResult<Vec<Vec<f32>>> {
+        if texts.is_empty() {
+            return Ok(Vec::new());
+        }
         let body = serde_json::json!({
             "model": model.unwrap_or(&self.model),
-            "input": text,
+            "input": texts,
         });
         let body_str = serde_json::to_string(&body)
             .map_err(|e| KError::Store(format!("json serialize: {e}")))?;
-        let url = format!("{}/v1/embeddings", self.base_url);
+        let url = self.embeddings_url();
         let mut req = ureq::post(&url).set("Content-Type", "application/json");
         if let Some(ref key) = self.api_key {
             req = req.set("Authorization", &format!("Bearer {key}"));
@@ -153,13 +245,36 @@ impl EmbeddingProvider for OpenAiEmbeddingProvider {
             .map_err(|e| KError::Store(format!("embedding read response: {e}")))?;
         let json: serde_json::Value = serde_json::from_str(&resp_str)
             .map_err(|e| KError::Store(format!("embedding parse error: {e}")))?;
-        let vec: Vec<f32> = json["data"][0]["embedding"]
+        let data = json["data"]
             .as_array()
-            .ok_or_else(|| KError::Store("embedding response missing data[0].embedding".into()))?
-            .iter()
-            .map(|v| v.as_f64().unwrap_or(0.0) as f32)
-            .collect();
-        Ok(vec)
+            .ok_or_else(|| KError::Store("embedding response missing data array".into()))?;
+        if data.len() != texts.len() {
+            return Err(KError::Store(format!(
+                "embedding batch length mismatch: expected {}, got {}",
+                texts.len(),
+                data.len()
+            )));
+        }
+        let mut indexed: Vec<(usize, Vec<f32>)> = Vec::with_capacity(data.len());
+        for (fallback_idx, item) in data.iter().enumerate() {
+            let idx = item["index"]
+                .as_u64()
+                .map(|n| n as usize)
+                .unwrap_or(fallback_idx);
+            let vec: Vec<f32> = item["embedding"]
+                .as_array()
+                .ok_or_else(|| {
+                    KError::Store(format!(
+                        "embedding response missing data[{fallback_idx}].embedding"
+                    ))
+                })?
+                .iter()
+                .map(|v| v.as_f64().unwrap_or(0.0) as f32)
+                .collect();
+            indexed.push((idx, vec));
+        }
+        indexed.sort_by_key(|(idx, _)| *idx);
+        Ok(indexed.into_iter().map(|(_, v)| v).collect())
     }
 }
 
@@ -468,12 +583,14 @@ impl CandleEmbedding {
     /// `from_local` and never downloads (PRR-3).
     pub fn new() -> KResult<Self> {
         let (config_path, tokenizer_path, weights_path, _) = hf_download(DEFAULT_MODEL_ID)?;
-        Self::from_files(
+        let mut p = Self::from_files(
             &config_path,
             &tokenizer_path,
             &weights_path,
             &crate::device::current(),
-        )
+        )?;
+        p.identity = pooled_identity(DEFAULT_MODEL_ID, p.pooling);
+        Ok(p)
     }
 
     /// Load an installed model from a local directory containing
@@ -724,6 +841,121 @@ impl EmbeddingProvider for CandleEmbedding {
             .to_vec1()
             .map_err(|e| KError::Store(format!("to_vec: {e}")))?;
         Ok(vec)
+    }
+
+    fn embed_batch(&self, texts: &[&str], model: Option<&str>) -> KResult<Vec<Vec<f32>>> {
+        let _ = model;
+        if texts.is_empty() {
+            return Ok(Vec::new());
+        }
+        if texts.len() == 1 {
+            return Ok(vec![self.embed(texts[0], model)?]);
+        }
+
+        // Tokenize all inputs, then sort by token length so short sequences
+        // only pad to similar-length neighbors instead of the batch maximum.
+        let mut encoded: Vec<(usize, tokenizers::Encoding)> = Vec::with_capacity(texts.len());
+        for (idx, t) in texts.iter().enumerate() {
+            let enc = self
+                .tokenizer
+                .encode(*t, true)
+                .map_err(|e| KError::Store(format!("tokenize: {e}")))?;
+            encoded.push((idx, enc));
+        }
+        encoded.sort_by_key(|(_, enc)| enc.get_ids().len());
+
+        let guard = match self.model.try_lock() {
+            Ok(g) => g,
+            Err(std::sync::TryLockError::WouldBlock) => {
+                return Err(KError::Retryable("embedding model busy".into()));
+            }
+            // justified: Mutex poison is unrecoverable
+            Err(std::sync::TryLockError::Poisoned(_)) => {
+                panic!("embedding model mutex poisoned")
+            }
+        };
+        let _gpu = crate::device::try_exclusive(&self.device)
+            .map_err(|_| KError::Retryable("embedding model busy".into()))?;
+
+        // Process in length-homogeneous sub-batches (sweet spot on CPU without
+        // large padding matrices) while holding the model lock once.
+        const SUB_BATCH: usize = 16;
+        let mut out: Vec<Vec<f32>> = vec![Vec::new(); texts.len()];
+        for chunk in encoded.chunks(SUB_BATCH) {
+            let batch = chunk.len();
+            let max_len = chunk
+                .iter()
+                .map(|(_, enc)| enc.get_ids().len())
+                .max()
+                .unwrap_or(1)
+                .max(1);
+            let mut flat_ids = vec![0u32; batch * max_len];
+            let mut flat_mask = vec![0u32; batch * max_len];
+            let mut flat_types = vec![0u32; batch * max_len];
+            for (row, (_, enc)) in chunk.iter().enumerate() {
+                let off = row * max_len;
+                let ids = enc.get_ids();
+                let mask = enc.get_attention_mask();
+                let types = enc.get_type_ids();
+                flat_ids[off..off + ids.len()].copy_from_slice(ids);
+                flat_mask[off..off + mask.len()].copy_from_slice(mask);
+                flat_types[off..off + types.len()].copy_from_slice(types);
+            }
+
+            let ids = candle_core::Tensor::from_vec(flat_ids, (batch, max_len), &self.device)
+                .map_err(|e| KError::Store(format!("ids tensor: {e}")))?;
+            let mask = candle_core::Tensor::from_vec(flat_mask, (batch, max_len), &self.device)
+                .map_err(|e| KError::Store(format!("mask tensor: {e}")))?;
+            let type_ids =
+                candle_core::Tensor::from_vec(flat_types, (batch, max_len), &self.device)
+                    .map_err(|e| KError::Store(format!("typeids tensor: {e}")))?;
+
+            let output = guard
+                .forward(&ids, &type_ids, Some(&mask))
+                .map_err(|e| KError::Store(format!("forward: {e}")))?;
+            let pooled = match self.pooling {
+                Pooling::Cls => output
+                    .narrow(1, 0, 1)
+                    .and_then(|t| t.squeeze(1))
+                    .and_then(|t| t.contiguous())
+                    .map_err(|e| KError::Store(format!("cls pool: {e}")))?,
+                Pooling::Mean => {
+                    let mask_f32 = mask
+                        .to_dtype(candle_core::DType::F32)
+                        .map_err(|e| KError::Store(format!("mask cast: {e}")))?;
+                    let mask_expanded = mask_f32
+                        .unsqueeze(2)
+                        .map_err(|e| KError::Store(format!("mask unsq: {e}")))?;
+                    let sum = output
+                        .broadcast_mul(&mask_expanded)
+                        .and_then(|m| m.sum(1))
+                        .map_err(|e| KError::Store(format!("sum: {e}")))?;
+                    let count = mask_f32
+                        .sum_keepdim(1)
+                        .and_then(|c| c.clamp(1e-12, f64::INFINITY))
+                        .map_err(|e| KError::Store(format!("count: {e}")))?;
+                    sum.broadcast_div(&count)
+                        .map_err(|e| KError::Store(format!("div: {e}")))?
+                }
+            };
+
+            let norm = pooled
+                .sqr()
+                .and_then(|s| s.sum_keepdim(1))
+                .and_then(|s| s.sqrt())
+                .and_then(|s| s.clamp(1e-12, f64::INFINITY))
+                .map_err(|e| KError::Store(format!("norm: {e}")))?;
+            let normalized = pooled
+                .broadcast_div(&norm)
+                .map_err(|e| KError::Store(format!("norm div: {e}")))?;
+            let vecs: Vec<Vec<f32>> = normalized
+                .to_vec2()
+                .map_err(|e| KError::Store(format!("to_vec2: {e}")))?;
+            for ((orig_idx, _), vec) in chunk.iter().zip(vecs) {
+                out[*orig_idx] = vec;
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -1212,5 +1444,36 @@ mod tests {
                 text.chars().take(30).collect::<String>()
             );
         }
+    }
+
+    #[test]
+    fn mock_embed_batch_preserves_count_and_dim() {
+        let p = MockEmbeddingProvider::with_dim(4);
+        let out = p.embed_batch(&["a", "b", "c"], None).unwrap();
+        assert_eq!(out.len(), 3);
+        assert!(out.iter().all(|v| v.len() == 4));
+        assert!(p.embed_batch(&[], None).unwrap().is_empty());
+    }
+
+    #[cfg(feature = "embedding-openai")]
+    #[test]
+    fn openai_and_gemini_embedding_urls_and_identities() {
+        let oa = OpenAiEmbeddingProvider::openai("text-embedding-3-small", "k");
+        assert_eq!(oa.embeddings_url(), "https://api.openai.com/v1/embeddings");
+        assert_eq!(oa.identity(), "http:text-embedding-3-small");
+
+        let gm = OpenAiEmbeddingProvider::gemini("gemini-embedding-001", "k");
+        assert_eq!(
+            gm.embeddings_url(),
+            "https://generativelanguage.googleapis.com/v1beta/openai/embeddings"
+        );
+        assert_eq!(gm.identity(), "http:gemini-embedding-001");
+
+        let ollama =
+            OpenAiEmbeddingProvider::new("http://localhost:11434/", "nomic-embed-text", None);
+        assert_eq!(
+            ollama.embeddings_url(),
+            "http://localhost:11434/v1/embeddings"
+        );
     }
 }
