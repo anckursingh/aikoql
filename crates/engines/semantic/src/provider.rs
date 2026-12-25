@@ -951,7 +951,7 @@ impl EmbeddingProvider for CandleEmbedding {
             let vecs: Vec<Vec<f32>> = normalized
                 .to_vec2()
                 .map_err(|e| KError::Store(format!("to_vec2: {e}")))?;
-            for ((orig_idx, _), vec) in chunk.iter().zip(vecs.into_iter()) {
+            for ((orig_idx, _), vec) in chunk.iter().zip(vecs) {
                 out[*orig_idx] = vec;
             }
         }
