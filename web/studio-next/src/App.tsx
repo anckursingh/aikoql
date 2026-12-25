@@ -290,6 +290,14 @@ export function App() {
       // ignore
     }
     setSession(null);
+    setTenant("");
+    setInspectKoid("");
+    try {
+      window.localStorage.removeItem(TENANT_KEY);
+      window.localStorage.removeItem("aikoql.studio-next.query.draft");
+    } catch {
+      // ignore storage errors
+    }
     setLoginError(undefined);
     setAuthState("anon");
   }, []);
@@ -521,7 +529,7 @@ export function App() {
             <FabricPanel tenant={tenant} onNotify={notify} />
           )}
           {activePanel === "admin" && <AdminPanel onNotify={notify} />}
-          {activePanel === "health" && <HealthPanel />}
+          {activePanel === "health" && <HealthPanel tenant={tenant} />}
         </main>
       </div>
 

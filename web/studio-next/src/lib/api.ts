@@ -33,17 +33,22 @@ function buildHeaders(extra?: HeadersInit, hasBody = false): Headers {
   return headers;
 }
 
+export type ApiRequestOptions = {
+  skipAuthRedirect?: boolean;
+  headers?: HeadersInit;
+};
+
 export async function apiRequest<T = unknown>(
   method: "GET" | "POST" | "PUT" | "DELETE",
   url: string,
   body?: unknown,
-  options?: { skipAuthRedirect?: boolean }
+  options?: ApiRequestOptions
 ): Promise<T> {
   const hasBody = body !== undefined;
   const res = await fetch(url, {
     method,
     credentials: "same-origin",
-    headers: buildHeaders(undefined, hasBody),
+    headers: buildHeaders(options?.headers, hasBody),
     body: hasBody ? JSON.stringify(body) : undefined,
   });
 
@@ -86,7 +91,7 @@ export async function apiRequest<T = unknown>(
 
 export function apiGet<T = unknown>(
   url: string,
-  options?: { skipAuthRedirect?: boolean }
+  options?: ApiRequestOptions
 ) {
   return apiRequest<T>("GET", url, undefined, options);
 }
@@ -94,7 +99,7 @@ export function apiGet<T = unknown>(
 export function apiPost<T = unknown>(
   url: string,
   body?: unknown,
-  options?: { skipAuthRedirect?: boolean }
+  options?: ApiRequestOptions
 ) {
   return apiRequest<T>("POST", url, body ?? {}, options);
 }
@@ -102,7 +107,7 @@ export function apiPost<T = unknown>(
 export function apiPut<T = unknown>(
   url: string,
   body?: unknown,
-  options?: { skipAuthRedirect?: boolean }
+  options?: ApiRequestOptions
 ) {
   return apiRequest<T>("PUT", url, body ?? {}, options);
 }

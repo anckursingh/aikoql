@@ -104,9 +104,9 @@ const DEFAULT_QUERY_JSON = JSON.stringify(
   2
 );
 
-function tenantQuery(tenant: string): string {
+function tenantHeaders(tenant: string): HeadersInit | undefined {
   const t = tenant.trim();
-  return t ? `?tenant=${encodeURIComponent(t)}` : "";
+  return t ? { "X-Aikoql-Tenant": t } : undefined;
 }
 
 function datasetName(c: CatalogEntry): string {
@@ -150,13 +150,16 @@ export function FabricPanel({ tenant, onNotify }: Props) {
     string,
     unknown
   > | null>(null);
-  const [mutating, setMutating] = useState(false);
+  const [mutatingByTenant, setMutatingByTenant] = useState<
+    Record<string, boolean>
+  >({});
+  const mutating = Boolean(mutatingByTenant[tenant || "local"]);
 
   // Governed Query state (Form + JSON modes)
   const [queryMode, setQueryMode] = useState<"form" | "json">("form");
   const [qEntity, setQEntity] = useState("District");
   const [qReturn, setQReturn] = useState("district_name");
-  const [qDatasets, setQDatasets] = useState<string[]>(["LGD_DISTRICTS"]);
+  const [qDatasets, setQDatasets] = useState<string[]>([]);
   const [qLimit, setQLimit] = useState("50");
   const [qProductId, setQProductId] = useState("");
   const [qProductVersion, setQProductVersion] = useState("");
@@ -176,10 +179,20 @@ export function FabricPanel({ tenant, onNotify }: Props) {
   >("all");
   const [auditSearch, setAuditSearch] = useState("");
 
-  // Request version counters enforce AGENTS.md §16: tenant, tab, or selection
-  // switches immediately invalidate in-flight responses and clear stale state.
-  const reqVerRef = useRef(0);
+  // Separate version counters prevent tab loads from stranding query spinners
+  // and enforce AGENTS.md §16 across tenant, tab, and selection switches.
+  const tabVerRef = useRef(0);
+  const queryVerRef = useRef(0);
   const detailVerRef = useRef(0);
+  const tenantRef = useRef(tenant);
+  tenantRef.current = tenant;
+
+  const invalidateQuery = useCallback(() => {
+    queryVerRef.current++;
+    setQueryResult(null);
+    setQueryError(null);
+    setQueryRunning(false);
+  }, []);
 
   const clearSelection = useCallback(() => {
     detailVerRef.current++;
@@ -194,66 +207,93 @@ export function FabricPanel({ tenant, onNotify }: Props) {
   const clearAll = useCallback(() => {
     setOverview(null);
     setCatalog([]);
+    setCatalogSearch("");
+    setCatalogDomain("");
+    setCatalogCategory("");
     setProducts([]);
+    setShowCreateProduct(false);
+    setNewDpId("");
+    setNewDpTitle("");
+    setNewDpOwner("");
+    setNewVersionInputs("");
     setAuditEntries([]);
+    setAuditSearch("");
+    setQEntity("District");
+    setQReturn("district_name");
+    setQDatasets([]);
+    setQProductId("");
+    setQProductVersion("");
     setQueryResult(null);
     setQueryError(null);
     setErrorMsg(null);
     setUnavailableMsg(null);
     setLoading(false);
     setQueryRunning(false);
-    setMutating(false);
     clearSelection();
   }, [clearSelection]);
 
+  const setTenantMutating = (t: string, busy: boolean) => {
+    const key = t || "local";
+    setMutatingByTenant((prev) => ({ ...prev, [key]: busy }));
+  };
+
   const loadCurrentTab = useCallback(
     async (targetTab: FabricTab, targetTenant: string) => {
-      const ver = ++reqVerRef.current;
+      const ver = ++tabVerRef.current;
       setLoading(true);
       setErrorMsg(null);
       setUnavailableMsg(null);
-      const qs = tenantQuery(targetTenant);
+      const headers = tenantHeaders(targetTenant);
       try {
         if (targetTab === "overview") {
           const data = await apiGet<FabricOverview>(
-            `/fabric/v1/fabric/overview${qs}`,
-            { skipAuthRedirect: true }
+            "/fabric/v1/fabric/overview",
+            { skipAuthRedirect: true, headers }
           );
-          if (reqVerRef.current !== ver) return;
+          if (tabVerRef.current !== ver) return;
           setOverview(data ?? null);
         } else if (targetTab === "catalog" || targetTab === "query") {
           const data = await apiGet<{
             entries?: CatalogEntry[];
             datasets?: CatalogEntry[];
-          }>(`/fabric/v1/catalog${qs}`, { skipAuthRedirect: true });
-          if (reqVerRef.current !== ver) return;
+          }>("/fabric/v1/catalog", { skipAuthRedirect: true, headers });
+          if (tabVerRef.current !== ver) return;
           const list = Array.isArray(data?.entries)
             ? data.entries
             : Array.isArray(data?.datasets)
             ? data.datasets
-            : [];
+            : null;
+          if (!list) {
+            throw new Error("Malformed catalog response from fabric service.");
+          }
           setCatalog(list);
         } else if (targetTab === "products") {
           const data = await apiGet<
             { products?: DataProduct[] } | DataProduct[]
-          >(`/fabric/v1/data-products${qs}`, { skipAuthRedirect: true });
-          if (reqVerRef.current !== ver) return;
+          >("/fabric/v1/data-products", { skipAuthRedirect: true, headers });
+          if (tabVerRef.current !== ver) return;
           const list = Array.isArray(data)
             ? data
             : Array.isArray(data?.products)
             ? data.products
-            : [];
+            : null;
+          if (!list) {
+            throw new Error("Malformed data-products response from fabric service.");
+          }
           setProducts(list);
         } else if (targetTab === "audit") {
           const data = await apiGet<{ entries?: AuditEntry[] }>(
-            `/fabric/v1/audit${qs ? `${qs}&limit=100` : "?limit=100"}`,
-            { skipAuthRedirect: true }
+            "/fabric/v1/audit?limit=100",
+            { skipAuthRedirect: true, headers }
           );
-          if (reqVerRef.current !== ver) return;
-          setAuditEntries(Array.isArray(data?.entries) ? data.entries : []);
+          if (tabVerRef.current !== ver) return;
+          if (!Array.isArray(data?.entries)) {
+            throw new Error("Malformed audit response from fabric service.");
+          }
+          setAuditEntries(data.entries);
         }
       } catch (err) {
-        if (reqVerRef.current !== ver) return;
+        if (tabVerRef.current !== ver) return;
         if (err instanceof ApiError && err.status === 503) {
           setUnavailableMsg(
             "Fabric control plane is not connected. Set AIKOQL_FABRIC_URL (and AIKOQL_FABRIC_TOKEN) on the AIKOQL server to enable /fabric/*."
@@ -262,7 +302,7 @@ export function FabricPanel({ tenant, onNotify }: Props) {
           setErrorMsg(err instanceof Error ? err.message : String(err));
         }
       } finally {
-        if (reqVerRef.current === ver) {
+        if (tabVerRef.current === ver) {
           setLoading(false);
         }
       }
@@ -272,14 +312,16 @@ export function FabricPanel({ tenant, onNotify }: Props) {
 
   // Immediately clear state and invalidate pending calls on tenant/tab switch.
   useEffect(() => {
-    reqVerRef.current++;
+    tabVerRef.current++;
+    queryVerRef.current++;
     clearAll();
     void loadCurrentTab(tab, tenant);
   }, [tenant, tab, clearAll, loadCurrentTab]);
 
   // Load versions for a selected product.
-  const openProduct = async (product: DataProduct) => {
+  const openProduct = async (product: DataProduct, targetTenant = tenant) => {
     const dv = ++detailVerRef.current;
+    const headers = tenantHeaders(targetTenant);
     setSelectedProduct(product);
     setVersions([]);
     setSelectedVersion(null);
@@ -287,12 +329,11 @@ export function FabricPanel({ tenant, onNotify }: Props) {
     setManifestData(null);
     setErrorMsg(null);
     try {
-      const qs = tenantQuery(tenant);
       const data = await apiGet<{ versions?: ProductVersion[] } | ProductVersion[]>(
-        `/fabric/v1/data-products/${encodeURIComponent(product.id)}/versions${qs}`,
-        { skipAuthRedirect: true }
+        `/fabric/v1/data-products/${encodeURIComponent(product.id)}/versions`,
+        { skipAuthRedirect: true, headers }
       );
-      if (detailVerRef.current !== dv) return;
+      if (detailVerRef.current !== dv || tenantRef.current !== targetTenant) return;
       const list = Array.isArray(data)
         ? data
         : Array.isArray(data?.versions)
@@ -301,32 +342,37 @@ export function FabricPanel({ tenant, onNotify }: Props) {
       setVersions(list);
       if (list.length > 0) {
         const latest = list[list.length - 1].version;
-        void loadVersionDetails(product.id, latest);
+        void loadVersionDetails(product.id, latest, targetTenant);
       }
     } catch (err) {
-      if (detailVerRef.current !== dv) return;
+      if (detailVerRef.current !== dv || tenantRef.current !== targetTenant) return;
       setErrorMsg(err instanceof Error ? err.message : String(err));
     }
   };
 
-  const loadVersionDetails = async (productId: string, version: number) => {
+  const loadVersionDetails = async (
+    productId: string,
+    version: number,
+    targetTenant = tenant
+  ) => {
     const dv = ++detailVerRef.current;
+    const headers = tenantHeaders(targetTenant);
     setSelectedVersion(version);
     setCerts([]);
     setManifestData(null);
-    const qs = tenantQuery(tenant);
     try {
       const [cRes, mRes] = await Promise.allSettled([
         apiGet<{ certifications?: Certification[] } | Certification[]>(
-          `/fabric/v1/data-products/${encodeURIComponent(productId)}/versions/${version}/certifications${qs}`,
-          { skipAuthRedirect: true }
+          `/fabric/v1/data-products/${encodeURIComponent(productId)}/versions/${version}/certifications`,
+          { skipAuthRedirect: true, headers }
         ),
         apiGet<Record<string, unknown>>(
-          `/fabric/v1/data-products/${encodeURIComponent(productId)}/versions/${version}/manifest${qs}`,
-          { skipAuthRedirect: true }
+          `/fabric/v1/data-products/${encodeURIComponent(productId)}/versions/${version}/manifest`,
+          { skipAuthRedirect: true, headers }
         ),
       ]);
-      if (detailVerRef.current !== dv) return;
+      if (detailVerRef.current !== dv || tenantRef.current !== targetTenant) return;
+      const errors: string[] = [];
       if (cRes.status === "fulfilled") {
         const val = cRes.value;
         setCerts(
@@ -336,50 +382,70 @@ export function FabricPanel({ tenant, onNotify }: Props) {
             ? val.certifications
             : []
         );
+      } else {
+        const msg = cRes.reason instanceof Error ? cRes.reason.message : String(cRes.reason);
+        errors.push(`Certifications: ${msg}`);
       }
       if (mRes.status === "fulfilled") {
         setManifestData(mRes.value ?? null);
+      } else {
+        const msg = mRes.reason instanceof Error ? mRes.reason.message : String(mRes.reason);
+        errors.push(`Manifest: ${msg}`);
       }
+      if (errors.length > 0) setErrorMsg(errors.join(" | "));
     } catch (err) {
-      if (detailVerRef.current !== dv) return;
+      if (detailVerRef.current !== dv || tenantRef.current !== targetTenant) return;
       setErrorMsg(err instanceof Error ? err.message : String(err));
     }
   };
 
   const handleCreateProduct = async () => {
-    if (!newDpId.trim()) {
+    const targetTenant = tenant;
+    const dpId = newDpId.trim();
+    if (!dpId) {
       setErrorMsg("Product ID is required.");
       return;
     }
-    setMutating(true);
+    const ver = tabVerRef.current;
+    setTenantMutating(targetTenant, true);
     setErrorMsg(null);
     try {
-      const qs = tenantQuery(tenant);
       const created = await apiPost<DataProduct>(
-        `/fabric/v1/data-products${qs}`,
+        "/fabric/v1/data-products",
         {
-          id: newDpId.trim(),
-          title: newDpTitle.trim() || newDpId.trim(),
-          owner_org: newDpOwner.trim() || tenant || "local",
+          id: dpId,
+          title: newDpTitle.trim() || dpId,
+          owner_org: newDpOwner.trim() || targetTenant || "local",
           classification: newDpClass,
         },
-        { skipAuthRedirect: true }
+        { skipAuthRedirect: true, headers: tenantHeaders(targetTenant) }
       );
-      onNotify("success", `Created data product ${created.id}`);
+      onNotify(
+        "success",
+        `Created data product ${created.id} (tenant ${targetTenant || "local"})`
+      );
+      if (tenantRef.current !== targetTenant || tabVerRef.current !== ver) return;
       setNewDpId("");
       setNewDpTitle("");
       setShowCreateProduct(false);
-      await loadCurrentTab("products", tenant);
-      void openProduct(created);
+      await loadCurrentTab("products", targetTenant);
+      if (tenantRef.current === targetTenant) {
+        void openProduct(created, targetTenant);
+      }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      if (tenantRef.current === targetTenant) {
+        setErrorMsg(err instanceof Error ? err.message : String(err));
+      }
     } finally {
-      setMutating(false);
+      setTenantMutating(targetTenant, false);
     }
   };
 
   const handleCreateVersion = async () => {
     if (!selectedProduct) return;
+    const targetTenant = tenant;
+    const targetProduct = selectedProduct;
+    const dv = detailVerRef.current;
     const inputs = newVersionInputs
       .split(",")
       .map((s) => s.trim())
@@ -388,27 +454,36 @@ export function FabricPanel({ tenant, onNotify }: Props) {
       setErrorMsg("Enter at least one input dataset version (e.g. LGD_DISTRICTS@v1).");
       return;
     }
-    setMutating(true);
+    setTenantMutating(targetTenant, true);
     setErrorMsg(null);
     try {
-      const qs = tenantQuery(tenant);
       await apiPost(
-        `/fabric/v1/data-products/${encodeURIComponent(selectedProduct.id)}/versions${qs}`,
+        `/fabric/v1/data-products/${encodeURIComponent(targetProduct.id)}/versions`,
         { input_dataset_versions: inputs },
-        { skipAuthRedirect: true }
+        { skipAuthRedirect: true, headers: tenantHeaders(targetTenant) }
       );
-      onNotify("success", `Created new version for ${selectedProduct.id}`);
+      onNotify(
+        "success",
+        `Created new version for ${targetProduct.id} (tenant ${targetTenant || "local"})`
+      );
+      if (tenantRef.current !== targetTenant || detailVerRef.current !== dv) return;
       setNewVersionInputs("");
-      await openProduct(selectedProduct);
+      await openProduct(targetProduct, targetTenant);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      if (tenantRef.current === targetTenant) {
+        setErrorMsg(err instanceof Error ? err.message : String(err));
+      }
     } finally {
-      setMutating(false);
+      setTenantMutating(targetTenant, false);
     }
   };
 
   const handleIssueCert = async () => {
     if (!selectedProduct || !selectedVersion) return;
+    const targetTenant = tenant;
+    const targetProductId = selectedProduct.id;
+    const targetVersion = selectedVersion;
+    const dv = detailVerRef.current;
     const certifiers = certifiersInput
       .split(",")
       .map((s) => s.trim())
@@ -417,46 +492,61 @@ export function FabricPanel({ tenant, onNotify }: Props) {
       setErrorMsg("Enter at least one certifier.");
       return;
     }
-    const hrs = Math.max(1, Number(certExpiryHours) || 24);
-    const expiresAt = new Date(Date.now() + hrs * 3600_000).toISOString();
-    setMutating(true);
+    const rawHrs = Number(certExpiryHours);
+    if (!Number.isFinite(rawHrs) || rawHrs < 1 || rawHrs > 87600) {
+      setErrorMsg("Certification expiry must be between 1 and 87600 hours.");
+      return;
+    }
+    const expiresAt = new Date(Date.now() + rawHrs * 3600_000).toISOString();
+    setTenantMutating(targetTenant, true);
     setErrorMsg(null);
     try {
-      const qs = tenantQuery(tenant);
       await apiPost(
-        `/fabric/v1/data-products/${encodeURIComponent(selectedProduct.id)}/versions/${selectedVersion}/certifications${qs}`,
+        `/fabric/v1/data-products/${encodeURIComponent(targetProductId)}/versions/${targetVersion}/certifications`,
         { certifiers, expires_at: expiresAt },
-        { skipAuthRedirect: true }
+        { skipAuthRedirect: true, headers: tenantHeaders(targetTenant) }
       );
       onNotify(
         "success",
-        `Issued certification for ${selectedProduct.id}@v${selectedVersion}`
+        `Issued certification for ${targetProductId}@v${targetVersion} (tenant ${targetTenant || "local"})`
       );
-      await loadVersionDetails(selectedProduct.id, selectedVersion);
+      if (tenantRef.current !== targetTenant || detailVerRef.current !== dv) return;
+      await loadVersionDetails(targetProductId, targetVersion, targetTenant);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      if (tenantRef.current === targetTenant) {
+        setErrorMsg(err instanceof Error ? err.message : String(err));
+      }
     } finally {
-      setMutating(false);
+      setTenantMutating(targetTenant, false);
     }
   };
 
   const handleRevokeCert = async (certId: string) => {
     if (!selectedProduct || !selectedVersion) return;
-    setMutating(true);
+    const targetTenant = tenant;
+    const targetProductId = selectedProduct.id;
+    const targetVersion = selectedVersion;
+    const dv = detailVerRef.current;
+    setTenantMutating(targetTenant, true);
     setErrorMsg(null);
     try {
-      const qs = tenantQuery(tenant);
       await apiPost(
-        `/fabric/v1/certifications/${encodeURIComponent(certId)}/revoke${qs}`,
+        `/fabric/v1/certifications/${encodeURIComponent(certId)}/revoke`,
         {},
-        { skipAuthRedirect: true }
+        { skipAuthRedirect: true, headers: tenantHeaders(targetTenant) }
       );
-      onNotify("info", `Revoked certification ${certId}`);
-      await loadVersionDetails(selectedProduct.id, selectedVersion);
+      onNotify(
+        "info",
+        `Revoked certification ${certId} (tenant ${targetTenant || "local"})`
+      );
+      if (tenantRef.current !== targetTenant || detailVerRef.current !== dv) return;
+      await loadVersionDetails(targetProductId, targetVersion, targetTenant);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      if (tenantRef.current === targetTenant) {
+        setErrorMsg(err instanceof Error ? err.message : String(err));
+      }
     } finally {
-      setMutating(false);
+      setTenantMutating(targetTenant, false);
     }
   };
 
@@ -475,11 +565,16 @@ export function FabricPanel({ tenant, onNotify }: Props) {
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean);
+    const parsedLimit = Number(qLimit);
+    const limit =
+      qLimit.trim() !== "" && Number.isFinite(parsedLimit) && parsedLimit >= 1
+        ? Math.floor(parsedLimit)
+        : 50;
     const payload: Record<string, unknown> = {
       entity: qEntity.trim(),
       return: fields,
       datasets: qDatasets,
-      limit: Math.max(1, Number(qLimit) || 50),
+      limit,
     };
     if (qProductId.trim()) {
       payload.product_id = qProductId.trim();
@@ -490,22 +585,23 @@ export function FabricPanel({ tenant, onNotify }: Props) {
   };
 
   const runGovernedQuery = async () => {
-    const ver = ++reqVerRef.current;
-    setQueryError(null);
-    setQueryResult(null);
     const parsed = buildQueryPayload();
     if (!parsed) return;
+    const ver = ++queryVerRef.current;
+    const targetTenant = tenant;
+    setQueryError(null);
+    setQueryResult(null);
     setQueryRunning(true);
     try {
-      const qs = tenantQuery(tenant);
-      const data = await apiPost(`/fabric/v1/query${qs}`, parsed, {
+      const data = await apiPost("/fabric/v1/query", parsed, {
         skipAuthRedirect: true,
+        headers: tenantHeaders(targetTenant),
       });
-      if (reqVerRef.current !== ver) return;
+      if (queryVerRef.current !== ver || tenantRef.current !== targetTenant) return;
       setQueryResult(JSON.stringify(data, null, 2));
       onNotify("success", "Governed query completed");
     } catch (err) {
-      if (reqVerRef.current !== ver) return;
+      if (queryVerRef.current !== ver || tenantRef.current !== targetTenant) return;
       if (err instanceof ApiError) {
         const body =
           err.body && typeof err.body === "object"
@@ -529,7 +625,7 @@ export function FabricPanel({ tenant, onNotify }: Props) {
         });
       }
     } finally {
-      if (reqVerRef.current === ver) {
+      if (queryVerRef.current === ver) {
         setQueryRunning(false);
       }
     }
@@ -1128,6 +1224,22 @@ export function FabricPanel({ tenant, onNotify }: Props) {
                         ) : (
                           certs.map((c) => {
                             const revoked = c.revocation_status === "REVOKED";
+                            const expired =
+                              !revoked &&
+                              (c.active === false ||
+                                (Boolean(c.expires_at) &&
+                                  Date.parse(c.expires_at as string) <=
+                                    Date.now()));
+                            const badgeLabel = revoked
+                              ? "REVOKED"
+                              : expired
+                              ? "EXPIRED"
+                              : "ACTIVE";
+                            const badgeClass = revoked
+                              ? "bg-red-500/15 text-red-300"
+                              : expired
+                              ? "bg-amber-500/15 text-amber-300"
+                              : "bg-emerald-500/15 text-emerald-300";
                             return (
                               <div
                                 key={c.id}
@@ -1140,12 +1252,10 @@ export function FabricPanel({ tenant, onNotify }: Props) {
                                   <span
                                     className={cn(
                                       "ml-1 inline-flex rounded px-1.5 py-0.5 text-[10px]",
-                                      revoked
-                                        ? "bg-red-500/15 text-red-300"
-                                        : "bg-emerald-500/15 text-emerald-300"
+                                      badgeClass
                                     )}
                                   >
-                                    {revoked ? "REVOKED" : "ACTIVE"}
+                                    {badgeLabel}
                                   </span>
                                   <div className="text-[10px] text-[var(--muted)] truncate">
                                     {(c.certifiers ?? []).join(", ")}
@@ -1200,7 +1310,7 @@ export function FabricPanel({ tenant, onNotify }: Props) {
                     <div className="space-y-1.5 border-t border-[var(--border)] pt-3">
                       <div className="flex items-center gap-1.5 text-xs font-medium">
                         <FileJson className="w-3.5 h-3.5 text-[var(--accent)]" />
-                        Signed Manifest Digest
+                        Manifest Content Digest (server-reported)
                       </div>
                       <div className="font-mono text-[10px] break-all rounded bg-[var(--bg)] p-2 border border-[var(--border)]">
                         {String(manifestData.content_digest ?? "—")}
@@ -1211,7 +1321,7 @@ export function FabricPanel({ tenant, onNotify }: Props) {
               ) : (
                 <div className="text-xs text-[var(--muted)] text-center py-8">
                   Select a data product to manage versions, certifications,
-                  revocation, and inspect its signed manifest digest.
+                  revocation, and inspect its manifest digest.
                 </div>
               )}
             </div>
@@ -1229,7 +1339,10 @@ export function FabricPanel({ tenant, onNotify }: Props) {
             <div className="inline-flex rounded-md border border-[var(--border)] p-0.5 text-xs">
               <button
                 type="button"
-                onClick={() => setQueryMode("form")}
+                onClick={() => {
+                  invalidateQuery();
+                  setQueryMode("form");
+                }}
                 className={cn(
                   "px-2.5 py-1 rounded cursor-pointer",
                   queryMode === "form"
@@ -1241,7 +1354,10 @@ export function FabricPanel({ tenant, onNotify }: Props) {
               </button>
               <button
                 type="button"
-                onClick={() => setQueryMode("json")}
+                onClick={() => {
+                  invalidateQuery();
+                  setQueryMode("json");
+                }}
                 className={cn(
                   "px-2.5 py-1 rounded cursor-pointer",
                   queryMode === "json"
@@ -1262,9 +1378,7 @@ export function FabricPanel({ tenant, onNotify }: Props) {
                   type="text"
                   value={qEntity}
                   onChange={(e) => {
-                    reqVerRef.current++;
-                    setQueryResult(null);
-                    setQueryError(null);
+                    invalidateQuery();
                     setQEntity(e.target.value);
                   }}
                   className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono"
@@ -1277,7 +1391,10 @@ export function FabricPanel({ tenant, onNotify }: Props) {
                 <input
                   type="text"
                   value={qReturn}
-                  onChange={(e) => setQReturn(e.target.value)}
+                  onChange={(e) => {
+                    invalidateQuery();
+                    setQReturn(e.target.value);
+                  }}
                   className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono"
                 />
               </label>
@@ -1288,14 +1405,15 @@ export function FabricPanel({ tenant, onNotify }: Props) {
                 <input
                   type="text"
                   value={qDatasets.join(", ")}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    invalidateQuery();
                     setQDatasets(
                       e.target.value
                         .split(",")
                         .map((s) => s.trim())
                         .filter(Boolean)
-                    )
-                  }
+                    );
+                  }}
                   className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono"
                 />
                 {catalog.length > 0 && (
@@ -1308,13 +1426,14 @@ export function FabricPanel({ tenant, onNotify }: Props) {
                         <button
                           key={n}
                           type="button"
-                          onClick={() =>
+                          onClick={() => {
+                            invalidateQuery();
                             setQDatasets((prev) =>
                               prev.includes(n)
                                 ? prev.filter((x) => x !== n)
                                 : [...prev, n]
-                            )
-                          }
+                            );
+                          }}
                           className={cn(
                             "rounded border px-1.5 py-0.5 font-mono text-[10px] cursor-pointer",
                             picked
@@ -1336,7 +1455,10 @@ export function FabricPanel({ tenant, onNotify }: Props) {
                   min={1}
                   max={10000}
                   value={qLimit}
-                  onChange={(e) => setQLimit(e.target.value)}
+                  onChange={(e) => {
+                    invalidateQuery();
+                    setQLimit(e.target.value);
+                  }}
                   className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5"
                 />
               </label>
@@ -1348,7 +1470,10 @@ export function FabricPanel({ tenant, onNotify }: Props) {
                   <input
                     type="text"
                     value={qProductId}
-                    onChange={(e) => setQProductId(e.target.value)}
+                    onChange={(e) => {
+                      invalidateQuery();
+                      setQProductId(e.target.value);
+                    }}
                     placeholder="dp.districts"
                     className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono"
                   />
@@ -1359,7 +1484,10 @@ export function FabricPanel({ tenant, onNotify }: Props) {
                     type="number"
                     min={1}
                     value={qProductVersion}
-                    onChange={(e) => setQProductVersion(e.target.value)}
+                    onChange={(e) => {
+                      invalidateQuery();
+                      setQProductVersion(e.target.value);
+                    }}
                     placeholder="1"
                     className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5"
                   />
@@ -1370,9 +1498,7 @@ export function FabricPanel({ tenant, onNotify }: Props) {
             <textarea
               value={queryText}
               onChange={(e) => {
-                reqVerRef.current++;
-                setQueryResult(null);
-                setQueryError(null);
+                invalidateQuery();
                 setQueryText(e.target.value);
               }}
               rows={8}
