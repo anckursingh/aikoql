@@ -175,26 +175,72 @@ fn safe_segment(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
+/// Resource/product/certification IDs may contain single dots (e.g. `dp.audit`, `ndg.registry`),
+/// never leading/trailing dots or `..`.
+fn safe_resource_segment(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && !s.starts_with('.')
+        && !s.ends_with('.')
+        && !s.contains("..")
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
+}
+
+/// Positive canonical integer version segment (no leading zero, minus, or alpha).
+fn safe_version(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 12
+        && !s.starts_with('0')
+        && s.chars().all(|c| c.is_ascii_digit())
+        && s.parse::<u64>().is_ok_and(|n| n > 0)
+}
+
 /// The allowlist. `route` is the normalised path (no query string).
+///
+/// Plugin-host HMAC ingestion routes (`POST v1/insights/runs`, `POST v1/insights/check-results`,
+/// `POST v1/insights/findings`) are intentionally excluded: they are server-to-server endpoints.
 pub(crate) fn allowed(method: &str, route: &str) -> bool {
     let Some(rest) = route.strip_prefix("/fabric/") else {
         return false;
     };
-    match (method, rest) {
+    let parts: Vec<&str> = rest.split('/').collect();
+    match (method, parts.as_slice()) {
         (
             "GET",
-            "healthz" | "v1/catalog" | "v1/audit" | "v1/sources" | "v1/capabilities" | "v1/gaps"
-            | "v1/aikoql/schema",
+            ["healthz"]
+            | ["v1", "catalog"]
+            | ["v1", "audit"]
+            | ["v1", "sources"]
+            | ["v1", "capabilities"]
+            | ["v1", "gaps"]
+            | ["v1", "aikoql", "schema"]
+            | ["v1", "fabric", "overview"]
+            | ["v1", "data-products"]
+            | ["v1", "insights", "check-results"]
+            | ["v1", "insights", "findings"],
         ) => true,
-        ("GET", r) if r.starts_with("v1/schemas/") => safe_segment(&r["v1/schemas/".len()..]),
-        ("GET", r) if r.starts_with("v1/sources/") => {
-            let tail = &r["v1/sources/".len()..];
-            match tail.strip_suffix("/rows/stream") {
-                Some(id) => safe_segment(id),
-                None => safe_segment(tail),
-            }
+        ("POST", ["v1", "query"] | ["v1", "query", "stream"] | ["v1", "data-products"]) => true,
+        ("GET", ["v1", "schemas", id]) => safe_segment(id),
+        ("GET", ["v1", "sources", id]) | ("GET", ["v1", "sources", id, "rows", "stream"]) => {
+            safe_segment(id)
         }
-        ("POST", "v1/query" | "v1/query/stream") => true,
+        // Data products, versions, manifests, certifications (PR #4 control plane).
+        ("GET", ["v1", "data-products", id])
+        | ("GET" | "POST", ["v1", "data-products", id, "versions"]) => safe_resource_segment(id),
+        ("GET", ["v1", "data-products", id, "versions", ver])
+        | ("GET", ["v1", "data-products", id, "versions", ver, "manifest"])
+        | ("GET" | "POST", ["v1", "data-products", id, "versions", ver, "certifications"]) => {
+            safe_resource_segment(id) && safe_version(ver)
+        }
+        ("GET", ["v1", "certifications", id])
+        | ("POST", ["v1", "certifications", id, "revoke"]) => safe_resource_segment(id),
+        // Layer registry versions & manifests (read-only from browser).
+        ("GET", ["v1", "registry", "resources", id, "versions"]) => safe_resource_segment(id),
+        ("GET", ["v1", "registry", "resources", id, "versions", ver])
+        | ("GET", ["v1", "registry", "resources", id, "versions", ver, "manifest"]) => {
+            safe_resource_segment(id) && safe_version(ver)
+        }
         _ => false,
     }
 }
@@ -659,5 +705,57 @@ mod tests {
         let src = include_str!("fabric.rs");
         assert!(src.contains("X-Fabric-Assertion"));
         assert!(!src.contains("format!(\"Bearer"));
+    }
+
+    #[test]
+    fn red_team_control_plane_allowlist_accepts_valid_and_blocks_attacks() {
+        for (method, route) in [
+            ("GET", "/fabric/v1/fabric/overview"),
+            ("GET", "/fabric/v1/data-products"),
+            ("POST", "/fabric/v1/data-products"),
+            ("GET", "/fabric/v1/data-products/dp.nyc360"),
+            ("GET", "/fabric/v1/data-products/dp.nyc360/versions"),
+            ("POST", "/fabric/v1/data-products/dp.nyc360/versions"),
+            ("GET", "/fabric/v1/data-products/dp.nyc360/versions/1"),
+            ("GET", "/fabric/v1/data-products/dp.nyc360/versions/1/manifest"),
+            ("GET", "/fabric/v1/data-products/dp.nyc360/versions/1/certifications"),
+            ("POST", "/fabric/v1/data-products/dp.nyc360/versions/1/certifications"),
+            ("GET", "/fabric/v1/certifications/cert-1"),
+            ("POST", "/fabric/v1/certifications/cert-1/revoke"),
+            ("GET", "/fabric/v1/registry/resources/ndg.registry/versions"),
+            ("GET", "/fabric/v1/registry/resources/ndg.registry/versions/2/manifest"),
+            ("GET", "/fabric/v1/insights/check-results"),
+            ("GET", "/fabric/v1/insights/findings"),
+        ] {
+            assert!(allowed(method, route), "expected allow: {method} {route}");
+        }
+
+        // Red-team attack matrix: plugin-host HMAC routes, path traversal, method confusion,
+        // leading/trailing dots, dot-dot, invalid version strings, and extra segments.
+        for (method, route) in [
+            ("POST", "/fabric/v1/insights/runs"),
+            ("POST", "/fabric/v1/insights/check-results"),
+            ("POST", "/fabric/v1/insights/findings"),
+            ("POST", "/fabric/v1/fabric/overview"),
+            ("DELETE", "/fabric/v1/data-products/dp.nyc360"),
+            ("GET", "/fabric/v1/certifications/cert-1/revoke"),
+            ("GET", "/fabric/v1/data-products/.."),
+            ("GET", "/fabric/v1/data-products/.hidden"),
+            ("GET", "/fabric/v1/data-products/trailing."),
+            ("GET", "/fabric/v1/data-products/dp..evil"),
+            ("GET", "/fabric/v1/data-products/dp%2f..%2fadmin"),
+            ("GET", "/fabric/v1/data-products/dp.a/versions/0/manifest"),
+            ("GET", "/fabric/v1/data-products/dp.a/versions/01/manifest"),
+            ("GET", "/fabric/v1/data-products/dp.a/versions/-1/manifest"),
+            ("GET", "/fabric/v1/data-products/dp.a/versions/abc/manifest"),
+            ("GET", "/fabric/v1/data-products/dp.a/versions/1/manifest/extra"),
+            ("GET", "/fabric/v1/certifications/cert-1/extra"),
+            ("GET", "/fabric/v1/registry/resources/ndg.registry/versions/0"),
+            ("POST", "/fabric/v1/registry/promotion-candidates"),
+            ("POST", "/fabric/v1/registry/promotion-candidates/cand-1/promote"),
+        ] {
+            assert!(!allowed(method, route), "expected block: {method} {route}");
+        }
+        assert!(target("http://127.0.0.1:8088", "/fabric/v1/data-products?token=secret").is_none());
     }
 }

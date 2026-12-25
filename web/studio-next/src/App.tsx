@@ -36,6 +36,7 @@ import { AskPanel } from "@/panels/AskPanel";
 import { HealthPanel } from "@/panels/HealthPanel";
 import { AdminPanel } from "@/panels/AdminPanel";
 import { GraphPreviewPanel } from "@/panels/GraphPreviewPanel";
+import { FabricPanel } from "@/panels/FabricPanel";
 
 const THEME_KEY = "aikoql.studio.theme";
 const TENANT_KEY = "aikoql.studio-next.tenant";
@@ -498,13 +499,7 @@ export function App() {
             <SourcesPanel tenant={tenant} onNotify={notify} />
           )}
           {activePanel === "fabric" && (
-            <GraphPreviewPanel
-              tenant={tenant}
-              title="Data Fabric"
-              description="Unified view across federated sources and ontology-mapped containers."
-              onInspectKoid={handleInspectKoid}
-              onNotify={notify}
-            />
+            <FabricPanel tenant={tenant} onNotify={notify} />
           )}
           {activePanel === "admin" && <AdminPanel onNotify={notify} />}
           {activePanel === "health" && <HealthPanel />}
