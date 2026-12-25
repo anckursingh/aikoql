@@ -583,12 +583,14 @@ impl CandleEmbedding {
     /// `from_local` and never downloads (PRR-3).
     pub fn new() -> KResult<Self> {
         let (config_path, tokenizer_path, weights_path, _) = hf_download(DEFAULT_MODEL_ID)?;
-        Self::from_files(
+        let mut p = Self::from_files(
             &config_path,
             &tokenizer_path,
             &weights_path,
             &crate::device::current(),
-        )
+        )?;
+        p.identity = pooled_identity(DEFAULT_MODEL_ID, p.pooling);
+        Ok(p)
     }
 
     /// Load an installed model from a local directory containing
@@ -850,30 +852,17 @@ impl EmbeddingProvider for CandleEmbedding {
             return Ok(vec![self.embed(texts[0], model)?]);
         }
 
-        let mut encoded = Vec::with_capacity(texts.len());
-        let mut max_len = 1usize;
-        for t in texts {
+        // Tokenize all inputs, then sort by token length so short sequences
+        // only pad to similar-length neighbors instead of the batch maximum.
+        let mut encoded: Vec<(usize, tokenizers::Encoding)> = Vec::with_capacity(texts.len());
+        for (idx, t) in texts.iter().enumerate() {
             let enc = self
                 .tokenizer
                 .encode(*t, true)
                 .map_err(|e| KError::Store(format!("tokenize: {e}")))?;
-            max_len = max_len.max(enc.get_ids().len());
-            encoded.push(enc);
+            encoded.push((idx, enc));
         }
-
-        let batch = encoded.len();
-        let mut flat_ids = vec![0u32; batch * max_len];
-        let mut flat_mask = vec![0u32; batch * max_len];
-        let mut flat_types = vec![0u32; batch * max_len];
-        for (row, enc) in encoded.iter().enumerate() {
-            let off = row * max_len;
-            let ids = enc.get_ids();
-            let mask = enc.get_attention_mask();
-            let types = enc.get_type_ids();
-            flat_ids[off..off + ids.len()].copy_from_slice(ids);
-            flat_mask[off..off + mask.len()].copy_from_slice(mask);
-            flat_types[off..off + types.len()].copy_from_slice(types);
-        }
+        encoded.sort_by_key(|(_, enc)| enc.get_ids().len());
 
         let guard = match self.model.try_lock() {
             Ok(g) => g,
@@ -888,54 +877,85 @@ impl EmbeddingProvider for CandleEmbedding {
         let _gpu = crate::device::try_exclusive(&self.device)
             .map_err(|_| KError::Retryable("embedding model busy".into()))?;
 
-        let ids = candle_core::Tensor::from_vec(flat_ids, (batch, max_len), &self.device)
-            .map_err(|e| KError::Store(format!("ids tensor: {e}")))?;
-        let mask = candle_core::Tensor::from_vec(flat_mask, (batch, max_len), &self.device)
-            .map_err(|e| KError::Store(format!("mask tensor: {e}")))?;
-        let type_ids = candle_core::Tensor::from_vec(flat_types, (batch, max_len), &self.device)
-            .map_err(|e| KError::Store(format!("typeids tensor: {e}")))?;
-
-        let output = guard
-            .forward(&ids, &type_ids, Some(&mask))
-            .map_err(|e| KError::Store(format!("forward: {e}")))?;
-        let pooled = match self.pooling {
-            Pooling::Cls => output
-                .narrow(1, 0, 1)
-                .and_then(|t| t.squeeze(1))
-                .and_then(|t| t.contiguous())
-                .map_err(|e| KError::Store(format!("cls pool: {e}")))?,
-            Pooling::Mean => {
-                let mask_f32 = mask
-                    .to_dtype(candle_core::DType::F32)
-                    .map_err(|e| KError::Store(format!("mask cast: {e}")))?;
-                let mask_expanded = mask_f32
-                    .unsqueeze(2)
-                    .map_err(|e| KError::Store(format!("mask unsq: {e}")))?;
-                let sum = output
-                    .broadcast_mul(&mask_expanded)
-                    .and_then(|m| m.sum(1))
-                    .map_err(|e| KError::Store(format!("sum: {e}")))?;
-                let count = mask_f32
-                    .sum_keepdim(1)
-                    .and_then(|c| c.clamp(1e-12, f64::INFINITY))
-                    .map_err(|e| KError::Store(format!("count: {e}")))?;
-                sum.broadcast_div(&count)
-                    .map_err(|e| KError::Store(format!("div: {e}")))?
+        // Process in length-homogeneous sub-batches (sweet spot on CPU without
+        // large padding matrices) while holding the model lock once.
+        const SUB_BATCH: usize = 16;
+        let mut out: Vec<Vec<f32>> = vec![Vec::new(); texts.len()];
+        for chunk in encoded.chunks(SUB_BATCH) {
+            let batch = chunk.len();
+            let max_len = chunk
+                .iter()
+                .map(|(_, enc)| enc.get_ids().len())
+                .max()
+                .unwrap_or(1)
+                .max(1);
+            let mut flat_ids = vec![0u32; batch * max_len];
+            let mut flat_mask = vec![0u32; batch * max_len];
+            let mut flat_types = vec![0u32; batch * max_len];
+            for (row, (_, enc)) in chunk.iter().enumerate() {
+                let off = row * max_len;
+                let ids = enc.get_ids();
+                let mask = enc.get_attention_mask();
+                let types = enc.get_type_ids();
+                flat_ids[off..off + ids.len()].copy_from_slice(ids);
+                flat_mask[off..off + mask.len()].copy_from_slice(mask);
+                flat_types[off..off + types.len()].copy_from_slice(types);
             }
-        };
 
-        let norm = pooled
-            .sqr()
-            .and_then(|s| s.sum_keepdim(1))
-            .and_then(|s| s.sqrt())
-            .and_then(|s| s.clamp(1e-12, f64::INFINITY))
-            .map_err(|e| KError::Store(format!("norm: {e}")))?;
-        let normalized = pooled
-            .broadcast_div(&norm)
-            .map_err(|e| KError::Store(format!("norm div: {e}")))?;
-        normalized
-            .to_vec2()
-            .map_err(|e| KError::Store(format!("to_vec2: {e}")))
+            let ids = candle_core::Tensor::from_vec(flat_ids, (batch, max_len), &self.device)
+                .map_err(|e| KError::Store(format!("ids tensor: {e}")))?;
+            let mask = candle_core::Tensor::from_vec(flat_mask, (batch, max_len), &self.device)
+                .map_err(|e| KError::Store(format!("mask tensor: {e}")))?;
+            let type_ids =
+                candle_core::Tensor::from_vec(flat_types, (batch, max_len), &self.device)
+                    .map_err(|e| KError::Store(format!("typeids tensor: {e}")))?;
+
+            let output = guard
+                .forward(&ids, &type_ids, Some(&mask))
+                .map_err(|e| KError::Store(format!("forward: {e}")))?;
+            let pooled = match self.pooling {
+                Pooling::Cls => output
+                    .narrow(1, 0, 1)
+                    .and_then(|t| t.squeeze(1))
+                    .and_then(|t| t.contiguous())
+                    .map_err(|e| KError::Store(format!("cls pool: {e}")))?,
+                Pooling::Mean => {
+                    let mask_f32 = mask
+                        .to_dtype(candle_core::DType::F32)
+                        .map_err(|e| KError::Store(format!("mask cast: {e}")))?;
+                    let mask_expanded = mask_f32
+                        .unsqueeze(2)
+                        .map_err(|e| KError::Store(format!("mask unsq: {e}")))?;
+                    let sum = output
+                        .broadcast_mul(&mask_expanded)
+                        .and_then(|m| m.sum(1))
+                        .map_err(|e| KError::Store(format!("sum: {e}")))?;
+                    let count = mask_f32
+                        .sum_keepdim(1)
+                        .and_then(|c| c.clamp(1e-12, f64::INFINITY))
+                        .map_err(|e| KError::Store(format!("count: {e}")))?;
+                    sum.broadcast_div(&count)
+                        .map_err(|e| KError::Store(format!("div: {e}")))?
+                }
+            };
+
+            let norm = pooled
+                .sqr()
+                .and_then(|s| s.sum_keepdim(1))
+                .and_then(|s| s.sqrt())
+                .and_then(|s| s.clamp(1e-12, f64::INFINITY))
+                .map_err(|e| KError::Store(format!("norm: {e}")))?;
+            let normalized = pooled
+                .broadcast_div(&norm)
+                .map_err(|e| KError::Store(format!("norm div: {e}")))?;
+            let vecs: Vec<Vec<f32>> = normalized
+                .to_vec2()
+                .map_err(|e| KError::Store(format!("to_vec2: {e}")))?;
+            for ((orig_idx, _), vec) in chunk.iter().zip(vecs.into_iter()) {
+                out[*orig_idx] = vec;
+            }
+        }
+        Ok(out)
     }
 }
 
