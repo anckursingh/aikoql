@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Play,
   GitBranch,
@@ -7,6 +7,8 @@ import {
   Trash2,
   Clock,
   AlertCircle,
+  PanelLeftOpen,
+  PanelLeftClose,
 } from "lucide-react";
 import { apiGet, normalizeRows } from "@/lib/api";
 import {
@@ -17,11 +19,12 @@ import {
 } from "@/lib/utils";
 import type { QueryHistoryItem, SavedQuery } from "@/types";
 import { DataTable } from "@/components/DataTable";
+import { SchemaSidebar } from "@/components/SchemaSidebar";
 
 const DRAFT_KEY = "aikoql.studio-next.query.draft";
 const HISTORY_KEY = "aikoql.studio-next.query.history";
 const SAVED_KEY = "aikoql.studio-next.query.saved";
-const DEFAULT_QUERY = "MATCH * LIMIT 25";
+const DEFAULT_QUERY = "MATCH aikoql:ontology LIMIT 25 RETURN *";
 
 interface QueryPanelProps {
   tenant: string;
@@ -37,6 +40,7 @@ export function QueryPanel({
   const [query, setQuery] = useState(() =>
     storageGet<string>(DRAFT_KEY, DEFAULT_QUERY)
   );
+  const [showSchema, setShowSchema] = useState(true);
   const [running, setRunning] = useState(false);
   const [mode, setMode] = useState<"results" | "explain">("results");
   const [rows, setRows] = useState<Record<string, unknown>[]>([]);
@@ -47,6 +51,8 @@ export function QueryPanel({
   const [sideTab, setSideTab] = useState<"history" | "saved">("history");
   const [saveName, setSaveName] = useState("");
   const [showSaveBar, setShowSaveBar] = useState(false);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const reqVerRef = useRef(0);
 
   const [history, setHistory] = useState<QueryHistoryItem[]>(() =>
     storageGet<QueryHistoryItem[]>(HISTORY_KEY, [])
@@ -68,10 +74,11 @@ export function QueryPanel({
     [tenant]
   );
 
-  const execute = useCallback(
-    async (kind: "results" | "explain") => {
-      const q = query.trim();
+  const executeQuery = useCallback(
+    async (rawQuery: string, kind: "results" | "explain") => {
+      const q = rawQuery.trim();
       if (!q) return;
+      const ver = ++reqVerRef.current;
       setRunning(true);
       setError(null);
       setMode(kind);
@@ -79,6 +86,7 @@ export function QueryPanel({
       try {
         const endpoint = kind === "explain" ? "/api/explain" : "/api/aikoql";
         const data = await apiGet<unknown>(buildUrl(endpoint, q));
+        if (reqVerRef.current !== ver) return;
         const ms = Math.round(performance.now() - t0);
         setElapsedMs(ms);
 
@@ -109,6 +117,7 @@ export function QueryPanel({
           );
         }
       } catch (err) {
+        if (reqVerRef.current !== ver) return;
         const ms = Math.round(performance.now() - t0);
         const msg = err instanceof Error ? err.message : "Query failed";
         setElapsedMs(ms);
@@ -132,11 +141,32 @@ export function QueryPanel({
         }
         onNotify("error", msg);
       } finally {
-        setRunning(false);
+        if (reqVerRef.current === ver) setRunning(false);
       }
     },
-    [buildUrl, onNotify, query, tenant]
+    [buildUrl, onNotify, tenant]
   );
+
+  const execute = useCallback(
+    (kind: "results" | "explain") => executeQuery(query, kind),
+    [executeQuery, query]
+  );
+
+  const insertAtCursor = useCallback((text: string) => {
+    const el = textareaRef.current;
+    if (!el) {
+      setQuery((prev) => (prev ? `${prev} ${text}` : text));
+      return;
+    }
+    const start = el.selectionStart ?? el.value.length;
+    const end = el.selectionEnd ?? el.value.length;
+    setQuery((prev) => prev.slice(0, start) + text + prev.slice(end));
+    window.requestAnimationFrame(() => {
+      el.focus();
+      const pos = start + text.length;
+      el.setSelectionRange(pos, pos);
+    });
+  }, []);
 
   const saveCurrent = () => {
     const q = query.trim();
@@ -160,11 +190,51 @@ export function QueryPanel({
   };
 
   return (
-    <div className="grid h-full grid-cols-1 gap-4 xl:grid-cols-[1fr_290px]">
+    <div
+      className={cn(
+        "grid h-full grid-cols-1 gap-4",
+        showSchema
+          ? "xl:grid-cols-[260px_1fr_270px]"
+          : "xl:grid-cols-[1fr_270px]"
+      )}
+    >
+      {showSchema && (
+        <SchemaSidebar
+          tenant={tenant}
+          onRunQuery={(q) => {
+            setQuery(q);
+            void executeQuery(q, "results");
+          }}
+          onExplainQuery={(q) => {
+            setQuery(q);
+            void executeQuery(q, "explain");
+          }}
+          onInsertText={insertAtCursor}
+          onNotify={onNotify}
+        />
+      )}
+
       <div className="flex min-w-0 flex-col gap-3">
         <div className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-3.5 py-2">
             <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowSchema((s) => !s)}
+                title={
+                  showSchema
+                    ? "Hide Knowledge Base explorer"
+                    : "Show Knowledge Base explorer"
+                }
+                className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-2 py-1 text-xs text-[var(--text)] hover:border-[var(--border-strong)] cursor-pointer"
+              >
+                {showSchema ? (
+                  <PanelLeftClose className="h-3.5 w-3.5" />
+                ) : (
+                  <PanelLeftOpen className="h-3.5 w-3.5" />
+                )}
+                <span className="hidden sm:inline">KB</span>
+              </button>
               <span className="text-xs font-semibold text-[var(--text-strong)]">
                 AIKOQL Query
               </span>
@@ -236,11 +306,16 @@ export function QueryPanel({
               Templates:
             </span>
             {[
-              { label: "All (25)", q: "MATCH * LIMIT 25" },
-              { label: "Ontologies", q: "MATCH aikoql:ontology LIMIT 25" },
-              { label: "Memories", q: "MATCH aikoql:memory LIMIT 25" },
-              { label: "Contradictions", q: "MATCH aikoql:contradiction LIMIT 25" },
-              { label: "Explain", q: "EXPLAIN MATCH * LIMIT 25" },
+              { label: "Ontologies", q: "MATCH aikoql:ontology LIMIT 25 RETURN *" },
+              { label: "Memories", q: "MATCH aikoql:memory LIMIT 25 RETURN *" },
+              {
+                label: "Contradictions",
+                q: "MATCH aikoql:contradiction LIMIT 25 RETURN *",
+              },
+              {
+                label: "Explain",
+                q: "MATCH aikoql:ontology LIMIT 25 RETURN EXPLAIN",
+              },
             ].map((tpl) => (
               <button
                 key={tpl.label}
@@ -254,6 +329,7 @@ export function QueryPanel({
           </div>
 
           <textarea
+            ref={textareaRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {

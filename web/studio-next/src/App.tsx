@@ -510,6 +510,14 @@ export function App() {
             <ExplorerPanel
               tenant={tenant}
               onInspectKoid={handleInspectKoid}
+              onQueryType={(typeName) => {
+                storageSet(
+                  "aikoql.studio-next.query.draft",
+                  `MATCH ${typeName} LIMIT 25 RETURN *`
+                );
+                navigate("query");
+                notify("info", `Loaded ${typeName} into Query Workbench`);
+              }}
               onNotify={notify}
             />
           )}
