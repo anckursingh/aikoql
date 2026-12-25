@@ -18,7 +18,7 @@ import {
   type ChatStatus,
 } from "@/panels/ModelConnectionCard";
 
-type AskMode = "smart" | "evidence" | "chat";
+type AskMode = "smart" | "fusion" | "evidence" | "chat";
 
 interface AskPanelProps {
   tenant: string;
@@ -135,6 +135,12 @@ export function AskPanel({ tenant }: AskPanelProps) {
           { question: q },
           { headers, skipAuthRedirect: true }
         );
+      } else if (currentMode === "fusion") {
+        res = await apiPost<{ data?: unknown }>(
+          "/api/v1/intelligence/ask",
+          { question: q, mode: "fusion" },
+          { headers, skipAuthRedirect: true }
+        );
       } else if (currentMode === "evidence") {
         res = await apiPost<{ data?: unknown }>(
           "/api/v1/intelligence/ask",
@@ -178,6 +184,13 @@ export function AskPanel({ tenant }: AskPanelProps) {
       return (
         <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
           <ShieldCheck className="h-3 w-3" /> zero-row-exfiltration
+        </span>
+      );
+    }
+    if (m === "fusion") {
+      return (
+        <span className="inline-flex items-center gap-1 rounded bg-indigo-500/15 px-2 py-0.5 text-[10px] font-semibold text-indigo-700 dark:text-indigo-300">
+          <Sparkles className="h-3 w-3" /> cross-modal fusion
         </span>
       );
     }
@@ -238,6 +251,7 @@ export function AskPanel({ tenant }: AskPanelProps) {
         {(
           [
             ["smart", "Smart Ask (Schema → Query)", ShieldCheck],
+            ["fusion", "Fusion (DB + Docs)", Sparkles],
             ["evidence", "Document Evidence Only (0 tokens)", FileText],
             ["chat", "Grounded Chat (Legacy)", MessageSquare],
           ] as const

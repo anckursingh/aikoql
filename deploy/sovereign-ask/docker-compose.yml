@@ -1,0 +1,35 @@
+services:
+  ollama:
+    image: ollama/ollama:latest
+    ports:
+      - "127.0.0.1:11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+      - ./Modelfile:/Modelfile:ro
+    restart: unless-stopped
+
+  aikoql:
+    image: ghcr.io/anckursingh/aikoql:latest
+    depends_on:
+      - ollama
+    ports:
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:9090:9090"
+    environment:
+      AIKOQL_ADMIN_PASSWORD: "${AIKOQL_ADMIN_PASSWORD:-change-me-in-production}"
+      AIKOQL_FABRIC_URL: "${AIKOQL_FABRIC_URL:-}"
+      AIKOQL_FABRIC_TOKEN: "${AIKOQL_FABRIC_TOKEN:-}"
+    volumes:
+      - aikoql_data:/data
+    command:
+      - serve
+      - --listen
+      - 0.0.0.0:9090
+      - --metrics-addr
+      - 0.0.0.0:8080
+      - /data/kb
+    restart: unless-stopped
+
+volumes:
+  ollama_data:
+  aikoql_data:

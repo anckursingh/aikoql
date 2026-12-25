@@ -603,6 +603,23 @@ fn route_inner(
             crate::audit::audit_log(db_path, &caller.name, "intelligence_verify", outcome, "");
             result
         }
+        ("GET", "/api/v1/intelligence/policy") => {
+            need_auth()?;
+            let caller = intelligence_subject()?;
+            crate::intelligence::get_tenant_llm_policy(k, &caller)
+        }
+        ("PUT", "/api/v1/intelligence/policy") => {
+            need_auth()?;
+            let caller = intelligence_subject()?;
+            if !caller.roles.iter().any(|r| r == "admin") {
+                return Err("forbidden: admin role required to update tenant LLM policy".into());
+            }
+            let input = intelligence_request_body(body)?;
+            let result = crate::intelligence::set_tenant_llm_policy(k, &caller, &input);
+            let outcome = if result.is_ok() { "updated" } else { "refused" };
+            crate::audit::audit_log(db_path, &caller.name, "intelligence_policy", outcome, "");
+            result
+        }
         ("GET", "/api/v1/chat/status") => {
             need_auth()?;
             Ok(crate::chat::chat_status())
