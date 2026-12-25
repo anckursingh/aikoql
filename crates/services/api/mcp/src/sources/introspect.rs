@@ -731,7 +731,7 @@ fn sqlite_meta(
     let (table_names, tables_truncated) = cap(c.list_tables()?, max);
     let remaining = max.saturating_sub(table_names.len());
     let (view_names, views_truncated) = cap(c.list_views()?, remaining);
-    let truncated = tables_truncated || views_truncated;
+    let mut truncated = tables_truncated || views_truncated;
     let included: HashSet<String> = table_names.iter().cloned().collect();
     let mut containers = Vec::with_capacity(table_names.len() + view_names.len());
     let mut keys = BTreeMap::new();
@@ -740,7 +740,18 @@ fn sqlite_meta(
         .map(|s| (s, false))
         .chain(view_names.iter().map(|s| (s, true)))
     {
-        let t = c.introspect_table_with(n, false)?;
+        let t = match c.introspect_table_with(n, false) {
+            Ok(t) => t,
+            Err(e)
+                if is_view
+                    && !e.to_ascii_lowercase().contains("timeout")
+                    && !e.to_ascii_lowercase().contains("interrupted") =>
+            {
+                truncated = true;
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
         if !is_view {
             keys.insert(t.name.clone(), t.primary_key.clone());
         }

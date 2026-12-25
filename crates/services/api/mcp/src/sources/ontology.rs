@@ -428,8 +428,13 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
                 | "confine_paths"
                 | "run_id"
         ) {
+            let safe_key: String = key
+                .chars()
+                .take(64)
+                .map(|c| if c.is_control() { '?' } else { c })
+                .collect();
             return Err(format!(
-                "{INVALID}unknown argument '{key}' (use preview: false to publish; accepted: sources, preview, merges, identities, relationships, assertions, fingerprints, expected_version, tenant)"
+                "{INVALID}unknown argument '{safe_key}' (use preview: false to publish; accepted: sources, preview, merges, identities, relationships, assertions, fingerprints, expected_version, tenant)"
             ));
         }
     }

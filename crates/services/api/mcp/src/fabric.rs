@@ -273,14 +273,19 @@ fn status_line(code: u16) -> &'static str {
     match code {
         200 => "200 OK",
         201 => "201 Created",
+        202 => "202 Accepted",
         204 => "204 No Content",
+        304 => "304 Not Modified",
         400 => "400 Bad Request",
         401 => "401 Unauthorized",
         403 => "403 Forbidden",
         404 => "404 Not Found",
         405 => "405 Method Not Allowed",
+        408 => "408 Request Timeout",
         409 => "409 Conflict",
+        412 => "412 Precondition Failed",
         413 => "413 Payload Too Large",
+        415 => "415 Unsupported Media Type",
         422 => "422 Unprocessable Entity",
         429 => "429 Too Many Requests",
         500 => "500 Internal Server Error",
@@ -318,13 +323,13 @@ pub(crate) fn route(
     body: &str,
     subject: &crate::Subject,
 ) -> crate::mcp_http::Reply {
-    let Some(_permit) = FabricPermit::acquire(subject.tenant.as_deref().unwrap_or("local")) else {
+    if !allowed(method, route) {
         return error_reply(
-            "429 Too Many Requests",
-            "fabric relay busy",
-            "retry after an in-flight request completes",
+            "404 Not Found",
+            "path is not mounted",
+            "the Studio fabric mount relays only the paths the Fabric panel uses",
         );
-    };
+    }
     let Some(base) = base_url() else {
         return error_reply(
             "503 Service Unavailable",
@@ -341,7 +346,27 @@ pub(crate) fn route(
              Studio signs a short-lived statement of the signed-in user with it",
         );
     };
+    let Some(_permit) = FabricPermit::acquire(subject.tenant.as_deref().unwrap_or("local")) else {
+        return error_reply(
+            "429 Too Many Requests",
+            "fabric relay busy",
+            "retry after an in-flight request completes",
+        );
+    };
     route_configured(method, route, path, body, subject, &base, &secret)
+}
+
+fn query_tenant_conflicts(path: &str, org: &str) -> bool {
+    let Some((_, query)) = path.split_once('?') else {
+        return false;
+    };
+    query.split('&').any(|pair| {
+        let Some((key, val)) = pair.split_once('=') else {
+            return false;
+        };
+        crate::http::url_decode(key).eq_ignore_ascii_case("tenant")
+            && crate::http::url_decode(val) != org
+    })
 }
 
 fn route_configured(
@@ -365,6 +390,13 @@ fn route_configured(
     };
 
     let org = subject.tenant.as_deref().unwrap_or("local");
+    if query_tenant_conflicts(path, org) {
+        return error_reply(
+            "400 Bad Request",
+            "tenant query parameter conflicts with authenticated tenant",
+            "use the X-Aikoql-Tenant header to select a tenant",
+        );
+    }
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -782,5 +814,27 @@ mod tests {
             "/fabric/v1/data-products?token=secret"
         )
         .is_none());
+    }
+
+    #[test]
+    fn query_tenant_must_match_authenticated_org_and_extra_statuses_map() {
+        assert!(!query_tenant_conflicts("/fabric/v1/data-products", "alpha"));
+        assert!(!query_tenant_conflicts(
+            "/fabric/v1/data-products?tenant=alpha",
+            "alpha"
+        ));
+        assert!(query_tenant_conflicts(
+            "/fabric/v1/data-products?tenant=beta",
+            "alpha"
+        ));
+        assert!(query_tenant_conflicts(
+            "/fabric/v1/data-products?limit=10&TENANT=beta",
+            "alpha"
+        ));
+        assert_eq!(status_line(202), "202 Accepted");
+        assert_eq!(status_line(304), "304 Not Modified");
+        assert_eq!(status_line(408), "408 Request Timeout");
+        assert_eq!(status_line(412), "412 Precondition Failed");
+        assert_eq!(status_line(415), "415 Unsupported Media Type");
     }
 }
