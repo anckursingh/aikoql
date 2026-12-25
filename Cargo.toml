@@ -17,6 +17,7 @@ members = [
     "crates/protocol/native",
     "benchmarks",
     "crates/services/api/mcp",
+    "crates/cluster/proxy",
     "crates/sdk/python",
     "crates/sdk/rust",
     "crates/sdk/fault-proxy",
