@@ -307,6 +307,7 @@ pub(crate) fn studio_ask(
                 .unwrap_or_default();
             let db_count = db_rows.len();
             let doc_count = doc_rows.len();
+            let extracted_params = extract_doc_parameters(&doc_rows);
             let mut combined = db_rows;
             combined.extend(doc_rows);
             let redacted = db_result["boundary"]["secrets_redacted"]
@@ -320,6 +321,10 @@ pub(crate) fn studio_ask(
             db_result["execution"]["db_row_count"] = serde_json::json!(db_count);
             db_result["execution"]["doc_evidence_count"] = serde_json::json!(doc_count);
             db_result["execution"]["row_count"] = serde_json::json!(db_count + doc_count);
+            if !extracted_params.is_empty() {
+                db_result["execution"]["extracted_parameters"] =
+                    serde_json::Value::Array(extracted_params);
+            }
             db_result["boundary"]["mode"] = serde_json::json!("cross_modal_fusion");
             db_result["boundary"]["secrets_redacted"] = serde_json::json!(redacted);
             Ok(db_result)
@@ -657,6 +662,54 @@ fn generate_query(
 }
 
 const VERIFIED_QUERY_TYPE: &str = "aikoql:verified_query";
+
+/// Extract up to 8 deduplicated `KEY: <numeric threshold>` parameters from
+/// caller-visible document/OCR evidence excerpts (e.g. `RTO: 15 MINUTES`,
+/// `RPO: 5 MINUTES`, `SLA: 99.95%`).
+fn extract_doc_parameters(doc_rows: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for item in doc_rows {
+        let excerpt = item
+            .get("properties")
+            .and_then(|p| p.get("excerpt"))
+            .and_then(|v| v.as_str())
+            .or_else(|| item.get("excerpt").and_then(|v| v.as_str()))
+            .unwrap_or("");
+        for line in excerpt.lines() {
+            for segment in line.split([';', '|', ',']) {
+                let Some((raw_key, raw_val)) = segment.split_once(':') else {
+                    continue;
+                };
+                let key = raw_key
+                    .trim()
+                    .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != ' ');
+                let val = raw_val.trim();
+                let key_len = key.len();
+                if key_len < 2
+                    || key_len > 24
+                    || val.is_empty()
+                    || val.len() > 32
+                    || !val.chars().next().is_some_and(|c| c.is_ascii_digit())
+                {
+                    continue;
+                }
+                let norm_key = key.to_ascii_lowercase().replace(' ', "_");
+                if seen.insert(norm_key.clone()) {
+                    out.push(serde_json::json!({
+                        "key": norm_key,
+                        "label": key,
+                        "value": val,
+                    }));
+                    if out.len() >= 8 {
+                        return out;
+                    }
+                }
+            }
+        }
+    }
+    out
+}
 
 fn count_redacted_markers(evidence: &serde_json::Value) -> usize {
     let text = evidence.to_string();
@@ -2160,5 +2213,29 @@ mod tests {
                 "must reject: {source}"
             );
         }
+    }
+
+    #[test]
+    fn fusion_extracts_sla_and_rto_parameters_from_ocr_excerpts() {
+        let rows = vec![
+            serde_json::json!({
+                "properties": {
+                    "excerpt": "RTO: 15 MINUTES\nRPO: 5 MINUTES, SLA: 99.95%\nnote: ignore text"
+                }
+            }),
+            serde_json::json!({
+                "excerpt": "RTO: 30 MINUTES; Max Retries: 3"
+            }),
+        ];
+        let params = super::extract_doc_parameters(&rows);
+        assert_eq!(params.len(), 4, "{params:?}");
+        assert_eq!(params[0]["key"], "rto");
+        assert_eq!(params[0]["value"], "15 MINUTES");
+        assert_eq!(params[1]["key"], "rpo");
+        assert_eq!(params[1]["value"], "5 MINUTES");
+        assert_eq!(params[2]["key"], "sla");
+        assert_eq!(params[2]["value"], "99.95%");
+        assert_eq!(params[3]["key"], "max_retries");
+        assert_eq!(params[3]["value"], "3");
     }
 }

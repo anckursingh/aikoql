@@ -240,6 +240,7 @@ export function AskPanel({ tenant }: AskPanelProps) {
 
       {showModelConfig && (
         <ModelConnectionCard
+          tenant={tenant}
           status={status}
           onStatusChange={refreshStatus}
           onClose={() => setShowModelConfig(false)}

@@ -10,7 +10,7 @@ import {
   CheckCircle2,
   X,
 } from "lucide-react";
-import { apiGet, apiPost } from "@/lib/api";
+import { apiGet, apiPost, apiPut } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
 export type ChatProvider = "local" | "huggingface" | "openai_compatible";
@@ -34,7 +34,15 @@ interface KeyEnvelope {
   public_key: string;
 }
 
+interface TenantPolicy {
+  tenant?: string;
+  mode?: "byo_llm" | "zero_row_only" | "local_only";
+  monthly_prompt_bytes_cap?: number;
+  prompt_bytes_used?: number;
+}
+
 interface ModelConnectionCardProps {
+  tenant?: string;
   status: ChatStatus | null;
   onStatusChange: () => void;
   onClose?: () => void;
@@ -192,6 +200,7 @@ async function sealChatCredential(secret: string) {
 }
 
 export function ModelConnectionCard({
+  tenant,
   status,
   onStatusChange,
   onClose,
@@ -202,6 +211,12 @@ export function ModelConnectionCard({
   const [endpoint, setEndpoint] = useState("http://127.0.0.1:11434");
   const [apiKey, setApiKey] = useState("");
   const [busy, setBusy] = useState(false);
+  const [policyMode, setPolicyMode] = useState<
+    "byo_llm" | "zero_row_only" | "local_only"
+  >("byo_llm");
+  const [policyCap, setPolicyCap] = useState("0");
+  const [policyUsed, setPolicyUsed] = useState(0);
+  const [savingPolicy, setSavingPolicy] = useState(false);
   const [message, setMessage] = useState<{
     kind: "ok" | "err";
     text: string;
@@ -216,6 +231,7 @@ export function ModelConnectionCard({
   }, []);
 
   const loadConfig = useCallback(async () => {
+    const headers = tenant ? { "X-Aikoql-Tenant": tenant } : undefined;
     try {
       const me = await apiGet<{ roles?: string[] }>("/api/session", {
         skipAuthRedirect: true,
@@ -224,10 +240,15 @@ export function ModelConnectionCard({
       const admin = Array.isArray(me.roles) && me.roles.includes("admin");
       setIsAdmin(admin);
       if (!admin) return;
-      const res = await apiGet<{ data?: ChatConfig } | ChatConfig>(
-        "/api/v1/chat/config",
-        { skipAuthRedirect: true }
-      );
+      const [res, polRes] = await Promise.all([
+        apiGet<{ data?: ChatConfig } | ChatConfig>("/api/v1/chat/config", {
+          skipAuthRedirect: true,
+        }),
+        apiGet<{ data?: TenantPolicy } | TenantPolicy>(
+          "/api/v1/intelligence/policy",
+          { headers, skipAuthRedirect: true }
+        ).catch(() => null),
+      ]);
       if (!mountedRef.current) return;
       const cfg =
         res && typeof res === "object" && "data" in res && res.data
@@ -238,10 +259,69 @@ export function ModelConnectionCard({
         setEndpoint(PROVIDER_META[cfg.provider].defaultEndpoint);
         if (cfg.model) setModel(cfg.model);
       }
+      if (polRes && typeof polRes === "object") {
+        const pol =
+          "data" in polRes && polRes.data
+            ? polRes.data
+            : (polRes as TenantPolicy);
+        if (
+          pol.mode === "byo_llm" ||
+          pol.mode === "zero_row_only" ||
+          pol.mode === "local_only"
+        ) {
+          setPolicyMode(pol.mode);
+        }
+        setPolicyCap(String(pol.monthly_prompt_bytes_cap ?? 0));
+        setPolicyUsed(pol.prompt_bytes_used ?? 0);
+      }
     } catch {
       if (mountedRef.current) setIsAdmin(false);
     }
-  }, []);
+  }, [tenant]);
+
+  const handleSavePolicy = async () => {
+    const capNum = Number(policyCap);
+    if (!Number.isFinite(capNum) || capNum < 0) {
+      setMessage({
+        kind: "err",
+        text: "Monthly prompt-byte cap must be 0 or a positive integer.",
+      });
+      return;
+    }
+    setSavingPolicy(true);
+    setMessage(null);
+    const headers = tenant ? { "X-Aikoql-Tenant": tenant } : undefined;
+    try {
+      const res = await apiPut<{ data?: TenantPolicy } | TenantPolicy>(
+        "/api/v1/intelligence/policy",
+        {
+          mode: policyMode,
+          monthly_prompt_bytes_cap: Math.floor(capNum),
+        },
+        { headers, skipAuthRedirect: true }
+      );
+      if (!mountedRef.current) return;
+      const pol =
+        res && typeof res === "object" && "data" in res && res.data
+          ? res.data
+          : (res as TenantPolicy);
+      setPolicyUsed(pol.prompt_bytes_used ?? 0);
+      setPolicyCap(String(pol.monthly_prompt_bytes_cap ?? Math.floor(capNum)));
+      setMessage({
+        kind: "ok",
+        text: `Tenant LLM policy saved (${pol.mode ?? policyMode}).`,
+      });
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setMessage({
+        kind: "err",
+        text:
+          err instanceof Error ? err.message : "Could not save tenant policy.",
+      });
+    } finally {
+      if (mountedRef.current) setSavingPolicy(false);
+    }
+  };
 
   useEffect(() => {
     void loadConfig();
@@ -561,6 +641,64 @@ export function ModelConnectionCard({
           )}
         </div>
       </form>
+
+      {/* Tenant LLM Policy & Spend Ceiling */}
+      <div className="border-t border-[var(--border)] pt-3 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="text-xs font-semibold text-[var(--text-strong)]">
+              Tenant LLM Policy & Spend Ceiling
+            </div>
+            <div className="text-[11px] text-[var(--muted)]">
+              Enforce air-gapped local-only routing or cap external prompt bytes
+              for {tenant ? `tenant "${tenant}"` : "the default scope"}.
+            </div>
+          </div>
+          <span className="rounded bg-[var(--bg)] px-2 py-0.5 font-mono text-[10px] text-[var(--muted)] border border-[var(--border)]">
+            Used: {policyUsed.toLocaleString()} B
+          </span>
+        </div>
+        <div className="flex flex-wrap items-end gap-2.5">
+          <label className="space-y-1 text-xs">
+            <span className="font-medium text-[var(--text)]">Policy Mode</span>
+            <select
+              aria-label="Tenant LLM policy mode"
+              value={policyMode}
+              onChange={(e) =>
+                setPolicyMode(
+                  e.target.value as "byo_llm" | "zero_row_only" | "local_only"
+                )
+              }
+              className="block rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-xs text-[var(--text-strong)]"
+            >
+              <option value="byo_llm">BYO-LLM Allowed</option>
+              <option value="zero_row_only">Zero-Row Smart Ask Only</option>
+              <option value="local_only">Local Only (Air-gapped)</option>
+            </select>
+          </label>
+          <label className="space-y-1 text-xs">
+            <span className="font-medium text-[var(--text)]">
+              Monthly Prompt Cap (bytes, 0 = unlimited)
+            </span>
+            <input
+              type="number"
+              min={0}
+              step={1000}
+              value={policyCap}
+              onChange={(e) => setPolicyCap(e.target.value)}
+              className="block w-44 rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-strong)]"
+            />
+          </label>
+          <button
+            type="button"
+            disabled={savingPolicy}
+            onClick={() => void handleSavePolicy()}
+            className="rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--text-strong)] hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-50 cursor-pointer"
+          >
+            {savingPolicy ? "Saving..." : "Save Policy"}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
