@@ -32,6 +32,7 @@ export interface SourceNode {
   kind: string;
   status?: string;
   mappedClasses: string[];
+  containerNames: string[];
 }
 
 interface SchemaSidebarProps {
@@ -55,7 +56,8 @@ function extractOntologyClasses(raw: unknown): {
   const classes = new Map<string, KbClassNode>();
   const root = asRecord(raw);
   const data = asRecord(root?.data) ?? root;
-  const ont = asRecord(data?.ontology) ?? data;
+  const ont =
+    asRecord(data?.properties) ?? asRecord(data?.ontology) ?? data;
   const version =
     typeof data?.version === "number" || typeof data?.version === "string"
       ? data.version
@@ -326,7 +328,9 @@ export function SchemaSidebar({
       const srcList: SourceNode[] = [];
       if (srcRes.status === "fulfilled") {
         const d = asRecord(srcRes.value?.data) ?? srcRes.value;
-        const rawSources = Array.isArray(d?.sources)
+        const rawSources = Array.isArray(srcRes.value?.data)
+          ? (srcRes.value.data as unknown[])
+          : Array.isArray(d?.sources)
           ? d.sources
           : Array.isArray(srcRes.value)
           ? (srcRes.value as unknown[])
@@ -338,11 +342,16 @@ export function SchemaSidebar({
           const mappedClasses = nodes
             .filter((n) => n.mappings.some((m) => m.source === name))
             .map((n) => n.name);
+          const last = asRecord(so?.last);
+          const containerNames = Array.isArray(last?.container_names)
+            ? last.container_names.map(String)
+            : [];
           srcList.push({
             name,
             kind: typeof so?.kind === "string" ? so.kind : "source",
             status: typeof so?.status === "string" ? so.status : undefined,
             mappedClasses,
+            containerNames,
           });
         }
       }
@@ -695,27 +704,44 @@ export function SchemaSidebar({
                       </button>
                       {open && (
                         <div className="ml-5 border-l border-[var(--border)] pl-2 py-0.5 space-y-0.5">
-                          {src.mappedClasses.length === 0 ? (
-                            <div className="px-1 py-0.5 text-[10px] text-[var(--muted)]">
-                              No published KB class mapped yet.
-                            </div>
-                          ) : (
-                            src.mappedClasses.map((cls) => (
+                          {src.mappedClasses.map((cls) => (
+                            <button
+                              key={`cls-${cls}`}
+                              type="button"
+                              onClick={() =>
+                                onRunQuery(
+                                  `MATCH ${cls} LIMIT 25 RETURN *`
+                                )
+                              }
+                              className="flex w-full items-center gap-1 rounded px-1 py-0.5 text-left text-[11px] font-mono text-[var(--accent)] hover:bg-[var(--accent-soft)] cursor-pointer"
+                            >
+                              <Table2 className="h-2.5 w-2.5 shrink-0" />
+                              <span className="truncate">{cls}</span>
+                            </button>
+                          ))}
+                          {src.containerNames.length > 0 &&
+                            src.containerNames.slice(0, 30).map((tbl) => (
                               <button
-                                key={cls}
+                                key={`tbl-${tbl}`}
                                 type="button"
                                 onClick={() =>
                                   onRunQuery(
-                                    `MATCH ${cls} LIMIT 25 RETURN *`
+                                    `MATCH ${src.name}:${tbl} LIMIT 25 RETURN *`
                                   )
                                 }
-                                className="flex w-full items-center gap-1 rounded px-1 py-0.5 text-left text-[11px] font-mono text-[var(--accent)] hover:bg-[var(--accent-soft)] cursor-pointer"
+                                title={`Query ${src.name}:${tbl}`}
+                                className="flex w-full items-center gap-1 rounded px-1 py-0.5 text-left text-[11px] font-mono text-[var(--muted)] hover:bg-[var(--surface-elevated)] hover:text-[var(--text-strong)] cursor-pointer"
                               >
-                                <Table2 className="h-2.5 w-2.5 shrink-0" />
-                                <span className="truncate">{cls}</span>
+                                <Table2 className="h-2.5 w-2.5 shrink-0 opacity-70" />
+                                <span className="truncate">{tbl}</span>
                               </button>
-                            ))
-                          )}
+                            ))}
+                          {src.mappedClasses.length === 0 &&
+                            src.containerNames.length === 0 && (
+                              <div className="px-1 py-0.5 text-[10px] text-[var(--muted)]">
+                                No tables discovered yet.
+                              </div>
+                            )}
                         </div>
                       )}
                     </div>
