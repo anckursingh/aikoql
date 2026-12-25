@@ -686,8 +686,7 @@ fn extract_doc_parameters(doc_rows: &[serde_json::Value]) -> Vec<serde_json::Val
                     .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != ' ');
                 let val = raw_val.trim();
                 let key_len = key.len();
-                if key_len < 2
-                    || key_len > 24
+                if !(2..=24).contains(&key_len)
                     || val.is_empty()
                     || val.len() > 32
                     || !val.chars().next().is_some_and(|c| c.is_ascii_digit())
@@ -788,8 +787,10 @@ fn lookup_verified_query(
         if let Some(aikoql_kernel::Value::Bytes(bytes)) = ko.properties.get("question_embedding") {
             if bytes.len() % 4 == 0 {
                 let vec: Vec<f32> = bytes
-                    .chunks_exact(4)
-                    .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|&c| f32::from_le_bytes(c))
                     .collect();
                 semantic_candidates.push((ko.commit_ts, query.clone(), vec));
             }

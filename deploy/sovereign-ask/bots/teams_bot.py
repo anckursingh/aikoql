@@ -105,7 +105,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         msg = json.loads(body.decode("utf-8"))
         # Strip Teams <at>BotName</at> mention markup before sending to AikoQL.
-        question = re.sub(r"<at>.*?</at>", "", msg.get("text", "")).strip()
+        question = re.sub(r"<at>[^<]*</at>", "", msg.get("text", "")).strip()
         if not question:
             reply = {"type": "message", "text": "Please include a question after mentioning the bot."}
         else:
