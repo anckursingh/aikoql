@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import * as Tabs from "@radix-ui/react-tabs";
 import {
   Users,
@@ -23,6 +23,7 @@ export function AdminPanel({ onNotify }: AdminPanelProps) {
   const [license, setLicense] = useState<unknown>(null);
   const [loading, setLoading] = useState(false);
   const [usersError, setUsersError] = useState<string | null>(null);
+  const reqVerRef = useRef(0);
 
   const [newUser, setNewUser] = useState("");
   const [newPass, setNewPass] = useState("");
@@ -31,6 +32,7 @@ export function AdminPanel({ onNotify }: AdminPanelProps) {
   const [creating, setCreating] = useState(false);
 
   const load = useCallback(async () => {
+    const ver = ++reqVerRef.current;
     setLoading(true);
     setUsersError(null);
     try {
@@ -39,6 +41,7 @@ export function AdminPanel({ onNotify }: AdminPanelProps) {
         apiGet<unknown>("/api/v1/audit"),
         apiGet<unknown>("/api/license"),
       ]);
+      if (ver !== reqVerRef.current) return;
       if (uRes.status === "fulfilled") {
         const norm = normalizeRows(
           (uRes.value as Record<string, unknown>)?.users ?? uRes.value
@@ -46,10 +49,14 @@ export function AdminPanel({ onNotify }: AdminPanelProps) {
         setUsers(norm.rows);
       } else {
         setUsers([]);
+        const isNotFound =
+          uRes.reason instanceof Error &&
+          (uRes.reason as { status?: number }).status === 404;
+        const msg = uRes.reason instanceof Error ? uRes.reason.message : "";
         setUsersError(
-          uRes.reason instanceof Error
-            ? uRes.reason.message
-            : "User admin unavailable (requires admin role or license)."
+          isNotFound && msg.toLowerCase().includes("not found")
+            ? "Community mode: multi-user RBAC endpoint is unavailable (requires enterprise license)."
+            : msg || "User admin unavailable (requires admin role or license)."
         );
       }
       if (aRes.status === "fulfilled") {
@@ -57,17 +64,28 @@ export function AdminPanel({ onNotify }: AdminPanelProps) {
         setAuditRows(norm.rows);
       } else {
         setAuditRows([]);
+        onNotify(
+          "error",
+          aRes.reason instanceof Error
+            ? `Audit log load failed: ${aRes.reason.message}`
+            : "Audit log load failed"
+        );
       }
       if (lRes.status === "fulfilled") {
         setLicense(lRes.value);
+      } else {
+        setLicense(null);
       }
     } finally {
-      setLoading(false);
+      if (ver === reqVerRef.current) setLoading(false);
     }
-  }, []);
+  }, [onNotify]);
 
   useEffect(() => {
     load();
+    return () => {
+      reqVerRef.current++;
+    };
   }, [load]);
 
   const createUser = async (e: FormEvent) => {

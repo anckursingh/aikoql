@@ -175,26 +175,72 @@ fn safe_segment(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
+/// Resource/product/certification IDs may contain single dots (e.g. `dp.audit`, `ndg.registry`),
+/// never leading/trailing dots or `..`.
+fn safe_resource_segment(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && !s.starts_with('.')
+        && !s.ends_with('.')
+        && !s.contains("..")
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
+}
+
+/// Positive canonical integer version segment (no leading zero, minus, or alpha).
+fn safe_version(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 12
+        && !s.starts_with('0')
+        && s.chars().all(|c| c.is_ascii_digit())
+        && s.parse::<u64>().is_ok_and(|n| n > 0)
+}
+
 /// The allowlist. `route` is the normalised path (no query string).
+///
+/// Plugin-host HMAC ingestion routes (`POST v1/insights/runs`, `POST v1/insights/check-results`,
+/// `POST v1/insights/findings`) are intentionally excluded: they are server-to-server endpoints.
 pub(crate) fn allowed(method: &str, route: &str) -> bool {
     let Some(rest) = route.strip_prefix("/fabric/") else {
         return false;
     };
-    match (method, rest) {
+    let parts: Vec<&str> = rest.split('/').collect();
+    match (method, parts.as_slice()) {
         (
             "GET",
-            "healthz" | "v1/catalog" | "v1/audit" | "v1/sources" | "v1/capabilities" | "v1/gaps"
-            | "v1/aikoql/schema",
+            ["healthz"]
+            | ["v1", "catalog"]
+            | ["v1", "audit"]
+            | ["v1", "sources"]
+            | ["v1", "capabilities"]
+            | ["v1", "gaps"]
+            | ["v1", "aikoql", "schema"]
+            | ["v1", "fabric", "overview"]
+            | ["v1", "data-products"]
+            | ["v1", "insights", "check-results"]
+            | ["v1", "insights", "findings"],
         ) => true,
-        ("GET", r) if r.starts_with("v1/schemas/") => safe_segment(&r["v1/schemas/".len()..]),
-        ("GET", r) if r.starts_with("v1/sources/") => {
-            let tail = &r["v1/sources/".len()..];
-            match tail.strip_suffix("/rows/stream") {
-                Some(id) => safe_segment(id),
-                None => safe_segment(tail),
-            }
+        ("POST", ["v1", "query"] | ["v1", "query", "stream"] | ["v1", "data-products"]) => true,
+        ("GET", ["v1", "schemas", id]) => safe_segment(id),
+        ("GET", ["v1", "sources", id]) | ("GET", ["v1", "sources", id, "rows", "stream"]) => {
+            safe_segment(id)
         }
-        ("POST", "v1/query" | "v1/query/stream") => true,
+        // Data products, versions, manifests, certifications (PR #4 control plane).
+        ("GET", ["v1", "data-products", id])
+        | ("GET" | "POST", ["v1", "data-products", id, "versions"]) => safe_resource_segment(id),
+        ("GET", ["v1", "data-products", id, "versions", ver])
+        | ("GET", ["v1", "data-products", id, "versions", ver, "manifest"])
+        | ("GET" | "POST", ["v1", "data-products", id, "versions", ver, "certifications"]) => {
+            safe_resource_segment(id) && safe_version(ver)
+        }
+        ("GET", ["v1", "certifications", id])
+        | ("POST", ["v1", "certifications", id, "revoke"]) => safe_resource_segment(id),
+        // Layer registry versions & manifests (read-only from browser).
+        ("GET", ["v1", "registry", "resources", id, "versions"]) => safe_resource_segment(id),
+        ("GET", ["v1", "registry", "resources", id, "versions", ver])
+        | ("GET", ["v1", "registry", "resources", id, "versions", ver, "manifest"]) => {
+            safe_resource_segment(id) && safe_version(ver)
+        }
         _ => false,
     }
 }
@@ -227,14 +273,19 @@ fn status_line(code: u16) -> &'static str {
     match code {
         200 => "200 OK",
         201 => "201 Created",
+        202 => "202 Accepted",
         204 => "204 No Content",
+        304 => "304 Not Modified",
         400 => "400 Bad Request",
         401 => "401 Unauthorized",
         403 => "403 Forbidden",
         404 => "404 Not Found",
         405 => "405 Method Not Allowed",
+        408 => "408 Request Timeout",
         409 => "409 Conflict",
+        412 => "412 Precondition Failed",
         413 => "413 Payload Too Large",
+        415 => "415 Unsupported Media Type",
         422 => "422 Unprocessable Entity",
         429 => "429 Too Many Requests",
         500 => "500 Internal Server Error",
@@ -272,13 +323,13 @@ pub(crate) fn route(
     body: &str,
     subject: &crate::Subject,
 ) -> crate::mcp_http::Reply {
-    let Some(_permit) = FabricPermit::acquire(subject.tenant.as_deref().unwrap_or("local")) else {
+    if !allowed(method, route) {
         return error_reply(
-            "429 Too Many Requests",
-            "fabric relay busy",
-            "retry after an in-flight request completes",
+            "404 Not Found",
+            "path is not mounted",
+            "the Studio fabric mount relays only the paths the Fabric panel uses",
         );
-    };
+    }
     let Some(base) = base_url() else {
         return error_reply(
             "503 Service Unavailable",
@@ -295,7 +346,27 @@ pub(crate) fn route(
              Studio signs a short-lived statement of the signed-in user with it",
         );
     };
+    let Some(_permit) = FabricPermit::acquire(subject.tenant.as_deref().unwrap_or("local")) else {
+        return error_reply(
+            "429 Too Many Requests",
+            "fabric relay busy",
+            "retry after an in-flight request completes",
+        );
+    };
     route_configured(method, route, path, body, subject, &base, &secret)
+}
+
+fn query_tenant_conflicts(path: &str, org: &str) -> bool {
+    let Some((_, query)) = path.split_once('?') else {
+        return false;
+    };
+    query.split('&').any(|pair| {
+        let Some((key, val)) = pair.split_once('=') else {
+            return false;
+        };
+        crate::http::url_decode(key).eq_ignore_ascii_case("tenant")
+            && crate::http::url_decode(val) != org
+    })
 }
 
 fn route_configured(
@@ -319,6 +390,13 @@ fn route_configured(
     };
 
     let org = subject.tenant.as_deref().unwrap_or("local");
+    if query_tenant_conflicts(path, org) {
+        return error_reply(
+            "400 Bad Request",
+            "tenant query parameter conflicts with authenticated tenant",
+            "use the X-Aikoql-Tenant header to select a tenant",
+        );
+    }
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -659,5 +737,104 @@ mod tests {
         let src = include_str!("fabric.rs");
         assert!(src.contains("X-Fabric-Assertion"));
         assert!(!src.contains("format!(\"Bearer"));
+    }
+
+    #[test]
+    fn red_team_control_plane_allowlist_accepts_valid_and_blocks_attacks() {
+        for (method, route) in [
+            ("GET", "/fabric/v1/fabric/overview"),
+            ("GET", "/fabric/v1/data-products"),
+            ("POST", "/fabric/v1/data-products"),
+            ("GET", "/fabric/v1/data-products/dp.nyc360"),
+            ("GET", "/fabric/v1/data-products/dp.nyc360/versions"),
+            ("POST", "/fabric/v1/data-products/dp.nyc360/versions"),
+            ("GET", "/fabric/v1/data-products/dp.nyc360/versions/1"),
+            (
+                "GET",
+                "/fabric/v1/data-products/dp.nyc360/versions/1/manifest",
+            ),
+            (
+                "GET",
+                "/fabric/v1/data-products/dp.nyc360/versions/1/certifications",
+            ),
+            (
+                "POST",
+                "/fabric/v1/data-products/dp.nyc360/versions/1/certifications",
+            ),
+            ("GET", "/fabric/v1/certifications/cert-1"),
+            ("POST", "/fabric/v1/certifications/cert-1/revoke"),
+            ("GET", "/fabric/v1/registry/resources/ndg.registry/versions"),
+            (
+                "GET",
+                "/fabric/v1/registry/resources/ndg.registry/versions/2/manifest",
+            ),
+            ("GET", "/fabric/v1/insights/check-results"),
+            ("GET", "/fabric/v1/insights/findings"),
+        ] {
+            assert!(allowed(method, route), "expected allow: {method} {route}");
+        }
+
+        // Red-team attack matrix: plugin-host HMAC routes, path traversal, method confusion,
+        // leading/trailing dots, dot-dot, invalid version strings, and extra segments.
+        for (method, route) in [
+            ("POST", "/fabric/v1/insights/runs"),
+            ("POST", "/fabric/v1/insights/check-results"),
+            ("POST", "/fabric/v1/insights/findings"),
+            ("POST", "/fabric/v1/fabric/overview"),
+            ("DELETE", "/fabric/v1/data-products/dp.nyc360"),
+            ("GET", "/fabric/v1/certifications/cert-1/revoke"),
+            ("GET", "/fabric/v1/data-products/.."),
+            ("GET", "/fabric/v1/data-products/.hidden"),
+            ("GET", "/fabric/v1/data-products/trailing."),
+            ("GET", "/fabric/v1/data-products/dp..evil"),
+            ("GET", "/fabric/v1/data-products/dp%2f..%2fadmin"),
+            ("GET", "/fabric/v1/data-products/dp.a/versions/0/manifest"),
+            ("GET", "/fabric/v1/data-products/dp.a/versions/01/manifest"),
+            ("GET", "/fabric/v1/data-products/dp.a/versions/-1/manifest"),
+            ("GET", "/fabric/v1/data-products/dp.a/versions/abc/manifest"),
+            (
+                "GET",
+                "/fabric/v1/data-products/dp.a/versions/1/manifest/extra",
+            ),
+            ("GET", "/fabric/v1/certifications/cert-1/extra"),
+            (
+                "GET",
+                "/fabric/v1/registry/resources/ndg.registry/versions/0",
+            ),
+            ("POST", "/fabric/v1/registry/promotion-candidates"),
+            (
+                "POST",
+                "/fabric/v1/registry/promotion-candidates/cand-1/promote",
+            ),
+        ] {
+            assert!(!allowed(method, route), "expected block: {method} {route}");
+        }
+        assert!(target(
+            "http://127.0.0.1:8088",
+            "/fabric/v1/data-products?token=secret"
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn query_tenant_must_match_authenticated_org_and_extra_statuses_map() {
+        assert!(!query_tenant_conflicts("/fabric/v1/data-products", "alpha"));
+        assert!(!query_tenant_conflicts(
+            "/fabric/v1/data-products?tenant=alpha",
+            "alpha"
+        ));
+        assert!(query_tenant_conflicts(
+            "/fabric/v1/data-products?tenant=beta",
+            "alpha"
+        ));
+        assert!(query_tenant_conflicts(
+            "/fabric/v1/data-products?limit=10&TENANT=beta",
+            "alpha"
+        ));
+        assert_eq!(status_line(202), "202 Accepted");
+        assert_eq!(status_line(304), "304 Not Modified");
+        assert_eq!(status_line(408), "408 Request Timeout");
+        assert_eq!(status_line(412), "412 Precondition Failed");
+        assert_eq!(status_line(415), "415 Unsupported Media Type");
     }
 }

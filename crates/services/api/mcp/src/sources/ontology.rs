@@ -411,6 +411,33 @@ pub(crate) fn tool_sources_ontology(k: &Kernel, args: &J, db_path: &str) -> Resu
 
 fn run(k: &Kernel, args: &J) -> Result<J, String> {
     let o = args_obj(args)?;
+    for key in o.keys() {
+        if !matches!(
+            key.as_str(),
+            "sources"
+                | "preview"
+                | "merges"
+                | "identities"
+                | "relationships"
+                | "assertions"
+                | "fingerprints"
+                | "expected_version"
+                | "tenant"
+                | "subject"
+                | "roles"
+                | "confine_paths"
+                | "run_id"
+        ) {
+            let safe_key: String = key
+                .chars()
+                .take(64)
+                .map(|c| if c.is_control() { '?' } else { c })
+                .collect();
+            return Err(format!(
+                "{INVALID}unknown argument '{safe_key}' (use preview: false to publish; accepted: sources, preview, merges, identities, relationships, assertions, fingerprints, expected_version, tenant)"
+            ));
+        }
+    }
     let tenant = tenant_arg(o)?;
     let names: Vec<String> = match o.get("sources") {
         Some(J::Array(a)) if !a.is_empty() && a.len() <= 50 => a
@@ -2565,5 +2592,13 @@ mod tests {
         assert_eq!(got["column"], json!("new_account_id"));
         assert_eq!(got["dangling_policy"], json!("reject"));
         assert_eq!(got["custom_ext"], json!("keep_me"));
+    }
+
+    #[test]
+    fn rejects_unknown_action_argument_instead_of_previewing() {
+        let k = kernel();
+        let err = run(&k, &json!({"sources": ["crm"], "action": "publish"})).unwrap_err();
+        assert!(err.contains("unknown argument 'action'"), "got: {err}");
+        assert!(err.contains("preview: false"), "got: {err}");
     }
 }

@@ -170,6 +170,22 @@ impl SqliteConnector {
         Ok(tables)
     }
 
+    /// List all user views (excludes sqlite_* internal views).
+    pub fn list_views(&self) -> Result<Vec<String>, String> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT name FROM sqlite_master WHERE type='view' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+            .map_err(|e| format!("list views: {}", e))?;
+        let rows = stmt
+            .query_map([], |row| row.get(0))
+            .map_err(|e| format!("query views: {}", e))?;
+        let mut views = Vec::new();
+        for r in rows {
+            views.push(r.map_err(|e| format!("row: {}", e))?);
+        }
+        Ok(views)
+    }
+
     /// Introspect a table: columns, types, PK, exact row count.
     pub fn introspect_table(&self, table_name: &str) -> Result<TableSchema, String> {
         self.introspect_table_with(table_name, true)
@@ -1477,6 +1493,28 @@ mod tests {
             .unwrap();
         let read: Vec<String> = seen.lock().unwrap().iter().cloned().collect();
         assert_eq!(read, ["name"]);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn list_views_returns_only_user_views() {
+        let path = std::env::temp_dir().join(format!("views-{}.sqlite", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT);
+                 CREATE VIEW \"Items View\" AS SELECT id, label FROM items;
+                 INSERT INTO items VALUES (1, 'alpha');",
+            )
+            .unwrap();
+        let c = SqliteConnector::open_read_only(path.to_str().unwrap(), 1_000).unwrap();
+        assert_eq!(c.list_tables().unwrap(), vec!["items"]);
+        let views = c.list_views().unwrap();
+        assert_eq!(views, vec!["Items View"]);
+        let schema = c.introspect_table_with("Items View", false).unwrap();
+        let cols: Vec<&str> = schema.columns.iter().map(|col| col.name.as_str()).collect();
+        assert_eq!(cols, vec!["id", "label"]);
         let _ = std::fs::remove_file(path);
     }
 }

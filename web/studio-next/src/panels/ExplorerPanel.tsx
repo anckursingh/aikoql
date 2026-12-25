@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { RefreshCw, FolderTree, Search } from "lucide-react";
+import { RefreshCw, FolderTree, Search, Play } from "lucide-react";
 import { apiGet, normalizeRows } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { DataTable } from "@/components/DataTable";
@@ -14,12 +14,14 @@ interface SchemaTypeInfo {
 interface ExplorerPanelProps {
   tenant: string;
   onInspectKoid: (koid: string) => void;
+  onQueryType?: (typeName: string) => void;
   onNotify: (kind: "info" | "success" | "error", msg: string) => void;
 }
 
 export function ExplorerPanel({
   tenant,
   onInspectKoid,
+  onQueryType,
   onNotify,
 }: ExplorerPanelProps) {
   const [types, setTypes] = useState<SchemaTypeInfo[]>([]);
@@ -32,36 +34,14 @@ export function ExplorerPanel({
     setLoading(true);
     try {
       const data = await apiGet<Record<string, unknown>>("/api/schema");
-      const rawTypes = data?.types ?? data?.classes ?? data?.schema;
+      const details =
+        data?.schema && typeof data.schema === "object" && !Array.isArray(data.schema)
+          ? (data.schema as Record<string, unknown>)
+          : null;
       const list: SchemaTypeInfo[] = [];
-      if (Array.isArray(rawTypes)) {
-        for (const item of rawTypes) {
-          if (typeof item === "string") {
-            list.push({ name: item, properties: [], tenants: [] });
-          } else if (item && typeof item === "object") {
-            const obj = item as Record<string, unknown>;
-            const name = String(obj.name ?? obj.type ?? "");
-            if (name) {
-              list.push({
-                name,
-                count: typeof obj.count === "number" ? obj.count : undefined,
-                properties: Array.isArray(obj.properties)
-                  ? obj.properties.map(String)
-                  : [],
-                tenants: Array.isArray(obj.tenants)
-                  ? obj.tenants.map(String)
-                  : [],
-              });
-            }
-          }
-        }
-      } else if (rawTypes && typeof rawTypes === "object") {
-        for (const [name, val] of Object.entries(
-          rawTypes as Record<string, unknown>
-        )) {
-          if (typeof val === "number") {
-            list.push({ name, count: val, properties: [], tenants: [] });
-          } else if (val && typeof val === "object") {
+      if (details) {
+        for (const [name, val] of Object.entries(details)) {
+          if (val && typeof val === "object") {
             const obj = val as Record<string, unknown>;
             list.push({
               name,
@@ -75,6 +55,12 @@ export function ExplorerPanel({
             });
           } else {
             list.push({ name, properties: [], tenants: [] });
+          }
+        }
+      } else if (Array.isArray(data?.types)) {
+        for (const item of data.types) {
+          if (typeof item === "string") {
+            list.push({ name: item, properties: [], tenants: [] });
           }
         }
       }
@@ -201,26 +187,39 @@ export function ExplorerPanel({
         </div>
 
         <div className="space-y-3 min-w-0">
-          {activeInfo && activeInfo.properties.length > 0 && (
+          {activeInfo && (
             <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3">
-              <div className="mb-1.5 flex items-center justify-between">
-                <span className="font-mono text-xs font-semibold text-[var(--text-strong)]">
-                  {activeInfo.name}
-                </span>
-                <span className="text-[11px] text-[var(--muted)]">
-                  {activeInfo.properties.length} properties
-                </span>
-              </div>
-              <div className="flex flex-wrap gap-1">
-                {activeInfo.properties.map((p) => (
-                  <span
-                    key={p}
-                    className="rounded bg-[var(--bg)] border border-[var(--border)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--text)]"
-                  >
-                    {p}
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-xs font-semibold text-[var(--text-strong)]">
+                    {activeInfo.name}
                   </span>
-                ))}
+                  <span className="text-[11px] text-[var(--muted)]">
+                    {activeInfo.properties.length} properties
+                  </span>
+                </div>
+                {onQueryType && (
+                  <button
+                    type="button"
+                    onClick={() => onQueryType(activeInfo.name)}
+                    className="inline-flex items-center gap-1 rounded-md bg-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-[var(--on-accent)] hover:bg-[var(--accent-hover)] cursor-pointer"
+                  >
+                    <Play className="h-3 w-3" /> Query in Workbench
+                  </button>
+                )}
               </div>
+              {activeInfo.properties.length > 0 && (
+                <div className="flex flex-wrap gap-1">
+                  {activeInfo.properties.map((p) => (
+                    <span
+                      key={p}
+                      className="rounded bg-[var(--bg)] border border-[var(--border)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--text)]"
+                    >
+                      {p}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 

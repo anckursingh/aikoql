@@ -307,6 +307,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "aikoql-proxy"
+version = "0.5.2"
+dependencies = [
+ "aikoql-storage-v2",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
 name = "aikoql-py"
 version = "0.5.2"
 dependencies = [

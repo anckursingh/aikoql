@@ -19,6 +19,7 @@ import {
   X,
   Database,
   ExternalLink,
+  BookOpen,
 } from "lucide-react";
 import { apiGet, apiPost, setUnauthorizedHandler } from "@/lib/api";
 import { cn, storageGet, storageRemove, storageSet } from "@/lib/utils";
@@ -36,6 +37,8 @@ import { AskPanel } from "@/panels/AskPanel";
 import { HealthPanel } from "@/panels/HealthPanel";
 import { AdminPanel } from "@/panels/AdminPanel";
 import { GraphPreviewPanel } from "@/panels/GraphPreviewPanel";
+import { FabricPanel } from "@/panels/FabricPanel";
+import { QueryGuidePanel } from "@/panels/QueryGuidePanel";
 
 const THEME_KEY = "aikoql.studio.theme";
 const TENANT_KEY = "aikoql.studio-next.tenant";
@@ -53,6 +56,13 @@ const NAV_ITEMS: {
     group: "Explore & Query",
     description: "Run AIKOQL, explain plans, history & exports",
     icon: TerminalSquare,
+  },
+  {
+    id: "guide",
+    label: "Query Guide",
+    group: "Explore & Query",
+    description: "Syntax reference, examples & optimization tips",
+    icon: BookOpen,
   },
   {
     id: "ask",
@@ -280,6 +290,14 @@ export function App() {
       // ignore
     }
     setSession(null);
+    setTenant("");
+    setInspectKoid("");
+    try {
+      window.localStorage.removeItem(TENANT_KEY);
+      window.localStorage.removeItem("aikoql.studio-next.query.draft");
+    } catch {
+      // ignore storage errors
+    }
     setLoginError(undefined);
     setAuthState("anon");
   }, []);
@@ -469,6 +487,16 @@ export function App() {
             />
           )}
           {activePanel === "ask" && <AskPanel tenant={tenant} />}
+          {activePanel === "guide" && (
+            <QueryGuidePanel
+              onTryQuery={(q) => {
+                storageSet("aikoql.studio-next.query.draft", q);
+                navigate("query");
+                notify("info", "Loaded example into Query Workbench");
+              }}
+              onNotify={notify}
+            />
+          )}
           {activePanel === "graph" && (
             <GraphPreviewPanel
               tenant={tenant}
@@ -482,6 +510,14 @@ export function App() {
             <ExplorerPanel
               tenant={tenant}
               onInspectKoid={handleInspectKoid}
+              onQueryType={(typeName) => {
+                storageSet(
+                  "aikoql.studio-next.query.draft",
+                  `MATCH ${typeName} LIMIT 25 RETURN *`
+                );
+                navigate("query");
+                notify("info", `Loaded ${typeName} into Query Workbench`);
+              }}
               onNotify={notify}
             />
           )}
@@ -498,16 +534,10 @@ export function App() {
             <SourcesPanel tenant={tenant} onNotify={notify} />
           )}
           {activePanel === "fabric" && (
-            <GraphPreviewPanel
-              tenant={tenant}
-              title="Data Fabric"
-              description="Unified view across federated sources and ontology-mapped containers."
-              onInspectKoid={handleInspectKoid}
-              onNotify={notify}
-            />
+            <FabricPanel tenant={tenant} onNotify={notify} />
           )}
           {activePanel === "admin" && <AdminPanel onNotify={notify} />}
-          {activePanel === "health" && <HealthPanel />}
+          {activePanel === "health" && <HealthPanel tenant={tenant} />}
         </main>
       </div>
 

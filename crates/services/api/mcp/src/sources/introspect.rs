@@ -728,13 +728,33 @@ fn sqlite_meta(
     let started = std::time::Instant::now();
     let mut c = aikoql_sqlite::SqliteConnector::open_read_only(path, ms)?
         .with_deadline(own.saturating_sub(started.elapsed()));
-    let (names, truncated) = cap(c.list_tables()?, max);
-    let included: HashSet<String> = names.iter().cloned().collect();
-    let mut containers = Vec::with_capacity(names.len());
+    let (table_names, tables_truncated) = cap(c.list_tables()?, max);
+    let remaining = max.saturating_sub(table_names.len());
+    let (view_names, views_truncated) = cap(c.list_views()?, remaining);
+    let mut truncated = tables_truncated || views_truncated;
+    let included: HashSet<String> = table_names.iter().cloned().collect();
+    let mut containers = Vec::with_capacity(table_names.len() + view_names.len());
     let mut keys = BTreeMap::new();
-    for n in &names {
-        let t = c.introspect_table_with(n, false)?;
-        keys.insert(t.name.clone(), t.primary_key.clone());
+    for (n, is_view) in table_names
+        .iter()
+        .map(|s| (s, false))
+        .chain(view_names.iter().map(|s| (s, true)))
+    {
+        let t = match c.introspect_table_with(n, false) {
+            Ok(t) => t,
+            Err(e)
+                if is_view
+                    && !e.to_ascii_lowercase().contains("timeout")
+                    && !e.to_ascii_lowercase().contains("interrupted") =>
+            {
+                truncated = true;
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        if !is_view {
+            keys.insert(t.name.clone(), t.primary_key.clone());
+        }
         containers.push(ContainerInfo {
             name: t.name.clone(),
             fields: t
@@ -743,18 +763,19 @@ fn sqlite_meta(
                 .map(|col| FieldInfo {
                     name: col.name.clone(),
                     data_type: col.sqlite_type.clone(),
-                    is_primary_key: col.is_primary_key,
-                    nullable: col.is_nullable && !col.is_primary_key,
-                    is_unique: t
-                        .unique_groups
-                        .iter()
-                        .any(|g| g.len() == 1 && g[0] == col.name),
+                    is_primary_key: !is_view && col.is_primary_key,
+                    nullable: col.is_nullable && (is_view || !col.is_primary_key),
+                    is_unique: !is_view
+                        && t.unique_groups
+                            .iter()
+                            .any(|g| g.len() == 1 && g[0] == col.name),
                     ..Default::default()
                 })
                 .collect(),
             row_count: None,
             schema: None,
-            unique_groups: t.unique_groups,
+            unique_groups: if is_view { Vec::new() } else { t.unique_groups },
+            kind: is_view.then(|| "view".to_string()),
             ..Default::default()
         });
     }

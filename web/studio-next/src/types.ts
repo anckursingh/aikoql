@@ -2,6 +2,7 @@ export type ThemeMode = "auto" | "light" | "dark";
 
 export type PanelId =
   | "query"
+  | "guide"
   | "graph"
   | "explorer"
   | "documents"
