@@ -240,6 +240,12 @@ const REST_TOOLS: &[(&str, &str, &str)] = &[
     ("POST", "/api/v1/remember", "remember"),
     ("POST", "/api/v1/experiences/distill", "record_experience"),
     ("POST", "/api/v1/experiences/search", "find_experiences"),
+    ("POST", "/api/v1/conflicts/resolve", "resolve_conflict"),
+    (
+        "POST",
+        "/api/v1/conflicts/resolve-by-authority",
+        "resolve_conflict_by_authority",
+    ),
     ("POST", "/api/v1/evolve", "evolve"),
     ("POST", "/api/v1/verify", "verify"),
     ("POST", "/api/v1/find-similar", "find_similar"),
