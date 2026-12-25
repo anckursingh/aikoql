@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
   Send,
   Sparkles,
@@ -6,21 +6,19 @@ import {
   ShieldCheck,
   FileText,
   MessageSquare,
+  Settings2,
 } from "lucide-react";
 import { apiGet, apiPost } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import {
+  ModelConnectionCard,
+  type ChatStatus,
+} from "@/panels/ModelConnectionCard";
 
 type AskMode = "smart" | "evidence" | "chat";
 
 interface AskPanelProps {
   tenant: string;
-}
-
-interface ChatStatus {
-  enabled?: boolean;
-  provider?: string;
-  model?: string;
-  reachable?: boolean;
 }
 
 interface AskTurn {
@@ -34,10 +32,11 @@ export function AskPanel({ tenant }: AskPanelProps) {
   const [question, setQuestion] = useState("");
   const [mode, setMode] = useState<AskMode>("smart");
   const [status, setStatus] = useState<ChatStatus | null>(null);
+  const [showModelConfig, setShowModelConfig] = useState(false);
   const [turns, setTurns] = useState<AskTurn[]>([]);
   const [asking, setAsking] = useState(false);
 
-  useEffect(() => {
+  const refreshStatus = useCallback(() => {
     apiGet<{ data?: ChatStatus } | ChatStatus>("/api/v1/chat/status", {
       skipAuthRedirect: true,
     })
@@ -50,6 +49,10 @@ export function AskPanel({ tenant }: AskPanelProps) {
       })
       .catch(() => setStatus(null));
   }, []);
+
+  useEffect(() => {
+    refreshStatus();
+  }, [refreshStatus]);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -135,21 +138,30 @@ export function AskPanel({ tenant }: AskPanelProps) {
             Optional BYO-LLM powers prose synthesis.
           </p>
         </div>
-        {status && (
-          <span
-            className={cn(
-              "rounded-full px-2.5 py-1 text-[11px] font-mono",
-              status.enabled
-                ? "bg-emerald-500/15 text-emerald-300"
-                : "bg-[var(--surface-elevated)] text-[var(--muted)]"
-            )}
-          >
-            {status.enabled
-              ? `model: ${status.model ?? status.provider ?? "connected"}`
-              : "no LLM connected (evidence mode ready)"}
-          </span>
-        )}
+        <button
+          type="button"
+          onClick={() => setShowModelConfig((v) => !v)}
+          className={cn(
+            "inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-medium transition cursor-pointer",
+            status?.enabled
+              ? "border-emerald-500/30 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+              : "border-[var(--border)] bg-[var(--surface-elevated)] text-[var(--text)] hover:border-[var(--accent)]"
+          )}
+        >
+          <Settings2 className="h-3.5 w-3.5" />
+          {status?.enabled
+            ? `${status.provider ?? "model"} · ${status.model ?? "connected"}${status.reachable === false ? " (unreachable)" : ""}`
+            : "Configure LLM"}
+        </button>
       </div>
+
+      {showModelConfig && (
+        <ModelConnectionCard
+          status={status}
+          onStatusChange={refreshStatus}
+          onClose={() => setShowModelConfig(false)}
+        />
+      )}
 
       {/* Mode Selector */}
       <div className="flex flex-wrap items-center gap-1.5 text-xs">
