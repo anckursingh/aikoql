@@ -396,25 +396,70 @@ fn is_email(text: &str) -> bool {
     false
 }
 
+fn luhn_ok(digits: &str) -> bool {
+    let mut sum = 0u32;
+    let mut double = false;
+    for b in digits.bytes().rev() {
+        let Some(mut d) = b.is_ascii_digit().then(|| (b - b'0') as u32) else {
+            return false;
+        };
+        if double {
+            d *= 2;
+            if d > 9 {
+                d -= 9;
+            }
+        }
+        sum += d;
+        double = !double;
+    }
+    sum.is_multiple_of(10)
+}
+
 fn is_credit_card(text: &str) -> bool {
-    // Look for sequences of 13-19 digits, possibly with separators
-    let digits: String = text.chars().filter(|c| c.is_ascii_digit()).collect();
-    if digits.len() >= 13 && digits.len() <= 19 {
-        // Check for common patterns: 4xxx (Visa), 5xxx (MC), 3xxx (Amex)
-        if digits.starts_with('4')
-            || digits.starts_with('5')
-            || digits.starts_with('3')
-            || digits.starts_with('6')
+    // Scan contiguous runs of digits separated only by single ' ' or '-', so
+    // unrelated numbers scattered across a prose sentence (e.g. "435 invoices
+    // across 59 customers ... 3,503 tracks") are never concatenated into a
+    // fake card number.
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if !bytes[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() {
+            if bytes[i].is_ascii_digit()
+                || ((bytes[i] == b' ' || bytes[i] == b'-')
+                    && i + 1 < bytes.len()
+                    && bytes[i + 1].is_ascii_digit())
+            {
+                i += 1;
+            } else {
+                break;
+            }
+        }
+        let candidate = &text[start..i];
+        let digits: String = candidate.chars().filter(|c| c.is_ascii_digit()).collect();
+        if (13..=19).contains(&digits.len())
+            && (digits.starts_with('3')
+                || digits.starts_with('4')
+                || digits.starts_with('5')
+                || digits.starts_with('6'))
+            && luhn_ok(&digits)
+        {
+            return true;
+        }
+        let dash_parts: Vec<&str> = candidate.split('-').collect();
+        if dash_parts.len() == 4
+            && dash_parts
+                .iter()
+                .all(|p| p.len() == 4 && p.chars().all(|c| c.is_ascii_digit()))
         {
             return true;
         }
     }
-    // Also check for dash-separated: XXXX-XXXX-XXXX-XXXX
-    let dash_parts: Vec<&str> = text.split('-').collect();
-    dash_parts.len() == 4
-        && dash_parts
-            .iter()
-            .all(|p| p.len() == 4 && p.chars().all(|c| c.is_ascii_digit()))
+    false
 }
 
 fn is_ssn(text: &str) -> bool {
@@ -750,6 +795,30 @@ mod tests {
         let (_, findings) = filter_secrets(&ir);
         assert!(!findings.is_empty());
         assert_eq!(findings[0].kind, SecretKind::CreditCard);
+    }
+
+    #[test]
+    fn prose_numbers_are_not_redacted_as_credit_card() {
+        for text in [
+            "Split Orders processed 435 invoices across 59 customers and 2,241 invoice line items. Split Catalog tracks 3,503 tracks, 347 albums, and 275 artists.",
+            "ENTERPRISE SLA TARGETS 2026 UPTIME GUARANTEE: 99.95 PERCENT RECOVERY TIME OBJECTIVE RTO: 15 MINUTES RECOVERY POINT OBJECTIVE RPO: 5 MINUTES",
+        ] {
+            let ir = KnowledgeIr {
+                facts: vec![crate::FactCandidate {
+                    snippet: None,
+                    statement: text.into(),
+                    entities: vec![],
+                    confidence: 0.5,
+                    evidence: Default::default(),
+                }],
+                ..Default::default()
+            };
+            let (_, findings) = filter_secrets(&ir);
+            assert!(
+                findings.is_empty(),
+                "false positive on prose: {text} -> {findings:?}"
+            );
+        }
     }
 
     // ---- R8.1: real-world secret formats ----
