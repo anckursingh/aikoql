@@ -1,0 +1,105 @@
+{{- if .Values.proxy.enabled -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "aikoql.fullname" . }}-proxy-config
+  labels:
+    {{- include "aikoql.labels" . | nindent 4 }}
+    app.kubernetes.io/component: proxy
+data:
+  proxy.toml: |
+    listen_addr = "0.0.0.0:{{ .Values.proxy.port }}"
+    max_body_bytes = {{ .Values.proxy.maxBodyBytes }}
+    timeout_ms = {{ .Values.proxy.timeoutMs }}
+    max_retries = {{ .Values.proxy.maxRetries }}
+    {{- range .Values.proxy.shards }}
+
+    [[shards]]
+    id = {{ .id | quote }}
+    addrs = [{{- range $i, $a := .addrs }}{{ if $i }}, {{ end }}{{ $a | quote }}{{- end }}]
+    {{- end }}
+    {{- if .Values.proxy.tenantOverrides }}
+
+    [tenant_overrides]
+    {{- range $tenant, $shard := .Values.proxy.tenantOverrides }}
+    {{ $tenant | quote }} = {{ $shard | quote }}
+    {{- end }}
+    {{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "aikoql.fullname" . }}-proxy
+  labels:
+    {{- include "aikoql.labels" . | nindent 4 }}
+    app.kubernetes.io/component: proxy
+spec:
+  replicas: {{ .Values.proxy.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: aikoql
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: proxy
+  template:
+    metadata:
+      labels:
+        {{- include "aikoql.labels" . | nindent 8 }}
+        app.kubernetes.io/component: proxy
+      annotations:
+        checksum/proxy-config: {{ toYaml .Values.proxy | sha256sum }}
+    spec:
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      securityContext:
+        runAsNonRoot: true
+      containers:
+        - name: aikoql-proxy
+          image: "{{ .Values.proxy.image.repository }}:{{ .Values.proxy.image.tag }}"
+          imagePullPolicy: {{ .Values.proxy.image.pullPolicy }}
+          args: ["/etc/aikoql-proxy/proxy.toml"]
+          ports:
+            - name: http
+              containerPort: {{ .Values.proxy.port }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+          livenessProbe:
+            httpGet:
+              path: /proxy/healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /proxy/healthz
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          volumeMounts:
+            - name: config
+              mountPath: /etc/aikoql-proxy
+              readOnly: true
+          resources:
+            {{- toYaml .Values.proxy.resources | nindent 12 }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "aikoql.fullname" . }}-proxy-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "aikoql.fullname" . }}-proxy
+  labels:
+    {{- include "aikoql.labels" . | nindent 4 }}
+    app.kubernetes.io/component: proxy
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: aikoql
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: proxy
+  ports:
+    - name: http
+      port: {{ .Values.proxy.port }}
+      targetPort: http
+{{- end -}}

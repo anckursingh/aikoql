@@ -51,3 +51,28 @@ podDisruptionBudget:
 resources: {}
 nodeSelector: {}
 tolerations: []
+
+# Option A: optional tenant-routed cluster proxy (aikoql-proxy) in front of
+# one or more HA shard groups. Disabled by default so existing single-group
+# HA deployments are unchanged. Terminate TLS at your Ingress / mTLS mesh.
+proxy:
+  enabled: false
+  replicas: 2
+  port: 8070
+  image:
+    repository: aikoql-proxy
+    tag: "0.5.2"
+    pullPolicy: IfNotPresent
+  maxBodyBytes: 8388608
+  timeoutMs: 15000
+  maxRetries: 2
+  # Each entry maps a shard id to the host:port addresses of its HA replica group.
+  # Example:
+  # shards:
+  #   - id: shard-0
+  #     addrs: ["aikoql-0.aikoql:4318", "aikoql-1.aikoql:4318"]
+  shards: []
+  # Optional explicit tenant -> shard id pins (e.g. dedicated enterprise tenants).
+  tenantOverrides: {}
+  resources: {}
+

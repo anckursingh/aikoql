@@ -330,3 +330,32 @@ fn prod7_a_pdb_allows_one_member_down_at_a_time() {
     let values = read(&root().join("deploy/helm/aikoql/values.yaml"));
     assert!(values.contains("podDisruptionBudget:"));
 }
+
+/// Option A: aikoql-proxy is opt-in, renders valid ProxyConfig keys into a
+/// read-only ConfigMap, probes /proxy/healthz, and runs non-root.
+#[test]
+fn option_a_proxy_template_is_opt_in_and_hardened() {
+    let values = read(&root().join("deploy/helm/aikoql/values.yaml"));
+    assert!(values.contains("proxy:\n  enabled: false"));
+    assert!(values.contains("maxBodyBytes: 8388608"));
+    let proxy = read(&root().join("deploy/helm/aikoql/templates/proxy.yaml"));
+    assert!(proxy.contains("{{- if .Values.proxy.enabled -}}"));
+    for required in [
+        "kind: ConfigMap",
+        "kind: Deployment",
+        "kind: Service",
+        "listen_addr =",
+        "max_body_bytes =",
+        "timeout_ms =",
+        "max_retries =",
+        "[[shards]]",
+        "[tenant_overrides]",
+        "path: /proxy/healthz",
+        "runAsNonRoot: true",
+        "allowPrivilegeEscalation: false",
+        "readOnlyRootFilesystem: true",
+        "readOnly: true",
+    ] {
+        assert!(proxy.contains(required), "proxy.yaml missing {required}");
+    }
+}
