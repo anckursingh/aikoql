@@ -78,8 +78,14 @@ export async function apiRequest<T = unknown>(
       parsed && typeof parsed === "object"
         ? (parsed as Record<string, unknown>)
         : null;
+    const nestedErr =
+      errObj?.error && typeof errObj.error === "object"
+        ? (errObj.error as Record<string, unknown>)
+        : null;
     const message =
       (typeof errObj?.error === "string" && errObj.error) ||
+      (typeof nestedErr?.message === "string" && nestedErr.message) ||
+      (typeof nestedErr?.code === "string" && nestedErr.code) ||
       (typeof errObj?.message === "string" && errObj.message) ||
       (typeof parsed === "string" && parsed.trim()) ||
       `HTTP ${res.status}`;
