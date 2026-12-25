@@ -811,6 +811,53 @@ fn parse_memory_type(args: &J) -> Result<Option<&'static str>, String> {
     }
 }
 
+/// Boost candidates connected via `relationships` to another positive-scoring
+/// candidate in the same recall pool (`+0.05 * max_neighbor_score`). Purely
+/// in-memory with zero extra I/O.
+pub(crate) fn graph_boost_hits(mut hits: Vec<crate::ScoredKO>) -> Vec<crate::ScoredKO> {
+    if hits.len() < 2 {
+        return hits;
+    }
+    let scores: std::collections::HashMap<aikoql_kernel::KOID, f32> = hits
+        .iter()
+        .filter(|h| h.score > 0.0)
+        .map(|h| (h.ko.koid, h.score))
+        .collect();
+    if scores.len() < 2 {
+        return hits;
+    }
+    let mut best_neighbor: std::collections::HashMap<aikoql_kernel::KOID, f32> =
+        std::collections::HashMap::new();
+    for h in &hits {
+        let Some(&src_score) = scores.get(&h.ko.koid) else {
+            continue;
+        };
+        for rel in &h.ko.relationships {
+            if rel.target != h.ko.koid {
+                if let Some(&dst_score) = scores.get(&rel.target) {
+                    let e1 = best_neighbor.entry(h.ko.koid).or_insert(0.0);
+                    if dst_score > *e1 {
+                        *e1 = dst_score;
+                    }
+                    let e2 = best_neighbor.entry(rel.target).or_insert(0.0);
+                    if src_score > *e2 {
+                        *e2 = src_score;
+                    }
+                }
+            }
+        }
+    }
+    for h in &mut hits {
+        if h.score > 0.0 {
+            if let Some(&nbr) = best_neighbor.get(&h.ko.koid) {
+                h.score += 0.05 * nbr;
+            }
+        }
+    }
+    hits.sort_by(|a, b| b.score.total_cmp(&a.score));
+    hits
+}
+
 /// AG-02: retrieval as one call — hybrid search (text, plus the query's
 /// embedding when a model is loaded) over current truth, each item with
 /// its status, authority, a provenance one-liner and the open conflicts
@@ -899,6 +946,15 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
             rerank_hits(&*r, query, candidates)
         }
         _ => hits,
+    };
+    let graph_boost = args
+        .get("graph_boost")
+        .and_then(J::as_bool)
+        .unwrap_or(args.get("fusion").is_none());
+    let hits = if graph_boost {
+        graph_boost_hits(hits)
+    } else {
+        hits
     };
     // shortcut: open conflicts by a scan of the conflict records (no claim →
     // conflict index), add one when conflicts number in the thousands
@@ -2126,5 +2182,64 @@ mod tests {
         ko.properties
             .insert("memory_type".into(), Value::Text("episodic".into()));
         assert_eq!(classify_memory_type(&ko), "episodic");
+    }
+
+    #[test]
+    fn recall_graph_boost_promotes_connected_candidate() {
+        let mk = |byte: u8| {
+            aikoql_kernel::KnowledgeObject::new(
+                aikoql_kernel::KOID::from_bytes([byte; 16]),
+                Metadata {
+                    type_name: "Memory".into(),
+                    tenant: None,
+                    schema_version: 1,
+                    tags: vec![],
+                },
+                aikoql_kernel::SecurityDescriptor {
+                    owner: "test".into(),
+                    acl: vec![],
+                    classification: None,
+                },
+            )
+        };
+        let mut a = mk(1);
+        let b = mk(2);
+        let c = mk(3);
+        a.relationships.push(aikoql_kernel::RelationshipRef {
+            rel_type: "supports".into(),
+            target: b.koid,
+            direction: aikoql_kernel::Direction::Outbound,
+        });
+        let hits = vec![
+            crate::ScoredKO {
+                ko: a,
+                score: 0.90,
+                index_lag_ms: 0,
+            },
+            crate::ScoredKO {
+                ko: c,
+                score: 0.88,
+                index_lag_ms: 0,
+            },
+            crate::ScoredKO {
+                ko: b,
+                score: 0.86,
+                index_lag_ms: 0,
+            },
+        ];
+        let boosted = graph_boost_hits(hits);
+        // b is linked to top-scoring a (0.90 * 0.05 = +0.045 -> 0.905), so b rises above unlinked c (0.88).
+        assert_eq!(
+            boosted[0].ko.koid,
+            aikoql_kernel::KOID::from_bytes([1u8; 16])
+        );
+        assert_eq!(
+            boosted[1].ko.koid,
+            aikoql_kernel::KOID::from_bytes([2u8; 16])
+        );
+        assert_eq!(
+            boosted[2].ko.koid,
+            aikoql_kernel::KOID::from_bytes([3u8; 16])
+        );
     }
 }

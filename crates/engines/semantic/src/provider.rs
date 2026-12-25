@@ -69,6 +69,60 @@ impl crate::AiProvider for EmbeddingEnricher {
             confidence: None,
         })
     }
+
+    fn enrich_batch(
+        &self,
+        kos: &[&KnowledgeObject],
+        model: Option<&str>,
+    ) -> KResult<Vec<crate::EnrichmentResult>> {
+        let model_id = model.unwrap_or(&self.model);
+        let mut results: Vec<crate::EnrichmentResult> = (0..kos.len())
+            .map(|_| crate::EnrichmentResult {
+                embedding_model: None,
+                embedding: None,
+                summary: None,
+                confidence: None,
+            })
+            .collect();
+        let mut texts: Vec<String> = Vec::new();
+        let mut idxs: Vec<usize> = Vec::new();
+        for (i, ko) in kos.iter().enumerate() {
+            let text: String = ko
+                .properties
+                .values()
+                .filter_map(|v| match v {
+                    Value::Text(s) => Some(s.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            if !text.is_empty() {
+                texts.push(text);
+                idxs.push(i);
+            }
+        }
+        if texts.is_empty() {
+            return Ok(results);
+        }
+        let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+        let vecs = self.provider.embed_batch(&refs, Some(model_id))?;
+        if vecs.len() != idxs.len() {
+            return Err(KError::Store(format!(
+                "embed_batch returned {} vectors for {} inputs",
+                vecs.len(),
+                idxs.len()
+            )));
+        }
+        for (i, emb) in idxs.into_iter().zip(vecs) {
+            results[i] = crate::EnrichmentResult {
+                embedding_model: Some(model_id.to_string()),
+                embedding: Some(emb),
+                summary: None,
+                confidence: None,
+            };
+        }
+        Ok(results)
+    }
 }
 
 // ---------------------------------------------------------------------------

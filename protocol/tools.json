@@ -3,7 +3,7 @@
  "api_major": 1,
  "minimum_server_version": "0.5.2",
  "server_version": "0.5.2",
- "digest": "sha256:ae840ba9f8472d25f94e600df7f6163395c507949dc4f9f140fdd5cdc05bf355",
+ "digest": "sha256:b503f0125ab0e0badf8f31bec739f79a818a16ad3bf71f2f48e262dffaefe0c6",
  "tools": [
   {
    "name": "abi_version",
@@ -2997,7 +2997,7 @@
   },
   {
    "name": "recall",
-   "description": "Hybrid text + semantic search over current knowledge with status, authority, trust, provenance, and open conflicts (fits max_tokens). Untrusted content (tool_output, web, document, undeclared) is fenced with fence.nonce.",
+   "description": "Hybrid text + semantic search over current knowledge with status, memory_type, authority, trust, provenance, and open conflicts (fits max_tokens). Untrusted content (tool_output, web, document, undeclared) is fenced with fence.nonce.",
    "inputSchema": {
     "properties": {
      "fusion": {
@@ -3009,6 +3009,10 @@
       ],
       "type": "string"
      },
+     "graph_boost": {
+      "description": "Boost candidates linked to other high-scoring hits in the recall pool (default true when fusion is omitted)",
+      "type": "boolean"
+     },
      "k": {
       "description": "Most items to return (default 10, max 50)",
       "type": "integer"
@@ -3016,6 +3020,16 @@
      "max_tokens": {
       "description": "Answer budget in tokens (default 2000, estimated at ~4 bytes/token)",
       "type": "integer"
+     },
+     "memory_type": {
+      "description": "Optional filter by cognitive memory layer (working, episodic, semantic, procedural)",
+      "enum": [
+       "working",
+       "episodic",
+       "semantic",
+       "procedural"
+      ],
+      "type": "string"
      },
      "query": {
       "description": "What to recall, in natural language",

@@ -49,11 +49,23 @@ interface MemoryPanelProps {
   onNotify: (kind: "info" | "success" | "error", msg: string) => void;
 }
 
+function unwrapProps(row: Record<string, unknown>): Record<string, unknown> {
+  if (
+    row.properties &&
+    typeof row.properties === "object" &&
+    !Array.isArray(row.properties)
+  ) {
+    return { ...row, ...(row.properties as Record<string, unknown>) };
+  }
+  return row;
+}
+
 function classifyClient(
   typeName: string,
   row: Record<string, unknown>
 ): "working" | "episodic" | "semantic" | "procedural" {
-  const explicit = row.memory_type;
+  const p = unwrapProps(row);
+  const explicit = p.memory_type;
   if (
     explicit === "working" ||
     explicit === "episodic" ||
@@ -65,13 +77,13 @@ function classifyClient(
   if (typeName === "aikoql:lesson" || typeName === "aikoql:experience") {
     return "procedural";
   }
-  if (row.scope === "session" || typeof row.session_id === "string") {
+  if (p.scope === "session" || typeof p.session_id === "string") {
     return "working";
   }
   if (
-    row.kind === "episode" ||
-    row.kind === "event" ||
-    row.kind === "conversation"
+    p.kind === "episode" ||
+    p.kind === "event" ||
+    p.kind === "conversation"
   ) {
     return "episodic";
   }
@@ -79,12 +91,13 @@ function classifyClient(
 }
 
 function summarizeRow(row: Record<string, unknown>): string {
+  const p = unwrapProps(row);
   for (const key of ["statement", "content", "summary", "lesson", "goal", "title", "name", "text"]) {
-    const val = row[key];
+    const val = p[key];
     if (typeof val === "string" && val.trim()) return val.trim();
   }
-  const preview = Object.entries(row)
-    .filter(([k]) => !["koid", "type_name", "version"].includes(k))
+  const preview = Object.entries(p)
+    .filter(([k]) => !["koid", "type_name", "version", "properties"].includes(k))
     .slice(0, 3)
     .map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`)
     .join(" · ");
@@ -138,23 +151,24 @@ export function MemoryPanel({
       ) => {
         if (res.status !== "fulfilled") return;
         for (const row of res.value) {
+          const p = unwrapProps(row);
           const typeName =
-            typeof row.type_name === "string" ? row.type_name : fallbackType;
-          const koid = typeof row.koid === "string" ? row.koid : "";
+            typeof p.type_name === "string" ? p.type_name : fallbackType;
+          const koid = typeof p.koid === "string" ? p.koid : "";
           items.push({
             koid,
             typeName,
-            memoryType: classifyClient(typeName, row),
-            summary: summarizeRow(row),
+            memoryType: classifyClient(typeName, p),
+            summary: summarizeRow(p),
             status:
-              typeof row.epistemic_status === "string"
-                ? row.epistemic_status
-                : typeof row.status === "string"
-                ? row.status
+              typeof p.epistemic_status === "string"
+                ? p.epistemic_status
+                : typeof p.status === "string"
+                ? p.status
                 : undefined,
-            trust: typeof row.trust === "string" ? row.trust : undefined,
+            trust: typeof p.trust === "string" ? p.trust : undefined,
             authority:
-              typeof row.authority === "string" ? row.authority : undefined,
+              typeof p.authority === "string" ? p.authority : undefined,
             raw: row,
           });
         }
@@ -167,13 +181,14 @@ export function MemoryPanel({
       const conflictList: ConflictItem[] = [];
       if (conflictRes.status === "fulfilled") {
         for (const row of conflictRes.value) {
+          const p = unwrapProps(row);
           conflictList.push({
-            koid: typeof row.koid === "string" ? row.koid : "",
-            claimA: typeof row.claim_a === "string" ? row.claim_a : "",
-            claimB: typeof row.claim_b === "string" ? row.claim_b : "",
+            koid: typeof p.koid === "string" ? p.koid : "",
+            claimA: typeof p.claim_a === "string" ? p.claim_a : "",
+            claimB: typeof p.claim_b === "string" ? p.claim_b : "",
             resolution:
-              typeof row.resolution === "string" ? row.resolution : "unresolved",
-            reason: typeof row.reason === "string" ? row.reason : undefined,
+              typeof p.resolution === "string" ? p.resolution : "unresolved",
+            reason: typeof p.reason === "string" ? p.reason : undefined,
           });
         }
       }

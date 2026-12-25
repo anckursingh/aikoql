@@ -65,6 +65,19 @@ pub trait AiProvider: Send + Sync {
     /// providers holding a single configured model may ignore it.
     fn enrich(&self, ko: &KnowledgeObject, model: Option<&str>) -> KResult<EnrichmentResult>;
 
+    /// Enrich a batch of KOs using the same target model, preserving input order.
+    fn enrich_batch(
+        &self,
+        kos: &[&KnowledgeObject],
+        model: Option<&str>,
+    ) -> KResult<Vec<EnrichmentResult>> {
+        let mut out = Vec::with_capacity(kos.len());
+        for ko in kos {
+            out.push(self.enrich(ko, model)?);
+        }
+        Ok(out)
+    }
+
     /// The model this provider embeds with when no type is bound to one. When it is known, an
     /// entry made by any other model is re-embedded, so a server whose model changed never
     /// serves a mix. `None` (the default): any existing enrichment stays.
@@ -163,6 +176,87 @@ impl SemanticEngine {
         Ok(())
     }
 
+    /// Enrich a batch of KOs sharing the same type/model, falling back to
+    /// per-item `enrich_retrying` if the batch call fails.
+    fn enrich_batch_retrying(&self, k: &Kernel, kos: &[KnowledgeObject]) -> usize {
+        let mut todo: Vec<&KnowledgeObject> = Vec::new();
+        let mut bound_model: Option<String> = None;
+        for ko in kos {
+            if is_governed_type(&ko.metadata.type_name)
+                || ko.metadata.type_name == "aikoql:source"
+                || ko.metadata.type_name.starts_with("aikoql:source-")
+                || ko.metadata.type_name == "aikoql:schema-run"
+            {
+                continue;
+            }
+            let bound = match k.catalog_type_model(&ko.metadata.type_name) {
+                Ok(b) => b,
+                Err(_) => {
+                    todo.push(ko);
+                    continue;
+                }
+            };
+            let target = bound.clone().or_else(|| self.provider.default_model());
+            if let Some(s) = &ko.semantic {
+                let matches = match &target {
+                    Some(m) => s.embedding_model.as_deref() == Some(m.as_str()),
+                    None => true,
+                };
+                if matches {
+                    continue;
+                }
+            }
+            if todo.is_empty() {
+                bound_model = bound;
+            }
+            todo.push(ko);
+        }
+        if todo.is_empty() {
+            return 0;
+        }
+        let mut results = None;
+        for _ in 0..40 {
+            match self.provider.enrich_batch(&todo, bound_model.as_deref()) {
+                Ok(r) => {
+                    results = Some(r);
+                    break;
+                }
+                Err(KError::Retryable(_)) => std::thread::sleep(Duration::from_millis(250)),
+                Err(_) => break,
+            }
+        }
+        let Some(enrichments) = results else {
+            return todo
+                .iter()
+                .filter(|ko| !self.enrich_retrying(k, ko))
+                .count();
+        };
+        let mut failed = 0usize;
+        for (ko, enrichment) in todo.into_iter().zip(enrichments) {
+            if enrichment.embedding.is_none() && enrichment.summary.is_none() {
+                continue;
+            }
+            let semantic = SemanticBlock {
+                embedding_model: enrichment.embedding_model,
+                embedding: enrichment.embedding,
+                confidence: enrichment.confidence,
+                source: Some("semantic-engine".into()),
+                summary: enrichment.summary,
+            };
+            if k.attach_semantic(
+                Subject::with_roles("semantic-engine", &["admin"]),
+                ko.koid,
+                semantic,
+                Some(ko.version),
+            )
+            .is_err()
+            {
+                failed += 1;
+            }
+        }
+        failed
+    }
+
     /// T-44: a query's embed can hold the model for one forward pass
     /// (try_lock fail-fast). Retry in place — a KO that still fails is
     /// picked up by the next restart's catch-up (the migration resume path).
@@ -185,18 +279,12 @@ impl SchedulerJob for SemanticEngine {
 
     fn start(&self, kernel: &Kernel) -> KResult<()> {
         let subject = Subject::with_roles("semantic-engine", &["admin"]);
-        // Catch-up: enrich all existing KOs that lack semantic blocks.
-        // Enumerate actual types — a hardcoded whitelist misses ingested
-        // directories, connectors, programs, etc. (dogfood ingest found this).
-        // A query that arrives as the server starts holds the model for a moment: retry in place
-        // (as the live path does) and never let one entry that still fails end the pass for the
-        // rest. Such an entry is picked up by the next start's catch-up.
+        // Catch-up: enrich all existing KOs that lack semantic blocks in batches of 32.
         let mut left_for_next_start = 0usize;
         for type_name in kernel.list_types()? {
-            for ko in kernel.scan_by_type(&subject, &type_name)? {
-                if !self.enrich_retrying(kernel, &ko) {
-                    left_for_next_start += 1;
-                }
+            let kos = kernel.scan_by_type(&subject, &type_name)?;
+            for chunk in kos.chunks(32) {
+                left_for_next_start += self.enrich_batch_retrying(kernel, chunk);
             }
         }
         if left_for_next_start > 0 {
