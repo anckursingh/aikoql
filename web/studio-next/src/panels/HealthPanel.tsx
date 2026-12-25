@@ -5,6 +5,7 @@ import { apiGet } from "@/lib/api";
 export function HealthPanel() {
   const [live, setLive] = useState<boolean | null>(null);
   const [ready, setReady] = useState<boolean | null>(null);
+  const [fabricOk, setFabricOk] = useState<boolean | null>(null);
   const [metrics, setMetrics] = useState<unknown>(null);
   const [backups, setBackups] = useState<unknown>(null);
   const [compliance, setCompliance] = useState<unknown>(null);
@@ -13,15 +14,17 @@ export function HealthPanel() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [l, r, m, b, c] = await Promise.allSettled([
+      const [l, r, f, m, b, c] = await Promise.allSettled([
         apiGet("/livez"),
         apiGet("/readyz"),
+        apiGet("/fabric/healthz", { skipAuthRedirect: true }),
         apiGet<{ data?: unknown }>("/api/v1/metrics-info"),
         apiGet<{ data?: unknown }>("/api/v1/backups"),
         apiGet<{ data?: unknown }>("/api/v1/compliance"),
       ]);
       setLive(l.status === "fulfilled");
       setReady(r.status === "fulfilled");
+      setFabricOk(f.status === "fulfilled");
       setMetrics(m.status === "fulfilled" ? m.value.data ?? m.value : null);
       setBackups(b.status === "fulfilled" ? b.value.data ?? b.value : null);
       setCompliance(c.status === "fulfilled" ? c.value.data ?? c.value : null);
@@ -85,9 +88,10 @@ export function HealthPanel() {
         </button>
       </div>
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <StatusCard label="Liveness (/livez)" ok={live} />
         <StatusCard label="Readiness (/readyz)" ok={ready} />
+        <StatusCard label="Data Fabric (/fabric/healthz)" ok={fabricOk} />
         <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
           <div className="text-[11px] uppercase tracking-wider text-[var(--muted)]">
             Studio Surface

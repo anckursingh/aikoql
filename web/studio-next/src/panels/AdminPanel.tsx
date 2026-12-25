@@ -46,8 +46,13 @@ export function AdminPanel({ onNotify }: AdminPanelProps) {
         setUsers(norm.rows);
       } else {
         setUsers([]);
+        const isNotFound =
+          uRes.reason instanceof Error &&
+          (uRes.reason as { status?: number }).status === 404;
         setUsersError(
-          uRes.reason instanceof Error
+          isNotFound
+            ? "Community mode: multi-user RBAC requires an enterprise license."
+            : uRes.reason instanceof Error
             ? uRes.reason.message
             : "User admin unavailable (requires admin role or license)."
         );
