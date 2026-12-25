@@ -19,6 +19,7 @@ import {
   X,
   Database,
   ExternalLink,
+  BookOpen,
 } from "lucide-react";
 import { apiGet, apiPost, setUnauthorizedHandler } from "@/lib/api";
 import { cn, storageGet, storageRemove, storageSet } from "@/lib/utils";
@@ -37,6 +38,7 @@ import { HealthPanel } from "@/panels/HealthPanel";
 import { AdminPanel } from "@/panels/AdminPanel";
 import { GraphPreviewPanel } from "@/panels/GraphPreviewPanel";
 import { FabricPanel } from "@/panels/FabricPanel";
+import { QueryGuidePanel } from "@/panels/QueryGuidePanel";
 
 const THEME_KEY = "aikoql.studio.theme";
 const TENANT_KEY = "aikoql.studio-next.tenant";
@@ -54,6 +56,13 @@ const NAV_ITEMS: {
     group: "Explore & Query",
     description: "Run AIKOQL, explain plans, history & exports",
     icon: TerminalSquare,
+  },
+  {
+    id: "guide",
+    label: "Query Guide",
+    group: "Explore & Query",
+    description: "Syntax reference, examples & optimization tips",
+    icon: BookOpen,
   },
   {
     id: "ask",
@@ -470,6 +479,16 @@ export function App() {
             />
           )}
           {activePanel === "ask" && <AskPanel tenant={tenant} />}
+          {activePanel === "guide" && (
+            <QueryGuidePanel
+              onTryQuery={(q) => {
+                storageSet("aikoql.studio-next.query.draft", q);
+                navigate("query");
+                notify("info", "Loaded example into Query Workbench");
+              }}
+              onNotify={notify}
+            />
+          )}
           {activePanel === "graph" && (
             <GraphPreviewPanel
               tenant={tenant}
