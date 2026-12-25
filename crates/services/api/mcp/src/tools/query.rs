@@ -747,6 +747,70 @@ pub(crate) fn embed_query(k: &Kernel, query: &str) -> (Option<Vec<f32>>, Option<
     }
 }
 
+/// Classify a Knowledge Object into the four standard agentic memory layers.
+/// Explicit `memory_type` property/extension takes precedence when valid.
+pub(crate) fn classify_memory_type(ko: &aikoql_kernel::KnowledgeObject) -> &'static str {
+    let explicit = ko
+        .properties
+        .get("memory_type")
+        .or_else(|| ko.extensions.get("memory_type"))
+        .and_then(|v| match v {
+            Value::Text(t) => Some(t.as_str()),
+            _ => None,
+        });
+    if let Some(m) = explicit {
+        match m {
+            "working" => return "working",
+            "episodic" => return "episodic",
+            "semantic" => return "semantic",
+            "procedural" => return "procedural",
+            _ => {}
+        }
+    }
+    if matches!(
+        ko.metadata.type_name.as_str(),
+        "aikoql:lesson" | "aikoql:experience"
+    ) {
+        return "procedural";
+    }
+    if matches!(
+        ko.properties.get("scope"),
+        Some(Value::Text(s)) if s == "session"
+    ) || matches!(
+        ko.extensions.get("scope"),
+        Some(Value::Text(s)) if s == "session"
+    ) || ko.properties.contains_key("session_id")
+    {
+        return "working";
+    }
+    if matches!(
+        ko.properties.get("kind"),
+        Some(Value::Text(k)) if k == "episode" || k == "event" || k == "conversation"
+    ) {
+        return "episodic";
+    }
+    "semantic"
+}
+
+fn parse_memory_type(args: &J) -> Result<Option<&'static str>, String> {
+    let Some(raw) = args.get("memory_type") else {
+        return Ok(None);
+    };
+    let s = raw
+        .as_str()
+        .ok_or("invalid memory_type: expected string (working, episodic, semantic, procedural)")?;
+    match s {
+        "working" => Ok(Some("working")),
+        "episodic" => Ok(Some("episodic")),
+        "semantic" => Ok(Some("semantic")),
+        "procedural" => Ok(Some("procedural")),
+        other => Err(format!(
+            "invalid memory_type '{}': expected one of working, episodic, semantic, procedural",
+            other.chars().take(32).collect::<String>()
+        )),
+    }
+}
+
 /// AG-02: retrieval as one call — hybrid search (text, plus the query's
 /// embedding when a model is loaded) over current truth, each item with
 /// its status, authority, a provenance one-liner and the open conflicts
@@ -757,6 +821,7 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
         .and_then(J::as_str)
         .filter(|q| !q.trim().is_empty())
         .ok_or("missing argument: query")?;
+    let memory_type_want = parse_memory_type(args)?;
     let k_req = args.get("k").and_then(J::as_u64).unwrap_or(10).clamp(1, 50) as usize;
     let max_tokens = args
         .get("max_tokens")
@@ -813,10 +878,16 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
     let trust_want = args.get("trust").and_then(J::as_str);
     let eligible = |h: &crate::ScoredKO| {
         let ko = &h.ko;
+        let is_procedural_sys = memory_type_want == Some("procedural")
+            && matches!(
+                ko.metadata.type_name.as_str(),
+                "aikoql:lesson" | "aikoql:experience"
+            );
         crate::tools::memory::in_this_session(ko, args)
-            && !ko.metadata.type_name.starts_with("aikoql:")
+            && (!ko.metadata.type_name.starts_with("aikoql:") || is_procedural_sys)
             && !matches!(ko.epistemic_status(), crate::EpistemicStatus::Superseded)
             && trust_want.is_none_or(|w| w == ko.trust_class())
+            && memory_type_want.is_none_or(|want| want == classify_memory_type(ko))
     };
     // a cross-encoder re-scores the fused candidates that can be returned (default fusion only)
     let hits = match (args.get("fusion"), semantic, reranker()) {
@@ -904,6 +975,7 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
             "version": ko.version,
             "score": hit.score,
             "status": status.as_str(),
+            "memory_type": classify_memory_type(ko),
             "authority": ko.authority().map(|a| a.as_str()),
             "trust": trust,
             "snippet": snippet,
@@ -2009,5 +2081,50 @@ mod tests {
         let out = promote_walk_find(scored_hits[..2].to_vec(), &leg);
         assert_eq!(out.last().unwrap().ko.koid, b.koid);
         assert!(promote_walk_find(Vec::new(), &leg).is_empty());
+    }
+
+    #[test]
+    fn recall_memory_type_classification_and_validation() {
+        assert_eq!(parse_memory_type(&json!({})).unwrap(), None);
+        for valid in ["working", "episodic", "semantic", "procedural"] {
+            assert_eq!(
+                parse_memory_type(&json!({ "memory_type": valid })).unwrap(),
+                Some(valid)
+            );
+        }
+        assert!(parse_memory_type(&json!({ "memory_type": "unknown" })).is_err());
+        assert!(parse_memory_type(&json!({ "memory_type": 42 })).is_err());
+
+        let mut ko = aikoql_kernel::KnowledgeObject::new(
+            aikoql_kernel::KOID::from_bytes([1u8; 16]),
+            Metadata {
+                type_name: "Memory".into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec![],
+            },
+            aikoql_kernel::SecurityDescriptor {
+                owner: "test".into(),
+                acl: vec![],
+                classification: None,
+            },
+        );
+        assert_eq!(classify_memory_type(&ko), "semantic");
+
+        ko.properties
+            .insert("kind".into(), Value::Text("episode".into()));
+        assert_eq!(classify_memory_type(&ko), "episodic");
+
+        ko.properties
+            .insert("scope".into(), Value::Text("session".into()));
+        assert_eq!(classify_memory_type(&ko), "working");
+
+        ko.metadata.type_name = "aikoql:lesson".into();
+        ko.properties.clear();
+        assert_eq!(classify_memory_type(&ko), "procedural");
+
+        ko.properties
+            .insert("memory_type".into(), Value::Text("episodic".into()));
+        assert_eq!(classify_memory_type(&ko), "episodic");
     }
 }
