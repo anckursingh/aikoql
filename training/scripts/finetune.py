@@ -190,6 +190,16 @@ def _resolve_device(device: str) -> str:
     return "cpu"
 
 
+def _resolve_precision(precision: str, device: str) -> str:
+    if precision != "auto":
+        return precision
+    if device == "cuda":
+        import torch
+
+        return "bf16" if torch.cuda.is_bf16_supported() else "fp16"
+    return "fp32"
+
+
 def _load_base_model(model_id: str, precision: str, device: str):
     import torch
     from transformers import AutoModelForCausalLM
@@ -221,6 +231,7 @@ def train(args) -> int:
     from transformers import Trainer, TrainingArguments
 
     device = _resolve_device(args.device)
+    precision = _resolve_precision(args.precision, device)
     ds = read_dataset(args.dataset)
     rows = _rows(ds[args.split], args.max_rows, skill=args.skill)
     if not rows:
@@ -240,8 +251,8 @@ def train(args) -> int:
         def __getitem__(self, i):
             return encs[i]
 
-    model = _load_base_model(args.model_id, args.precision, device)
-    if args.precision == "qlora":
+    model = _load_base_model(args.model_id, precision, device)
+    if precision == "qlora":
         model = prepare_model_for_kbit_training(model)
     model = get_peft_model(
         model,
@@ -265,8 +276,8 @@ def train(args) -> int:
             learning_rate=args.lr,
             lr_scheduler_type="cosine",
             warmup_ratio=args.warmup_ratio,
-            bf16=(args.precision == "bf16" and device == "cuda"),
-            fp16=(args.precision == "fp16" and device == "cuda"),
+            bf16=(precision == "bf16" and device == "cuda"),
+            fp16=(precision == "fp16" and device == "cuda"),
             logging_steps=5,
             save_strategy="no",
             report_to=[],
@@ -278,7 +289,7 @@ def train(args) -> int:
     )
     print(
         f"rows={len(encs)} split={args.split} model={args.model_id} "
-        f"skill={args.skill} precision={args.precision} device={device}"
+        f"skill={args.skill} precision={precision} device={device}"
     )
     trainer.train()
     model.save_pretrained(args.out)  # the LoRA adapter
@@ -318,30 +329,33 @@ def _generate(
 
 
 def predict(args) -> int:
-    from transformers import AutoModelForCausalLM
-
     device = _resolve_device(args.device)
+    precision = _resolve_precision(args.precision, device)
     ds = read_dataset(args.dataset)
     examples = ds[args.split]
     if args.max_examples:
         examples = examples[: args.max_examples]
     tokenizer = _load_tokenizer(args.model_id)
-    model = _load_base_model(args.model_id, args.precision, device)
+    model = _load_base_model(args.model_id, precision, device)
     if args.adapter:
         from peft import PeftModel
 
         model = PeftModel.from_pretrained(model, args.adapter)
-    if args.precision != "qlora":
+    if precision != "qlora":
         model = model.to(device)
     model.eval()
 
     questions = [str((e.get("input") or {}).get("question") or "") for e in examples]
-    query_replies = _generate(
-        model,
-        tokenizer,
-        [build_query_prompt(q) for q in questions],
-        args.batch_size,
-        args.max_new_tokens,
+    query_replies = (
+        _generate(
+            model,
+            tokenizer,
+            [build_query_prompt(q) for q in questions],
+            args.batch_size,
+            args.max_new_tokens,
+        )
+        if args.skill in ("both", "query")
+        else [""] * len(examples)
     )
     answer_replies = (
         _generate(
@@ -359,7 +373,7 @@ def predict(args) -> int:
     predictions: List[dict] = []
     for e, q_reply, a_reply in zip(examples, query_replies, answer_replies):
         try:  # fail-closed: an unparseable reply predicts nothing
-            query = parse_query_reply(q_reply)["query"] or ""
+            query = (parse_query_reply(q_reply)["query"] or "") if q_reply else ""
         except ModelOutputError:
             query = ""
         try:
@@ -400,7 +414,7 @@ def predict(args) -> int:
                 "live": live,
                 "model": args.model_id,
                 "skill": args.skill,
-                "precision": args.precision,
+                "precision": precision,
                 "device": device,
                 "adapter": args.adapter,
             },
@@ -426,9 +440,9 @@ def main(argv=None) -> int:
     )
     t.add_argument(
         "--precision",
-        default="bf16",
-        choices=("fp32", "bf16", "fp16", "qlora"),
-        help="weight precision (qlora uses 4-bit NF4 on CUDA)",
+        default="auto",
+        choices=("auto", "fp32", "bf16", "fp16", "qlora"),
+        help="weight precision (auto: bf16/fp16 on CUDA, fp32 on MPS/CPU)",
     )
     t.add_argument("--max-rows", type=int, default=0, help="cap training rows (0 = all)")
     t.add_argument("--seq-len", type=int, default=1024)
@@ -448,7 +462,11 @@ def main(argv=None) -> int:
     p.add_argument("--out", required=True, help="predictions.jsonl path")
     p.add_argument("--model-id", default=DEFAULT_MODEL_ID, help="HuggingFace model ID")
     p.add_argument("--skill", default="both", choices=("both", "query", "answer"))
-    p.add_argument("--precision", default="bf16", choices=("fp32", "bf16", "fp16", "qlora"))
+    p.add_argument(
+        "--precision",
+        default="auto",
+        choices=("auto", "fp32", "bf16", "fp16", "qlora"),
+    )
     p.add_argument("--adapter", default=None, help="LoRA adapter directory")
     p.add_argument("--db", default=None, help="server host:port (live run)")
     p.add_argument("--token", default=None, help="client token (with --db)")

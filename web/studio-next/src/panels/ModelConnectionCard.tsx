@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import {
   Cpu,
   Cloud,
@@ -119,13 +119,18 @@ function decodeBase64(value: string): Uint8Array {
 }
 
 function supportsMlKem(): boolean {
-  const sc = (globalThis as { SubtleCrypto?: { supports?: (...args: string[]) => boolean } })
-    .SubtleCrypto;
-  return Boolean(
-    window.isSecureContext &&
-      sc?.supports &&
-      sc.supports("encapsulateKey", "ML-KEM-768", "AES-GCM")
-  );
+  try {
+    const sc = (
+      globalThis as { SubtleCrypto?: { supports?: (...args: string[]) => boolean } }
+    ).SubtleCrypto;
+    return Boolean(
+      window.isSecureContext &&
+        sc?.supports &&
+        sc.supports("encapsulateKey", "ML-KEM-768", "AES-GCM")
+    );
+  } catch {
+    return false;
+  }
 }
 
 async function sealChatCredential(secret: string) {
@@ -201,12 +206,21 @@ export function ModelConnectionCard({
     kind: "ok" | "err";
     text: string;
   } | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const loadConfig = useCallback(async () => {
     try {
       const me = await apiGet<{ roles?: string[] }>("/api/session", {
         skipAuthRedirect: true,
       });
+      if (!mountedRef.current) return;
       const admin = Array.isArray(me.roles) && me.roles.includes("admin");
       setIsAdmin(admin);
       if (!admin) return;
@@ -214,6 +228,7 @@ export function ModelConnectionCard({
         "/api/v1/chat/config",
         { skipAuthRedirect: true }
       );
+      if (!mountedRef.current) return;
       const cfg =
         res && typeof res === "object" && "data" in res && res.data
           ? res.data
@@ -224,7 +239,7 @@ export function ModelConnectionCard({
         if (cfg.model) setModel(cfg.model);
       }
     } catch {
-      setIsAdmin(false);
+      if (mountedRef.current) setIsAdmin(false);
     }
   }, []);
 
@@ -264,7 +279,7 @@ export function ModelConnectionCard({
       return;
     }
     const meta = PROVIDER_META[provider];
-    const secret = apiKey;
+    const secret = apiKey.trim();
     setApiKey(""); // Clear immediately from component state
     if (meta.keyRequired && !secret) {
       setMessage({
@@ -287,6 +302,7 @@ export function ModelConnectionCard({
       const res = await apiPost<{
         data?: { provider?: string; model?: string };
       }>("/api/v1/chat/connect", body, { skipAuthRedirect: true });
+      if (!mountedRef.current) return;
       const connected =
         res && typeof res === "object" && "data" in res && res.data
           ? res.data
@@ -297,12 +313,13 @@ export function ModelConnectionCard({
       });
       onStatusChange();
     } catch (err) {
+      if (!mountedRef.current) return;
       setMessage({
         kind: "err",
         text: err instanceof Error ? err.message : "Could not connect provider.",
       });
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   };
 
@@ -311,6 +328,7 @@ export function ModelConnectionCard({
     setMessage(null);
     try {
       await apiPost("/api/v1/chat/disconnect", {}, { skipAuthRedirect: true });
+      if (!mountedRef.current) return;
       setApiKey("");
       setMessage({
         kind: "ok",
@@ -318,16 +336,25 @@ export function ModelConnectionCard({
       });
       onStatusChange();
     } catch (err) {
+      if (!mountedRef.current) return;
       setMessage({
         kind: "err",
         text: err instanceof Error ? err.message : "Could not disconnect.",
       });
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   };
 
-  if (isAdmin === false) {
+  if (isAdmin === null) {
+    return (
+      <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-xs text-[var(--muted)]">
+        Checking permissions…
+      </div>
+    );
+  }
+
+  if (!isAdmin) {
     return (
       <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-xs text-[var(--muted)]">
         An administrator can configure a local or external LLM provider here.
@@ -482,7 +509,7 @@ export function ModelConnectionCard({
           />
         </label>
 
-        {meta.keyRequired && !mlKemAvailable && (
+        {!mlKemAvailable && (meta.keyRequired || apiKey.length > 0) && (
           <div className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-300">
             <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
             <span>

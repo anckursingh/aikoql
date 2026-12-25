@@ -164,9 +164,7 @@ pub fn route_v1(
                 || msg.starts_with(crate::tools::ingestion::INTERRUPTED)
             {
                 409
-            } else if msg.starts_with("saving Rust sources")
-                || msg.starts_with("saving Markdown and Rust sources")
-            {
+            } else if msg.starts_with("saving Rust sources") {
                 422
             } else if msg.contains("missing")
                 || msg.contains("bad")

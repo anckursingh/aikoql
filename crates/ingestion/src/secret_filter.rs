@@ -104,10 +104,84 @@ pub fn redact_credentials(text: &str) -> String {
         .collect()
 }
 
+/// Redact contiguous credit card digit spans (including space/NBSP/dash/dot/underscore
+/// separated cards) before per-token splitting in [`redact_text`].
+fn redact_credit_cards_in_text(text: &str) -> String {
+    let mut replacements: Vec<(usize, usize)> = Vec::new();
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if !chars[i].1.is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        // Collect digit groups (byte_start, byte_end, digits) within one run.
+        let mut groups: Vec<(usize, usize, String)> = Vec::new();
+        while i < chars.len() && chars[i].1.is_ascii_digit() {
+            let g_start = chars[i].0;
+            let mut g = String::new();
+            let mut g_end = g_start;
+            while i < chars.len() && chars[i].1.is_ascii_digit() {
+                g.push(chars[i].1);
+                g_end = chars[i].0 + chars[i].1.len_utf8();
+                i += 1;
+            }
+            groups.push((g_start, g_end, g));
+            let mut sep = i;
+            while sep < chars.len() && is_card_separator(chars[sep].1) {
+                sep += 1;
+            }
+            if sep > i && sep < chars.len() && chars[sep].1.is_ascii_digit() {
+                i = sep;
+            } else {
+                break;
+            }
+        }
+        let mut start = 0;
+        while start < groups.len() {
+            let mut acc = String::new();
+            let mut matched_end: Option<usize> = None;
+            for (end, (_, _, digits)) in groups.iter().enumerate().skip(start) {
+                acc.push_str(digits);
+                if acc.len() > 19 {
+                    break;
+                }
+                let is_luhn =
+                    (13..=19).contains(&acc.len()) && is_card_prefix(&acc) && luhn_ok(&acc);
+                let is_4x4_dash = end - start == 3
+                    && groups[start..=end].iter().all(|(_, _, g)| g.len() == 4)
+                    && text[groups[start].0..groups[end].1].contains('-');
+                if is_luhn || is_4x4_dash {
+                    matched_end = Some(end);
+                }
+            }
+            if let Some(end) = matched_end {
+                replacements.push((groups[start].0, groups[end].1));
+                start = end + 1;
+            } else {
+                start += 1;
+            }
+        }
+    }
+    if replacements.is_empty() {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0;
+    for (s, e) in replacements {
+        out.push_str(&text[cursor..s]);
+        out.push_str("[REDACTED:CREDIT_CARD]");
+        cursor = e;
+    }
+    out.push_str(&text[cursor..]);
+    out
+}
+
 /// Redact secrets from free text: each whitespace-separated token that
 /// looks like a secret becomes `[REDACTED:<KIND>]`; the rest is verbatim.
 pub fn redact_text(text: &str) -> String {
-    text.split_inclusive(char::is_whitespace)
+    let pre = redact_credit_cards_in_text(text);
+    pre.split_inclusive(char::is_whitespace)
         .map(|piece| {
             let token = piece.trim_end();
             match detect_secret(token) {
@@ -237,7 +311,7 @@ fn detect_secret(text: &str) -> Option<SecretKind> {
     let sk_api_key = lower.match_indices("sk-").any(|(i, _)| {
         i == 0
             || !lower[..i].chars().last().unwrap_or('a').is_alphanumeric()
-            || (i >= 2 && matches!(&lower[i - 2..i], "\\n" | "\\r" | "\\t"))
+            || (i >= 2 && matches!(&lower.as_bytes()[i - 2..i], b"\\n" | b"\\r" | b"\\t"))
     });
     if sk_api_key && text.len() > 20 {
         return Some(SecretKind::ApiKey);
@@ -417,48 +491,68 @@ fn luhn_ok(digits: &str) -> bool {
     sum.is_multiple_of(10)
 }
 
+fn is_card_separator(c: char) -> bool {
+    matches!(c, ' ' | '-' | '.' | '_' | '\u{00A0}' | '\u{2013}')
+}
+
+fn is_card_prefix(digits: &str) -> bool {
+    digits.starts_with('3')
+        || digits.starts_with('4')
+        || digits.starts_with('5')
+        || digits.starts_with('6')
+}
+
 fn is_credit_card(text: &str) -> bool {
-    // Scan contiguous runs of digits separated only by single ' ' or '-', so
-    // unrelated numbers scattered across a prose sentence (e.g. "435 invoices
-    // across 59 customers ... 3,503 tracks") are never concatenated into a
-    // fake card number.
-    let bytes = text.as_bytes();
+    // Scan contiguous runs of digits separated only by card separators (never
+    // crossing prose letters/commas), so unrelated numbers scattered across a
+    // sentence cannot merge into a fake card number. Inside each run, check
+    // digit-group-aligned sub-windows of 13..=19 digits so an adjacent year or
+    // ID (e.g. "4111-1111-1111-1111 2026") cannot hide a valid card.
+    let chars: Vec<char> = text.chars().collect();
     let mut i = 0;
-    while i < bytes.len() {
-        if !bytes[i].is_ascii_digit() {
+    while i < chars.len() {
+        if !chars[i].is_ascii_digit() {
             i += 1;
             continue;
         }
-        let start = i;
-        while i < bytes.len() {
-            if bytes[i].is_ascii_digit()
-                || ((bytes[i] == b' ' || bytes[i] == b'-')
-                    && i + 1 < bytes.len()
-                    && bytes[i + 1].is_ascii_digit())
-            {
+        // Collect digit groups within one contiguous digit+separator run.
+        let mut groups: Vec<String> = Vec::new();
+        while i < chars.len() && chars[i].is_ascii_digit() {
+            let mut g = String::new();
+            while i < chars.len() && chars[i].is_ascii_digit() {
+                g.push(chars[i]);
                 i += 1;
+            }
+            groups.push(g);
+            let mut sep = i;
+            while sep < chars.len() && is_card_separator(chars[sep]) {
+                sep += 1;
+            }
+            if sep > i && sep < chars.len() && chars[sep].is_ascii_digit() {
+                i = sep;
             } else {
                 break;
             }
         }
-        let candidate = &text[start..i];
-        let digits: String = candidate.chars().filter(|c| c.is_ascii_digit()).collect();
-        if (13..=19).contains(&digits.len())
-            && (digits.starts_with('3')
-                || digits.starts_with('4')
-                || digits.starts_with('5')
-                || digits.starts_with('6'))
-            && luhn_ok(&digits)
-        {
-            return true;
-        }
-        let dash_parts: Vec<&str> = candidate.split('-').collect();
-        if dash_parts.len() == 4
-            && dash_parts
-                .iter()
-                .all(|p| p.len() == 4 && p.chars().all(|c| c.is_ascii_digit()))
-        {
-            return true;
+        // Check every group-aligned contiguous window of groups.
+        for start in 0..groups.len() {
+            let mut acc = String::new();
+            for end in start..groups.len() {
+                acc.push_str(&groups[end]);
+                if acc.len() > 19 {
+                    break;
+                }
+                if (13..=19).contains(&acc.len()) && is_card_prefix(&acc) && luhn_ok(&acc) {
+                    return true;
+                }
+                // Preserve exact 4x4 dash-separated group match (even if synthetic non-Luhn).
+                if end - start == 3
+                    && groups[start..=end].iter().all(|g| g.len() == 4)
+                    && text.contains('-')
+                {
+                    return true;
+                }
+            }
         }
     }
     false
@@ -819,6 +913,35 @@ mod tests {
             assert!(
                 findings.is_empty(),
                 "false positive on prose: {text} -> {findings:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn utf8_before_sk_does_not_panic_and_card_bypasses_are_caught() {
+        // UTF-8 multibyte chars immediately before sk- must never panic on char boundaries.
+        for s in [
+            "aéask-proj-DEMO1234567890ABCDEFGHIJ",
+            "a日sk-proj-DEMO1234567890ABCDEFGHIJ",
+            "aé\\nsk-proj-DEMO1234567890ABCDEFGHIJ",
+        ] {
+            let _ = redact_text(s);
+        }
+        assert!(redact_text("aé\\nsk-proj-DEMO1234567890ABCDEFGHIJ").contains("REDACTED:API_KEY"));
+
+        // Adjacent numbers and alternate separators must still catch valid cards.
+        for card in [
+            "card 4111111111111111 2026",
+            "card 4111-1111-1111-1111 2026",
+            "4111.1111.1111.1111",
+            "4111_1111_1111_1111",
+            "4111  1111  1111  1111",
+            "4111\u{00A0}1111\u{00A0}1111\u{00A0}1111",
+        ] {
+            let out = redact_text(card);
+            assert!(
+                out.contains("REDACTED:CREDIT_CARD"),
+                "card bypass on {card:?} -> {out:?}"
             );
         }
     }

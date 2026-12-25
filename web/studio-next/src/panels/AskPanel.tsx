@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import {
   Send,
   Sparkles,
@@ -35,19 +35,41 @@ export function AskPanel({ tenant }: AskPanelProps) {
   const [showModelConfig, setShowModelConfig] = useState(false);
   const [turns, setTurns] = useState<AskTurn[]>([]);
   const [asking, setAsking] = useState(false);
+  const requestSeqRef = useRef(0);
+  const statusSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    // Invalidate any in-flight request from the previous tenant and clear prior turns.
+    requestSeqRef.current += 1;
+    setTurns([]);
+    setAsking(false);
+  }, [tenant]);
 
   const refreshStatus = useCallback(() => {
+    const seq = ++statusSeqRef.current;
     apiGet<{ data?: ChatStatus } | ChatStatus>("/api/v1/chat/status", {
       skipAuthRedirect: true,
     })
       .then((res) => {
+        if (!mountedRef.current || statusSeqRef.current !== seq) return;
         const s =
           res && typeof res === "object" && "data" in res && res.data
             ? res.data
             : (res as ChatStatus);
         setStatus(s);
       })
-      .catch(() => setStatus(null));
+      .catch(() => {
+        if (!mountedRef.current || statusSeqRef.current !== seq) return;
+        setStatus(null);
+      });
   }, []);
 
   useEffect(() => {
@@ -58,8 +80,8 @@ export function AskPanel({ tenant }: AskPanelProps) {
     e.preventDefault();
     const q = question.trim();
     if (!q) return;
+    const seq = ++requestSeqRef.current;
     setAsking(true);
-    setQuestion("");
     const currentMode = mode;
     const headers = tenant ? { "X-Aikoql-Tenant": tenant } : undefined;
     try {
@@ -83,12 +105,15 @@ export function AskPanel({ tenant }: AskPanelProps) {
           { headers, skipAuthRedirect: true }
         );
       }
+      if (!mountedRef.current || requestSeqRef.current !== seq) return;
       const payload =
         res && typeof res === "object" && "data" in res && res.data !== undefined
           ? res.data
           : res;
+      setQuestion("");
       setTurns((prev) => [{ question: q, mode: currentMode, result: payload }, ...prev]);
     } catch (err) {
+      if (!mountedRef.current || requestSeqRef.current !== seq) return;
       setTurns((prev) => [
         {
           question: q,
@@ -99,7 +124,9 @@ export function AskPanel({ tenant }: AskPanelProps) {
         ...prev,
       ]);
     } finally {
-      setAsking(false);
+      if (mountedRef.current && requestSeqRef.current === seq) {
+        setAsking(false);
+      }
     }
   };
 

@@ -1144,7 +1144,7 @@ pub(crate) fn tool_document_commit(k: &Kernel, args: &J, db_path: &str) -> Resul
     };
     let sha = sha_of(&ko)?;
     let artifact = format!("{db_path}.artifacts/{sha}");
-    let is_markdown = mime.contains("markdown") || artifact.ends_with(".md");
+    let is_markdown = mime.contains("markdown") || mime == "text/md" || artifact.ends_with(".md");
     if mime.contains("rust") || artifact.ends_with(".rs") {
         return Err("saving Rust sources into the knowledge graph is not supported yet (their compiler produces a different shape); ingest them as plain text instead".into());
     }

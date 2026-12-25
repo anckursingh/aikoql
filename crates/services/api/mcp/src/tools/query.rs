@@ -823,34 +823,25 @@ pub(crate) fn count_tokens_approx(text: &str) -> usize {
         if c.is_ascii_whitespace() {
             continue;
         }
-        if c.is_ascii_hexdigit() || c.is_ascii_digit() {
+        if c.is_ascii_alphanumeric() || c == '_' {
             let mut len = 1usize;
+            let mut all_digit = c.is_ascii_digit();
+            let mut all_hex = c.is_ascii_hexdigit();
             while let Some(&next) = chars.peek() {
-                if next.is_ascii_hexdigit() || next.is_ascii_digit() {
+                if next.is_ascii_alphanumeric() || next == '_' {
                     len += 1;
+                    all_digit &= next.is_ascii_digit();
+                    all_hex &= next.is_ascii_hexdigit();
                     chars.next();
                 } else {
                     break;
                 }
             }
-            // If purely numeric or long hex (like a 32-char KOID), ~2 chars/token;
-            // short identifiers fall back to ~4 chars/token.
-            tokens += if len >= 8 {
+            tokens += if (all_digit || all_hex) && len >= 8 {
                 len.div_ceil(2)
             } else {
                 len.div_ceil(4)
             };
-        } else if c.is_ascii_alphabetic() {
-            let mut len = 1usize;
-            while let Some(&next) = chars.peek() {
-                if next.is_ascii_alphanumeric() || next == '_' {
-                    len += 1;
-                    chars.next();
-                } else {
-                    break;
-                }
-            }
-            tokens += len.div_ceil(4);
         } else if c.is_ascii() {
             // Structural JSON / punctuation characters (`{`, `}`, `:`, `"`, `,`, etc.).
             tokens += 1;
@@ -1026,7 +1017,21 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
     let budget = max_tokens;
     // AG-33: agents may filter by trust class; untrusted content is fenced
     let fence = Fence::new();
-    let (mut items, mut used, mut truncated, mut seen) = (Vec::new(), 2usize, false, Vec::new());
+    let mut envelope = json!({
+        "query": query,
+        "semantic": semantic,
+        "items": [],
+        "truncated": false,
+        "tokens_used": 0,
+        "token_budget": max_tokens,
+        "fence": fence.json(),
+    });
+    if let Some(ref note) = semantic_note {
+        envelope["semantic_note"] = json!(note);
+    }
+    let baseline_tokens = count_tokens_approx(&envelope.to_string());
+    let (mut items, mut used, mut truncated, mut seen) =
+        (Vec::new(), baseline_tokens, false, Vec::new());
     for hit in hits {
         let ko = &hit.ko;
         let status = ko.epistemic_status();
@@ -2317,5 +2322,8 @@ mod tests {
         );
         // Multibyte UTF-8 text is counted non-trivially.
         assert!(count_tokens_approx("日本語メモリ") >= 6);
+        // Prose words starting with hex characters must not be split or over-counted.
+        assert_eq!(count_tokens_approx("feedback"), 2);
+        assert_eq!(count_tokens_approx("affable"), 2);
     }
 }
