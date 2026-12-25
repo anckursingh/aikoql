@@ -103,20 +103,20 @@ export function AskPanel({ tenant }: AskPanelProps) {
   const renderBadge = (m: AskMode) => {
     if (m === "smart") {
       return (
-        <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+        <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
           <ShieldCheck className="h-3 w-3" /> zero-row-exfiltration
         </span>
       );
     }
     if (m === "evidence") {
       return (
-        <span className="inline-flex items-center gap-1 rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-300">
+        <span className="inline-flex items-center gap-1 rounded bg-sky-500/15 px-2 py-0.5 text-[10px] font-semibold text-sky-700 dark:text-sky-300">
           <FileText className="h-3 w-3" /> 0 LLM tokens · evidence
         </span>
       );
     }
     return (
-      <span className="inline-flex items-center gap-1 rounded bg-purple-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-purple-300">
+      <span className="inline-flex items-center gap-1 rounded bg-purple-500/15 px-2 py-0.5 text-[10px] font-semibold text-purple-700 dark:text-purple-300">
         <MessageSquare className="h-3 w-3" /> legacy grounded chat
       </span>
     );
@@ -257,11 +257,70 @@ export function AskPanel({ tenant }: AskPanelProps) {
                           </code>
                         </div>
                       )}
-                      <pre className="max-h-72 overflow-auto rounded-lg border border-[var(--border)] bg-[var(--bg)] p-3 font-mono text-[11px] text-[var(--text)]">
-                        {typeof t.result === "string"
-                          ? t.result
-                          : JSON.stringify(t.result, null, 2)}
-                      </pre>
+                      {(() => {
+                        const evidenceList =
+                          obj && Array.isArray(obj.evidence)
+                            ? (obj.evidence as Record<string, unknown>[])
+                            : [];
+                        if (evidenceList.length > 0) {
+                          return (
+                            <div className="space-y-2">
+                              <div className="text-[11px] font-medium text-[var(--muted)]">
+                                {evidenceList.length} evidence excerpt
+                                {evidenceList.length === 1 ? "" : "s"}
+                              </div>
+                              {evidenceList.map((ev, idx) => {
+                                const props =
+                                  ev.properties &&
+                                  typeof ev.properties === "object"
+                                    ? (ev.properties as Record<string, unknown>)
+                                    : null;
+                                const excerpt =
+                                  (props && typeof props.excerpt === "string"
+                                    ? props.excerpt
+                                    : typeof ev.excerpt === "string"
+                                    ? ev.excerpt
+                                    : JSON.stringify(ev));
+                                const koid =
+                                  typeof ev.koid === "string" ? ev.koid : "";
+                                return (
+                                  <div
+                                    key={koid || idx}
+                                    className="rounded-lg border border-[var(--border)] bg-[var(--bg)] p-3 text-xs space-y-1"
+                                  >
+                                    {koid && (
+                                      <div className="font-mono text-[10px] text-[var(--muted)]">
+                                        {koid.slice(0, 16)}…
+                                      </div>
+                                    )}
+                                    <div className="whitespace-pre-wrap break-words text-[var(--text-strong)] leading-relaxed">
+                                      {excerpt}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          );
+                        }
+                        if (obj && Array.isArray(obj.evidence)) {
+                          return (
+                            <div className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-xs text-[var(--muted)]">
+                              No matching evidence found for this question.
+                            </div>
+                          );
+                        }
+                        return null;
+                      })()}
+                      <details className="rounded-lg border border-[var(--border)] bg-[var(--bg)]">
+                        <summary className="cursor-pointer px-3 py-1.5 text-[11px] font-medium text-[var(--muted)] hover:text-[var(--text)]">
+                          Raw JSON
+                        </summary>
+                        <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words border-t border-[var(--border)] p-3 font-mono text-[11px] text-[var(--text)]">
+                          {typeof t.result === "string"
+                            ? t.result
+                            : JSON.stringify(t.result, null, 2)}
+                        </pre>
+                      </details>
                     </>
                   )}
                 </div>
