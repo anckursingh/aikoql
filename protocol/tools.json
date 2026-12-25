@@ -3,7 +3,7 @@
  "api_major": 1,
  "minimum_server_version": "0.5.2",
  "server_version": "0.5.2",
- "digest": "sha256:fef6cada22cfe7586f53aa034eaef14cb34e521c870d4245b52dacff6daba793",
+ "digest": "sha256:ae840ba9f8472d25f94e600df7f6163395c507949dc4f9f140fdd5cdc05bf355",
  "tools": [
   {
    "name": "abi_version",
@@ -3456,7 +3456,7 @@
       "type": "array"
      },
      "retention_ms": {
-      "description": "Declare automatic expiry: the kernel stamps valid_to = now + retention_ms (ms). Expired memory drops out of default-time retrieval but stays readable via get/lineage.",
+      "description": "Millis until expiry from commit. Expired records remain readable by ID or lineage.",
       "type": "integer"
      },
      "semantic": {
@@ -3491,7 +3491,7 @@
       "type": "integer"
      },
      "visibility": {
-      "description": "private: only you (the default for new objects); shared: everyone in your tenant may read, only you write. Omit to keep the current visibility",
+      "description": "Private by default. Shared allows tenant reads. Omit to keep visibility.",
       "enum": [
        "private",
        "shared"
