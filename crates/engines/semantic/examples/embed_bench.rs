@@ -34,6 +34,11 @@ fn main() {
         .collect();
     let refs: Vec<&str> = corpus.iter().map(String::as_str).collect();
 
+    let dev = aikoql_semantic::device::select(aikoql_semantic::device::DevicePref::Auto)
+        .expect("select device");
+    let device_name = aikoql_semantic::device::name(&dev);
+    aikoql_semantic::device::set_current(dev);
+
     let t_load = Instant::now();
     let provider = CandleEmbedding::new().expect("load CandleEmbedding (all-MiniLM-L6-v2)");
     let load_ms = t_load.elapsed().as_secs_f64() * 1000.0;
@@ -105,7 +110,7 @@ fn main() {
     let report = serde_json::json!({
         "model_id": model_id,
         "dimension": dim,
-        "device": "cpu",
+        "device": device_name,
         "turns": n_turns,
         "load_ms": (load_ms * 100.0).round() / 100.0,
         "scalar": {
