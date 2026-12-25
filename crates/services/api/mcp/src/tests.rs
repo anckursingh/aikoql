@@ -2361,6 +2361,104 @@ fn graph_api_type_and_tenant_filters_are_percent_decoded() {
     let _ = std::fs::remove_dir_all(&db);
 }
 
+/// Regression test: `/api/graph?koid=<hex>&detail=1` must return only the target
+/// node and its immediate outbound neighbors (not every head in the database),
+/// and broad `/api/graph` scans must honor `limit`/`offset` with pagination metadata.
+#[test]
+fn graph_api_koid_returns_only_target_and_neighbors_and_paginates_list() {
+    let db = tmp_db("graph-koid-scope");
+    let _ = std::fs::remove_dir_all(&db);
+    let k = crate::Kernel::open(
+        std::sync::Arc::new(
+            aikoql_storage_v2::AikoqlStorageEngineV2::open(std::path::Path::new(&db))
+                .expect("open store"),
+        ),
+        std::sync::Arc::new(crate::SystemClock),
+        0,
+    )
+    .expect("open kernel");
+    let seed = crate::Subject::with_roles("seed", &["admin"]);
+    let make = |name: &str| {
+        let mut req = crate::RememberRequest::create(
+            seed.clone(),
+            crate::Metadata {
+                type_name: "item".into(),
+                tenant: Some("local".into()),
+                schema_version: 1,
+                tags: vec![],
+            },
+        );
+        req.properties
+            .insert("name".into(), crate::Value::Text(name.into()));
+        k.remember(req).expect("seed").koid
+    };
+    let neighbor = make("neighbor");
+    let _unrelated1 = make("unrelated-1");
+    let _unrelated2 = make("unrelated-2");
+    let mut center_req = crate::RememberRequest::create(
+        seed.clone(),
+        crate::Metadata {
+            type_name: "item".into(),
+            tenant: Some("local".into()),
+            schema_version: 1,
+            tags: vec![],
+        },
+    );
+    center_req
+        .properties
+        .insert("name".into(), crate::Value::Text("center".into()));
+    center_req.relationships.push(crate::RelationshipRef {
+        rel_type: "links_to".into(),
+        target: neighbor,
+        direction: crate::Direction::Outbound,
+    });
+    let center = k.remember(center_req).expect("seed center").koid;
+
+    let admin = crate::Subject::with_roles("alice", &["admin"]);
+
+    // Point query: only center + immediate neighbor (2 nodes, not 4).
+    let focused_str = crate::http::graph_api(
+        &k,
+        &format!("/api/graph?koid={}&detail=1", center.to_hex()),
+        &admin,
+    )
+    .expect("focused graph");
+    let focused: serde_json::Value = serde_json::from_str(&focused_str).unwrap();
+    let focused_nodes = focused["nodes"].as_array().unwrap();
+    assert_eq!(focused_nodes.len(), 2, "focused response: {focused_str}");
+    assert_eq!(focused["total"], 1);
+    assert_eq!(focused["offset"], 0);
+    assert_eq!(focused["limit"], 1);
+    assert_eq!(focused["truncated"], false);
+    let ids: Vec<&str> = focused_nodes
+        .iter()
+        .map(|n| n["koid"].as_str().unwrap())
+        .collect();
+    assert!(ids.contains(&center.to_hex().as_str()));
+    assert!(ids.contains(&neighbor.to_hex().as_str()));
+
+    // Broad paginated query: limit=2&offset=0 reports total=4, truncated=true.
+    let page1_str = crate::http::graph_api(&k, "/api/graph?type=item&limit=2&offset=0", &admin)
+        .expect("page 1");
+    let page1: serde_json::Value = serde_json::from_str(&page1_str).unwrap();
+    assert_eq!(page1["total"], 4, "page1: {page1_str}");
+    assert_eq!(page1["limit"], 2);
+    assert_eq!(page1["offset"], 0);
+    assert_eq!(page1["truncated"], true);
+
+    // Second page reaches the end: truncated=false.
+    let page2_str = crate::http::graph_api(&k, "/api/graph?type=item&limit=2&offset=2", &admin)
+        .expect("page 2");
+    let page2: serde_json::Value = serde_json::from_str(&page2_str).unwrap();
+    assert_eq!(page2["total"], 4, "page2: {page2_str}");
+    assert_eq!(page2["limit"], 2);
+    assert_eq!(page2["offset"], 2);
+    assert_eq!(page2["truncated"], false);
+
+    drop(k);
+    let _ = std::fs::remove_dir_all(&db);
+}
+
 /// Parameters cannot change the program (Codex/owner review, 2026-11-15). The
 /// AikoQL lexer has no escape syntax — a string literal ends at the first
 /// `"` — so `{{who}}` pasted raw into `name == "{{who}}"` let a value close
