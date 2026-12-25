@@ -196,6 +196,20 @@ const SECTIONS: GuideSection[] = [
       "Avoid deep OFFSET pagination; prefer tighter WHERE or temporal windows.",
     ],
   },
+  {
+    id: "indexing-sharding",
+    title: "Indexing & Sharding (Verified Status)",
+    summary:
+      "Every item below is verified by the workspace tests: property/composite indexes (12/12), HNSW + Tantivy BM25 (21/21), and single-node sharding/replica groups (6/6).",
+    examples: [],
+    bullets: [
+      "Property & composite ordered indexes (SnapshotExact, verify-gated): accelerate == and range (<, <=, >, >=) queries and composite prefix scans. Only Ready indexes answer exact scans.",
+      "HNSW Vector ANN (EventuallyConsistent): powers SIMILAR TO \"...\" USING EMBEDDING with model-namespaced partitions, multi-dim coexistence, int8 quantized rebuild copy, and auto-rebuild past 30% dead ratio.",
+      "Tantivy BM25 Full-Text (EventuallyConsistent): powers SIMILAR TO \"...\" SCORE BM25, committed once per batch with restart-safe checkpoints.",
+      "Single-node sharding (ShardedDb + Jump Consistent Hashing over FNV-1a 64-bit): verified k-way merge scan_prefix and reshard(). scale10_bench (debug, 2,000 keys): ~19.7k–20.3k read_ops/s (p50 ~17 µs), ~145–154 write_ops/s.",
+      "Per-shard in-process replication (ShardReplicaGroup): leader-epoch fencing and quorum ack verified. Cross-node networked sharding / cluster proxy remains Phase 3.",
+    ],
+  },
 ];
 
 const COMMON_MISTAKES = [

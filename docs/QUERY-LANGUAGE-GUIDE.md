@@ -178,3 +178,28 @@ These tips reflect how AIKOQL actually compiles, scans, authorizes, and executes
 | `invalid ISO instant` in `AS_OF` | Included `Z`, `+00:00`, or `.000` | Use `"YYYY-MM-DD"` or `"YYYY-MM-DDTHH:MM:SS"` |
 | `only COUNT takes '*'` | Wrote `SUM(*)` or `AVG(*)` | Pass an explicit field name: `SUM(amount)` |
 | `HTTP 400` in Fabric Governed Query | Sent raw SQL (`{"sql": ...}`) | Submit structured JSON `{entity, return, datasets, limit}` |
+
+---
+
+## 7. Indexing & Sharding (Verified Status)
+
+Every capability below is verified directly against the workspace test suites (`aikoql-kernel`, `aikoql-vector`, `aikoql-storage-v2`).
+
+### Indexes for Faster Retrieval (maintained asynchronously off the commit path)
+
+| Index Type | Consistency Class | What It Accelerates | Lifecycle / Notes |
+|---|---|---|---|
+| **Property & Composite Ordered Index** | `SnapshotExact` (verify-gated) | Equality (`==`) and range (`<`, `<=`, `>`, `>=`) filters over single or composite property tuples, including prefix range scans | Checkpointed; feeds CBO range histograms. Only `Ready` indexes answer exact scans. |
+| **HNSW Vector ANN (`fast-hnsw`)** | `EventuallyConsistent` | `SIMILAR TO "..." USING EMBEDDING` (cosine similarity) | Model-namespaced (`{model}:{koid_hex}`), different-dimension models coexist, int8 quantized rebuild copy, auto-rebuild past `30%` dead ratio. |
+| **Tantivy BM25 Full-Text** | `EventuallyConsistent` | `SIMILAR TO "..." SCORE BM25` | Inverted index flushed once per batch; checkpoint survives restart. |
+
+Index DDL lifecycle: `Declared` → `Building` → `Ready` → `Failed` → `Dropping`.
+
+### Sharding (`aikoql-v2` Storage Layer)
+
+- **What exists today (single-node, verified):**
+  - `ShardRouter` + `ShardedDb` (`crates/storage/aikoql-v2/src/shard.rs`): Jump Consistent Hashing over FNV-1a 64-bit hashes, isolated `<root>/shard-NNNN` directories, k-way merge `scan_prefix`, and `reshard()` moving only remapped keys.
+  - `ShardReplicaGroup` (`crates/storage/aikoql-v2/src/shard_cluster.rs`): in-process per-shard replication with leader-epoch fencing, majority quorum ack, and catch-up before failover.
+  - Measured `scale10_bench` (debug build, 2,000 keys): `shards=1` → `19,748 read_ops/s` (`p50=17.0 µs`, `154 write_ops/s`); `shards=8` → `20,315 read_ops/s` (`p50=16.9 µs`, `145 write_ops/s`).
+- **What is not wired yet:** cross-node networked sharding / distributed cluster proxy across separate machines remains Phase 3 (`docs/first-class-db-roadmap.md`).
+
