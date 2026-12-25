@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   BookOpen,
   Copy,
@@ -200,14 +200,14 @@ const SECTIONS: GuideSection[] = [
     id: "indexing-sharding",
     title: "Indexing & Sharding (Verified Status)",
     summary:
-      "Every item below is verified by the workspace tests: property/composite indexes (12/12), HNSW + Tantivy BM25 (21/21), and single-node sharding/replica groups (6/6).",
+      "Every item below is verified by the workspace test suites (`aikoql-kernel`, `aikoql-vector`, `aikoql-storage-v2`).",
     examples: [],
     bullets: [
       "Property & composite ordered indexes (SnapshotExact, verify-gated): accelerate == and range (<, <=, >, >=) queries and composite prefix scans. Only Ready indexes answer exact scans.",
       "HNSW Vector ANN (EventuallyConsistent): powers SIMILAR TO \"...\" USING EMBEDDING with model-namespaced partitions, multi-dim coexistence, int8 quantized rebuild copy, and auto-rebuild past 30% dead ratio.",
       "Tantivy BM25 Full-Text (EventuallyConsistent): powers SIMILAR TO \"...\" SCORE BM25, committed once per batch with restart-safe checkpoints.",
-      "Single-node sharding (ShardedDb + Jump Consistent Hashing over FNV-1a 64-bit): verified k-way merge scan_prefix and reshard(). scale10_bench (debug, 2,000 keys): ~19.7k–20.3k read_ops/s (p50 ~17 µs), ~145–154 write_ops/s.",
-      "Per-shard in-process replication (ShardReplicaGroup): leader-epoch fencing and quorum ack verified. Cross-node networked sharding / cluster proxy remains Phase 3.",
+      "Single-node sharding (ShardedDb + Jump Consistent Hashing over FNV-1a 64-bit): verified k-way merge scan_prefix and reshard().",
+      "Per-shard in-process replication (ShardReplicaGroup): leader-epoch fencing and quorum ack verified. Option A `aikoql-proxy` provides opt-in tenant routing across independent shard groups; cross-node distributed consensus remains Phase 3.",
     ],
   },
 ];
@@ -219,6 +219,7 @@ const COMMON_MISTAKES = [
   { wrong: "MATCH T OFFSET 20 RETURN *", right: "MATCH T LIMIT 20 OFFSET 20 RETURN *", note: "OFFSET requires LIMIT" },
   { wrong: 'AS_OF "2026-06-01T00:00:00Z"', right: 'AS_OF "2026-06-01T00:00:00"', note: "Strict UTC, no Z suffix" },
   { wrong: "GROUP BY k, SUM(*)", right: "GROUP BY k, SUM(amount)", note: "Only COUNT takes *" },
+  { wrong: "-- SQL comment", right: "// AIKOQL comment", note: "Only // comments are skipped" },
 ];
 
 interface QueryGuidePanelProps {
@@ -229,13 +230,21 @@ interface QueryGuidePanelProps {
 export function QueryGuidePanel({ onTryQuery, onNotify }: QueryGuidePanelProps) {
   const [search, setSearch] = useState("");
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   const copy = async (code: string) => {
     try {
       await navigator.clipboard.writeText(code);
       setCopiedCode(code);
       onNotify("success", "Copied query to clipboard");
-      setTimeout(() => setCopiedCode((prev) => (prev === code ? null : prev)), 1500);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setCopiedCode((prev) => (prev === code ? null : prev)), 1500);
     } catch {
       onNotify("error", "Clipboard unavailable");
     }

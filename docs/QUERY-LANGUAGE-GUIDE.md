@@ -9,19 +9,19 @@
 AIKOQL is a declarative, agent-first knowledge query language over **objects, graph relationships, vector/BM25 search, time travel, and epistemic provenance**.
 
 ```aikoql
--- 1. Read the first 25 records of a type
+// 1. Read the first 25 records of a type
 MATCH District LIMIT 25 RETURN *
 
--- 2. Filter with equality (==) and double-quoted strings ("...")
+// 2. Filter with equality (==) and double-quoted strings ("...")
 MATCH District WHERE state == "Tamil Nadu" LIMIT 50 RETURN district_code, district_name
 
--- 3. Inspect the compiled execution plan instead of running the query
+// 3. Inspect the compiled execution plan instead of running the query
 MATCH District WHERE state == "Tamil Nadu" RETURN EXPLAIN
 
--- 4. Create a knowledge object (no JSON braces; use == and commas)
+// 4. Create a knowledge object (no JSON braces; use == and commas)
 CREATE District district_code == "033", district_name == "Chennai", state == "Tamil Nadu"
 
--- 5. Update and delete by KOID
+// 5. Update and delete by KOID
 UPDATE District "<koid>" state == "TN"
 DELETE District "<koid>"
 ```
@@ -49,7 +49,7 @@ The parser accepts five top-level statements (`AIKOQL1001`–`AIKOQL1999` for sy
 | `CREATE` | Insert a new knowledge object with `key == value` pairs |
 | `UPDATE` | Modify properties of an existing object identified by its `"<koid>"` |
 | `DELETE` | Delete an object identified by its `"<koid>"` |
-| `INGEST` | Ingest a named source with optional extraction flags |
+| `INGEST` | Read a local filesystem path (note: `EXTRACT`/`BUILD` flags are currently parsed only and ignored during execution) |
 
 ---
 
@@ -107,20 +107,20 @@ MATCH Invoice ORDER BY total DESC, invoice_id ASC LIMIT 25 OFFSET 50 RETURN invo
 At most **one** temporal clause is allowed per `MATCH`. Times accept either **epoch milliseconds** (integer) or a **strict UTC ISO string** (`"YYYY-MM-DD"` or `"YYYY-MM-DDTHH:MM:SS"` — no `Z` suffix, no fractional seconds).
 
 ```aikoql
--- State at a point in time (wall clock UTC)
+// State at a point in time (wall clock UTC)
 MATCH Policy AS_OF "2026-06-01" LIMIT 25 RETURN *
 MATCH Policy AS_OF "2026-06-01T12:30:00" LIMIT 25 RETURN *
 
--- State at a journal sequence number
+// State at a journal sequence number
 MATCH Policy AS_OF JOURNAL 4200 LIMIT 25 RETURN *
 
--- Versions active inside a window
+// Versions active inside a window
 MATCH Policy BETWEEN "2026-01-01" AND "2026-06-01" LIMIT 50 RETURN *
 
--- Full history across versions
+// Full history across versions
 MATCH Policy HISTORICAL LIMIT 100 RETURN *
 
--- Generations committed in the half-open (from, to] window
+// Generations committed in the half-open (from, to] window
 MATCH Policy CHANGESET BETWEEN 1000 AND 2000 LIMIT 100 RETURN *
 ```
 
@@ -138,8 +138,10 @@ MATCH Claim SOURCE "ogd-lgd-2026-12" LIMIT 50 RETURN *
 CREATE <Entity> <prop> == <value>, <prop> == <value>
 UPDATE <Entity> "<koid>" <prop> == <value>, <prop> == <value>
 DELETE <Entity> "<koid>"
-INGEST "<source>" EXTRACT TABLES EXTRACT ENTITIES BUILD RELATIONSHIPS
+INGEST "<local-file-path>" EXTRACT TABLES EXTRACT ENTITIES BUILD RELATIONSHIPS
 ```
+
+> **Note:** `INGEST` reads a local filesystem path (`std::fs::read`), not a configured `[[sources]]` entry. The `EXTRACT TABLES`, `EXTRACT ENTITIES`, and `BUILD RELATIONSHIPS` flags are currently parsed into the AST only (no-ops during execution).
 
 ---
 
@@ -200,6 +202,6 @@ Index DDL lifecycle: `Declared` → `Building` → `Ready` → `Failed` → `Dro
 - **What exists today (single-node, verified):**
   - `ShardRouter` + `ShardedDb` (`crates/storage/aikoql-v2/src/shard.rs`): Jump Consistent Hashing over FNV-1a 64-bit hashes, isolated `<root>/shard-NNNN` directories, k-way merge `scan_prefix`, and `reshard()` moving only remapped keys.
   - `ShardReplicaGroup` (`crates/storage/aikoql-v2/src/shard_cluster.rs`): in-process per-shard replication with leader-epoch fencing, majority quorum ack, and catch-up before failover.
-  - Measured `scale10_bench` (debug build, 2,000 keys): `shards=1` → `19,748 read_ops/s` (`p50=17.0 µs`, `154 write_ops/s`); `shards=8` → `20,315 read_ops/s` (`p50=16.9 µs`, `145 write_ops/s`).
-- **What is not wired yet:** cross-node networked sharding / distributed cluster proxy across separate machines remains Phase 3 (`docs/first-class-db-roadmap.md`).
+  - Measured `scale10_bench` (debug build, 2,000 keys, local devbox baseline): `shards=1` and `shards=8` stay within ~3% read throughput (no cross-shard latency regression).
+- **Networked routing (Option A, opt-in):** `aikoql-proxy` (`crates/cluster/proxy`) provides an experimental tenant-routed HTTP proxy across independent shard groups; cross-node distributed consensus / automatic cross-shard joins remain Phase 3 (`docs/first-class-db-roadmap.md`).
 

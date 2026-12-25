@@ -29,7 +29,8 @@ fn query_guide_examples_all_parse_cleanly() {
         r#"MATCH Claim EPISTEMIC verified, attested LIMIT 50 RETURN *"#,
         r#"MATCH Claim SOURCE "ogd-lgd-2026-12" LIMIT 50 RETURN *"#,
         r#"MATCH Claim EPISTEMIC verified, attested SOURCE "ogd-lgd-2026-12" LIMIT 50 RETURN *"#,
-        r#"INGEST "crm" EXTRACT TABLES EXTRACT ENTITIES BUILD RELATIONSHIPS"#,
+        r#"INGEST "/path/to/file.json" EXTRACT TABLES EXTRACT ENTITIES BUILD RELATIONSHIPS"#,
+        "// line comment\nMATCH District LIMIT 5 RETURN *",
     ];
     for q in valid_examples {
         assert!(
@@ -46,6 +47,7 @@ fn query_guide_examples_all_parse_cleanly() {
         "MATCH T OFFSET 20 RETURN *",
         r#"MATCH Policy AS_OF "2026-06-01T00:00:00Z" RETURN *"#,
         "MATCH T GROUP BY k, SUM(*) RETURN *",
+        "-- SQL comment\nMATCH District LIMIT 5 RETURN *",
     ];
     for q in wrong_examples {
         assert!(
