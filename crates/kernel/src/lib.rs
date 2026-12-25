@@ -28,6 +28,7 @@ pub mod jobs;
 pub mod metric_exec;
 pub mod object;
 pub mod relationship;
+pub mod routing;
 pub mod statistics;
 
 pub mod knowledge {
@@ -186,10 +187,15 @@ pub use transaction::kernel::{
     ContradictionResult, ConversationMessage, DeriveRequest, EventFilter, Evolved,
     ExperienceRequest, Explanation, ForgetMode, Forgotten, Fusion, HandoffRequest, ImportGrant,
     IngestRequest, InvalidationRequest, InvalidationResult, Kernel, KnowledgeContext, Lineage,
-    ManualClock, MergeRequest, MergeStrategy, ObservationRequest, OfflineProof, Proof,
-    PropertyFilter, ReleaseRequest, RememberRequest, Remembered, ScoredKO, SimilarityQuery,
-    SourceSchemaGrant, SplitRequest, SplitResult, Subject, SubscriptionRecord,
-    SummarizeConversationRequest, SupersedeRequest, SupersedeResult, SystemClock, Transaction,
-    TransactionOp, TxnMetrics, TxnMetricsSnapshot, VerificationRequest, VerificationResult,
-    VersionRecord, MASKED_SCAN_CAP,
+    ManualClock, MemoryAppendResult, MemoryAssessmentPolicy, MemoryAssessmentQuery,
+    MemoryAssessmentReference, MemoryAssessmentResult, MemoryCalibration, MemoryContextNode,
+    MemoryContextQuery, MemoryContextRelation, MemoryContextResult, MemoryEvidenceQuery,
+    MemoryEvidenceRecord, MemoryLexicalBackfill, MemoryLexicalBackfillQuery, MemoryScoredEvidence,
+    MemorySearchDiagnostics, MemorySearchResult, MemorySourceHit, MemoryVector, MemoryVerdict,
+    MergeRequest, MergeStrategy, ObservationRequest, OfflineProof, Proof, PropertyFilter,
+    ReleaseRequest, RememberRequest, Remembered, ScoredKO, SimilarityQuery, SourceSchemaGrant,
+    SplitRequest, SplitResult, Subject, SubscriptionRecord, SummarizeConversationRequest,
+    SupersedeRequest, SupersedeResult, SystemClock, Transaction, TransactionOp, TxnMetrics,
+    TxnMetricsSnapshot, VerificationRequest, VerificationResult, VersionRecord, MASKED_SCAN_CAP,
+    MEMORY_BATCH_TYPE, MEMORY_EVIDENCE_TYPE,
 };

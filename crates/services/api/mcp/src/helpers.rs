@@ -246,7 +246,14 @@ pub(crate) fn ko_json(ko: &KnowledgeObject) -> J {
     // is a silent epistemic metadata drop.
     let mut ext = serde_json::Map::new();
     for (k, v) in &ko.extensions {
-        ext.insert(k.clone(), value_to_json(v));
+        if matches!(k.as_str(), "memory_evidence_key" | "memory_evidence_digest") {
+            continue;
+        }
+        let mut value = value_to_json(v);
+        if is_memory_type(&ko.metadata.type_name) {
+            mask_credentials(&mut value);
+        }
+        ext.insert(k.clone(), value);
     }
     json!({
         "koid": ko.koid.to_hex(),

@@ -34,12 +34,7 @@ struct Client {
 
 impl Client {
     fn serve(root: &Path) -> Self {
-        let mut exe = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        exe.push("../../../../target/debug/aikoql");
-        #[cfg(windows)]
-        exe.set_extension("exe");
-        assert!(exe.exists(), "aikoql not built; run cargo build first");
-        let mut child = Command::new(&exe)
+        let mut child = Command::new(env!("CARGO_BIN_EXE_aikoql"))
             // The kernel opens <db> itself — it must not exist yet (an
             // empty dir is "not an aikoql-v2 database").
             .arg("--model-dir")
@@ -191,18 +186,15 @@ fn ag40_subscribe_emits_changes_and_resumes_durably() {
         "the initial result set is the current one: {sub}"
     );
 
-    // Sequential writes through the same connection; each changes the set.
+    // The worker may coalesce rapid commits into one result set. Observe each write
+    // before issuing the next so this wire test can assert three distinct updates.
     for i in 0..3 {
         let _ = c.tool(
             "remember",
             json!({"subject": "mcp-agent", "type_name": "LiveThing", "properties": {"tag": format!("t{i}")}}),
         );
+        c.drain_updates(i + 1, Duration::from_secs(90));
     }
-
-    // The worker sends updates on its own time: wait for all three before unsubscribing, which
-    // stops the stream (unsubscribing first dropped any change a slow runner had not evaluated
-    // yet). Exactly one update per change, in commit order.
-    c.drain_updates(3, Duration::from_secs(90));
     let un = c.call("koql/unsubscribe", json!({"sub_id": "ag40"}));
     assert!(un["result"].is_object(), "unsubscribe answers: {un}");
 

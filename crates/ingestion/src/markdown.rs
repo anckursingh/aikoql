@@ -1501,6 +1501,103 @@ fn stamp_document_id(ir: &mut KnowledgeIr, id: &str) {
     }
 }
 
+// ═══════════════════════════════════════════
+// Markdown projection: KnowledgeIr → Markdown
+// ═══════════════════════════════════════════
+
+/// Render a KnowledgeIr back to human-readable Markdown.
+/// This enables round-trip: ingest → KO → render → re-ingest → equivalent KOs.
+pub fn render_ir_to_markdown(ir: &KnowledgeIr) -> String {
+    let mut md = String::new();
+
+    // Document title and metadata.
+    if let Some(ref source) = ir.document_id {
+        md.push_str(&format!("# {}\n\n", source));
+    } else {
+        md.push_str("# Knowledge Document\n\n");
+    }
+
+    md.push_str(&format!(
+        "> {} entities · {} facts · {} relations · {} temporal · {} events\n\n",
+        ir.entities.len(),
+        ir.facts.len(),
+        ir.relations.len(),
+        ir.temporal.len(),
+        ir.events.len()
+    ));
+
+    // Entities as sections.
+    for entity in &ir.entities {
+        let type_label = entity.type_hint.as_deref().unwrap_or("Unknown");
+        md.push_str(&format!("## {} ({})\n\n", entity.name, type_label));
+        if !entity.mentions.is_empty() {
+            for mention in &entity.mentions {
+                md.push_str(&format!("- {}\n", mention));
+            }
+            md.push('\n');
+        }
+    }
+
+    // Facts & Rules.
+    if !ir.facts.is_empty() {
+        md.push_str("## Rules & Facts\n\n");
+        for fact in &ir.facts {
+            md.push_str(&format!("- {}\n", fact.statement));
+        }
+        md.push('\n');
+    }
+
+    // Relationships.
+    if !ir.relations.is_empty() {
+        md.push_str("## Relationships\n\n");
+        for rel in &ir.relations {
+            md.push_str(&format!(
+                "- **{}** → *{}* → **{}**\n",
+                rel.subject, rel.predicate, rel.object
+            ));
+        }
+        md.push('\n');
+    }
+
+    // Temporal assertions.
+    if !ir.temporal.is_empty() {
+        md.push_str("## Temporal\n\n");
+        for t in &ir.temporal {
+            md.push_str(&format!("- {}", t.text));
+            if let Some(ref start) = t.start_time {
+                md.push_str(&format!(" (from {})", start));
+            }
+            if let Some(ref end) = t.end_time {
+                md.push_str(&format!(" (to {})", end));
+            }
+            md.push('\n');
+        }
+        md.push('\n');
+    }
+
+    // Events.
+    if !ir.events.is_empty() {
+        md.push_str("## Events\n\n");
+        for event in &ir.events {
+            md.push_str(&format!(
+                "- **{}**: {}",
+                event.trigger.as_deref().unwrap_or("trigger"),
+                event.description
+            ));
+            if !event.participants.is_empty() {
+                md.push_str(&format!(
+                    " (participants: {})",
+                    event.participants.join(", ")
+                ));
+            }
+            md.push('\n');
+        }
+        md.push('\n');
+    }
+
+    md
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1968,103 +2065,6 @@ Status: Accepted
             total
         );
     }
-}
-
-// ═══════════════════════════════════════════
-// Markdown projection: KnowledgeIr → Markdown
-// ═══════════════════════════════════════════
-
-/// Render a KnowledgeIr back to human-readable Markdown.
-/// This enables round-trip: ingest → KO → render → re-ingest → equivalent KOs.
-pub fn render_ir_to_markdown(ir: &KnowledgeIr) -> String {
-    let mut md = String::new();
-
-    // Document title and metadata.
-    if let Some(ref source) = ir.document_id {
-        md.push_str(&format!("# {}\n\n", source));
-    } else {
-        md.push_str("# Knowledge Document\n\n");
-    }
-
-    md.push_str(&format!(
-        "> {} entities · {} facts · {} relations · {} temporal · {} events\n\n",
-        ir.entities.len(),
-        ir.facts.len(),
-        ir.relations.len(),
-        ir.temporal.len(),
-        ir.events.len()
-    ));
-
-    // Entities as sections.
-    for entity in &ir.entities {
-        let type_label = entity.type_hint.as_deref().unwrap_or("Unknown");
-        md.push_str(&format!("## {} ({})\n\n", entity.name, type_label));
-        if !entity.mentions.is_empty() {
-            for mention in &entity.mentions {
-                md.push_str(&format!("- {}\n", mention));
-            }
-            md.push('\n');
-        }
-    }
-
-    // Facts & Rules.
-    if !ir.facts.is_empty() {
-        md.push_str("## Rules & Facts\n\n");
-        for fact in &ir.facts {
-            md.push_str(&format!("- {}\n", fact.statement));
-        }
-        md.push('\n');
-    }
-
-    // Relationships.
-    if !ir.relations.is_empty() {
-        md.push_str("## Relationships\n\n");
-        for rel in &ir.relations {
-            md.push_str(&format!(
-                "- **{}** → *{}* → **{}**\n",
-                rel.subject, rel.predicate, rel.object
-            ));
-        }
-        md.push('\n');
-    }
-
-    // Temporal assertions.
-    if !ir.temporal.is_empty() {
-        md.push_str("## Temporal\n\n");
-        for t in &ir.temporal {
-            md.push_str(&format!("- {}", t.text));
-            if let Some(ref start) = t.start_time {
-                md.push_str(&format!(" (from {})", start));
-            }
-            if let Some(ref end) = t.end_time {
-                md.push_str(&format!(" (to {})", end));
-            }
-            md.push('\n');
-        }
-        md.push('\n');
-    }
-
-    // Events.
-    if !ir.events.is_empty() {
-        md.push_str("## Events\n\n");
-        for event in &ir.events {
-            md.push_str(&format!(
-                "- **{}**: {}",
-                event.trigger.as_deref().unwrap_or("trigger"),
-                event.description
-            ));
-            if !event.participants.is_empty() {
-                md.push_str(&format!(
-                    " (participants: {})",
-                    event.participants.join(", ")
-                ));
-            }
-            md.push('\n');
-        }
-        md.push('\n');
-    }
-
-    md
 }
 
 #[cfg(test)]

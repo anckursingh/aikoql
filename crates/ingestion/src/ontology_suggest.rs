@@ -66,13 +66,19 @@ pub(crate) fn tokens(canonical: &str) -> Vec<String> {
 
 /// Class tokens with synonyms folded onto their first spelling.
 pub(crate) fn class_tokens(container: &str) -> Vec<String> {
-    tokens(&canonical_property(&class_name_for_container(container)))
-        .into_iter()
+    fold_entity_synonyms(&tokens(&canonical_property(&class_name_for_container(
+        container,
+    ))))
+}
+
+pub(crate) fn fold_entity_synonyms(tokens: &[String]) -> Vec<String> {
+    tokens
+        .iter()
         .map(|t| {
             SYNONYMS
                 .iter()
                 .find(|(_, alt)| *alt == t)
-                .map_or(t.clone(), |(main, _)| main.to_string())
+                .map_or_else(|| t.clone(), |(main, _)| main.to_string())
         })
         .collect()
 }

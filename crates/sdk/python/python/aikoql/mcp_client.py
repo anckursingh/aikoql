@@ -933,7 +933,10 @@ class McpClient:
     def find_similar(self, text: Optional[str] = None, vector: Optional[List[float]] = None,
                      type_name: Optional[str] = None, k: int = 10,
                      fusion: Optional[str] = None, subject: Optional[str] = None,
-                     wait_for_freshness_ms: Optional[int] = None) -> dict:
+                     wait_for_freshness_ms: Optional[int] = None,
+                     embedding_model: Optional[str] = None, *, route: Optional[str] = None,
+                     linked_entities: Optional[List[str]] = None, rel_type: Optional[str] = None,
+                     direction: Optional[str] = None, max_hops: Optional[int] = None) -> dict:
         args: Dict[str, Any] = {}
         if text:
             args["text"] = text
@@ -948,6 +951,18 @@ class McpClient:
             args["subject"] = subject
         if wait_for_freshness_ms is not None:
             args["wait_for_freshness_ms"] = wait_for_freshness_ms
+        if embedding_model is not None:
+            args["embedding_model"] = embedding_model
+        if route is not None:
+            args["route"] = route
+        if linked_entities is not None:
+            args["linked_entities"] = linked_entities
+        if rel_type is not None:
+            args["rel_type"] = rel_type
+        if direction is not None:
+            args["direction"] = direction
+        if max_hops is not None:
+            args["max_hops"] = max_hops
         return self.call_tool("find_similar", args)
 
     def aikoql(self, query: str, subject: Optional[str] = None,

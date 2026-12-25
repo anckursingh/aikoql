@@ -300,6 +300,31 @@ const REST_TOOLS: &[(&str, &str, &str)] = &[
     ("POST", "/api/v1/agent/validate-change", "validate_change"),
     ("POST", "/api/v1/agent/propose-update", "propose_update"),
     ("POST", "/api/v1/agent/memory-search", "memory_search"),
+    (
+        "POST",
+        "/api/v1/agent/memory-evidence-store",
+        "append_memory_evidence",
+    ),
+    (
+        "POST",
+        "/api/v1/admin/memory-lexical-backfill",
+        "memory_lexical_backfill",
+    ),
+    (
+        "POST",
+        "/api/v1/agent/memory-evidence-search",
+        "search_memory_evidence",
+    ),
+    (
+        "POST",
+        "/api/v1/agent/memory-evidence-context",
+        "walk_memory_context",
+    ),
+    (
+        "POST",
+        "/api/v1/agent/memory-evidence-assess",
+        "assess_memory_evidence",
+    ),
     ("POST", "/api/v1/agent/memory-store", "memory_store"),
     ("POST", "/api/v1/agent/memory-update", "memory_update"),
     ("POST", "/api/v1/agent/memory-delete", "memory_delete"),
@@ -1003,6 +1028,26 @@ fn route_inner(
         }
 
         // Memory tools (MRFC-0070)
+        ("POST", "/api/v1/agent/memory-evidence-store") => {
+            need_auth()?;
+            tool_append_memory_evidence(k, &args())
+        }
+        ("POST", "/api/v1/admin/memory-lexical-backfill") => {
+            need_auth()?;
+            tool_memory_lexical_backfill(k, &args(), admin)
+        }
+        ("POST", "/api/v1/agent/memory-evidence-search") => {
+            need_auth()?;
+            tool_search_memory_evidence(k, &args())
+        }
+        ("POST", "/api/v1/agent/memory-evidence-context") => {
+            need_auth()?;
+            tool_walk_memory_context(k, &args())
+        }
+        ("POST", "/api/v1/agent/memory-evidence-assess") => {
+            need_auth()?;
+            tool_assess_memory_evidence(k, &args())
+        }
         ("POST", "/api/v1/agent/memory-search") => {
             need_auth()?;
             tool_memory_search(k, &args())
@@ -1402,6 +1447,7 @@ fn is_write_route(path: &str, body: &str) -> bool {
     matches!(
         path,
         "/api/v1/ontology"
+            | "/api/v1/admin/memory-lexical-backfill"
             | "/api/v1/ontology/edit"
             | "/api/v1/ontology/certify"
             | "/api/v1/ontology/review"
@@ -1495,6 +1541,7 @@ fn is_admin_route(path: &str) -> bool {
     matches!(
         path,
         "/api/v1/backup"
+            | "/api/v1/admin/memory-lexical-backfill"
             | "/api/v1/restore"
             | "/api/v1/verify-backup"
             | "/api/v1/sources"

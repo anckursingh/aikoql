@@ -113,6 +113,7 @@ impl Write for Link {
 pub(crate) trait Replica {
     fn last_seq(&self) -> u64;
     fn apply(&self, seq: u64, ops: &[aikoql_storage_v2::wal::Op]) -> Result<(), String>;
+    fn note_leader(&self, _addr: &str) {}
 }
 
 impl Replica for Db {
@@ -127,6 +128,22 @@ impl Replica for Db {
 }
 
 impl Replica for dyn StorageAdminApi {
+    fn note_leader(&self, addr: &str) {
+        // Publish the hint before applying frames so a reader that sees
+        // replicated data immediately receives the same leader on a write.
+        if let Some(reason) = self.fence_reason() {
+            let role = reason.split(" (leader=").next().unwrap_or(&reason);
+            if matches!(
+                role,
+                "this node is a standby"
+                    | "this node is a read replica"
+                    | "this node is an HA standby"
+            ) {
+                self.replace_fence_reason(&reason, format!("{role} (leader={addr})"));
+            }
+        }
+    }
+
     fn last_seq(&self) -> u64 {
         StorageAdminApi::last_seq(self)
     }
@@ -138,6 +155,10 @@ impl Replica for dyn StorageAdminApi {
 }
 
 impl<T: Replica + ?Sized> Replica for Arc<T> {
+    fn note_leader(&self, addr: &str) {
+        (**self).note_leader(addr);
+    }
+
     fn last_seq(&self) -> u64 {
         (**self).last_seq()
     }
@@ -603,12 +624,13 @@ fn serve_standby(
     let ours = load_history(dir)?;
     // a standby ahead of our head holds frames we never wrote
     let rebootstrap = diverged(&ours, &theirs, sent) || sent > source.last_seq();
+    let advertised_leader = load_leader(dir);
     let ok = serde_json::json!({
         "ok": true,
         "term": term,
         "history": ours,
         "rebootstrap": rebootstrap,
-        "leader": load_leader(dir),
+        "leader": advertised_leader,
     });
     w.write_all(format!("{ok}\n").as_bytes())?;
     if rebootstrap {
@@ -657,9 +679,18 @@ fn serve_standby(
                         standby = id,
                         "replication log gap ({e}): shipping a snapshot"
                     );
+                    if load_leader(dir) != advertised_leader {
+                        return Ok(());
+                    }
                     return send_snapshot(&mut w, source, dir, id);
                 }
             };
+            // A cascading replica may learn the real leader after a
+            // downstream handshake. Restart that handshake before sending
+            // any frames collected with the updated leader.
+            if load_leader(dir) != advertised_leader {
+                return Ok(());
+            }
             let mut buf = Vec::new();
             for f in frames {
                 buf.push(TAG_FRAME);
@@ -680,6 +711,9 @@ fn serve_standby(
             if let Some(c) = checkpoint {
                 if last_ckpt_look.elapsed() >= CHECKPOINT_POLL {
                     last_ckpt_look = Instant::now();
+                    if load_leader(dir) != advertised_leader {
+                        return Ok(());
+                    }
                     if let Some(water) = send_checkpoint(&mut w, c, shipped_water)? {
                         shipped_water = Some(water);
                         last_send = Instant::now();
@@ -687,6 +721,9 @@ fn serve_standby(
                 }
             }
             if last_send.elapsed() >= HEARTBEAT {
+                if load_leader(dir) != advertised_leader {
+                    return Ok(());
+                }
                 let mut msg = vec![TAG_HEARTBEAT];
                 msg.extend_from_slice(&head.to_le_bytes());
                 w.write_all(&msg)?;
@@ -971,7 +1008,7 @@ pub(crate) fn serve_replica(
             std::process::exit(1);
         }
     });
-    catch_up_loop(kernel, admin, dir, "this node is a read replica");
+    catch_up_loop(kernel);
 }
 
 /// A serving standby's stream into its open engine, until `stop`. A
@@ -1006,27 +1043,13 @@ pub(crate) fn follow_into(
     }
 }
 
-/// A serving standby's kernel follows its store: `catch_up` every 100 ms,
-/// and the NOT_LEADER hint (`role` + the leader's address) refreshed
-/// whenever the leader changes.
-pub(crate) fn catch_up_loop(
-    kernel: Arc<aikoql_kernel::Kernel>,
-    admin: Arc<dyn StorageAdminApi>,
-    dir: PathBuf,
-    role: &'static str,
-) {
-    std::thread::spawn(move || {
-        let mut hint = None;
-        loop {
-            std::thread::sleep(Duration::from_millis(100));
-            if let Err(e) = kernel.catch_up() {
-                warn!("standby: catch up: {e}");
-            }
-            let now = load_leader(&dir);
-            if now != hint {
-                admin.fence(format!("{role}{}", leader_hint(&dir)));
-                hint = now;
-            }
+/// A serving standby's kernel follows its store: `catch_up` every 100 ms.
+/// The replication handshake publishes the leader hint before any frames.
+pub(crate) fn catch_up_loop(kernel: Arc<aikoql_kernel::Kernel>) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_millis(100));
+        if let Err(e) = kernel.catch_up() {
+            warn!("standby: catch up: {e}");
         }
     });
 }
@@ -1213,6 +1236,7 @@ fn follow_once(
                 return End::Fatal(format!("store {LEADER_FILE}: {e}"));
             }
         }
+        standby.note_leader(addr);
     }
     // a re-bootstrap writes term + history only with the new data: until
     // then this node keeps the history its (diverged) frames belong to
@@ -1488,6 +1512,25 @@ mod tests {
             assert!(Instant::now() < deadline, "replication did not converge");
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn downstream_reconnects_when_the_upstream_learns_its_leader() {
+        let l = leader("late-hint");
+        let sdir = tmp("late-hint-standby");
+        let standby = Arc::new(Db::open(Config::new(sdir.clone())).unwrap());
+        let stop = Arc::new(AtomicBool::new(false));
+        let (addr, sb, dir, st) = (l.addr.clone(), standby.clone(), sdir.clone(), stop.clone());
+        let h = std::thread::spawn(move || follow(&addr, "leader-tok", &sb, &dir, None, &st, None));
+        wait_for(|| !l.acked.standbys.lock().unwrap().is_empty());
+        assert_eq!(load_leader(&sdir), None);
+        store_leader(&l.dir, "db1.internal:7070").unwrap();
+        write(&l, 0, 1);
+        wait_for(|| standby.last_seq() == l.engine.db().last_seq());
+        assert_eq!(load_leader(&sdir).as_deref(), Some("db1.internal:7070"));
+        stop.store(true, Ordering::SeqCst);
+        h.join().unwrap().unwrap();
+        l.stop.store(true, Ordering::SeqCst);
     }
 
     #[test]

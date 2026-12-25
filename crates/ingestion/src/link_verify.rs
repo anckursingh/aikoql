@@ -6,7 +6,9 @@
 //! compared in memory only when both columns are declared the same kind; otherwise the engine
 //! compares them. Nothing returned holds a value: only names, counts and ratios.
 
-use crate::link_candidates::{affinity, junction_tables, Affinity};
+use crate::link_candidates::{
+    affinity, junction_tables, Affinity, MIN_DOMAIN_DISTINCT, TEXT_DOMAIN_RULE,
+};
 use crate::{
     Cardinality, ConnectorMetadata, LinkCandidate, LinkDetail, LinkStatus, LinkSuggestion,
 };
@@ -18,8 +20,12 @@ use std::time::Instant;
 pub const MAX_DANGLING: f64 = 0.1;
 
 /// The fewest distinct child values a link is verified on: below ten, one miss alone would pass
-/// `MAX_DANGLING`, so the values are too few to say either way that the link holds.
+/// `MAX_DANGLING`, so approximate inclusion needs at least ten distinct values. Fully read
+/// distinctive text domains and independently named references can use exact inclusion instead.
 pub const MIN_CHECKED: u64 = 10;
+
+/// A complete, exact named domain may be smaller than the approximate-inclusion floor.
+const MIN_COMPLETE_NAMED: u64 = 4;
 
 /// A value that stands for "no reference" rather than naming one: empty, blank, `0` or `-1`.
 fn placeholder(v: &str) -> bool {
@@ -43,6 +49,15 @@ pub enum Probed {
 
 /// Asks a parent's key how many of a child's sampled tuples it holds, as the engine compares them.
 pub trait KeyProbe {
+    /// A complete engine check of a potential single-column key, including nulls.
+    /// Connectors that cannot establish this property return None.
+    fn unique_key(&mut self, _parent: &str, _column: &str, _ms: u64) -> Option<bool> {
+        None
+    }
+    /// Full distinct child-domain size and number of matches, where supported.
+    fn full_relationship(&mut self, _c: &LinkCandidate, _ms: u64) -> Option<(u64, u64)> {
+        None
+    }
     fn probe(&mut self, parent: &str, key: &[String], tuples: &[Vec<String>], ms: u64) -> Probed;
 }
 
@@ -84,10 +99,11 @@ pub struct Verified {
 }
 
 /// The child's distinct comparable tuples and whether any tuple repeats.
-struct ChildValues {
-    distinct: BTreeSet<Vec<String>>,
-    repeats: bool,
-    complete: bool,
+pub(crate) struct ChildValues {
+    pub(crate) distinct: BTreeSet<Vec<String>>,
+    pub(crate) repeats: bool,
+    pub(crate) complete: bool,
+    pub(crate) uncut: bool,
 }
 
 fn columns_of(kept: &KeptRows, cols: &[String]) -> Option<Vec<usize>> {
@@ -96,7 +112,11 @@ fn columns_of(kept: &KeptRows, cols: &[String]) -> Option<Vec<usize>> {
         .collect()
 }
 
-fn child_values(kept: &KeptRows, cols: &[String], max_chars: usize) -> Option<ChildValues> {
+pub(crate) fn child_values(
+    kept: &KeptRows,
+    cols: &[String],
+    max_chars: usize,
+) -> Option<ChildValues> {
     let at = columns_of(kept, cols)?;
     let mut seen: BTreeSet<Vec<&str>> = BTreeSet::new();
     let mut repeats = false;
@@ -114,11 +134,63 @@ fn child_values(kept: &KeptRows, cols: &[String], max_chars: usize) -> Option<Ch
             distinct.insert(t.iter().map(|v| v.to_string()).collect());
         }
     }
+    let uncut = distinct.len() == seen.len();
     Some(ChildValues {
         distinct,
         repeats,
         complete: kept.complete,
+        uncut,
     })
+}
+
+fn distinctive_domain(values: &ChildValues) -> bool {
+    values.complete
+        && values.uncut
+        && values.distinct.len() as u64 >= MIN_DOMAIN_DISTINCT
+        && values
+            .distinct
+            .iter()
+            .all(|tuple| tuple.len() == 1 && tuple[0].chars().any(char::is_alphabetic))
+}
+
+fn complete_named_reference(
+    c: &LinkCandidate,
+    values: &ChildValues,
+    parent_complete: bool,
+) -> bool {
+    if matches!(c.rule, "hierarchy" | "role_title") {
+        let direction_matches = (c.rule == "hierarchy") == (c.child == c.parent);
+        return direction_matches && values.complete && values.uncut && values.distinct.len() >= 3;
+    }
+    if parent_complete && c.rule == "partition_subtype" {
+        return c.child != c.parent
+            && values.complete
+            && values.uncut
+            && values.distinct.len() >= 2;
+    }
+    if parent_complete && matches!(c.rule, "class_name" | "role_entity") {
+        let minimum = if c.rule == "class_name" { 2 } else { 3 };
+        return c.child != c.parent
+            && values.complete
+            && values.uncut
+            && values.distinct.len() >= minimum;
+    }
+    c.child != c.parent
+        && c.child_cols.len() == 1
+        && matches!(
+            c.rule,
+            "class_key"
+                | "class_name"
+                | "role_key"
+                | "recovered_parent"
+                | "observed_key"
+                | "alternate_unique"
+                | "qualified_alias"
+                | "role_interfix"
+        )
+        && values.complete
+        && values.uncut
+        && values.distinct.len() as u64 >= MIN_COMPLETE_NAMED
 }
 
 fn same_kind(input: &VerifyInput, c: &LinkCandidate) -> bool {
@@ -173,11 +245,21 @@ fn orient(candidates: &[LinkCandidate]) -> (BTreeSet<usize>, BTreeMap<usize, usi
     (dropped, even)
 }
 
-/// Checks every candidate, in order, within the deadline and the probe cap.
+/// Checks a complete candidate list, in order, within the deadline and the probe cap.
 pub fn verify_links(
     input: &VerifyInput,
     candidates: &[LinkCandidate],
     probe: &mut dyn KeyProbe,
+) -> Verified {
+    verify_links_with_coverage(input, candidates, probe, true)
+}
+
+/// Verify a bounded candidate list. A truncated list cannot establish a unique new small domain.
+pub fn verify_links_with_coverage(
+    input: &VerifyInput,
+    candidates: &[LinkCandidate],
+    probe: &mut dyn KeyProbe,
+    candidates_complete: bool,
 ) -> Verified {
     let (dropped, even) = orient(candidates);
     let mut out = Verified::default();
@@ -193,7 +275,9 @@ pub fn verify_links(
         if dropped.contains(&i) {
             continue;
         }
-        kept_candidates.push(c.clone());
+        if !c.requires_exact_evidence() {
+            kept_candidates.push(c.clone());
+        }
         let values = child_sets
             .entry((c.child.clone(), c.child_cols.clone()))
             .or_insert_with(|| {
@@ -203,6 +287,10 @@ pub fn verify_links(
                     .and_then(|k| child_values(k, &c.child_cols, input.max_chars))
             })
             .as_ref();
+        let domain = c.rule == TEXT_DOMAIN_RULE;
+        if domain && !values.is_some_and(distinctive_domain) {
+            continue;
+        }
         let cardinality = values.as_ref().and_then(|v| {
             if v.repeats {
                 Some(Cardinality::ManyToOne)
@@ -210,10 +298,50 @@ pub fn verify_links(
                 v.complete.then_some(Cardinality::OneToOne)
             }
         });
-        let checked = values.as_ref().map_or(0, |v| v.distinct.len() as u64);
+        let full = matches!(c.rule, "observed_full_key" | "short_initial");
+        let full_result = if full
+            && out.probes < input.max_probes
+            && !c.child_cols.iter().any(|k| (input.excluded)(&c.child, k))
+            && !c.parent_cols.iter().any(|k| (input.excluded)(&c.parent, k))
+            && Instant::now() < input.deadline
+        {
+            out.probes += 1;
+            let left = input.deadline.saturating_duration_since(Instant::now());
+            let ms = u64::try_from(left.as_millis())
+                .unwrap_or(u64::MAX)
+                .min(input.ms);
+            probe
+                .full_relationship(c, ms)
+                .filter(|(checked, found)| found <= checked)
+        } else {
+            None
+        };
+        let mut checked = full_result.map_or_else(
+            || values.as_ref().map_or(0, |v| v.distinct.len() as u64),
+            |(checked, _)| checked,
+        );
+
         // (status, reason, method, found)
         let unverified = |why: &str| (LinkStatus::Unverified, Some(why.to_string()), "none", None);
-        let (status, reason, method, found) = if let Some(v) = values.as_ref().filter(|_| {
+        let (status, reason, method, found) = if full {
+            match full_result {
+                Some((checked, found))
+                    if (c.rule == "short_initial" && checked >= 50 && found == checked)
+                        || (c.rule == "observed_full_key"
+                            && checked >= MIN_CHECKED
+                            && found >= checked - checked / 1000) =>
+                {
+                    (LinkStatus::Verified, None, "full_domain", Some(found))
+                }
+                Some((_, found)) => (
+                    LinkStatus::Rejected,
+                    Some("dangling_or_few_values".into()),
+                    "full_domain",
+                    Some(found),
+                ),
+                None => unverified("full_domain_unavailable"),
+            }
+        } else if let Some(v) = values.as_ref().filter(|_| {
             checked > 0 && !c.parent_cols.iter().any(|k| (input.excluded)(&c.parent, k))
         }) {
             let d = &v.distinct;
@@ -288,9 +416,62 @@ pub fn verify_links(
                         let only = real.len() < d.len()
                             && (real.is_empty()
                                 || measure(&real).is_ok_and(|(_, h)| h == real.len() as u64));
-                        let why = if only { "placeholder" } else { "dangling" };
-                        (LinkStatus::Rejected, Some(why.into()), method, Some(hit))
-                    } else if checked < MIN_CHECKED {
+                        let single_zero =
+                            only && d.len() == real.len() + 1 && d.contains(&vec!["0".to_string()]);
+                        let named_sentinel = single_zero
+                            && c.rule == "same_key"
+                            && c.score >= 0.9
+                            && v.uncut
+                            && parent.is_some()
+                            && (real.len() as u64 >= MIN_CHECKED
+                                || (v.complete && real.len() as u64 >= MIN_COMPLETE_NAMED));
+                        // A partial profile may undercount the real domain. If the sample
+                        // proved the only missing values are sentinels, the complete engine
+                        // count can confirm no additional missing keys exist.
+                        let full_sentinel = if single_zero
+                            && c.rule == "same_key"
+                            && c.score >= 0.9
+                            && v.uncut
+                            && !v.complete
+                            && parent.is_some()
+                            && real.len() >= 3
+                            && out.probes < input.max_probes
+                            && Instant::now() < input.deadline
+                        {
+                            let sample_missing = checked - hit;
+                            let left = input.deadline.saturating_duration_since(Instant::now());
+                            let ms = u64::try_from(left.as_millis())
+                                .unwrap_or(u64::MAX)
+                                .min(input.ms);
+                            out.probes += 1;
+                            probe.full_relationship(c, ms).filter(|(all, matched)| {
+                                *matched >= MIN_CHECKED
+                                    && *all >= *matched
+                                    && *all - *matched == sample_missing
+                            })
+                        } else {
+                            None
+                        };
+                        if let Some((all, matched)) = full_sentinel {
+                            checked = all;
+                            (
+                                LinkStatus::Verified,
+                                Some("placeholder".into()),
+                                "full_domain",
+                                Some(matched),
+                            )
+                        } else if named_sentinel {
+                            (
+                                LinkStatus::Verified,
+                                Some("placeholder".into()),
+                                method,
+                                Some(hit),
+                            )
+                        } else {
+                            let why = if only { "placeholder" } else { "dangling" };
+                            (LinkStatus::Rejected, Some(why.into()), method, Some(hit))
+                        }
+                    } else if checked < MIN_CHECKED && !(domain && hit == checked) {
                         (
                             LinkStatus::Unverified,
                             Some("few_values".into()),
@@ -316,12 +497,58 @@ pub fn verify_links(
         .filter(|x| x.1 == LinkStatus::Rejected)
         .map(|x| x.0)
         .collect();
+    let mut possible: BTreeMap<(&str, &[String]), usize> = BTreeMap::new();
+    for (i, status, ..) in &checks {
+        let c = &candidates[*i];
+        if *status != LinkStatus::Rejected {
+            *possible.entry((&c.child, &c.child_cols)).or_default() += 1;
+        }
+    }
     for (i, mut status, mut reason, method, found, checked, cardinality) in checks {
         let c = &candidates[i];
+        // The ten-value floor protects approximate inclusion. A complete named domain can
+        // instead be established by exact inclusion, with no competing or reverse candidate.
+        if candidates_complete
+            && status == LinkStatus::Unverified
+            && reason.as_deref() == Some("few_values")
+            && found == Some(checked)
+            && possible.get(&(c.child.as_str(), c.child_cols.as_slice())) == Some(&1)
+            && !c
+                .child_cols
+                .iter()
+                .any(|col| (input.excluded)(&c.child, col))
+            && child_sets
+                .get(&(c.child.clone(), c.child_cols.clone()))
+                .and_then(Option::as_ref)
+                .is_some_and(|values| {
+                    complete_named_reference(
+                        c,
+                        values,
+                        input.kept.get(&c.parent).is_some_and(|rows| rows.complete),
+                    )
+                })
+        {
+            status = LinkStatus::Verified;
+            reason = None;
+        }
         // both ways hold: nothing says which way the reference runs
         if status == LinkStatus::Verified && even.get(&i).is_some_and(|j| !rejected.contains(j)) {
             status = LinkStatus::Unverified;
             reason = Some("direction".into());
+        }
+        if c.requires_exact_evidence() && !(c.rule == "values" && status == LinkStatus::Rejected) {
+            // A weak name never creates a link without exact inclusion and a single possible parent.
+            if status != LinkStatus::Verified
+                || (!matches!(c.rule, "observed_full_key" | "qualified_suffix")
+                    && found != Some(checked))
+                || possible.get(&(c.child.as_str(), c.child_cols.as_slice())) != Some(&1)
+                || c.child_cols
+                    .iter()
+                    .any(|col| (input.excluded)(&c.child, col))
+            {
+                continue;
+            }
+            kept_candidates.push(c.clone());
         }
         let mut signals = vec![(c.rule.to_string(), c.score)];
         if let Some(hit) = found {
@@ -345,10 +572,15 @@ pub fn verify_links(
             to: at(&c.parent, &c.parent_cols[0]),
             confidence: score as f32,
             evidence: vec![format!(
-                "{} ({}) of {} names the key of {} ({})",
+                "{} ({}) of {} {} the key of {} ({})",
                 c.child_cols.join(", "),
                 c.rule,
                 c.child,
+                if c.rule == TEXT_DOMAIN_RULE {
+                    "relates to"
+                } else {
+                    "names"
+                },
                 c.parent,
                 c.parent_cols.join(", ")
             )],

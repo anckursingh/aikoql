@@ -1949,6 +1949,38 @@ fn k5_experience_reuse_end_to_end() {
     );
     assert_eq!(stranger["matches"].as_array().unwrap().len(), 0);
 
+    // Evidence lookup finds observations without opting into procedure reuse.
+    let evidence = c.call_tool(
+        "find_experiences",
+        json!({"subject": "bob", "task": "tests green", "mode": "evidence"}),
+    );
+    let hit = &evidence["matches"][0];
+    assert_eq!(hit["koid"], e_koid.as_str());
+    assert_eq!(hit["version"], 1);
+    assert!(hit["evidence"].to_string().contains("run-log"));
+    assert!(hit["relevance"].as_f64().unwrap() > 0.0);
+    let private = c.call_tool(
+        "find_experiences",
+        json!({"subject": "carol", "task": "tests green", "mode": "evidence"}),
+    );
+    assert!(private["matches"].as_array().unwrap().is_empty());
+
+    let synthetic_key = "AKIAIOSFODNN7EXAMPLE";
+    c.call_tool("record_experience", json!({
+        "subject":"alice", "goal":"review billing", "action":"inspect audit marker",
+        "outcome":format!("observed audit marker {synthetic_key}"),
+        "evidence":[{"source_artifact":format!("fixture {synthetic_key}"),"method":"test_observation"}]
+    }));
+    let redacted = c.call_tool(
+        "find_experiences",
+        json!({"subject":"alice","task":"audit marker","mode":"evidence"}),
+    );
+    assert!(!redacted.to_string().contains(synthetic_key));
+    let outcome = redacted["matches"][0]["outcome"].as_str().unwrap();
+    assert!(outcome.starts_with(redacted["fence"]["open"].as_str().unwrap()));
+    assert!(outcome.ends_with(redacted["fence"]["close"].as_str().unwrap()));
+    assert_eq!(redacted["matches"][0]["epistemic_status"], "asserted");
+
     // 3. compile_context injects the experiences section for a matching task.
     let kb = c.call_tool(
         "remember",
@@ -2337,4 +2369,64 @@ fn sdk07_stdio_identity_is_the_clients_own_and_named_so() {
     assert_eq!(s["identity_source"], "client", "{r}");
     assert_eq!(s["tenant"], "t1", "{r}");
     assert_eq!(s["roles"], json!(["viewer"]), "{r}");
+}
+
+#[test]
+fn native_memory_evidence_mcp_roundtrip() {
+    let db = tmp_db("native-memory-p0");
+    let mut c = McpClient::start(&db);
+    c.request("initialize", json!({"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"memory-p0","version":"0"}}));
+    c.notify("notifications/initialized");
+    let request = json!({"subject":"alice","batch_id":"batch","records":[{"source_id":"session-A","event_id":"event-1","content":"blue bicycle","modality":"ocr","observed_at_ms":100,"evidence":[{"source_artifact":"fixture AKIAIOSFODNN7EXAMPLE","method":"doc_extraction"}],"vector":{"model":"bge@rev","values":[1.0,0.0]}}]});
+    let receipt = c.call_tool("append_memory_evidence", request.clone());
+    assert_eq!(receipt["inserted"], 1);
+    assert_eq!(c.call_tool("append_memory_evidence", request), receipt);
+    let preview = c.call_tool(
+        "memory_lexical_backfill",
+        json!({"subject":"root","roles":["admin"]}),
+    );
+    assert_eq!(preview["dry_run"], true);
+    assert_eq!(preview["existing"], 1);
+    assert_eq!(preview["written"], 0);
+    let hits = c.call_tool(
+        "search_memory_evidence",
+        json!({"subject":"alice","text":"bicycle","limit":5}),
+    );
+    let source = &hits["sources"][0];
+    assert_eq!(source["passages"].as_array().unwrap().len(), 1);
+    assert!(!hits.to_string().contains("AKIAIOSFODNN7EXAMPLE"));
+    let filtered = c.call_tool(
+        "search_memory_evidence",
+        json!({"subject":"alice","source_key":source["source_key"],"limit":1}),
+    );
+    assert_eq!(filtered["sources"][0]["source_key"], source["source_key"]);
+    let cached = c.call_tool(
+        "search_memory_evidence",
+        json!({"subject":"alice","text":"bicycle","diagnostics":true,"limit":5}),
+    );
+    assert_eq!(cached["diagnostics"]["cache_hit"], true);
+    let passage = &source["passages"][0];
+    assert_eq!(passage["model_assessment_eligible"], true);
+    let context = c.call_tool(
+        "walk_memory_context",
+        json!({"subject":"alice","anchor_koid":passage["koid"],"max_hops":2,"max_nodes":5}),
+    );
+    assert_eq!(context["nodes"][0]["evidence"]["koid"], passage["koid"]);
+    assert_eq!(context["nodes"][0]["relation"], "anchor");
+    let assessment=c.call_tool("assess_memory_evidence",json!({"subject":"alice","claim":"blue bicycle","policy":{"model_id":format!("fixture@{}","a".repeat(40)),"support_threshold":0.8,"contradiction_threshold":null},"scores":[{"koid":passage["koid"],"version":passage["version"],"complete":true,"chunks":[[0.9,0.05,0.05]]}]}));
+    assert_eq!(assessment["verdict"], "supported");
+    assert_eq!(assessment["model_assessment"], true);
+    assert_eq!(assessment["supporting"][0]["koid"], passage["koid"]);
+    let none = c.call_tool(
+        "search_memory_evidence",
+        json!({"subject":"bob","text":"bicycle","limit":5}),
+    );
+    assert!(none["sources"].as_array().unwrap().is_empty());
+    let get = c.call_tool(
+        "get",
+        json!({"subject":"alice","koid":source["passages"][0]["koid"]}),
+    );
+    assert!(!get.to_string().contains("AKIAIOSFODNN7EXAMPLE"));
+    drop(c);
+    let _ = std::fs::remove_file(&db);
 }

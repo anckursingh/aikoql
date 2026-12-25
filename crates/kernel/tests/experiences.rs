@@ -254,6 +254,77 @@ fn match_experiences_ranks_by_confidence() {
 }
 
 #[test]
+fn evidence_search_covers_observed_fields_without_recommending_failed_reuse() {
+    let (k, clock, _store) = mk_kernel();
+    let mut request = ExperienceRequest::new(
+        Subject::new("alice"),
+        "inspect the customer account",
+        "select the NX-419 invoice",
+        "the payment was rejected because the account was suspended",
+    );
+    request.evidence = vec![ev("invoice-audit")];
+    request.lesson = Some("review the suspension reason".into());
+    request.reuse_conditions = vec!["approved operator".into()];
+    request.ttl_seconds = Some(10);
+    let koid = k.record_experience(request).unwrap().experience.koid;
+
+    for query in ["NX-419 invoice", "payment rejected", "suspension reason"] {
+        let hits = k
+            .search_experience_evidence(Subject::new("alice"), query, 10)
+            .unwrap();
+        assert_eq!(hits[0].0.koid, koid);
+        assert!(!hits[0].0.evidence().is_empty());
+        assert!(k
+            .match_experiences(Subject::new("alice"), query, 10)
+            .unwrap()
+            .is_empty());
+    }
+    for query in ["the and", "unrelated bicycle"] {
+        assert!(k
+            .search_experience_evidence(Subject::new("alice"), query, 10)
+            .unwrap()
+            .is_empty());
+    }
+    assert!(k
+        .search_experience_evidence(Subject::new("bob"), "NX-419", 10)
+        .unwrap()
+        .is_empty());
+    clock.tick(10_000);
+    assert!(k
+        .search_experience_evidence(Subject::new("alice"), "NX-419", 10)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn evidence_search_excludes_unproven_experience_shaped_objects() {
+    let (k, _clock, _store) = mk_kernel();
+    let mut request = RememberRequest::create(
+        Subject::new("alice"),
+        Metadata {
+            type_name: "aikoql:experience".into(),
+            tenant: None,
+            schema_version: 1,
+            tags: vec![],
+        },
+    );
+    request
+        .properties
+        .insert("goal".into(), Value::Text("review test account".into()));
+    request
+        .properties
+        .insert("action".into(), Value::Text("inspect testref987".into()));
+    request
+        .properties
+        .insert("outcome".into(), Value::Text("claimed completion".into()));
+    k.remember(request).unwrap();
+    assert!(k
+        .search_experience_evidence(Subject::new("alice"), "testref987", 5)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
 fn match_experiences_filters_expired() {
     let (k, clock, _store) = mk_kernel();
     record(&k, "alice", "fix the build", &[], Some(10), None, &[]);
@@ -324,6 +395,12 @@ fn revoked_experience_sharing_stops_matching() {
             .len(),
         1
     );
+    assert_eq!(
+        k.search_experience_evidence(Subject::new("bob"), "secure the auth flow", 10)
+            .unwrap()
+            .len(),
+        1
+    );
     // Revoke: remember with an explicit security descriptor REPLACES the ACL
     // (no bob entry — and no silent fallback to the previous descriptor).
     // Kernel-managed keys are stripped before re-submitting (review P0-1):
@@ -346,6 +423,10 @@ fn revoked_experience_sharing_stops_matching() {
 
     assert!(k
         .match_experiences(Subject::new("bob"), "secure the auth flow", 10)
+        .unwrap()
+        .is_empty());
+    assert!(k
+        .search_experience_evidence(Subject::new("bob"), "secure the auth flow", 10)
         .unwrap()
         .is_empty());
     // The owner still matches her own experience.
@@ -373,6 +454,10 @@ fn invalidated_experiences_are_not_matched() {
     k.invalidate(req).unwrap();
     assert!(k
         .match_experiences(Subject::new("alice"), "migrate the schema", 10)
+        .unwrap()
+        .is_empty());
+    assert!(k
+        .search_experience_evidence(Subject::new("alice"), "migrate the schema", 10)
         .unwrap()
         .is_empty());
 }

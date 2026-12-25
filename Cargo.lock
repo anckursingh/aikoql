@@ -232,6 +232,7 @@ name = "aikoql-kernel"
 version = "0.5.2"
 dependencies = [
  "aes-gcm",
+ "aho-corasick",
  "aikoql-compiler",
  "aikoql-graph",
  "aikoql-runtime",
@@ -241,6 +242,7 @@ dependencies = [
  "argon2",
  "chacha20poly1305",
  "criterion",
+ "frostem",
  "hmac 0.12.1",
  "num-bigint",
  "proptest",
@@ -251,6 +253,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tokio",
+ "unicode-normalization",
 ]
 
 [[package]]

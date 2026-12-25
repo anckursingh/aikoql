@@ -58,6 +58,9 @@ use std::sync::{mpsc, Arc, Mutex, RwLock};
 // kernel.rs's private fields (pipe/auth/clock) without widening their scope.
 mod ops;
 pub use ops::*;
+mod memory_evidence;
+use memory_evidence::reserved_memory_type;
+pub use memory_evidence::*;
 
 // P5-M10 (ND-10): the public transaction contract (begin/stage/commit/
 // rollback + idempotent retry + metrics). Child module — same pattern as ops.
@@ -490,6 +493,7 @@ enum Writer {
     SourceRegistry,
     /// The import path: per-container freshness records (AIKOQL P1-1).
     Freshness,
+    MemoryEvidence,
 }
 
 /// A recorded source-schema commit is reserved to the connector writer or kernel maintenance.
@@ -805,8 +809,12 @@ pub struct Kernel {
     hlc: Arc<Hlc>,
     idgen: Arc<Mutex<IdGen>>,
     pipe: Arc<Mutex<Pipeline>>,
+    /// Present only on a standby. Serialize catch-up across cloned handles.
+    standby_catch_up: Option<Arc<Mutex<()>>>,
     events: Arc<Mutex<EventManager>>,
     auth: Arc<RwLock<AuthManager>>,
+    memory_auth_generation: Arc<AtomicU64>,
+    memory_index_cache: Arc<Mutex<memory_evidence::MemoryIndexCache>>,
     indexes: Arc<RwLock<Option<Arc<IndexCoordinator>>>>,
     /// P5-M8 — the live property-index registry: declarations load from the
     /// catalog at open; contents replay through the async maintainer and are
@@ -1116,8 +1124,11 @@ impl Kernel {
                 prev_sig: [0u8; 64],
                 pair_pin: None,
             })),
+            standby_catch_up: standby.then(|| Arc::new(Mutex::new(()))),
             events: Arc::new(Mutex::new(events)),
             auth: Arc::new(RwLock::new(auth)),
+            memory_auth_generation: Arc::new(AtomicU64::new(0)),
+            memory_index_cache: Arc::new(Mutex::new(memory_evidence::MemoryIndexCache::default())),
             indexes: Arc::new(RwLock::new(Some(IndexCoordinator::new()))),
             property_indexes: Arc::new(RwLock::new(Vec::new())),
             schemas,
@@ -1171,6 +1182,10 @@ impl Kernel {
     /// Returns the journal head. Index declarations are not reloaded (a
     /// replica sees a new one at restart).
     pub fn catch_up(&self) -> KResult<u64> {
+        let _catch_up = self
+            .standby_catch_up
+            .as_ref()
+            .map(|gate| gate.lock().unwrap());
         let Some((head, audit, last_ts)) = self.repo.journal_head()? else {
             return Ok(0);
         };
@@ -1180,22 +1195,52 @@ impl Kernel {
             return Ok(from);
         }
         let events = self.repo.scan_events_after(from)?;
-        let auth = AuthManager::load(&self.repo)?;
-        let schemas = load_schemas(&self.repo)?;
-        // justified: lock poison is unrecoverable
-        *self.auth.write().unwrap() = auth;
-        *self.schemas.write().unwrap() = schemas;
+        self.reload_replicated_metadata()?;
+        self.hlc.observe(last_ts);
         {
             let mut pipe = self.pipe.lock().unwrap();
             pipe.seq = head;
             pipe.audit = audit;
         }
-        self.hlc.observe(last_ts);
         let mut subscribers = self.events.lock().unwrap();
         for ke in events.iter().filter(|ke| ke.seq <= head) {
             subscribers.broadcast(ke);
         }
         Ok(head)
+    }
+
+    fn reload_replicated_metadata(&self) -> KResult<()> {
+        let auth = AuthManager::load(&self.repo)?;
+        let schemas = load_schemas(&self.repo)?;
+        {
+            let mut current = self.auth.write().unwrap();
+            current.install_loaded(auth);
+            self.memory_auth_generation.fetch_add(1, Ordering::AcqRel);
+        }
+        *self.schemas.write().unwrap() = schemas;
+        Ok(())
+    }
+
+    fn require_replicated_head(&self, applied: (u64, [u8; 32])) -> KResult<()> {
+        if self.journal_head()? != applied {
+            return Err(KError::Retryable("standby is catching up".into()));
+        }
+        Ok(())
+    }
+
+    /// Pin the journal state for a bounded read that uses the standby's
+    /// cached authorization and the live replicated store. Primary reads
+    /// continue to use their existing snapshot and per-scan consistency checks.
+    pub fn bounded_read_checkpoint(&self) -> KResult<Option<(u64, [u8; 32])>> {
+        if self.standby_catch_up.is_none() {
+            return Ok(None);
+        }
+        let applied = {
+            let pipe = self.pipe.lock().unwrap();
+            (pipe.seq, pipe.audit)
+        };
+        self.require_replicated_head(applied)?;
+        Ok(Some(applied))
     }
 
     /// Enable at-rest HMAC-SHA256 version signatures. Idempotent and safe to
@@ -1860,8 +1905,11 @@ impl Kernel {
             hlc: self.hlc.clone(),
             idgen: self.idgen.clone(),
             pipe: self.pipe.clone(),
+            standby_catch_up: self.standby_catch_up.clone(),
             events: self.events.clone(),
             auth: self.auth.clone(),
+            memory_auth_generation: self.memory_auth_generation.clone(),
+            memory_index_cache: self.memory_index_cache.clone(),
             indexes: self.indexes.clone(),
             property_indexes: self.property_indexes.clone(),
             schemas: self.schemas.clone(),
@@ -2484,7 +2532,10 @@ impl Kernel {
     // ---- verify (MRFC-0011 §6.8) ------------------------------------------
 
     fn refresh_auth_cache(&self) -> KResult<()> {
-        self.auth.write().unwrap().refresh(&self.repo)
+        let mut auth = self.auth.write().unwrap();
+        auth.refresh(&self.repo)?;
+        self.memory_auth_generation.fetch_add(1, Ordering::AcqRel);
+        Ok(())
     }
 
     pub fn verify(
@@ -2718,6 +2769,8 @@ impl Kernel {
         // release/handoff ops write them, so no caller can forge a holder.
         "claim_holder",
         "claim_until",
+        "memory_evidence_key",
+        "memory_evidence_digest",
     ];
 
     /// AG-32: the live per-tenant object count the quota check enforces —
@@ -3026,6 +3079,7 @@ impl Kernel {
             .unwrap()
             .authorize(&ctx.subject, &head, Action::Write)?;
         // a governed record's version is its editors' compare-and-swap: only publication moves it
+        memory_evidence::check_memory_head(&head)?;
         crate::knowledge::governance::check_governed_head(&head)?;
         if is_source_schema_type(&head.metadata.type_name) {
             return Err(KError::InvalidObject(
@@ -3092,6 +3146,7 @@ impl Kernel {
         // Enrichment never versions a governed record: its version is the compare-and-swap its
         // editors name, and only publication moves it. Checked after authorization, so a caller
         // out of the record's tenant gets the same NotFound as for an id nothing was stored under.
+        memory_evidence::check_memory_head(&head)?;
         crate::knowledge::governance::check_governed_head(&head)?;
         if is_source_schema_type(&head.metadata.type_name) {
             return Err(KError::InvalidObject(
@@ -3148,6 +3203,11 @@ impl Kernel {
         mut req: RememberRequest,
         retention_ms: u64,
     ) -> KResult<Remembered> {
+        self.stamp_retention(&mut req, retention_ms)?;
+        self.remember_trusted(req)
+    }
+
+    fn stamp_retention(&self, req: &mut RememberRequest, retention_ms: u64) -> KResult<()> {
         let now = self.clock_now();
         // Same checked arithmetic as record_experience (Review P1-6): a
         // hostile u64::MAX retention must be rejected, not wrapped.
@@ -3179,7 +3239,37 @@ impl Kernel {
             KnowledgeObject::EXT_VALID_TO.into(),
             Value::Int(valid_to as i64),
         );
-        self.remember_trusted(req)
+        Ok(())
+    }
+
+    /// Atomic public write with caller-authored outbound links to readable objects.
+    pub fn remember_with_readable_links(
+        &self,
+        mut req: RememberRequest,
+        retention_ms: Option<u64>,
+    ) -> KResult<Remembered> {
+        Self::refuse_managed_extensions(&req)?;
+        self.refuse_hidden_request(&req)?;
+        if let Some(retention_ms) = retention_ms {
+            self.stamp_retention(&mut req, retention_ms)?;
+        }
+        let mut pipe = self.pipe.lock().unwrap();
+        for link in &req.relationships {
+            if link.direction != Direction::Outbound
+                || link.rel_type.trim().is_empty()
+                || link.rel_type.contains('/')
+                || [DERIVED_FROM, SUPERSEDES, CONTRADICTS]
+                    .iter()
+                    .any(|managed| link.rel_type.eq_ignore_ascii_case(managed))
+            {
+                return Err(KError::InvalidObject(
+                    "invalid or managed relationship type".into(),
+                ));
+            }
+            self.get(req.context.subject.clone(), &link.target)
+                .map_err(|_| KError::InvalidObject("relationship target is unavailable".into()))?;
+        }
+        self.remember_locked(&mut pipe, &req)
     }
 
     /// remember() without the managed-extension guard — for the semantic
@@ -3265,6 +3355,11 @@ impl Kernel {
         grant: Option<&ImportGrant>,
         source_grant: bool,
     ) -> KResult<Remembered> {
+        if reserved_memory_type(&req.metadata.type_name) {
+            return Err(KError::InvalidObject(
+                "memory evidence requires its dedicated writer".into(),
+            ));
+        }
         if (is_recorded_source_type(&req.metadata.type_name) && !source_grant)
             || (source_grant && req.idempotency_key.is_some())
         {
@@ -3358,6 +3453,16 @@ impl Kernel {
         let cur_v = head.as_ref().map(|h| h.version).unwrap_or(0);
         let expected = req.expected_version.unwrap_or(cur_v);
         self.check_version(&req.context.subject, head.as_ref(), koid, expected)?;
+        if let Some(h) = head
+            .as_ref()
+            .filter(|h| reserved_memory_type(&h.metadata.type_name))
+        {
+            self.auth
+                .read()
+                .unwrap()
+                .authorize(&req.context.subject, h, Action::Write)?;
+            return Err(KError::InvalidObject("memory evidence is immutable".into()));
+        }
         let recorded_write = is_recorded_source_type(&req.metadata.type_name)
             || head
                 .as_ref()
@@ -5274,6 +5379,26 @@ impl Kernel {
             let cur_v = head.as_ref().map(|h| h.version).unwrap_or(0);
             let expected = op.request.expected_version.unwrap_or(cur_v);
             self.check_version(&op.context.subject, head.as_ref(), koid, expected)?;
+            if let Some(h) = head
+                .as_ref()
+                .filter(|h| reserved_memory_type(&h.metadata.type_name))
+            {
+                self.auth
+                    .read()
+                    .unwrap()
+                    .authorize(&op.context.subject, h, Action::Write)?;
+            }
+            if (reserved_memory_type(&op.request.metadata.type_name)
+                != (writer == Writer::MemoryEvidence))
+                || head
+                    .as_ref()
+                    .is_some_and(|h| reserved_memory_type(&h.metadata.type_name))
+                || (writer == Writer::MemoryEvidence && head.is_some())
+            {
+                return Err(KError::InvalidObject(
+                    "memory evidence requires an immutable dedicated write".into(),
+                ));
+            }
             if is_recorded_source_type(&op.request.metadata.type_name)
                 || head
                     .as_ref()
@@ -5382,6 +5507,12 @@ impl Kernel {
         // AG-32: batch creates are all-or-nothing — tenants are recorded
         // only after the batch write succeeds below.
         let mut created_tenants: Vec<Option<String>> = Vec::new();
+        // Dedicated memory writes intersect live ACLs with the persisted policy view under the commit lock.
+        let memory_auth = if writer == Writer::MemoryEvidence {
+            Some(AuthManager::load(&self.repo)?)
+        } else {
+            None
+        };
         for r in &resolved {
             let req = &r.op.request;
             if r.creating {
@@ -5399,6 +5530,39 @@ impl Kernel {
                         action: Action::Write,
                         koid: r.koid,
                     });
+                }
+                if let Some(fresh) = &memory_auth {
+                    self.refuse_hidden_request(req)?;
+                    fresh.check_create(
+                        &r.op.context.subject,
+                        &req.metadata.tenant,
+                        r.koid,
+                        &req.metadata.type_name,
+                    )?;
+                    let mask = fresh.property_mask(
+                        &r.op.context.subject,
+                        req.metadata.tenant.as_deref(),
+                        &req.metadata.type_name,
+                    );
+                    let hidden: Vec<_> = req
+                        .properties
+                        .keys()
+                        .filter(|k| mask.hides(k))
+                        .cloned()
+                        .collect();
+                    if !hidden.is_empty() {
+                        return Err(KError::PropertyDenied {
+                            subject: r.op.context.subject.name.clone(),
+                            type_name: req.metadata.type_name.clone(),
+                            properties: hidden,
+                        });
+                    }
+                    self.auth.read().unwrap().check_create(
+                        &r.op.context.subject,
+                        &req.metadata.tenant,
+                        r.koid,
+                        &req.metadata.type_name,
+                    )?;
                 }
                 s
             } else {
@@ -5828,6 +5992,14 @@ impl Kernel {
                 &ko.metadata.type_name,
                 &koid,
             );
+            if writer == Writer::MemoryEvidence {
+                self.repo.record_memory_evidence_writer(&mut batch, &koid);
+                if self.field_crypto.is_none() && ko.metadata.type_name == MEMORY_EVIDENCE_TYPE {
+                    if let Some(bytes) = memory_evidence::encode_memory_lexical(&ko)? {
+                        self.repo.put_memory_lexical(&mut batch, &koid, bytes);
+                    }
+                }
+            }
             if writer == Writer::SourceRegistry {
                 self.repo
                     .record_source_registration_trust(&mut batch, &koid, ko.version)?;
@@ -5930,6 +6102,7 @@ impl Kernel {
             .read()
             .unwrap()
             .authorize(&ctx.subject, &head, Action::Evolve)?;
+        memory_evidence::check_memory_head(&head)?;
         crate::knowledge::governance::check_governed_head(&head)?;
         // a record's state is discovery's to change, like its content
         if crate::knowledge::proposal::is_record_type(&head.metadata.type_name) {
@@ -6051,6 +6224,7 @@ impl Kernel {
             .read()
             .unwrap()
             .authorize(&ctx.subject, &head, Action::Write)?;
+        memory_evidence::check_memory_head(&head)?;
         crate::knowledge::governance::check_governed_head(&head)?;
         let from = head.epistemic_status();
         if !from.can_transition(to) {
@@ -6251,6 +6425,11 @@ impl Kernel {
             .read()
             .unwrap()
             .authorize(&ctx.subject, &head, Action::Delete)?;
+        if head.metadata.type_name == MEMORY_BATCH_TYPE && self.memory_writer_recorded(koid)? {
+            return Err(KError::InvalidObject(
+                "memory batch receipt is immutable".into(),
+            ));
+        }
         let recorded_source = is_recorded_source_type(&head.metadata.type_name);
         let trusted_source =
             recorded_source && self.repo.source_schema_trust_version(koid)?.is_some();
@@ -6395,6 +6574,9 @@ impl Kernel {
                     self.repo.delete_note(&mut batch, r.seq);
                 }
                 self.repo.delete_head(&mut batch, koid);
+                if reserved_memory_type(&head.metadata.type_name) {
+                    self.repo.delete_memory_evidence_writer(&mut batch, koid);
+                }
                 // R9: the head is gone — drop the type-index entries of every (tenant, type) it
                 // ever had (a re-type leaves the old entry behind, and AK-7 leaves no row naming it)
                 types.insert((
@@ -9037,6 +9219,219 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// Field ciphertext from before governed writes left in live governed heads (see
+/// [`Kernel::legacy_ciphertext`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LegacyCiphertext {
+    /// Legacy ontologies: the migration republishes them and the DEK roll waits for them.
+    pub ontologies: Vec<KOID>,
+    /// Other governed records with legacy ciphertext: readable by id under
+    /// `[encryption.legacy_decrypt]`, kept under a retained generation; nothing waits for them.
+    pub other: Vec<KOID>,
+    /// Governed records with a value that starts like field ciphertext but that no retained key
+    /// opens: left as they are, reported only.
+    pub unopened: Vec<KOID>,
+}
+
+/// The tenants whose key a write before governed writes could have used for `ko`: its own, then
+/// the default one a tenant-less caller encrypted under.
+fn legacy_tenants(ko: &KnowledgeObject) -> Vec<String> {
+    match &ko.metadata.tenant {
+        Some(t) if t != "default" => vec![t.clone(), "default".into()],
+        _ => vec!["default".into()],
+    }
+}
+
+/// A governed record's legacy fields: each top-level value a retained key opens, with its
+/// plaintext, and whether some other value starts like field ciphertext but opens under none.
+fn legacy_fields(fc: &FieldCrypto, ko: &KnowledgeObject) -> (Vec<(String, Value)>, bool) {
+    let tenants = legacy_tenants(ko);
+    let tenants: Vec<&str> = tenants.iter().map(String::as_str).collect();
+    let mut opened = Vec::new();
+    let mut unopened = false;
+    for (field, v) in &ko.properties {
+        let Value::Bytes(b) = v else { continue };
+        if b.first() != Some(&0x01) {
+            continue;
+        }
+        match fc.open_field(&tenants, field, b) {
+            Some(plain) => opened.push((field.clone(), plain)),
+            None => unopened = true,
+        }
+    }
+    (opened, unopened)
+}
+
+/// A registry writer must not turn caller-built properties into trusted provenance. The server
+/// additionally checks the scope's allow-list and tests the live connector before calling it.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KernelSourceConfig {
+    name: String,
+    kind: String,
+    #[serde(default)]
+    url_env: String,
+    #[serde(default)]
+    url_file: Option<String>,
+    database: Option<String>,
+    tenant: Option<String>,
+    sample_limit: u64,
+    max_containers: u64,
+    timeout_secs: u64,
+    import_max_rows: u64,
+    profile_max_bytes: u64,
+    exclude: BTreeMap<String, Vec<String>>,
+    reveal: BTreeMap<String, Vec<String>>,
+    admit_reserved: BTreeMap<String, Vec<String>>,
+}
+
+fn source_registration_looks_secret(s: &str) -> bool {
+    let lower = s.to_ascii_lowercase();
+    lower.contains("://")
+        || s.split_once('@').is_some_and(|(user, _)| {
+            user.rfind(':').is_some_and(|colon| {
+                user.rfind(['/', '\\'])
+                    .is_none_or(|separator| colon > separator)
+            })
+        })
+        || [
+            "password=",
+            "passwd=",
+            "pwd=",
+            "secret=",
+            "token=",
+            "apikey=",
+            "api_key=",
+        ]
+        .iter()
+        .any(|word| lower.contains(word))
+}
+
+fn validate_source_registration_properties(
+    subject: &Subject,
+    name: &str,
+    props: &PropertyMap,
+) -> KResult<()> {
+    use sha2::{Digest, Sha256};
+    let bad = || KError::InvalidObject("invalid source registration properties".into());
+    const KEYS: [&str; 9] = [
+        "name",
+        "kind",
+        "connection",
+        "config",
+        "state",
+        "operation",
+        "actor",
+        "fingerprint",
+        "schema_version",
+    ];
+    if props.len() != KEYS.len() || props.keys().any(|key| !KEYS.contains(&key.as_str())) {
+        return Err(bad());
+    }
+    let get = |key| match props.get(key) {
+        Some(Value::Text(value)) => Some(value.as_str()),
+        _ => None,
+    };
+    let kind = get("kind").ok_or_else(bad)?;
+    if get("name") != Some(name)
+        || !["postgres", "mongodb", "neo4j", "sqlite", "clickhouse"].contains(&kind)
+        || get("actor") != Some(subject.name.as_str())
+        || source_registration_looks_secret(&subject.name)
+        || !matches!(props.get("schema_version"), Some(Value::Int(1)))
+    {
+        return Err(bad());
+    }
+    let state = get("state").ok_or_else(bad)?;
+    let operation = get("operation").ok_or_else(bad)?;
+    if !matches!(
+        (state, operation),
+        ("active", "register" | "update") | ("removed", "remove")
+    ) {
+        return Err(bad());
+    }
+    let connection = get("connection").ok_or_else(bad)?;
+    let env = connection.strip_prefix("env:").filter(|word| {
+        word.len() <= 128
+            && word
+                .bytes()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
+            && word.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+    });
+    let file = connection.strip_prefix("file:").filter(|path| {
+        path.len() <= 4096
+            && !path.chars().any(char::is_control)
+            && std::path::Path::new(path).is_absolute()
+            && !path
+                .split(['/', '\\'])
+                .any(|part| part == "." || part == "..")
+    });
+    if (env.is_none() && file.is_none()) || source_registration_looks_secret(connection) {
+        return Err(bad());
+    }
+    let config = get("config")
+        .filter(|s| s.len() <= 8 << 20)
+        .ok_or_else(bad)?;
+    let cfg: KernelSourceConfig = serde_json::from_str(config).map_err(|_| bad())?;
+    if cfg.name != name
+        || cfg.kind != kind
+        || cfg.tenant.is_some()
+        || (env.is_none() && !cfg.url_env.is_empty())
+        || (env.is_some() && Some(cfg.url_env.as_str()) != env)
+        || cfg.url_file.as_deref() != file
+    {
+        return Err(bad());
+    }
+    let plain =
+        |s: &str| !s.is_empty() && s.chars().count() <= 128 && !s.chars().any(char::is_control);
+    if cfg
+        .database
+        .as_deref()
+        .is_some_and(|d| !plain(d) || source_registration_looks_secret(d))
+    {
+        return Err(bad());
+    }
+    if cfg.database.is_none() && ["mongodb", "clickhouse"].contains(&kind) {
+        return Err(bad());
+    }
+    for (value, max) in [
+        (cfg.sample_limit, 10_000),
+        (cfg.max_containers, 100_000),
+        (cfg.timeout_secs, 600),
+        (cfg.import_max_rows, 100_000_000),
+        (cfg.profile_max_bytes, 64 << 20),
+    ] {
+        if !(1..=max).contains(&value) {
+            return Err(bad());
+        }
+    }
+    for map in [&cfg.exclude, &cfg.reveal, &cfg.admit_reserved] {
+        let mut count = map.len();
+        if count > 10_000 {
+            return Err(bad());
+        }
+        for (container, columns) in map {
+            if !plain(container) || source_registration_looks_secret(container) {
+                return Err(bad());
+            }
+            count = count.saturating_add(columns.len());
+            if count > 10_000
+                || columns
+                    .iter()
+                    .any(|v| !plain(v) || source_registration_looks_secret(v))
+            {
+                return Err(bad());
+            }
+        }
+    }
+    let digest = Sha256::digest(config.as_bytes());
+    let fingerprint: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+    if get("fingerprint") != Some(fingerprint.as_str()) {
+        return Err(bad());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -10170,217 +10565,4 @@ mod tests {
             .expect_err("the policy changed under it");
         assert!(err.to_string().contains("ONT-GOV-011"), "{err}");
     }
-}
-
-/// Field ciphertext from before governed writes left in live governed heads (see
-/// [`Kernel::legacy_ciphertext`]).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct LegacyCiphertext {
-    /// Legacy ontologies: the migration republishes them and the DEK roll waits for them.
-    pub ontologies: Vec<KOID>,
-    /// Other governed records with legacy ciphertext: readable by id under
-    /// `[encryption.legacy_decrypt]`, kept under a retained generation; nothing waits for them.
-    pub other: Vec<KOID>,
-    /// Governed records with a value that starts like field ciphertext but that no retained key
-    /// opens: left as they are, reported only.
-    pub unopened: Vec<KOID>,
-}
-
-/// The tenants whose key a write before governed writes could have used for `ko`: its own, then
-/// the default one a tenant-less caller encrypted under.
-fn legacy_tenants(ko: &KnowledgeObject) -> Vec<String> {
-    match &ko.metadata.tenant {
-        Some(t) if t != "default" => vec![t.clone(), "default".into()],
-        _ => vec!["default".into()],
-    }
-}
-
-/// A governed record's legacy fields: each top-level value a retained key opens, with its
-/// plaintext, and whether some other value starts like field ciphertext but opens under none.
-fn legacy_fields(fc: &FieldCrypto, ko: &KnowledgeObject) -> (Vec<(String, Value)>, bool) {
-    let tenants = legacy_tenants(ko);
-    let tenants: Vec<&str> = tenants.iter().map(String::as_str).collect();
-    let mut opened = Vec::new();
-    let mut unopened = false;
-    for (field, v) in &ko.properties {
-        let Value::Bytes(b) = v else { continue };
-        if b.first() != Some(&0x01) {
-            continue;
-        }
-        match fc.open_field(&tenants, field, b) {
-            Some(plain) => opened.push((field.clone(), plain)),
-            None => unopened = true,
-        }
-    }
-    (opened, unopened)
-}
-
-/// A registry writer must not turn caller-built properties into trusted provenance. The server
-/// additionally checks the scope's allow-list and tests the live connector before calling it.
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct KernelSourceConfig {
-    name: String,
-    kind: String,
-    #[serde(default)]
-    url_env: String,
-    #[serde(default)]
-    url_file: Option<String>,
-    database: Option<String>,
-    tenant: Option<String>,
-    sample_limit: u64,
-    max_containers: u64,
-    timeout_secs: u64,
-    import_max_rows: u64,
-    profile_max_bytes: u64,
-    exclude: BTreeMap<String, Vec<String>>,
-    reveal: BTreeMap<String, Vec<String>>,
-    admit_reserved: BTreeMap<String, Vec<String>>,
-}
-
-fn source_registration_looks_secret(s: &str) -> bool {
-    let lower = s.to_ascii_lowercase();
-    lower.contains("://")
-        || s.split_once('@').is_some_and(|(user, _)| {
-            user.rfind(':').is_some_and(|colon| {
-                user.rfind(['/', '\\'])
-                    .is_none_or(|separator| colon > separator)
-            })
-        })
-        || [
-            "password=",
-            "passwd=",
-            "pwd=",
-            "secret=",
-            "token=",
-            "apikey=",
-            "api_key=",
-        ]
-        .iter()
-        .any(|word| lower.contains(word))
-}
-
-fn validate_source_registration_properties(
-    subject: &Subject,
-    name: &str,
-    props: &PropertyMap,
-) -> KResult<()> {
-    use sha2::{Digest, Sha256};
-    let bad = || KError::InvalidObject("invalid source registration properties".into());
-    const KEYS: [&str; 9] = [
-        "name",
-        "kind",
-        "connection",
-        "config",
-        "state",
-        "operation",
-        "actor",
-        "fingerprint",
-        "schema_version",
-    ];
-    if props.len() != KEYS.len() || props.keys().any(|key| !KEYS.contains(&key.as_str())) {
-        return Err(bad());
-    }
-    let get = |key| match props.get(key) {
-        Some(Value::Text(value)) => Some(value.as_str()),
-        _ => None,
-    };
-    let kind = get("kind").ok_or_else(bad)?;
-    if get("name") != Some(name)
-        || !["postgres", "mongodb", "neo4j", "sqlite", "clickhouse"].contains(&kind)
-        || get("actor") != Some(subject.name.as_str())
-        || source_registration_looks_secret(&subject.name)
-        || !matches!(props.get("schema_version"), Some(Value::Int(1)))
-    {
-        return Err(bad());
-    }
-    let state = get("state").ok_or_else(bad)?;
-    let operation = get("operation").ok_or_else(bad)?;
-    if !matches!(
-        (state, operation),
-        ("active", "register" | "update") | ("removed", "remove")
-    ) {
-        return Err(bad());
-    }
-    let connection = get("connection").ok_or_else(bad)?;
-    let env = connection.strip_prefix("env:").filter(|word| {
-        word.len() <= 128
-            && word
-                .bytes()
-                .next()
-                .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
-            && word.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
-    });
-    let file = connection.strip_prefix("file:").filter(|path| {
-        path.len() <= 4096
-            && !path.chars().any(char::is_control)
-            && std::path::Path::new(path).is_absolute()
-            && !path
-                .split(['/', '\\'])
-                .any(|part| part == "." || part == "..")
-    });
-    if (env.is_none() && file.is_none()) || source_registration_looks_secret(connection) {
-        return Err(bad());
-    }
-    let config = get("config")
-        .filter(|s| s.len() <= 8 << 20)
-        .ok_or_else(bad)?;
-    let cfg: KernelSourceConfig = serde_json::from_str(config).map_err(|_| bad())?;
-    if cfg.name != name
-        || cfg.kind != kind
-        || cfg.tenant.is_some()
-        || (env.is_none() && !cfg.url_env.is_empty())
-        || (env.is_some() && Some(cfg.url_env.as_str()) != env)
-        || cfg.url_file.as_deref() != file
-    {
-        return Err(bad());
-    }
-    let plain =
-        |s: &str| !s.is_empty() && s.chars().count() <= 128 && !s.chars().any(char::is_control);
-    if cfg
-        .database
-        .as_deref()
-        .is_some_and(|d| !plain(d) || source_registration_looks_secret(d))
-    {
-        return Err(bad());
-    }
-    if cfg.database.is_none() && ["mongodb", "clickhouse"].contains(&kind) {
-        return Err(bad());
-    }
-    for (value, max) in [
-        (cfg.sample_limit, 10_000),
-        (cfg.max_containers, 100_000),
-        (cfg.timeout_secs, 600),
-        (cfg.import_max_rows, 100_000_000),
-        (cfg.profile_max_bytes, 64 << 20),
-    ] {
-        if !(1..=max).contains(&value) {
-            return Err(bad());
-        }
-    }
-    for map in [&cfg.exclude, &cfg.reveal, &cfg.admit_reserved] {
-        let mut count = map.len();
-        if count > 10_000 {
-            return Err(bad());
-        }
-        for (container, columns) in map {
-            if !plain(container) || source_registration_looks_secret(container) {
-                return Err(bad());
-            }
-            count = count.saturating_add(columns.len());
-            if count > 10_000
-                || columns
-                    .iter()
-                    .any(|v| !plain(v) || source_registration_looks_secret(v))
-            {
-                return Err(bad());
-            }
-        }
-    }
-    let digest = Sha256::digest(config.as_bytes());
-    let fingerprint: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
-    if get("fingerprint") != Some(fingerprint.as_str()) {
-        return Err(bad());
-    }
-    Ok(())
 }

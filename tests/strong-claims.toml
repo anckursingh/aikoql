@@ -95,19 +95,19 @@ evidence = "comp001_physical_type_index_answers_in_one_probe"
 
 [[claim]]
 file = "crates/kernel/src/storage/repository.rs"
-line = 530
+line = 500
 text = "    /// the first index layout removes its keys in bounded pages. Historical actor names are"
 evidence = "encrypted_source_identity_requires_rediscovery_after_index_upgrade"
 
 [[claim]]
 file = "crates/kernel/src/storage/repository.rs"
-line = 1355
+line = 1420
 text = "/// P4-M4 — bounded predecessor lookup (TDD-KERNEL-002): the newest"
 evidence = "ker002_version_count_sweep_latency_cell"
 
 [[claim]]
 file = "crates/kernel/src/storage/repository.rs"
-line = 1540
+line = 1605
 text = "/// the first seq past `after_seq` — no whole-journal scan, bounded by"
 evidence = "ker003_event_replay_cell"
 
@@ -137,7 +137,7 @@ evidence = "predecessor_boundary_cases"
 
 [[claim]]
 file = "crates/kernel/src/transaction/kernel.rs"
-line = 401
+line = 404
 text = "/// Retried calls with the same key commit exactly once (MRFC-0011 req 10)."
 evidence = "t06_idempotent_retry_commits_exactly_once"
 
@@ -359,19 +359,19 @@ evidence = "lba002_authoritative_counters_match_scan_l0_after_every_change"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/db.rs"
-line = 3429
+line = 3397
 text = "/// write trigger reads the authoritative State counters in O(1) — this"
 evidence = "lba001_write_trigger_never_rescans_l0"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/db.rs"
-line = 3787
+line = 3755
 text = "/// The committer: drain the queue into groups bounded by the caps and"
 evidence = "group_commit_coalesces_batches_into_one_fsync"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/db.rs"
-line = 3808
+line = 3776
 text = "// O(g²) fold (P1-02), the seqs buffer is cleared and reused (P1-03)."
 evidence = "per_group_allocations_drop_with_the_hoisted_seqs_buffer"
 
@@ -912,13 +912,13 @@ evidence = "run_warnings_ride_the_record_but_never_its_id"
 
 [[claim]]
 file = "crates/kernel/src/transaction/kernel.rs"
-line = 6711
+line = 6893
 text = "    /// A bounded page of source-table schema revisions. Discovery writes these with one fixed"
 evidence = "source_schema_page_seeks_and_crosses_tombstones"
 
 [[claim]]
 file = "crates/kernel/src/transaction/kernel.rs"
-line = 7233
+line = 7415
 text = "    /// An exact tenant/type page with a KOID cursor, for bounded read-only"
 evidence = "legacy_catalog_pages_past_other_sources_without_cross_tenant_rows"
 
@@ -939,3 +939,15 @@ file = "crates/storage/aikoql-v2/src/shard_cluster.rs"
 line = 137
 text = "/// memory bounded to the lag window of the slowest follower."
 evidence = "replica_group_enforces_quorum_fences_stale_leader_and_catches_up_follower"
+
+[[claim]]
+file = "crates/kernel/src/routing.rs"
+line = 234
+text = "/// A bounded Aho-Corasick index of caller-visible object names and aliases."
+evidence = "alias_index_rejects_excess_aliases_and_ignores_oversize_labels"
+
+[[claim]]
+file = "crates/kernel/src/transaction/kernel.rs"
+line = 1231
+text = "    /// Pin the journal state for a bounded read that uses the standby's"
+evidence = "standby_bounded_read_waits_for_replicated_property_policy"

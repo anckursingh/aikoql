@@ -456,6 +456,37 @@ a way the values contradict is rejected, and if both ways hold, both stay unveri
 The check has its own deadline inside the source's timeout, at most 200 engine probes of at most 2 s each,
 and holds at most 64 MiB of read rows; nothing it stores holds a value, only names, counts and ratios.
 
+A shortened entity name with a complete key suffix (for example `cust_id` to `customer.id`)
+can be recovered in profile mode when at least ten distinct child values are checked, every value
+matches, and all other candidate parents are ruled out. Missing or excluded data, an ambiguous
+parent, or candidate truncation leaves the weak candidate out of the preview.
+
+The approximate ten-value threshold also has a complete-data exception for a single-column
+reference with a class, class-and-key, or explicit role name. At least four distinct uncut values
+must be read from the entire child table, every value must match the declared parent key, and
+the remaining candidate must have an unambiguous parent and direction. Same-key coincidences,
+self-references, incomplete samples, and composite joins retain their existing verification rules.
+
+A value-only text relationship may also be discovered without matching column names. A fully read
+child must contain at least four distinct, uncut text values with alphabetic characters, all found
+in a single compatible declared key. Numeric-looking text domains remain outside this rule. Text
+identifier candidates admitted by semantic profiles require at least ten checked values, exact
+inclusion and a single possible parent before being offered.
+
+A bounded second pass reconsiders named parents after all first-choice candidates for the same
+child columns have been contradicted. It also checks alternate declared unique groups and, in a
+keyless table, a table-named observed integer identifier whose complete domain is non-null, unique, uncut,
+and the only qualifying identifier column. Observed keys are evidence about the profiled data,
+not enforced constraints. These recovery candidates require exact inclusion from a fully read
+child into a fully read unique parent and a single viable parent. Qualified composite names map
+each component individually to one parent key column, then verify the entire tuple. Composite
+recovery requires at least ten distinct tuples.
+
+Candidate retention uses a bounded ranked queue and one column's tied best candidates at a time.
+Parent name tokens are prepared once. The second pass caches complete domains and abstains if its
+key, work, copied-value-cell, candidate or deadline budget is exhausted. Child-domain caches are
+released after each child container. This abstention is surfaced as `recovery_limited`.
+
 | Source | Parent read in full | Asked of the engine | A value is sent as |
 | --- | --- | --- | --- |
 | SQLite | compared in memory | yes | a bound parameter, compared as SQLite compares the columns |
@@ -466,20 +497,22 @@ and holds at most 64 MiB of read rows; nothing it stores holds a value, only nam
 
 A value the key's type cannot hold, or two values the engine compares equal, makes the probe
 `unsupported` rather than counting a miss. The discovery reply reports `links: {verified, unverified,
-rejected, junctions, candidates_cut, kept_cut, probes, probes_cut, written}`. The verdict is stored per
+rejected, junctions, candidates_cut, recovery_limited, kept_cut, probes, probes_cut, written}`. The verdict is stored per
 source and schema (`aikoql:source-links`); the same verdict on the same data writes nothing.
 
 The preview and a recorded run then choose links the same way: within a source whose check applies to its
 current schema, a checked link replaces the name rule's from the same column to the same table; every
 other name-rule link (to a table the check did not try, from a column it did not look at, or across
-sources) stands, unchecked. A checked link whose name another link from its table already has is renamed
+sources) stands, unchecked. An unverified profile-only candidate stays out of the preview and recorded
+proposals until verified. A checked link whose name another link from its table already has is renamed
 `<name>_<column>` (then `_2`, `_3`, ...), since links are matched by name on publish. Rejected links are shown apart in
 `rejected_links` (what was measured, no score) and never proposed; a link over a composite key is shown
 in `composite_links` (whole only in its `join`, so it is not offered for Accept) and recorded with its
 whole join; `junctions` names the tables whose key is made of their links. A checked link carries `predicate`, `join {from, to, cardinality}`, its
 `signals`, `score`, `policy_version` (`suggest_links/2`) and `verification {status, reason, method,
 checked, found, observed_at}`. A recorded run that used a check names its digest and the
-`verify_links/1` policy, so a new verdict on an unchanged schema is a new run.
+verification policy (`verify_links/4` for new checks, earlier versions for existing checks), so a new
+verdict on an unchanged schema is a new run.
 
 ## Recording what discovery proposes
 

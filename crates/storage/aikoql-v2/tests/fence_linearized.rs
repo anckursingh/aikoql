@@ -103,3 +103,17 @@ fn fl001_sync_fence_waits_for_the_in_flight_commit() {
 fn fl002_group_commit_fence_waits_for_the_in_flight_commit() {
     leg("fl002-group", DurabilityMode::GroupCommit);
 }
+
+#[test]
+fn a_hint_refresh_cannot_replace_a_newer_fence() {
+    let _serial = PARK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let db = Db::open(Config::new(dir("fence-hint-refresh"))).unwrap();
+    assert!(!db.replace_fence_reason("standby", "standby (leader=first)".into()));
+    db.fence("standby".into());
+    assert!(db.replace_fence_reason("standby", "standby (leader=first)".into()));
+    let old_reason = db.fence_reason().unwrap();
+    db.fence("shutdown".into());
+    assert!(!db.replace_fence_reason(&old_reason, "standby (leader=second)".into()));
+    assert_eq!(db.fence_reason().as_deref(), Some("shutdown"));
+    assert!(db.put(b"after", b"refused").is_err());
+}

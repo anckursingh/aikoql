@@ -181,6 +181,18 @@ pub(crate) fn wait_fresh(k: &Kernel, ms: u64) {
 }
 
 pub(crate) fn tool_find_similar(k: &Kernel, args: &J) -> Result<J, String> {
+    // Automatic routing is the default for bounded retrieval. Existing explicit
+    // fusion modes and legacy requests outside the routing limit keep their
+    // established execution path unless a route is supplied.
+    let legacy_limit = args
+        .get("k")
+        .and_then(J::as_u64)
+        .is_some_and(|k| !(1..=100).contains(&k));
+    if args.get("route").is_some()
+        || (args.get("fusion").and_then(J::as_str).is_none() && !legacy_limit)
+    {
+        return crate::tools::routed_query::find(k, args);
+    }
     // P5-M27 (IDX-P1-02): freshness is the client's choice. The default is
     // query-now — index_lag_ms is reported per hit — and an explicit
     // wait_for_freshness_ms waits here, once, ahead of both paths.

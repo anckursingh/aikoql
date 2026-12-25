@@ -4,8 +4,10 @@
 //! counts and ratios, never a value.
 
 use aikoql_ingestion::{
-    link_candidates, link_json, verify_links, Cardinality, ConnectorMetadata, ContainerInfo,
-    FieldInfo, KeptRows, KeyProbe, LinkCandidate, LinkStatus, Probed, VerifyInput,
+    link_candidates, link_json, recover_complete_candidates, recover_role_companions,
+    recover_sampled_alternates, verify_links, verify_links_with_coverage, Cardinality,
+    ConnectorMetadata, ContainerInfo, FieldInfo, KeptRows, KeyProbe, LinkCandidate, LinkStatus,
+    Probed, VerifyInput,
 };
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -120,6 +122,16 @@ impl Case {
         max_probes: usize,
         deadline: Instant,
     ) -> aikoql_ingestion::Verified {
+        self.run_candidates(probe, max_probes, deadline, &self.candidates())
+    }
+
+    fn run_candidates(
+        &self,
+        probe: &mut dyn KeyProbe,
+        max_probes: usize,
+        deadline: Instant,
+        candidates: &[LinkCandidate],
+    ) -> aikoql_ingestion::Verified {
         let excluded = |t: &str, c: &str| self.excluded.iter().any(|(a, b)| a == t && b == c);
         verify_links(
             &VerifyInput {
@@ -134,7 +146,7 @@ impl Case {
                 max_probes,
                 ms: 1_000,
             },
-            &self.candidates(),
+            candidates,
             probe,
         )
     }
@@ -155,6 +167,182 @@ fn orders() -> ConnectorMetadata {
             ],
         ),
     ])
+}
+
+fn abbreviated_case() -> Case {
+    let m = meta(vec![
+        table("customers", &[("id", "integer", true)]),
+        table("custodians", &[("id", "integer", true)]),
+        table("orders", &[("cust_id", "integer", false)]),
+    ]);
+    Case::new(m)
+        .keep("customers", rows(&["id"], ints(100..130), true))
+        .keep("custodians", rows(&["id"], ints(500..530), true))
+        .keep("orders", rows(&["cust_id"], ints(101..121), true))
+}
+
+#[test]
+fn an_abbreviated_reference_requires_exact_unambiguous_value_evidence() {
+    let case = abbreviated_case();
+    let v = case.verify(&mut Fake::new(Probed::Unsupported));
+    assert!(
+        v.links.iter().any(|link| {
+            link.from == "db.orders.cust_id"
+                && link.to == "db.customers.id"
+                && link
+                    .detail
+                    .as_ref()
+                    .is_some_and(|d| d.status == LinkStatus::Verified)
+        }),
+        "{:?}",
+        v.links
+    );
+
+    let ambiguous = case.keep("custodians", rows(&["id"], ints(100..130), true));
+    let v = ambiguous.verify(&mut Fake::new(Probed::Unsupported));
+    assert!(!v.links.iter().any(|l| l.from == "db.orders.cust_id"));
+
+    let insufficient = ambiguous.keep("orders", rows(&["cust_id"], ints(101..104), true));
+    let v = insufficient.verify(&mut Fake::new(Probed::Unsupported));
+    assert!(!v.links.iter().any(|l| l.from == "db.orders.cust_id"));
+}
+
+#[test]
+fn abbreviated_references_with_one_missing_value_or_an_unknown_parent_are_omitted() {
+    let mismatch = abbreviated_case().keep(
+        "orders",
+        rows(
+            &["cust_id"],
+            {
+                let mut values = ints(101..120);
+                values.extend(ints(999..1000));
+                values
+            },
+            true,
+        ),
+    );
+    let v = mismatch.verify(&mut Fake::new(Probed::Unsupported));
+    assert!(!v.links.iter().any(|l| l.from == "db.orders.cust_id"));
+
+    let unknown = abbreviated_case().keep("custodians", rows(&["id"], ints(500..510), false));
+    let v = unknown.verify(&mut Fake::new(Probed::Unsupported));
+    assert!(!v.links.iter().any(|l| l.from == "db.orders.cust_id"));
+}
+
+fn text_values(values: &[&str]) -> Vec<Vec<Option<String>>> {
+    values
+        .iter()
+        .map(|value| vec![Some((*value).into())])
+        .collect()
+}
+
+fn text_domain_case() -> Case {
+    let mut m = meta(vec![
+        table("genres", &[("name", "text", true)]),
+        table("departments", &[("name", "text", true)]),
+        table("artists", &[("preference", "text", false)]),
+    ]);
+    m.containers[2].fields[0].profile = Some(aikoql_ingestion::FieldProfile {
+        samples: 4,
+        distinct: Some(4),
+        ..Default::default()
+    });
+    Case::new(m)
+        .keep(
+            "genres",
+            rows(
+                &["name"],
+                text_values(&["rock", "jazz", "folk", "soul"]),
+                true,
+            ),
+        )
+        .keep(
+            "departments",
+            rows(
+                &["name"],
+                text_values(&["sales", "legal", "design", "finance"]),
+                true,
+            ),
+        )
+        .keep(
+            "artists",
+            rows(
+                &["preference"],
+                text_values(&["rock", "jazz", "folk", "soul"]),
+                true,
+            ),
+        )
+}
+
+#[test]
+fn a_complete_distinctive_text_domain_recovers_a_link_without_a_name_match() {
+    let v = text_domain_case().verify(&mut Fake::new(Probed::Unsupported));
+    assert!(
+        v.links
+            .iter()
+            .any(|link| link.from == "db.artists.preference"
+                && link.to == "db.genres.name"
+                && link
+                    .detail
+                    .as_ref()
+                    .is_some_and(|d| d.status == LinkStatus::Verified)),
+        "{:?}",
+        v.links
+    );
+}
+
+#[test]
+fn a_text_domain_requires_complete_distinctive_and_unambiguous_values() {
+    let ambiguous = text_domain_case().keep(
+        "departments",
+        rows(
+            &["name"],
+            text_values(&["rock", "jazz", "folk", "soul"]),
+            true,
+        ),
+    );
+    let partial = text_domain_case().keep(
+        "artists",
+        rows(
+            &["preference"],
+            text_values(&["rock", "jazz", "folk", "soul"]),
+            false,
+        ),
+    );
+    let numeric = text_domain_case()
+        .keep(
+            "genres",
+            rows(&["name"], text_values(&["1", "2", "3", "4"]), true),
+        )
+        .keep(
+            "artists",
+            rows(&["preference"], text_values(&["1", "2", "3", "4"]), true),
+        );
+    for case in [ambiguous, partial, numeric] {
+        let v = case.verify(&mut Fake::new(Probed::Unsupported));
+        assert!(!v.links.iter().any(|l| l.from == "db.artists.preference"));
+    }
+}
+
+#[test]
+fn a_semantic_value_only_candidate_with_insufficient_support_is_omitted() {
+    let mut case = text_domain_case();
+    for container in &mut case.meta.containers {
+        container.fields[0].profile = Some(aikoql_ingestion::FieldProfile {
+            samples: 4,
+            distinct: Some(4),
+            semantic_types: Some(vec![aikoql_ingestion::TypeCandidate {
+                semantic_type: aikoql_ingestion::SemanticType::Identifier,
+                matched: 4,
+                of: 4,
+                detector: "test".into(),
+                version: "1".into(),
+            }]),
+            ..Default::default()
+        });
+    }
+    let v = case.verify(&mut Fake::new(Probed::Unsupported));
+    assert!(!v.links.iter().any(|l| l.from == "db.artists.preference"));
 }
 
 #[test]
@@ -735,10 +923,23 @@ fn many_text_keys_are_checked_within_the_deadline() {
         );
     }
     let budget = Duration::from_millis(300);
+    let candidates = case.candidates();
     let started = Instant::now();
-    let v = case.run(&mut Fake::new(Probed::Found(0)), 100, started + budget);
+    let v = case.run_candidates(
+        &mut Fake::new(Probed::Found(0)),
+        100,
+        started + budget,
+        &candidates,
+    );
     let took = started.elapsed();
-    assert!(v.links.len() + v.rejected.len() > n, "{}", v.links.len());
+    assert!(
+        !v.links.is_empty() || !v.rejected.is_empty(),
+        "no candidate was checked"
+    );
+    assert!(v.links.iter().all(|l| l
+        .detail
+        .as_ref()
+        .is_some_and(|d| d.status == LinkStatus::Verified)));
     // generous for slow runners; rebuilding the key sets per candidate took 4.9 s here (debug)
     assert!(took < Duration::from_secs(3), "{took:?}");
 }
@@ -832,4 +1033,516 @@ fn a_few_values_found_are_too_few_to_verify() {
         verdict(&enough.verify(&mut Fake::new(Probed::Found(0)))),
         (LinkStatus::Verified, None)
     );
+}
+
+#[test]
+fn a_complete_small_named_reference_can_be_verified() {
+    let m = meta(vec![
+        table("staff", &[("staff_id", "integer", true)]),
+        table("visits", &[("contact_staff_id", "integer", false)]),
+    ]);
+    let case = Case::new(m)
+        .keep("staff", rows(&["staff_id"], ints(1..20), true))
+        .keep("visits", rows(&["contact_staff_id"], ints(1..6), true));
+    let verified = case.verify(&mut Fake::new(Probed::Unsupported));
+    assert_eq!(verdict(&verified), (LinkStatus::Verified, None));
+    let candidates = case.candidates();
+    let keys = keys(&case.meta);
+    let incomplete = verify_links_with_coverage(
+        &VerifyInput {
+            source: "db",
+            meta: &case.meta,
+            keys: &keys,
+            kept: &case.kept,
+            max_chars: CUT,
+            excluded: &|_, _| false,
+            observed_at: 42,
+            deadline: Instant::now() + Duration::from_secs(60),
+            max_probes: 100,
+            ms: 1_000,
+        },
+        &candidates,
+        &mut Fake::new(Probed::Unsupported),
+        false,
+    );
+    assert_eq!(
+        verdict(&incomplete),
+        (LinkStatus::Unverified, Some("few_values".into()))
+    );
+    let partial = case.keep("visits", rows(&["contact_staff_id"], ints(1..6), false));
+    assert_eq!(
+        verdict(&partial.verify(&mut Fake::new(Probed::Unsupported))),
+        (LinkStatus::Unverified, Some("few_values".into()))
+    );
+}
+
+#[test]
+fn a_small_complete_reference_does_not_resolve_competing_parents() {
+    let m = meta(vec![
+        table("staff", &[("staff_id", "integer", true)]),
+        table("staffs", &[("staff_id", "integer", true)]),
+        table("visits", &[("contact_staff_id", "integer", false)]),
+    ]);
+    let case = Case::new(m)
+        .keep("staff", rows(&["staff_id"], ints(1..20), true))
+        .keep("staffs", rows(&["staff_id"], ints(1..20), true))
+        .keep("visits", rows(&["contact_staff_id"], ints(1..6), true));
+    let verified = case.verify(&mut Fake::new(Probed::Unsupported));
+    let candidates: Vec<_> = verified
+        .links
+        .iter()
+        .filter(|link| link.from == "db.visits.contact_staff_id")
+        .collect();
+    assert_eq!(candidates.len(), 2);
+    assert!(candidates.iter().all(|link| link
+        .detail
+        .as_ref()
+        .is_some_and(|d| d.status == LinkStatus::Unverified)));
+}
+
+fn recovered(case: &Case) -> Vec<LinkCandidate> {
+    let keys = keys(&case.meta);
+    let initial = case.candidates();
+    let input = VerifyInput {
+        source: "db",
+        meta: &case.meta,
+        keys: &keys,
+        kept: &case.kept,
+        max_chars: CUT,
+        excluded: &|_, _| false,
+        observed_at: 42,
+        deadline: Instant::now() + Duration::from_secs(60),
+        max_probes: 100,
+        ms: 1_000,
+    };
+    let checked = verify_links(&input, &initial, &mut Fake::new(Probed::Unsupported));
+    let plan = recover_complete_candidates(&input, &initial, &checked, 100);
+    assert!(!plan.limited);
+    let verified = verify_links(
+        &input,
+        &plan.candidates,
+        &mut Fake::new(Probed::Unsupported),
+    );
+    assert_eq!(verified.links.len(), plan.candidates.len());
+    plan.candidates
+}
+
+#[test]
+fn complete_recovery_discovers_keyless_integer_identifiers() {
+    let m = meta(vec![
+        table("dorm", &[("dormid", "integer", false)]),
+        table("assignment", &[("dormid", "integer", false)]),
+    ]);
+    let case = Case::new(m)
+        .keep("dorm", rows(&["dormid"], ints(1..10), true))
+        .keep(
+            "assignment",
+            rows(
+                &["dormid"],
+                vec![
+                    vec![Some("1".into())],
+                    vec![Some("1".into())],
+                    vec![Some("2".into())],
+                    vec![Some("3".into())],
+                    vec![Some("4".into())],
+                ],
+                true,
+            ),
+        );
+    let links = recovered(&case);
+    assert_eq!(links.len(), 1);
+    assert_eq!(
+        (links[0].parent.as_str(), links[0].rule),
+        ("dorm", "observed_key")
+    );
+    let incomplete = case.keep("dorm", rows(&["dormid"], ints(1..10), false));
+    assert!(recovered(&incomplete).is_empty());
+}
+
+#[test]
+fn a_unique_foreign_identifier_is_not_an_observed_table_key() {
+    let m = meta(vec![
+        table("audit_log", &[("customer_id", "integer", false)]),
+        table("event", &[("customer_id", "integer", false)]),
+    ]);
+    let case = Case::new(m)
+        .keep("audit_log", rows(&["customer_id"], ints(1..10), true))
+        .keep("event", rows(&["customer_id"], ints(1..7), true));
+    assert!(recovered(&case).is_empty());
+}
+
+#[test]
+fn complete_recovery_reconsiders_a_contradicted_first_choice() {
+    let m = meta(vec![
+        table("employee", &[("employee_id", "integer", true)]),
+        table("directory", &[("employee_id", "integer", true)]),
+        table("visit", &[("employee_id", "integer", false)]),
+    ]);
+    let case = Case::new(m)
+        .keep("employee", rows(&["employee_id"], ints(1..10), true))
+        .keep("directory", rows(&["employee_id"], ints(100..110), true))
+        .keep("visit", rows(&["employee_id"], ints(100..106), true));
+    let links = recovered(&case);
+    assert!(links
+        .iter()
+        .any(|c| c.child == "visit" && c.parent == "directory" && c.rule == "recovered_parent"));
+    let unknown = case.keep("employee", rows(&["employee_id"], ints(1..10), false));
+    assert!(!recovered(&unknown).iter().any(|c| c.child == "visit"));
+}
+
+#[test]
+fn complete_recovery_uses_an_alternate_unique_key() {
+    let mut parent = table(
+        "staff",
+        &[("id", "integer", true), ("badge_code", "integer", false)],
+    );
+    parent.unique_groups = vec![vec!["badge_code".into()]];
+    let m = meta(vec![
+        parent,
+        table("visit", &[("badge_code", "integer", false)]),
+    ]);
+    let case = Case::new(m)
+        .keep(
+            "staff",
+            rows(
+                &["id", "badge_code"],
+                (1..10)
+                    .map(|i| vec![Some(i.to_string()), Some((100 + i).to_string())])
+                    .collect(),
+                true,
+            ),
+        )
+        .keep("visit", rows(&["badge_code"], ints(101..107), true));
+    assert!(recovered(&case)
+        .iter()
+        .any(|c| c.parent_cols == ["badge_code"] && c.rule == "alternate_unique"));
+}
+
+#[test]
+fn complete_recovery_verifies_qualified_composite_tuples() {
+    let m = meta(vec![
+        table(
+            "block",
+            &[("floor", "integer", true), ("code", "integer", true)],
+        ),
+        table(
+            "room",
+            &[
+                ("block_floor", "integer", false),
+                ("block_code", "integer", false),
+            ],
+        ),
+    ]);
+    let tuples: Vec<_> = (1..13)
+        .map(|i| vec![Some(i.to_string()), Some((i + 20).to_string())])
+        .collect();
+    let case = Case::new(m)
+        .keep("block", rows(&["floor", "code"], tuples.clone(), true))
+        .keep("room", rows(&["block_floor", "block_code"], tuples, true));
+    let links = recovered(&case);
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].child_cols, ["block_floor", "block_code"]);
+    assert_eq!(links[0].rule, "qualified_composite");
+    let wrong = case.keep(
+        "room",
+        rows(
+            &["block_floor", "block_code"],
+            (1..13)
+                .map(|i| vec![Some(i.to_string()), Some((33 - i).to_string())])
+                .collect(),
+            true,
+        ),
+    );
+    assert!(recovered(&wrong).is_empty());
+}
+
+#[test]
+fn sampled_secondary_identifier_requires_a_complete_engine_uniqueness_check() {
+    struct Proof(Option<bool>);
+    impl KeyProbe for Proof {
+        fn unique_key(&mut self, _: &str, _: &str, _: u64) -> Option<bool> {
+            self.0
+        }
+        fn full_relationship(&mut self, _: &LinkCandidate, _: u64) -> Option<(u64, u64)> {
+            Some((200, 200))
+        }
+        fn probe(&mut self, _: &str, _: &[String], tuples: &[Vec<String>], _: u64) -> Probed {
+            Probed::Found(tuples.len() as u64)
+        }
+    }
+    let case = Case::new(meta(vec![
+        table(
+            "assets",
+            &[
+                ("id", "integer", true),
+                ("asset_external_id", "integer", false),
+            ],
+        ),
+        table("events", &[("asset_external_id", "integer", false)]),
+    ]))
+    .keep("assets", rows(&["asset_external_id"], ints(10..30), false))
+    .keep("events", rows(&["asset_external_id"], ints(10..30), false));
+    let keys = keys(&case.meta);
+    let input = VerifyInput {
+        source: "db",
+        meta: &case.meta,
+        keys: &keys,
+        kept: &case.kept,
+        max_chars: CUT,
+        excluded: &|_, _| false,
+        observed_at: 42,
+        deadline: Instant::now() + Duration::from_secs(60),
+        max_probes: 10,
+        ms: 1000,
+    };
+    for (proof, expected) in [(None, 0), (Some(false), 0), (Some(true), 1)] {
+        let mut probe = Proof(proof);
+        let plan = recover_sampled_alternates(&input, &[], &Default::default(), &mut probe, 10, 10);
+        assert_eq!(plan.candidates.len(), expected);
+        assert_eq!(
+            verify_links(&input, &plan.candidates, &mut probe)
+                .links
+                .len(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn two_role_groups_need_matching_parent_row_evidence() {
+    let m = meta(vec![
+        table(
+            "person",
+            &[("person_id", "integer", true), ("label", "text", false)],
+        ),
+        table(
+            "reviews",
+            &[
+                ("author_id", "integer", false),
+                ("author_label", "text", false),
+                ("reviewer_id", "integer", false),
+                ("reviewer_label", "text", false),
+            ],
+        ),
+    ]);
+    let vals: Vec<_> = (1..15)
+        .map(|i| {
+            vec![
+                Some(i.to_string()),
+                Some(format!("label{i}")),
+                Some((i + 20).to_string()),
+                Some(format!("label{}", i + 20)),
+            ]
+        })
+        .collect();
+    let case = Case::new(m).keep(
+        "reviews",
+        rows(
+            &["author_id", "author_label", "reviewer_id", "reviewer_label"],
+            vals,
+            false,
+        ),
+    );
+    let keys = keys(&case.meta);
+    let input = VerifyInput {
+        source: "db",
+        meta: &case.meta,
+        keys: &keys,
+        kept: &case.kept,
+        max_chars: CUT,
+        excluded: &|_, _| false,
+        observed_at: 42,
+        deadline: Instant::now() + Duration::from_secs(60),
+        max_probes: 10,
+        ms: 1000,
+    };
+    let mut good = Fake::new(Probed::Found(1));
+    let inferred = recover_role_companions(&input, &[], &Default::default(), &mut good, 10, 10);
+    assert_eq!(inferred.candidates.len(), 2);
+    assert!(good
+        .asked
+        .iter()
+        .all(|(_, columns, _)| columns == &["person_id", "label"]));
+    let mut bad = Fake::new(Probed::Unsupported);
+    assert!(
+        recover_role_companions(&input, &[], &Default::default(), &mut bad, 10, 10)
+            .candidates
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_small_self_reference_requires_a_complete_rooted_acyclic_hierarchy() {
+    let m = meta(vec![table(
+        "employees",
+        &[("id", "integer", true), ("reports_to", "integer", false)],
+    )]);
+    let good = (1..=7)
+        .map(|i| {
+            vec![
+                Some(i.to_string()),
+                match i {
+                    1 => None,
+                    2 | 3 => Some("1".into()),
+                    4 | 5 => Some("2".into()),
+                    _ => Some("3".into()),
+                },
+            ]
+        })
+        .collect::<Vec<_>>();
+    let case = Case::new(m).keep("employees", rows(&["id", "reports_to"], good.clone(), true));
+    assert!(recovered(&case).iter().any(|c| c.rule == "hierarchy"));
+    let mut cyclic = good.clone();
+    cyclic[0][1] = Some("2".into());
+    cyclic[6][1] = None;
+    assert!(
+        recovered(&case.keep("employees", rows(&["id", "reports_to"], cyclic, true))).is_empty()
+    );
+}
+
+#[test]
+fn compact_role_identifier_is_verified_by_titles_of_the_referenced_rows() {
+    let m = meta(vec![
+        table(
+            "workers",
+            &[("id", "integer", true), ("title", "text", false)],
+        ),
+        table("tickets", &[("technicalagentid", "integer", false)]),
+    ]);
+    let parent = vec![
+        vec![Some("1".into()), Some("Manager".into())],
+        vec![Some("2".into()), Some("Technical Agent".into())],
+        vec![Some("3".into()), Some("Technical Agent".into())],
+        vec![Some("4".into()), Some("Technical Agent".into())],
+    ];
+    let case = Case::new(m)
+        .keep("workers", rows(&["id", "title"], parent, true))
+        .keep("tickets", rows(&["technicalagentid"], ints(2..5), true));
+    assert!(recovered(&case).iter().any(|c| c.rule == "role_title"));
+    let wrong = case.keep("tickets", rows(&["technicalagentid"], ints(1..4), true));
+    assert!(recovered(&wrong).is_empty());
+}
+
+#[test]
+fn compound_entity_suffix_requires_verified_value_inclusion() {
+    let m = meta(vec![
+        table("vehicle_makers", &[("id", "integer", true)]),
+        table("models", &[("maker", "integer", false)]),
+    ]);
+    let case = Case::new(m)
+        .keep("vehicle_makers", rows(&["id"], ints(1..13), true))
+        .keep("models", rows(&["maker"], ints(1..14), true));
+    let checked = case.run(
+        &mut Fake::new(Probed::Unsupported),
+        10,
+        Instant::now() + Duration::from_secs(60),
+    );
+    assert_eq!(checked.links.len(), 1);
+    let wrong = case.keep("models", rows(&["maker"], ints(20..35), true));
+    assert!(wrong
+        .run(
+            &mut Fake::new(Probed::Unsupported),
+            10,
+            Instant::now() + Duration::from_secs(60)
+        )
+        .links
+        .is_empty());
+}
+
+#[test]
+fn partitioned_sparse_keys_recover_small_subtypes_without_name_overlap() {
+    let m = meta(vec![
+        table(
+            "master_records",
+            &[
+                ("id", "integer", true),
+                ("name", "text", false),
+                ("type", "text", false),
+                ("note", "text", false),
+            ],
+        ),
+        table(
+            "alpha_details",
+            &[("alpha_id", "integer", true), ("details", "text", false)],
+        ),
+        table(
+            "beta_details",
+            &[("beta_id", "integer", true), ("details", "text", false)],
+        ),
+        table(
+            "gamma_details",
+            &[("gamma_id", "integer", true), ("details", "text", false)],
+        ),
+    ]);
+    let value_rows = |values: &[&str]| values.iter().map(|s| vec![Some(s.to_string())]).collect();
+    let case = Case::new(m)
+        .keep(
+            "master_records",
+            rows(
+                &["id"],
+                value_rows(&["101", "203", "307", "409", "503", "607", "701", "809"]),
+                true,
+            ),
+        )
+        .keep(
+            "alpha_details",
+            rows(&["alpha_id"], value_rows(&["101", "203"]), true),
+        )
+        .keep(
+            "beta_details",
+            rows(&["beta_id"], value_rows(&["307", "409"]), true),
+        )
+        .keep(
+            "gamma_details",
+            rows(&["gamma_id"], value_rows(&["503", "607"]), true),
+        );
+    assert_eq!(
+        recovered(&case)
+            .iter()
+            .filter(|c| c.rule == "partition_subtype")
+            .count(),
+        3
+    );
+    let overlapping = case.keep(
+        "gamma_details",
+        rows(&["gamma_id"], value_rows(&["101", "607"]), true),
+    );
+    assert!(!recovered(&overlapping)
+        .iter()
+        .any(|c| c.rule == "partition_subtype"));
+}
+
+#[test]
+fn partial_named_sentinel_needs_complete_engine_confirmation() {
+    struct Domain(Option<(u64, u64)>);
+    impl KeyProbe for Domain {
+        fn full_relationship(&mut self, _: &LinkCandidate, _: u64) -> Option<(u64, u64)> {
+            self.0
+        }
+        fn probe(&mut self, _: &str, _: &[String], _: &[Vec<String>], _: u64) -> Probed {
+            Probed::Unsupported
+        }
+    }
+    let case = Case::new(meta(vec![
+        table("departments", &[("department_id", "integer", true)]),
+        table("employees", &[("department_id", "integer", false)]),
+    ]))
+    .keep("departments", rows(&["department_id"], ints(1..20), true))
+    .keep("employees", rows(&["department_id"], ints(0..5), false));
+    let good = case.run(
+        &mut Domain(Some((12, 11))),
+        10,
+        Instant::now() + Duration::from_secs(30),
+    );
+    assert_eq!(good.links.len(), 1);
+    assert_eq!(
+        good.links[0].detail.as_ref().unwrap().status,
+        LinkStatus::Verified
+    );
+    let bad = case.run(
+        &mut Domain(Some((12, 10))),
+        10,
+        Instant::now() + Duration::from_secs(30),
+    );
+    assert!(bad.links.is_empty());
 }

@@ -16,6 +16,7 @@ pub(crate) mod knowledge;
 pub(crate) mod live_query;
 pub(crate) mod memory;
 pub(crate) mod query;
+pub(crate) mod routed_query;
 pub(crate) mod txn;
 
 pub(crate) use admin::*;

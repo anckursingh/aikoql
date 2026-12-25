@@ -1,0 +1,22 @@
+[package]
+name = "rig-aikoql"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.97.1"
+description = "AIKOQL vector search, graph lineage, and erasure for Rig"
+license = "AGPL-3.0-only"
+repository = "https://github.com/anckursingh/aikoql"
+
+[workspace]
+
+[dependencies]
+rig-core = { version = "=0.46.0", default-features = false }
+aikoql-sdk = { path = "../crates/sdk/rust", version = "0.5.2" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
+rig-agent = { version = "=0.46.0", default-features = false }
+rig-core = { version = "=0.46.0", default-features = false, features = ["reqwest", "rustls"] }

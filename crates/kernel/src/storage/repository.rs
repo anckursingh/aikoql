@@ -81,36 +81,6 @@ fn obj_key(k: &KOID, commit_ts: u64) -> Vec<u8> {
     v
 }
 
-#[cfg(test)]
-mod review_decision_index_tests {
-    use super::*;
-    use crate::storage::store::MemoryEngine;
-
-    #[test]
-    fn newest_decision_uses_decided_at_then_koid_not_koid_alone() {
-        let repo = KnowledgeRepository::new(Arc::new(MemoryEngine::new()));
-        let target = KOID([0x11; KOID_LEN]);
-        let earlier_high_id = KOID([0xee; KOID_LEN]);
-        let later_low_id = KOID([0x01; KOID_LEN]);
-        let mut batch = WriteBatch::new();
-        repo.write_review_decision_index(&mut batch, &target, 100, &earlier_high_id);
-        repo.write_review_decision_index(&mut batch, &target, 200, &later_low_id);
-        repo.put_review_decision_index_marker(&mut batch);
-        repo.write_batch(&batch).unwrap();
-        assert_eq!(
-            repo.latest_review_decision(&target).unwrap(),
-            Some(later_low_id)
-        );
-        let same_time_high_id = KOID([0xff; KOID_LEN]);
-        let mut tie = WriteBatch::new();
-        repo.write_review_decision_index(&mut tie, &target, 200, &same_time_high_id);
-        repo.write_batch(&tie).unwrap();
-        assert_eq!(
-            repo.latest_review_decision(&target).unwrap(),
-            Some(same_time_high_id)
-        );
-    }
-}
 fn obj_prefix(k: &KOID) -> Vec<u8> {
     let mut v = Vec::with_capacity(3 + KOID_LEN);
     v.extend_from_slice(P_OBJ);
@@ -567,6 +537,101 @@ impl KnowledgeRepository {
         batch.put(K_SOURCE_TABLE_SECRET.to_vec(), secret.to_vec());
         batch.put(K_SOURCE_TABLE_INDEX.to_vec(), vec![]);
         self.write_batch(&batch)
+    }
+
+    /// Dedicated native memory writer provenance, committed alongside the object.
+    pub(crate) fn memory_evidence_written(&self, id: &KOID) -> KResult<bool> {
+        Ok(self
+            .engine()
+            .get(&[b"memory-evidence-writer-v1/".as_slice(), id.as_bytes()].concat())?
+            .as_deref()
+            == Some(&[1]))
+    }
+
+    pub(crate) fn record_memory_evidence_writer(&self, batch: &mut WriteBatch, id: &KOID) {
+        batch.put(
+            [b"memory-evidence-writer-v1/".as_slice(), id.as_bytes()].concat(),
+            vec![1],
+        );
+    }
+
+    pub(crate) fn delete_memory_evidence_writer(&self, batch: &mut WriteBatch, id: &KOID) {
+        batch.del([b"memory-evidence-writer-v1/".as_slice(), id.as_bytes()].concat());
+        batch.del(Self::memory_lexical_key(id));
+    }
+
+    fn memory_lexical_key(id: &KOID) -> Vec<u8> {
+        [b"memory-lexical-v1/".as_slice(), id.as_bytes()].concat()
+    }
+
+    pub(crate) fn put_memory_lexical(&self, batch: &mut WriteBatch, id: &KOID, bytes: Vec<u8>) {
+        batch.put(Self::memory_lexical_key(id), bytes);
+    }
+
+    pub(crate) fn memory_lexical(&self, id: &KOID) -> KResult<Option<Vec<u8>>> {
+        self.engine().get(&Self::memory_lexical_key(id))
+    }
+
+    fn memory_lexical_backfill_key(tenant: Option<&str>) -> Vec<u8> {
+        let mut key = b"meta/memory-lexical-backfill-v1/".to_vec();
+        match tenant {
+            None => key.push(0),
+            Some(tenant) => {
+                key.push(1);
+                key.extend_from_slice(tenant.as_bytes());
+            }
+        }
+        key
+    }
+
+    pub(crate) fn memory_lexical_checkpoint(
+        &self,
+        tenant: Option<&str>,
+    ) -> KResult<Option<Vec<u8>>> {
+        self.engine()
+            .get(&Self::memory_lexical_backfill_key(tenant))
+    }
+
+    pub(crate) fn put_memory_lexical_checkpoint(
+        &self,
+        batch: &mut WriteBatch,
+        tenant: Option<&str>,
+        bytes: Vec<u8>,
+    ) {
+        batch.put(Self::memory_lexical_backfill_key(tenant), bytes);
+    }
+
+    /// Fetch canonical versions, writer receipts and lexical rows in a single storage batch.
+    /// The caller still performs all object and property authorization checks.
+    pub(crate) fn memory_index_records(
+        &self,
+        ids: &[KOID],
+    ) -> KResult<Vec<(KnowledgeObject, usize, Option<Vec<u8>>)>> {
+        let heads = self.get_heads_many(ids)?;
+        let mut keys = Vec::new();
+        for (id, head) in ids.iter().zip(heads) {
+            if let Some((_, ts, state)) = head {
+                if state != LifecycleState::Deleted {
+                    keys.push(obj_key(id, ts));
+                    keys.push([b"memory-evidence-writer-v1/".as_slice(), id.as_bytes()].concat());
+                    keys.push(Self::memory_lexical_key(id));
+                }
+            }
+        }
+        let refs: Vec<_> = keys.iter().map(Vec::as_slice).collect();
+        let mut values = self.engine().get_many(&refs)?.into_iter();
+        let mut out = Vec::new();
+        while let (Some(object), Some(writer), Some(lexical)) =
+            (values.next(), values.next(), values.next())
+        {
+            if let Some(raw) = object {
+                if writer.as_deref() == Some(&[1]) {
+                    let size = raw.len();
+                    out.push((codec::decode_ko_wire(&raw)?, size, lexical));
+                }
+            }
+        }
+        Ok(out)
     }
 
     pub fn source_schema_trust_version(&self, id: &KOID) -> KResult<Option<u64>> {
@@ -1710,5 +1775,36 @@ impl KnowledgeRepository {
             out.push((id, decode_sub(&v)?));
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod review_decision_index_tests {
+    use super::*;
+    use crate::storage::store::MemoryEngine;
+
+    #[test]
+    fn newest_decision_uses_decided_at_then_koid_not_koid_alone() {
+        let repo = KnowledgeRepository::new(Arc::new(MemoryEngine::new()));
+        let target = KOID([0x11; KOID_LEN]);
+        let earlier_high_id = KOID([0xee; KOID_LEN]);
+        let later_low_id = KOID([0x01; KOID_LEN]);
+        let mut batch = WriteBatch::new();
+        repo.write_review_decision_index(&mut batch, &target, 100, &earlier_high_id);
+        repo.write_review_decision_index(&mut batch, &target, 200, &later_low_id);
+        repo.put_review_decision_index_marker(&mut batch);
+        repo.write_batch(&batch).unwrap();
+        assert_eq!(
+            repo.latest_review_decision(&target).unwrap(),
+            Some(later_low_id)
+        );
+        let same_time_high_id = KOID([0xff; KOID_LEN]);
+        let mut tie = WriteBatch::new();
+        repo.write_review_decision_index(&mut tie, &target, 200, &same_time_high_id);
+        repo.write_batch(&tie).unwrap();
+        assert_eq!(
+            repo.latest_review_decision(&target).unwrap(),
+            Some(same_time_high_id)
+        );
     }
 }

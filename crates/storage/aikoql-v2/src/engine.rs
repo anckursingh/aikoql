@@ -54,6 +54,10 @@ pub trait StorageAdminApi: Send + Sync {
     fn fence(&self, why: String);
     /// Why client writes are refused right now — None while they are not.
     fn fence_reason(&self) -> Option<String>;
+    /// Refresh an existing reason only if no intervening fence replaced it.
+    fn replace_fence_reason(&self, _expected: &str, _replacement: String) -> bool {
+        false
+    }
     /// MRFC-0080 standby reads — apply one leader frame (a read replica
     /// replicates into its open engine).
     fn apply_replicated(&self, seq: u64, ops: &[Op]) -> KResult<u64>;
@@ -156,6 +160,10 @@ impl StorageAdminApi for AikoqlStorageEngineV2 {
 
     fn fence_reason(&self) -> Option<String> {
         self.db.fence_reason()
+    }
+
+    fn replace_fence_reason(&self, expected: &str, replacement: String) -> bool {
+        self.db.replace_fence_reason(expected, replacement)
     }
 
     fn apply_replicated(&self, seq: u64, ops: &[Op]) -> KResult<u64> {

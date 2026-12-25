@@ -415,10 +415,13 @@ impl AuthManager {
 
     /// Reload from the repository, replacing the cached graph.
     pub fn refresh(&mut self, repo: &KnowledgeRepository) -> KResult<()> {
-        let served = Arc::clone(&self.masked_served);
-        *self = Self::load(repo)?;
-        self.masked_served = served;
+        self.install_loaded(Self::load(repo)?);
         Ok(())
+    }
+
+    pub(crate) fn install_loaded(&mut self, mut loaded: Self) {
+        loaded.masked_served = Arc::clone(&self.masked_served);
+        *self = loaded;
     }
 
     /// Decide whether `subject` may perform `action` on `ko`.

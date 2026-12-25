@@ -36,7 +36,7 @@ pub(crate) const TOOL_GROUPS: &[(&str, &str, &[&str])] = &[
         "resolve_conflict_by_authority", "verify", "prove", "find_stale", "reason", "infer", "predict",
     ]),
     ("memory", "the agent memory directory, experiences, compiled context", &[
-        "memory_search", "memory_store", "memory_update", "memory_delete", "record_experience", "find_experiences",
+        "memory_search", "memory_store", "memory_update", "memory_delete", "record_experience", "find_experiences", "append_memory_evidence", "search_memory_evidence", "walk_memory_context", "assess_memory_evidence",
         "agent_memory", "compile_context", "remember_facts",
     ]),
     ("ingestion", "documents, connectors, schema and ontology discovery, secret filtering", &[
@@ -55,7 +55,7 @@ pub(crate) const TOOL_GROUPS: &[(&str, &str, &[&str])] = &[
     ("coordination", "task claiming, leases and handoffs between agents (AG-41)", &["claim_task", "release_task", "handoff_task"]),
     ("compliance", "audit, compliance and evidence-pack reports", &["audit_report", "compliance_report", "evidence_pack"]),
     ("admin", "backups, storage, indexes, schemas, metrics, jobs", &[
-        "backup", "restore", "list_backups", "verify_backup", "storage_stats", "storage_compact", "storage_checkpoint", "purge_status",
+        "backup", "restore", "list_backups", "verify_backup", "storage_stats", "storage_compact", "storage_checkpoint", "purge_status", "memory_lexical_backfill",
         "index_create", "constraint_diagnostics", "register_schema", "metrics", "job_status", "approve_job", "abi_version",
     ]),
     ("programs", "deployable programs, policies, workflows, triggers, agents, connectors, views, reports", &[
@@ -216,7 +216,7 @@ pub(crate) fn tools_list() -> J {
         "tenant": {"type": "string", "description": "Tenant to ask in (stdio only); over the network the token's tenant applies, and naming another is refused"}}, "required": ["metric"], "additionalProperties": false});
     let mut all = json!({
         "tools": [
-            {"name": "remember", "description": "Commit a knowledge object (or new version) with provenance. Returns KOID+version.", "inputSchema": {"type": "object", "properties": {"subject": subj, "type_name": {"type": "string"}, "koid": koid, "properties": {"type": "object"}, "semantic": {"type": "object"}, "embed": {"type": "boolean", "description": "Request auto-embedding via configured AI provider (MRFC-0040)"}, "expected_version": {"type": "integer"}, "idempotency_key": {"type": "string"}, "note": {"type": "string"}, "trust": trust_prop, "visibility": {"type": "string", "enum": ["private", "shared"], "description": "private: only you (the default for new objects); shared: everyone in your tenant may read, only you write. Omit to keep the current visibility"}, "retention_ms": {"type": "integer", "description": "Declare automatic expiry: the kernel stamps valid_to = now + retention_ms (ms). Expired memory drops out of default-time retrieval but stays readable via get/lineage."}, "valid_from": {"type": "integer", "description": "Validity start (epoch millis) of the claim in the world (T-60): same surface as extensions.valid_from, which wins when both are given"}, "origin": {"type": "string"}, "extensions": {"type": "object"}, "tags": {"type": "array", "items": {"type": "string"}}}, "required": ["type_name"]}},
+            {"name": "remember", "description": "Commit a knowledge object (or new version) with provenance. Returns KOID+version.", "inputSchema": {"type": "object", "properties": {"subject": subj, "type_name": {"type": "string"}, "koid": koid, "properties": {"type": "object"}, "relationships": {"type": "array", "description": "Outbound links committed with the object", "items": {"type": "object", "properties": {"rel_type": {"type": "string"}, "target": koid}, "required": ["rel_type", "target"]}}, "semantic": {"type": "object"}, "embed": {"type": "boolean", "description": "Request auto-embedding via configured AI provider (MRFC-0040)"}, "expected_version": {"type": "integer"}, "idempotency_key": {"type": "string"}, "note": {"type": "string"}, "trust": trust_prop, "visibility": {"type": "string", "enum": ["private", "shared"], "description": "Private by default. Shared allows tenant reads. Omit to keep visibility."}, "retention_ms": {"type": "integer", "description": "Millis until expiry from commit. Expired records remain readable by ID or lineage."}, "valid_from": {"type": "integer", "description": "Validity start (epoch millis) of the claim in the world (T-60): same surface as extensions.valid_from, which wins when both are given"}, "origin": {"type": "string"}, "extensions": {"type": "object"}, "tags": {"type": "array", "items": {"type": "string"}}}, "required": ["type_name"]}},
             {"name": "forget", "description": "Tombstone a knowledge object, or erase it (mode erase): an erased object is unreachable at once and the audit chain records the erasure; a background purge then removes its bytes from this server's storage files, standbys and new archive snapshots (purge_status reports it; older archive snapshots keep them until pruned).", "inputSchema": {"type": "object", "properties": {"subject": subj, "koid": koid, "mode": {"type": "string", "enum": ["tombstone", "erase"]}}, "required": ["koid"]}},
             {"name": "summarize_conversation", "description": "Summarize a conversation into a structured summary KO (G13 §38-39). Deterministic verbatim extraction — never invents facts. Buckets: facts/decisions/actions/open_issues/constraints/outcomes/entities, each item carrying speaker + message range + timestamp provenance.", "inputSchema": {"type": "object", "properties": {"subject": subj, "conversation_id": {"type": "string", "description": "Identity of the conversation being summarized (the provenance root)"}, "messages": {"type": "array", "items": {"type": "object", "properties": {"speaker": {"type": "string"}, "ts_ms": {"type": "integer"}, "text": {"type": "string"}}}}, "evidence": {"type": "array", "items": {"type": "object"}, "description": "Canonical evidence entries: {source_artifact, method, location?, revision?, confidence?} — mandatory"}, "note": {"type": "string"}}, "required": ["conversation_id", "messages", "evidence"]}},
             {"name": "evolve", "description": "Transition a knowledge object along its lifecycle (draft->active->verified->archived->deleted).", "inputSchema": {"type": "object", "properties": {"subject": subj, "koid": koid, "to": {"type": "string"}}, "required": ["koid", "to"]}},
@@ -236,7 +236,7 @@ pub(crate) fn tools_list() -> J {
             {"name": "get_by_idem", "description": "Fetch a knowledge object by its idempotency key (the O(1) external-id lookup — remember's exact-once replay path, read-only).", "inputSchema": {"type": "object", "properties": {"subject": subj, "key": {"type": "string", "description": "The idempotency key the object was remembered with"}}, "required": ["key"]}},
             {"name": "remember_facts", "description": "Remember the facts you extracted from a conversation. For each fact the server decides: created (with authority and provenance: the conversation and message range), duplicate (already known — nothing stored twice), conflict (same key, a different value — a Conflict is recorded and the existing fact is kept, never overwritten) or superseded (when you mark it as replacing a known fact). Each fact gets its own status.", "inputSchema": {"type": "object", "properties": {"subject": subj, "conversation_id": {"type": "string", "description": "The conversation the facts come from (their provenance)"}, "facts": {"type": "array", "items": {"type": "object", "properties": {"statement": {"type": "string", "description": "The fact, as a self-contained sentence"}, "key": {"type": "string", "description": "What it is about, as a stable key (e.g. office.city) — same key with another value is a conflict"}, "value": {"type": "string", "description": "The value for key"}, "speaker": {"type": "string"}, "messages": {"type": "array", "items": {"type": "integer"}, "description": "[first, last] message indices it comes from"}, "authority": {"type": "string", "description": "Default llm_inferred"}, "supersedes": {"type": "string", "description": "KOID of the fact this replaces (an update, not a contradiction)"}, "reason": {"type": "string"}}, "required": ["statement"]}}}, "required": ["conversation_id", "facts"]}},
             {"name": "recall", "description": "Hybrid text + semantic search over current knowledge with status, authority, trust, provenance, and open conflicts (fits max_tokens). Untrusted content (tool_output, web, document, undeclared) is fenced with fence.nonce.", "inputSchema": {"type": "object", "properties": {"subject": subj, "query": {"type": "string", "description": "What to recall, in natural language"}, "k": {"type": "integer", "description": "Most items to return (default 10, max 50)"}, "max_tokens": {"type": "integer", "description": "Answer budget in tokens (default 2000, estimated at ~4 bytes/token)"}, "wait_for_freshness_ms": {"type": "integer", "description": "Wait up to this long for just-written knowledge to be indexed (default 1000)"}, "fusion": {"type": "string", "enum": ["vector", "text", "rrf"], "description": "Default: vector when the query could be embedded, else text. rrf adds keyword matching — useful for exact identifiers"}, "trust": trust_filter}, "required": ["query"]}},
-            {"name": "find_similar", "description": "Hybrid recall: vector + text + filters with RRF/weighted fusion.", "inputSchema": {"type": "object", "properties": {"subject": subj, "text": {"type": "string"}, "vector": {"type": "array"}, "embedding_model": {"type": "string", "description": "When set, only vectors from this embedding model are considered"}, "k": {"type": "integer"}, "fusion": {"type": "string"}, "type_name": {"type": "string"}, "wait_for_freshness_ms": {"type": "integer", "description": "Opt-in: wait up to this many ms for the index maintainer to drain before querying. Default 0 — query now; every hit reports index_lag_ms."}}}},
+            {"name": "find_similar", "description": "Hybrid recall: vector + text + filters with RRF/weighted fusion.", "inputSchema": {"type": "object", "properties": {"subject": subj, "text": {"type": "string"}, "vector": {"type": "array"}, "embedding_model": {"type": "string", "description": "When set, only vectors from this embedding model are considered"}, "k": {"type": "integer"}, "fusion": {"type": "string"}, "route":{"type":"string","enum":["auto","exact","vector","hybrid","graph","hybrid_plus_graph"],"default":"auto","description":"Deterministic retrieval routing; defaults to auto. Explicit legacy fusion or a legacy k outside 1-100 keeps its established path when route is omitted."}, "linked_entities":{"type":"array","maxItems":16,"items":{"type":"string"}}, "rel_type":{"type":"string"}, "direction":{"type":"string","enum":["inbound","outbound"]}, "max_hops":{"type":"integer","enum":[1]}, "type_name": {"type": "string"}, "wait_for_freshness_ms": {"type": "integer", "description": "Opt-in: wait up to this many ms for the index maintainer to drain before querying. Default 0 — query now; every hit reports index_lag_ms."}}}},
             {"name": "trace", "description": "Full lineage of a fact: versions + events.", "inputSchema": {"type": "object", "properties": {"subject": subj, "koid": koid}, "required": ["koid"]}},
             {"name": "explain", "description": "Why is this believed: provenance, source, confidence, evidence.", "inputSchema": {"type": "object", "properties": {"subject": subj, "koid": koid, "version": {"type": "integer"}}, "required": ["koid"]}},
             {"name": "prove", "description": "Verify the hash-chained audit trail for a claim.", "inputSchema": {"type": "object", "properties": {"subject": subj, "koid": koid}, "required": ["koid"]}},
@@ -360,7 +360,12 @@ pub(crate) fn tools_list() -> J {
         {"name": "memory_update", "description": "Update an existing memory's frontmatter fields and/or body content. Only provided fields are changed — omitted fields keep their current values. Updates the modified timestamp. (MRFC-0070)", "inputSchema": {"type": "object", "properties": {"name": {"type": "string", "description": "Name slug of the memory to update"}, "description": {"type": "string", "description": "New one-line summary (omit to keep current)"}, "content": {"type": "string", "description": "New body content (omit to keep current)"}, "type": {"type": "string", "enum": ["user", "feedback", "project", "reference"], "description": "New memory type (omit to keep current)"}, "scope": {"type": "string", "enum": ["private", "shared", "session"], "description": "private (default): only you; shared: everyone in your tenant may read; session: only you, in this session (session_init run_id). Kept on update unless given"}, "memory_dir": {"type": "string", "description": "Override the memory directory path. Over the network it must be inside the server's own memory directory"}}, "required": ["name"]}},
         {"name": "memory_delete", "description": "Delete a memory file from the memory directory and remove its entry from MEMORY.md. Returns the deleted memory's name and path. (MRFC-0070)", "inputSchema": {"type": "object", "properties": {"name": {"type": "string", "description": "Name slug of the memory to delete"}, "memory_dir": {"type": "string", "description": "Override the memory directory path. Over the network it must be inside the server's own memory directory"}}, "required": ["name"]}},
         {"name": "record_experience", "description": "Record an agent execution outcome as an aikoql:experience Knowledge Object — agent_derived authority, evidence required, TTL-bounded validity, confidence context. shared_with grants other agents read (reuse) access. (v0.3 K5)", "inputSchema": {"type": "object", "properties": {"subject": subj, "goal": {"type": "string", "description": "What the run was trying to achieve"}, "action": {"type": "string", "description": "What the agent did"}, "outcome": {"type": "string", "description": "What happened"}, "actor": {"type": "string", "description": "Defaults to the calling subject"}, "preconditions": {"type": "array", "items": {"type": "string"}}, "causal_explanation": {"type": "string"}, "lesson": {"type": "string"}, "reuse_conditions": {"type": "array", "items": {"type": "string"}, "description": "Tokens that must ALL appear in a future task before this experience is reused; empty = reuse on goal overlap"}, "evidence": {"type": "array", "items": {"type": "object", "properties": {"source_artifact": {"type": "string"}, "method": {"type": "string"}, "location": {"type": "string"}, "revision": {"type": "string"}, "confidence": {"type": "number"}}, "required": ["source_artifact", "method"]}}, "confidence": {"type": "number", "description": "0..1, default 0.5"}, "ttl_seconds": {"type": "integer", "description": "Default 30 days"}, "shared_with": {"type": "array", "items": {"type": "string"}, "description": "Principals allowed to read and reuse this experience"}, "note": {"type": "string"}}, "required": ["goal", "action", "outcome", "evidence"]}},
-        {"name": "find_experiences", "description": "Match recorded agent experiences for reuse against a task description — reuse-condition gating, confidence-weighted ranking, expired/invalidated experiences filtered, ACL-scoped to what the caller may read. (v0.3 K5)", "inputSchema": {"type": "object", "properties": {"subject": subj, "task": {"type": "string", "description": "Natural language task description"}, "limit": {"type": "integer", "default": 5}}, "required": ["task"]}}
+        {"name": "append_memory_evidence", "description": "Atomically append owner-scoped source observations with provenance. Replay the same batch ID safely. Evidence remains untrusted.", "inputSchema": {"type":"object", "properties":{"subject":subj,"batch_id":{"type":"string"},"records":{"type":"array","items":{"type":"object","properties":{"source_id":{"type":"string"},"event_id":{"type":"string"},"content":{"type":"string"},"modality":{"type":"string"},"kind":{"type":"string"},"observed_at_ms":{"type":"integer"},"entities":{"type":"array","items":{"type":"string"}},"asset_sha256":{"type":"string"},"evidence":{"type":"array","items":{"type":"object"}},"vector":{"type":"object","properties":{"model":{"type":"string"},"values":{"type":"array","items":{"type":"number"}}},"required":["model","values"]}},"required":["source_id","content","modality","evidence"]}}},"required":["batch_id","records"]}},
+        {"name": "search_memory_evidence", "description": "Rank owner-scoped sources with lexical and model-matched dense retrieval and return up to three provenance-bearing passages per source.", "inputSchema":{"type":"object","properties":{"subject":subj,"text":{"type":"string"},"vectors":{"type":"array","items":{"type":"object","properties":{"model":{"type":"string"},"values":{"type":"array","items":{"type":"number"}}},"required":["model","values"]}},"source_id":{"type":"string"},"source_key":{"type":"string"},"observed_from_ms":{"type":"integer"},"observed_before_ms":{"type":"integer"},"limit":{"type":"integer","default":10},"diagnostics":{"type":"boolean"}}}},
+        {"name":"memory_lexical_backfill","description":"Platform-admin primary-only lexical maintenance. Defaults to dry_run=true. Preview or apply one 128-record / 4 MiB page; apply resumes a durable per-tenant checkpoint. Omit target_tenant for untenanted records. after is a preview-only KOID cursor; restart begins a new scan.","inputSchema":{"type":"object","properties":{"subject":subj,"target_tenant":{"type":["string","null"]},"dry_run":{"type":"boolean","default":true},"after":{"type":["string","null"]},"restart":{"type":"boolean","default":false}}}},
+        {"name": "walk_memory_context", "description":"Walk owner-visible observed chronology and exact entity bridges around an evidence KOID, with bounded hops and explicit provenance.","inputSchema":{"type":"object","properties":{"subject":subj,"anchor_koid":{"type":"string"},"max_hops":{"type":"integer","maximum":4},"max_nodes":{"type":"integer","maximum":100},"entity_branches":{"type":"integer","maximum":4},"observed_from_ms":{"type":"integer"},"observed_before_ms":{"type":"integer"}},"required":["anchor_koid"]}},
+        {"name": "assess_memory_evidence", "description":"Apply a pinned model's calibrated selective decision policy to caller-supplied NLI probabilities for currently authorized immutable observations. Returns a model diagnostic and never mutates epistemic status.","inputSchema":{"type":"object","properties":{"subject":subj,"claim":{"type":"string"},"policy":{"type":"object","properties":{"model_id":{"type":"string"},"support_threshold":{"type":["number","null"]},"contradiction_threshold":{"type":["number","null"]},"calibration":{"type":["object","null"]}},"required":["model_id"]},"scores":{"type":"array","items":{"type":"object","properties":{"koid":{"type":"string"},"version":{"type":"integer"},"complete":{"type":"boolean"},"chunks":{"type":"array","items":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3}}},"required":["koid","version","chunks"]}}},"required":["claim","policy","scores"]}},
+        {"name": "find_experiences", "description": "Find recorded agent experiences. Reuse mode gates on reuse conditions; evidence mode searches recorded observations and outcomes with source provenance and relevance. Both filter expired/invalidated records and enforce read authorization.", "inputSchema": {"type": "object", "properties": {"subject": subj, "task": {"type": "string", "description": "Natural language task or evidence question"}, "limit": {"type": "integer", "default": 5}, "mode": {"type":"string", "enum":["reuse","evidence"], "default":"reuse"}}, "required": ["task"]}}
         ]
     });
     // The Fabric probe uses register_source; keep source_register for existing SDKs.
@@ -724,6 +729,11 @@ pub(crate) fn call_tool(
         "resolve_conflict_by_authority" => tool_resolve_conflict_by_authority(k, args),
         "record_experience" => tool_record_experience(k, args),
         "find_experiences" => tool_find_experiences(k, args),
+        "append_memory_evidence" => tool_append_memory_evidence(k, args),
+        "memory_lexical_backfill" => tool_memory_lexical_backfill(k, args, admin),
+        "search_memory_evidence" => tool_search_memory_evidence(k, args),
+        "walk_memory_context" => tool_walk_memory_context(k, args),
+        "assess_memory_evidence" => tool_assess_memory_evidence(k, args),
         "verify" => tool_verify(k, args),
         "get" => tool_get(k, args),
         "get_by_idem" => tool_get_by_idem(k, args),
@@ -913,6 +923,78 @@ pub(crate) fn call_tool(
 
 #[cfg(test)]
 mod aikoql_tool_help_tests {
+    #[test]
+    fn remember_relationships_are_validated_and_committed_with_the_record() {
+        use serde_json::json;
+
+        let kernel = crate::Kernel::open(
+            std::sync::Arc::new(aikoql_kernel::MemoryEngine::new()),
+            std::sync::Arc::new(aikoql_kernel::ManualClock::new(10000)),
+            21,
+        )
+        .unwrap();
+        let create = |args: serde_json::Value| {
+            super::validate_args("remember", &args)?;
+            super::tool_remember(&kernel, &args)
+        };
+        let target = create(json!({"subject":"alice","type_name":"Note"})).unwrap();
+        let malformed = json!({"subject":"alice","type_name":"Note","relationships":[
+            {"rel_type":"references","target":target["koid"]}, {"rel_type":"references","target":"invalid"}
+        ]});
+        assert!(create(malformed).unwrap_err().contains("valid KOID"));
+        let unicode_target = json!({"subject":"alice","type_name":"Note","relationships":[
+            {"rel_type":"references","target":"é".repeat(30)}
+        ]});
+        assert!(create(unicode_target).unwrap_err().contains("valid KOID"));
+        let private_link = |target: serde_json::Value| {
+            create(json!({"subject":"bob","type_name":"Note",
+                "relationships":[{"rel_type":"references","target":target}]
+            }))
+            .unwrap_err()
+        };
+        for label in [
+            "derived_from",
+            "derived_from/example",
+            "supersedes",
+            "contradicts",
+        ] {
+            let error = create(json!({"subject":"alice","type_name":"Note",
+                "relationships":[{"rel_type":label,"target":target["koid"]}]
+            }))
+            .unwrap_err();
+            assert!(error.contains("managed relationship type"), "{error}");
+        }
+        let missing = json!("0123456789abcdef0123456789abcdef");
+        assert_eq!(private_link(target["koid"].clone()), private_link(missing));
+        let source = create(json!({"subject":"alice","type_name":"Note","semantic":{"embedding_model":"test","embedding":[1.0,0.0]},
+            "relationships":[{"rel_type":"references","target":target["koid"]}]
+        })).unwrap();
+        let record =
+            super::tool_get(&kernel, &json!({"subject":"alice","koid":source["koid"]})).unwrap();
+        assert_eq!(record["relationships"][0]["target"], target["koid"]);
+        assert_eq!(record["relationships"][0]["rel_type"], "references");
+        assert_eq!(record["semantic"]["embedding_dims"], 2);
+        assert_eq!(record["version"], 1);
+        assert_eq!(
+            source["journal_seq"].as_u64().unwrap(),
+            target["journal_seq"].as_u64().unwrap() + 1
+        );
+        let graph_query = json!({"subject":"alice","route":"graph","text":source["koid"],
+            "linked_entities":[source["koid"]],"rel_type":"references","max_hops":1,"k":5
+        });
+        super::validate_args("find_similar", &graph_query).unwrap();
+        let lineage = super::tool_find_similar(&kernel, &graph_query).unwrap();
+        assert_eq!(lineage["results"][0]["koid"], target["koid"]);
+        crate::tools::knowledge::tool_forget_at(
+            &kernel,
+            &json!({"subject":"alice","koid":target["koid"],"mode":"erase"}),
+            None,
+        )
+        .unwrap();
+        let lineage = super::tool_find_similar(&kernel, &graph_query).unwrap();
+        assert_eq!(lineage["results"], json!([]));
+    }
+
     #[test]
     fn intelligence_query_contract_rejects_client_supplied_identity() {
         let base = serde_json::json!({

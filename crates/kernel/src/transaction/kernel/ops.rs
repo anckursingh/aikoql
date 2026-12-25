@@ -782,6 +782,7 @@ impl Kernel {
             .read()
             .unwrap()
             .authorize(&ctx.subject, &head, Action::Write)?;
+        memory_evidence::check_memory_head(&head)?;
         let cur_status = head.epistemic_status();
         let transitioning = cur_status != EpistemicStatus::Verified;
         if transitioning && !cur_status.can_transition(EpistemicStatus::Verified) {
@@ -903,7 +904,9 @@ impl Kernel {
             .read()
             .unwrap()
             .authorize(&ctx.subject, &claim, Action::Read)?;
-        if is_recorded_source_type(&claim.metadata.type_name) {
+        if is_recorded_source_type(&claim.metadata.type_name)
+            || reserved_memory_type(&claim.metadata.type_name)
+        {
             return Err(KError::InvalidObject(
                 "recorded source schemas cannot be contradiction claims".into(),
             ));
@@ -1151,7 +1154,9 @@ impl Kernel {
             .authorize(&ctx.subject, &old, Action::Write)?;
         // The successor is committed before the old head transitions. Refuse protected
         // source records here so a rejected transition cannot leave a new claim behind.
-        if is_recorded_source_type(&old.metadata.type_name) {
+        if is_recorded_source_type(&old.metadata.type_name)
+            || reserved_memory_type(&old.metadata.type_name)
+        {
             return Err(KError::InvalidObject(
                 "recorded source schemas require the connector writer".into(),
             ));
@@ -1647,6 +1652,7 @@ impl Kernel {
             .read()
             .unwrap()
             .authorize(&ctx.subject, &head, Action::Write)?;
+        memory_evidence::check_memory_head(&head)?;
         if head.invalidation().is_some() {
             return Err(KError::InvalidObject("already invalidated".into()));
         }
@@ -1773,7 +1779,9 @@ impl Kernel {
         let (claim_a, claim_b) = conflict_claims(&conflict)?;
         for id in [claim_a, claim_b] {
             let claim = self.head_object(&id)?.ok_or(KError::NotFound(id))?;
-            if is_recorded_source_type(&claim.metadata.type_name) {
+            if is_recorded_source_type(&claim.metadata.type_name)
+                || reserved_memory_type(&claim.metadata.type_name)
+            {
                 return Err(KError::InvalidObject(
                     "recorded source schemas cannot be contradiction claims".into(),
                 ));
@@ -2603,6 +2611,54 @@ impl Kernel {
         Ok(scored)
     }
 
+    /// Retrieve current, authorized observations for answering a question.
+    /// Scores measure lexical relevance across the recorded fields; they do
+    /// not grant permission to reuse a procedure or certify its outcome.
+    pub fn search_experience_evidence(
+        &self,
+        ctx: impl Into<KnowledgeContext>,
+        query: &str,
+        limit: usize,
+    ) -> KResult<Vec<(KnowledgeObject, f32)>> {
+        let query_tokens = tokenize(query);
+        let limit = limit.min(50);
+        if query_tokens.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let ctx = ctx.into();
+        let now = self.clock_now();
+        let mut scored: Vec<(KnowledgeObject, f32)> = Vec::with_capacity(limit);
+        for ko in self.scan_by_type(&ctx.subject, "aikoql:experience")? {
+            if !ko.valid_at(now)
+                || ko.invalidation().is_some()
+                || ko.evidence().is_empty()
+                || ko.confidence_context().is_none()
+                || ["goal", "action", "outcome"]
+                    .iter()
+                    .any(|field| prop_text(&ko.properties, field).trim().is_empty())
+            {
+                continue;
+            }
+            let score = experience_evidence_score(&ko, &query_tokens);
+            if score <= 0.0 {
+                continue;
+            }
+            let position = scored.partition_point(|(hit, relevance)| {
+                relevance
+                    .total_cmp(&score)
+                    .then_with(|| ko.koid.cmp(&hit.koid))
+                    .is_gt()
+            });
+            if position < limit {
+                if scored.len() == limit {
+                    scored.pop();
+                }
+                scored.insert(position, (ko, score));
+            }
+        }
+        Ok(scored)
+    }
+
     // ---- v0.3 AG-41: coordination primitives -------------------------------
 
     /// Claim a task KO for `lease_secs` — the CAS under the pipe lock means
@@ -2801,6 +2857,32 @@ impl Kernel {
         };
         self.remember_locked(&mut pipe, &hr)
     }
+}
+
+fn experience_evidence_score(ko: &KnowledgeObject, query: &HashSet<String>) -> f32 {
+    let mut matched = HashSet::new();
+    let mut strongest: f32 = 0.0;
+    for field in [
+        "goal",
+        "action",
+        "outcome",
+        "lesson",
+        "causal_explanation",
+        "preconditions",
+    ] {
+        let values = string_list(&ko.properties, field).unwrap_or_default();
+        let tokens = tokenize(&values.join(" "));
+        let hits: HashSet<_> = query.intersection(&tokens).cloned().collect();
+        if !tokens.is_empty() {
+            strongest = strongest.max(hits.len() as f32 / tokens.len() as f32);
+        }
+        matched.extend(hits);
+    }
+    if matched.is_empty() {
+        return 0.0;
+    }
+    let coverage = matched.len() as f32 / query.len() as f32;
+    0.8 * coverage + 0.2 * strongest
 }
 
 /// AG-14: the outcome class weight for experience ranking — a rank boost
