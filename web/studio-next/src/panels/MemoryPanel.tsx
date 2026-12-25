@@ -11,8 +11,10 @@ import {
   ShieldAlert,
   Play,
   Layers,
+  History,
+  CheckCircle2,
 } from "lucide-react";
-import { apiGet, normalizeRows } from "@/lib/api";
+import { apiGet, apiPost, normalizeRows } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
 type MemoryTab =
@@ -104,6 +106,19 @@ function summarizeRow(row: Record<string, unknown>): string {
   return preview || "(empty object)";
 }
 
+function normalizeAsOf(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  // AikoQL AS_OF expects "YYYY-MM-DD" or "YYYY-MM-DDTHH:MM:SS" (no Z / offset / ms).
+  const stripped = trimmed
+    .replace(/\.\d+/, "")
+    .replace(/(Z|[+-]\d{2}:\d{2})$/, "");
+  if (/^\d{4}-\d{2}-\d{2}$/.test(stripped)) return stripped;
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(stripped)) return `${stripped}:00`;
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(stripped)) return stripped;
+  return null;
+}
+
 export function MemoryPanel({
   tenant,
   onInspectKoid,
@@ -115,6 +130,10 @@ export function MemoryPanel({
   const [conflicts, setConflicts] = useState<ConflictItem[]>([]);
   const [search, setSearch] = useState("");
   const [trustFilter, setTrustFilter] = useState<"all" | "trusted" | "untrusted">("all");
+  const [asOfDraft, setAsOfDraft] = useState("");
+  const [asOf, setAsOf] = useState<string | null>(null);
+  const [rationaleByKoid, setRationaleByKoid] = useState<Record<string, string>>({});
+  const [resolvingKoid, setResolvingKoid] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const reqVerRef = useRef(0);
@@ -135,12 +154,13 @@ export function MemoryPanel({
     const ver = ++reqVerRef.current;
     setLoading(true);
     setError(null);
+    const asOfClause = asOf ? ` AS_OF "${asOf}"` : "";
     try {
       const [memRes, lessonRes, expRes, conflictRes] = await Promise.allSettled([
-        runMatch("MATCH Memory LIMIT 100 RETURN *"),
-        runMatch("MATCH aikoql:lesson LIMIT 50 RETURN *"),
-        runMatch("MATCH aikoql:experience LIMIT 50 RETURN *"),
-        runMatch("MATCH aikoql:conflict LIMIT 50 RETURN *"),
+        runMatch(`MATCH Memory${asOfClause} LIMIT 100 RETURN *`),
+        runMatch(`MATCH aikoql:lesson${asOfClause} LIMIT 50 RETURN *`),
+        runMatch(`MATCH aikoql:experience${asOfClause} LIMIT 50 RETURN *`),
+        runMatch(`MATCH aikoql:conflict${asOfClause} LIMIT 50 RETURN *`),
       ]);
       if (reqVerRef.current !== ver) return;
 
@@ -214,7 +234,68 @@ export function MemoryPanel({
     } finally {
       if (reqVerRef.current === ver) setLoading(false);
     }
-  }, [runMatch, onNotify]);
+  }, [runMatch, onNotify, asOf]);
+
+  const handleApplyAsOf = () => {
+    if (!asOfDraft.trim()) {
+      setAsOf(null);
+      return;
+    }
+    const normalized = normalizeAsOf(asOfDraft);
+    if (!normalized) {
+      onNotify(
+        "error",
+        'Invalid AS_OF timestamp. Use "YYYY-MM-DD" or "YYYY-MM-DDTHH:MM:SS".'
+      );
+      return;
+    }
+    setAsOf(normalized);
+  };
+
+  const handleResolveConflict = async (
+    conflictKoid: string,
+    decision:
+      | "resolved_a_preferred"
+      | "resolved_b_preferred"
+      | "resolved_both_valid"
+      | "by_authority"
+  ) => {
+    const rationale = (rationaleByKoid[conflictKoid] ?? "").trim();
+    if (!rationale) {
+      onNotify("error", "Rationale is required to resolve a conflict.");
+      return;
+    }
+    setResolvingKoid(conflictKoid);
+    try {
+      const headers = tenant ? { "X-Aikoql-Tenant": tenant } : undefined;
+      if (decision === "by_authority") {
+        await apiPost(
+          "/api/v1/conflicts/resolve-by-authority",
+          { koid: conflictKoid, rationale },
+          { skipAuthRedirect: true, headers }
+        );
+      } else {
+        await apiPost(
+          "/api/v1/conflicts/resolve",
+          { koid: conflictKoid, decision, rationale },
+          { skipAuthRedirect: true, headers }
+        );
+      }
+      onNotify("success", `Conflict ${conflictKoid.slice(0, 12)}… resolved.`);
+      setRationaleByKoid((prev) => {
+        const next = { ...prev };
+        delete next[conflictKoid];
+        return next;
+      });
+      await load();
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Failed to resolve conflict.";
+      onNotify("error", msg);
+    } finally {
+      setResolvingKoid(null);
+    }
+  };
 
   useEffect(() => {
     setMemories([]);
@@ -303,6 +384,51 @@ export function MemoryPanel({
             Refresh
           </button>
         </div>
+      </div>
+
+      {/* AS_OF Time-Travel Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <History className={cn("h-3.5 w-3.5", asOf ? "text-amber-400" : "text-[var(--muted)]")} />
+          <span className="font-medium text-[var(--text)]">Time Travel (AS_OF)</span>
+          <input
+            type="text"
+            value={asOfDraft}
+            onChange={(e) => setAsOfDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") handleApplyAsOf();
+            }}
+            placeholder="YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS"
+            aria-label="AS_OF timestamp"
+            className="w-60 rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-1 font-mono text-[11px] text-[var(--text-strong)] placeholder:text-[var(--muted)] focus:border-[var(--accent)] focus:outline-none"
+          />
+          <button
+            type="button"
+            onClick={handleApplyAsOf}
+            className="rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--text)] hover:border-[var(--accent)] cursor-pointer"
+          >
+            Apply
+          </button>
+          {asOf && (
+            <button
+              type="button"
+              onClick={() => {
+                setAsOfDraft("");
+                setAsOf(null);
+              }}
+              className="rounded-md px-2 py-1 text-[11px] font-medium text-amber-300 hover:bg-amber-500/15 cursor-pointer"
+            >
+              Return to Live
+            </button>
+          )}
+        </div>
+        {asOf ? (
+          <span className="rounded bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-300">
+            HISTORICAL VIEW · AS_OF &quot;{asOf}&quot;
+          </span>
+        ) : (
+          <span className="text-[11px] text-[var(--muted)]">Showing live head state</span>
+        )}
       </div>
 
       {/* KPI cards across all 4 memory layers + conflicts */}
@@ -455,6 +581,46 @@ export function MemoryPanel({
                 {c.reason && (
                   <div className="text-[11px] text-[var(--muted)]">{c.reason}</div>
                 )}
+                {c.resolution === "unresolved" && c.koid && !asOf && (
+                  <div className="border-t border-[var(--border)] pt-2.5 space-y-2">
+                    <input
+                      type="text"
+                      value={rationaleByKoid[c.koid] ?? ""}
+                      onChange={(e) =>
+                        setRationaleByKoid((prev) => ({
+                          ...prev,
+                          [c.koid]: e.target.value,
+                        }))
+                      }
+                      placeholder="Required rationale for resolving this conflict..."
+                      aria-label={`Resolution rationale for ${c.koid}`}
+                      className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-[11px] text-[var(--text-strong)] placeholder:text-[var(--muted)] focus:border-[var(--accent)] focus:outline-none"
+                    />
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(
+                        [
+                          ["resolved_a_preferred", "Prefer A"],
+                          ["resolved_b_preferred", "Prefer B"],
+                          ["resolved_both_valid", "Both Valid"],
+                          ["by_authority", "By Authority"],
+                        ] as const
+                      ).map(([decision, label]) => (
+                        <button
+                          key={decision}
+                          type="button"
+                          disabled={resolvingKoid === c.koid}
+                          onClick={() =>
+                            void handleResolveConflict(c.koid, decision)
+                          }
+                          className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--text)] hover:border-[var(--accent)] disabled:opacity-50 cursor-pointer"
+                        >
+                          <CheckCircle2 className="h-3 w-3 text-emerald-400" />
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             ))
           )}
@@ -465,7 +631,7 @@ export function MemoryPanel({
             <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-8 text-center text-xs text-[var(--muted)]">
               {loading
                 ? "Loading agent memories..."
-                : "No memories match this filter. Store memories via MCP `remember` / `record_experience` or CREATE Memory statements."}
+                : "No memories match this filter. Store memories via MCP remember / record_experience or CREATE Memory statements."}
             </div>
           ) : (
             visibleMemories.slice(0, 100).map((m, idx) => (

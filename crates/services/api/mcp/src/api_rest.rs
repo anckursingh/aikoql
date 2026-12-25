@@ -1051,6 +1051,14 @@ fn route_inner(
             need_auth()?;
             tool_find_conflicts(k, &args(), db_path)
         }
+        ("POST", "/api/v1/conflicts/resolve") => {
+            need_auth()?;
+            crate::tools::tool_resolve_conflict(k, &args())
+        }
+        ("POST", "/api/v1/conflicts/resolve-by-authority") => {
+            need_auth()?;
+            crate::tools::tool_resolve_conflict_by_authority(k, &args())
+        }
         ("POST", "/api/v1/agent/find-stale") => {
             need_auth()?;
             tool_find_stale(k, &args(), db_path)
