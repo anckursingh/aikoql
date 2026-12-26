@@ -1584,7 +1584,17 @@ pub(crate) fn tool_ontology_edit(k: &Kernel, args: &crate::J) -> Result<crate::J
             "message": d.to_string(),
         }));
     }
-    let valid = def.validate().is_ok()
+    let validate_err = def.validate().err().map(|e| e.to_string());
+    if let Some(ref msg) = validate_err {
+        diagnostics.push(serde_json::json!({
+            "code": "ONT-VAL-001",
+            "severity": "error",
+            "section": "definition",
+            "element": serde_json::Value::Null,
+            "message": msg,
+        }));
+    }
+    let valid = validate_err.is_none()
         && !source_diags
             .iter()
             .any(|d| d.severity() == aikoql_kernel::knowledge::diagnostics::Severity::Error);

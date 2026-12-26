@@ -9,10 +9,13 @@ import {
   Award,
   FileCode2,
   Upload,
+  PenSquare,
+  RotateCcw,
 } from "lucide-react";
 import { ApiError, apiGet, apiPost } from "@/lib/api";
 import { downloadText } from "@/lib/utils";
 import { DataTable } from "@/components/DataTable";
+import { OntologyEditor } from "./OntologyEditor";
 
 interface LossEntry {
   path?: string;
@@ -269,6 +272,53 @@ export function OntologyPanel({ tenant, onNotify }: OntologyPanelProps) {
     : Array.isArray(ontology.relationships)
     ? (ontology.relationships as Record<string, unknown>[])
     : [];
+
+  const [rollingBack, setRollingBack] = useState<number | null>(null);
+
+  const activeVersion =
+    typeof ontology.version === "number" ? ontology.version : null;
+  const activeKoid =
+    typeof ontology.koid === "string"
+      ? ontology.koid
+      : typeof obj.koid === "string"
+        ? obj.koid
+        : null;
+  const activeSource =
+    typeof obj.source === "string"
+      ? obj.source
+      : typeof ontology.source === "string"
+        ? ontology.source
+        : null;
+
+  const rollbackTo = async (toVersion: number) => {
+    if (activeVersion === null) return;
+    if (
+      !window.confirm(
+        `Reinstate ontology v${toVersion} as a new revision (current: v${activeVersion})?`
+      )
+    ) {
+      return;
+    }
+    setRollingBack(toVersion);
+    try {
+      const body: Record<string, unknown> = {
+        to_version: toVersion,
+        expected_version: activeVersion,
+        rationale: `Rollback to v${toVersion} from Studio Next`,
+      };
+      if (tenant) body.tenant = tenant;
+      await apiPost("/api/v1/ontology/rollback", body);
+      onNotify("success", `Rolled back to ontology v${toVersion}`);
+      await Promise.all([load(), loadHistoryAndCerts()]);
+    } catch (err) {
+      onNotify(
+        "error",
+        err instanceof Error ? err.message : "Rollback failed"
+      );
+    } finally {
+      setRollingBack(null);
+    }
+  };
 
   const noActiveOntology =
     raw !== null &&
@@ -699,9 +749,10 @@ export function OntologyPanel({ tenant, onNotify }: OntologyPanelProps) {
         </div>
       </div>
 
-      <Tabs.Root defaultValue="classes" className="space-y-3">
+      <Tabs.Root defaultValue="editor" className="space-y-3">
         <Tabs.List className="flex flex-wrap gap-1 border-b border-[var(--border)]">
           {[
+            { value: "editor", label: "Editor", icon: PenSquare },
             { value: "classes", label: `Classes (${classes.length})` },
             {
               value: "relationships",
@@ -734,6 +785,21 @@ export function OntologyPanel({ tenant, onNotify }: OntologyPanelProps) {
           })}
         </Tabs.List>
 
+        <Tabs.Content value="editor">
+          <OntologyEditor
+            tenant={tenant}
+            activeVersion={activeVersion}
+            activeKoid={activeKoid}
+            activeSource={activeSource}
+            ontologyProps={ontologyProps}
+            onPublished={() => {
+              void load();
+              void loadHistoryAndCerts();
+            }}
+            onNotify={onNotify}
+          />
+        </Tabs.Content>
+
         <Tabs.Content value="classes">
           <DataTable
             rows={classes}
@@ -752,7 +818,28 @@ export function OntologyPanel({ tenant, onNotify }: OntologyPanelProps) {
           />
         </Tabs.Content>
 
-        <Tabs.Content value="history">
+        <Tabs.Content value="history" className="space-y-3">
+          {activeVersion !== null && historyRows.length > 1 && (
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 text-xs">
+              <RotateCcw className="h-3.5 w-3.5 text-[var(--muted)]" />
+              <span className="font-medium text-[var(--text)]">Quick rollback:</span>
+              {historyRows
+                .map((r) => (typeof r.version === "number" ? r.version : null))
+                .filter((v): v is number => v !== null && v !== activeVersion)
+                .slice(0, 6)
+                .map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    disabled={rollingBack !== null}
+                    onClick={() => void rollbackTo(v)}
+                    className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1 font-mono text-[11px] text-[var(--text-strong)] hover:border-[var(--accent)] disabled:opacity-45 cursor-pointer"
+                  >
+                    {rollingBack === v ? `Restoring v${v}...` : `Restore v${v}`}
+                  </button>
+                ))}
+            </div>
+          )}
           <DataTable
             rows={historyRows}
             exportName="ontology-history"
