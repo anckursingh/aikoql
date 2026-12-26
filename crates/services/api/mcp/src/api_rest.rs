@@ -162,17 +162,39 @@ pub fn route_v1(
             } else if msg.contains("VERSION_CONFLICT")
                 || msg.starts_with(crate::tools::ingestion::STILL_PROCESSING)
                 || msg.starts_with(crate::tools::ingestion::INTERRUPTED)
+                || (msg.starts_with("target class '") && msg.ends_with("' already exists"))
+                || (msg.starts_with("rename_class '")
+                    && msg.contains("collides with existing relationship"))
             {
                 409
+            } else if msg.starts_with("saving Rust sources") {
+                422
             } else if msg.contains("missing")
                 || msg.contains("bad")
                 || msg.contains("unsupported mime type")
                 || aikoql_ingestion::is_limit_error(&msg)
                 || msg.starts_with("invalid ontology")
+                || msg.starts_with("INVALID_OBJECT:")
+                || msg.starts_with("missing argument:")
+                || msg.starts_with("invalid argument:")
+                || msg.starts_with("operations must be a list of")
+                || msg.starts_with("unknown ontology edit operation '")
+                || msg.starts_with("invalid cardinality '")
+                || msg.starts_with("invalid term status '")
+                || msg.starts_with("upsert_term ")
+                || msg.starts_with("set_identity requires ")
+                || msg.starts_with("to_version must name an earlier version than the current ")
+                || msg.starts_with("max_count must be ")
+                || msg.starts_with("max_count exceeds ")
                 || msg.starts_with("expected_version required")
             {
                 400
-            } else if msg.contains("not found") || msg.contains("NotFound") || msg == "Not Found" {
+            } else if msg.contains("not found")
+                || msg.contains("NotFound")
+                || msg == "Not Found"
+                || (msg.starts_with("version ")
+                    && msg.ends_with(" of this ontology does not exist"))
+            {
                 404
             } else if msg.contains("AccessDenied")
                 || msg.contains("login")
@@ -586,6 +608,36 @@ fn route_inner(
                 _ => "refused",
             };
             crate::audit::audit_log(db_path, &caller.name, "intelligence_ask", outcome, "");
+            result
+        }
+        ("POST", "/api/v1/intelligence/verify") => {
+            need_auth()?;
+            let caller = intelligence_subject()?;
+            let input = intelligence_request_body(body)?;
+            let result = crate::intelligence::verify_and_cache_query(k, &caller, &input);
+            let outcome = if result.is_ok() {
+                "verified"
+            } else {
+                "refused"
+            };
+            crate::audit::audit_log(db_path, &caller.name, "intelligence_verify", outcome, "");
+            result
+        }
+        ("GET", "/api/v1/intelligence/policy") => {
+            need_auth()?;
+            let caller = intelligence_subject()?;
+            crate::intelligence::get_tenant_llm_policy(k, &caller)
+        }
+        ("PUT", "/api/v1/intelligence/policy") => {
+            need_auth()?;
+            let caller = intelligence_subject()?;
+            if !caller.roles.iter().any(|r| r == "admin") {
+                return Err("forbidden: admin role required to update tenant LLM policy".into());
+            }
+            let input = intelligence_request_body(body)?;
+            let result = crate::intelligence::set_tenant_llm_policy(k, &caller, &input);
+            let outcome = if result.is_ok() { "updated" } else { "refused" };
+            crate::audit::audit_log(db_path, &caller.name, "intelligence_policy", outcome, "");
             result
         }
         ("GET", "/api/v1/chat/status") => {

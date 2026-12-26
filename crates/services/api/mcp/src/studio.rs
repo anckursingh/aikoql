@@ -997,6 +997,8 @@ pub(crate) const FABRIC_JS: &str = include_str!("../assets/studio/fabric.js");
 pub(crate) const STUDIO_NEXT_HTML: &str = include_str!("../assets/studio-next/index.html");
 pub(crate) const STUDIO_NEXT_JS: &str = include_str!("../assets/studio-next/assets/app.js");
 pub(crate) const STUDIO_NEXT_CSS: &str = include_str!("../assets/studio-next/assets/app.css");
+pub(crate) const STUDIO_NEXT_ASK_WIDGET_JS: &str =
+    include_str!("../assets/studio-next/ask-widget.js");
 
 /// Headers for the Studio page itself (`GET /` and `/studio`). Everything the
 /// page loads is same-origin (vendored scripts, `/api/*`), so scripts and

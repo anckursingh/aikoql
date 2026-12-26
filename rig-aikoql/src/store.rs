@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::io;
 
-const TYPE: &str = "rig_document";
+const DEFAULT_TYPE: &str = "rig_document";
 const MAX_RESULTS: u64 = 100;
 
 /// Rig result payload. The first matching hit carries the query-level graph context.
@@ -39,6 +39,7 @@ pub struct AikoqlLink {
 pub struct AikoqlVectorStore {
     client: Client,
     model: String,
+    type_name: String,
     tenant: Option<String>,
     tags: Vec<String>,
 }
@@ -74,9 +75,21 @@ impl AikoqlVectorStore {
         Self {
             client,
             model: embedding_model.into(),
+            type_name: DEFAULT_TYPE.to_owned(),
             tenant: None,
             tags: Vec::new(),
         }
+    }
+
+    /// Override the AIKOQL record `type_name` (defaults to `"rig_document"`).
+    pub fn with_type_name(mut self, type_name: impl Into<String>) -> Self {
+        self.type_name = type_name.into();
+        self
+    }
+
+    /// Return the configured AIKOQL record `type_name`.
+    pub fn type_name(&self) -> &str {
+        &self.type_name
     }
 
     /// Bind application-side tenant hints to the authenticated session's tenant.
@@ -118,6 +131,9 @@ impl AikoqlVectorStore {
         embedding: &Embedding,
         links: &[AikoqlLink],
     ) -> Result<Value, VectorStoreError> {
+        if self.type_name.trim().is_empty() {
+            return Err(invalid("a non-empty type name is required"));
+        }
         if self.model.trim().is_empty()
             || embedding.vec.is_empty()
             || !embedding.vec.iter().all(|v| (*v as f32).is_finite())
@@ -135,7 +151,7 @@ impl AikoqlVectorStore {
             ));
         }
         let mut args = json!({
-            "type_name": TYPE,
+            "type_name": self.type_name,
             "properties": {"rig_document": serde_json::to_string(document)?,
                            "text": embedding.document, "rig_tags": self.tags},
             "tags": self.tags,
@@ -231,6 +247,9 @@ impl AikoqlVectorStore {
         {
             return Err(invalid("unsupported filter or tenant outside this store"));
         }
+        if self.type_name.trim().is_empty() {
+            return Err(invalid("a non-empty type name is required"));
+        }
         if self.model.trim().is_empty()
             || !(1..=MAX_RESULTS).contains(&req.samples())
             || req
@@ -246,8 +265,10 @@ impl AikoqlVectorStore {
         } else {
             MAX_RESULTS
         };
-        Ok(json!({"text":req.query(),"k":candidates,"type_name":TYPE,
-                  "embedding_model":self.model,"route":filter.route.unwrap_or(AikoqlRoute::Auto)}))
+        Ok(
+            json!({"text":req.query(),"k":candidates,"type_name":self.type_name,
+                  "embedding_model":self.model,"route":filter.route.unwrap_or(AikoqlRoute::Auto)}),
+        )
     }
 
     async fn ranked_hit(

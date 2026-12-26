@@ -9,10 +9,21 @@ import {
   Award,
   FileCode2,
   Upload,
+  PenSquare,
+  RotateCcw,
 } from "lucide-react";
-import { apiGet, apiPost } from "@/lib/api";
+import { ApiError, apiGet, apiPost } from "@/lib/api";
 import { downloadText } from "@/lib/utils";
 import { DataTable } from "@/components/DataTable";
+import { OntologyEditor } from "./OntologyEditor";
+
+interface LossEntry {
+  path?: string;
+  construct?: string;
+  disposition?: string;
+  reason_code?: string;
+  explanation?: string;
+}
 
 interface OntologyPanelProps {
   tenant: string;
@@ -39,12 +50,17 @@ export function OntologyPanel({ tenant, onNotify }: OntologyPanelProps) {
 
   const [exportFormat, setExportFormat] = useState<string>("odcs_3_1");
   const [exportSyntax, setExportSyntax] = useState<"json" | "yaml">("yaml");
+  const [allowDrop, setAllowDrop] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [exportPreview, setExportPreview] = useState<{
     format: string;
     syntax: string;
     content: string;
+    losses: LossEntry[];
   } | null>(null);
+  const [exportRefusedLosses, setExportRefusedLosses] = useState<
+    LossEntry[] | null
+  >(null);
 
   const [historyRows, setHistoryRows] = useState<Record<string, unknown>[]>([]);
   const [certRows, setCertRows] = useState<Record<string, unknown>[]>([]);
@@ -108,6 +124,7 @@ export function OntologyPanel({ tenant, onNotify }: OntologyPanelProps) {
   useEffect(() => {
     setValidation(null);
     setExportPreview(null);
+    setExportRefusedLosses(null);
     setImportResult(null);
     load();
     loadHistoryAndCerts();
@@ -132,14 +149,26 @@ export function OntologyPanel({ tenant, onNotify }: OntologyPanelProps) {
     }
   };
 
-  const runExport = async () => {
+  const extractLosses = (obj: unknown): LossEntry[] => {
+    if (!obj || typeof obj !== "object") return [];
+    const report = (obj as Record<string, unknown>).report;
+    if (!report || typeof report !== "object") return [];
+    const losses = (report as Record<string, unknown>).losses;
+    return Array.isArray(losses) ? (losses as LossEntry[]) : [];
+  };
+
+  const runExport = async (dropOverride?: boolean) => {
+    const drop = dropOverride ?? allowDrop;
+    if (dropOverride) setAllowDrop(true);
     setExporting(true);
+    setExportRefusedLosses(null);
     try {
       const syntax = selectedFmtMeta.supportsYaml ? exportSyntax : "json";
       const body: Record<string, unknown> = {
         format: exportFormat,
         syntax,
         allow_approximation: true,
+        allow_drop: drop,
       };
       if (tenant) body.tenant = tenant;
       const res = await apiPost<Record<string, unknown>>(
@@ -155,9 +184,27 @@ export function OntologyPanel({ tenant, onNotify }: OntologyPanelProps) {
             : typeof payload.text === "string"
               ? payload.text
               : JSON.stringify(payload.document ?? payload, null, 2);
-      setExportPreview({ format: exportFormat, syntax, content });
-      onNotify("success", `Exported ${selectedFmtMeta.label} (${syntax})`);
+      const losses = extractLosses(payload);
+      setExportPreview({ format: exportFormat, syntax, content, losses });
+      onNotify(
+        "success",
+        losses.length > 0
+          ? `Exported ${selectedFmtMeta.label} (${syntax}) with ${losses.length} reported loss(es)`
+          : `Exported ${selectedFmtMeta.label} (${syntax})`
+      );
     } catch (err) {
+      if (err instanceof ApiError && err.status === 422) {
+        const losses = extractLosses(err.body);
+        if (losses.length > 0) {
+          setExportPreview(null);
+          setExportRefusedLosses(losses);
+          onNotify(
+            "error",
+            `${selectedFmtMeta.label} export would drop ${losses.length} field(s) — review below or enable "Allow drop"`
+          );
+          return;
+        }
+      }
       onNotify(
         "error",
         err instanceof Error ? err.message : "Interchange export failed"
@@ -208,13 +255,66 @@ export function OntologyPanel({ tenant, onNotify }: OntologyPanelProps) {
     obj.ontology && typeof obj.ontology === "object"
       ? (obj.ontology as Record<string, unknown>)
       : obj;
+  const ontologyProps =
+    ontology.properties &&
+    typeof ontology.properties === "object" &&
+    !Array.isArray(ontology.properties)
+      ? (ontology.properties as Record<string, unknown>)
+      : ontology;
 
-  const classes = Array.isArray(ontology.classes)
+  const classes = Array.isArray(ontologyProps.classes)
+    ? (ontologyProps.classes as Record<string, unknown>[])
+    : Array.isArray(ontology.classes)
     ? (ontology.classes as Record<string, unknown>[])
     : [];
-  const relationships = Array.isArray(ontology.relationships)
+  const relationships = Array.isArray(ontologyProps.relationships)
+    ? (ontologyProps.relationships as Record<string, unknown>[])
+    : Array.isArray(ontology.relationships)
     ? (ontology.relationships as Record<string, unknown>[])
     : [];
+
+  const [rollingBack, setRollingBack] = useState<number | null>(null);
+
+  const activeVersion =
+    typeof ontology.version === "number" ? ontology.version : null;
+  const activeKoid =
+    typeof ontology.koid === "string"
+      ? ontology.koid
+      : typeof obj.koid === "string"
+        ? obj.koid
+        : null;
+  const activeSource =
+    typeof obj.source === "string"
+      ? obj.source
+      : typeof ontology.source === "string"
+        ? ontology.source
+        : null;
+
+  const [pendingRollback, setPendingRollback] = useState<number | null>(null);
+
+  const rollbackTo = async (toVersion: number) => {
+    if (activeVersion === null) return;
+    setPendingRollback(null);
+    setRollingBack(toVersion);
+    try {
+      const body: Record<string, unknown> = {
+        to_version: toVersion,
+        expected_version: activeVersion,
+        rationale: `Rollback to v${toVersion} from Studio Next`,
+      };
+      if (tenant) body.tenant = tenant;
+      await apiPost("/api/v1/ontology/rollback", body);
+      onNotify("success", `Rolled back to ontology v${toVersion}`);
+      await Promise.all([load(), loadHistoryAndCerts()]);
+    } catch (err) {
+      onNotify(
+        "error",
+        err instanceof Error ? err.message : "Rollback failed"
+      );
+    } finally {
+      setRollingBack(null);
+    }
+  };
 
   const noActiveOntology =
     raw !== null &&
@@ -288,6 +388,8 @@ export function OntologyPanel({ tenant, onNotify }: OntologyPanelProps) {
           onChange={(e) => {
             const next = e.target.value;
             setExportFormat(next);
+            setExportPreview(null);
+            setExportRefusedLosses(null);
             const meta = EXPORT_FORMATS.find((f) => f.id === next);
             if (!meta?.supportsYaml) setExportSyntax("json");
           }}
@@ -303,24 +405,77 @@ export function OntologyPanel({ tenant, onNotify }: OntologyPanelProps) {
           <select
             aria-label="Export syntax"
             value={exportSyntax}
-            onChange={(e) =>
-              setExportSyntax(e.target.value === "yaml" ? "yaml" : "json")
-            }
+            onChange={(e) => {
+              setExportSyntax(e.target.value === "yaml" ? "yaml" : "json");
+              setExportPreview(null);
+              setExportRefusedLosses(null);
+            }}
             className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-1 text-xs text-[var(--text-strong)]"
           >
             <option value="yaml">YAML</option>
             <option value="json">JSON</option>
           </select>
         )}
+        <label className="inline-flex items-center gap-1.5 text-xs text-[var(--muted)] cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={allowDrop}
+            onChange={(e) => setAllowDrop(e.target.checked)}
+            className="h-3.5 w-3.5 rounded border-[var(--border)] accent-[var(--purple)]"
+          />
+          Allow drop
+        </label>
         <button
           type="button"
-          onClick={runExport}
+          onClick={() => void runExport()}
           disabled={exporting}
           className="rounded-md bg-[var(--purple-soft)] px-3 py-1 text-xs font-semibold text-[var(--purple)] hover:opacity-90 cursor-pointer disabled:opacity-50"
         >
           {exporting ? "Exporting..." : "Preview Export"}
         </button>
       </div>
+
+      {exportRefusedLosses && (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 text-xs space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 font-semibold text-amber-800 dark:text-amber-300">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>
+                {selectedFmtMeta.label} export would drop{" "}
+                {exportRefusedLosses.length} unmapped field
+                {exportRefusedLosses.length === 1 ? "" : "s"}
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={exporting}
+                onClick={() => void runExport(true)}
+                className="rounded-md bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-700 cursor-pointer disabled:opacity-50"
+              >
+                Export anyway (allow drop)
+              </button>
+              <button
+                type="button"
+                onClick={() => setExportRefusedLosses(null)}
+                className="text-[11px] text-[var(--muted)] hover:text-[var(--text-strong)] cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+          <ul className="max-h-40 overflow-auto space-y-1 rounded-md border border-amber-500/25 bg-[var(--bg)] p-2.5 font-mono text-[11px] text-[var(--text)]">
+            {exportRefusedLosses.map((loss, idx) => (
+              <li key={`${loss.path ?? idx}-${idx}`} className="break-words">
+                <span className="font-semibold text-amber-700 dark:text-amber-300">
+                  {loss.path ?? loss.construct ?? "field"}
+                </span>
+                {loss.explanation ? ` — ${loss.explanation}` : ""}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {exportPreview && (
         <div className="overflow-hidden rounded-xl border border-[var(--purple)]/40 bg-[var(--surface)]">
@@ -353,6 +508,23 @@ export function OntologyPanel({ tenant, onNotify }: OntologyPanelProps) {
               </button>
             </div>
           </div>
+          {exportPreview.losses.length > 0 && (
+            <details className="border-b border-[var(--border)] bg-amber-500/10 px-3.5 py-1.5 text-[11px] text-amber-800 dark:text-amber-300">
+              <summary className="cursor-pointer font-medium">
+                {exportPreview.losses.length} field
+                {exportPreview.losses.length === 1 ? "" : "s"} dropped /
+                approximated in this export
+              </summary>
+              <ul className="mt-1.5 max-h-32 overflow-auto space-y-0.5 pb-1 font-mono text-[10px]">
+                {exportPreview.losses.map((loss, idx) => (
+                  <li key={`${loss.path ?? idx}-${idx}`} className="break-words">
+                    {loss.path ?? loss.construct ?? "field"}
+                    {loss.explanation ? ` — ${loss.explanation}` : ""}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
           <pre className="max-h-72 overflow-auto bg-[var(--bg)] p-3.5 font-mono text-xs text-[var(--text)]">
             {exportPreview.content}
           </pre>
@@ -573,9 +745,10 @@ export function OntologyPanel({ tenant, onNotify }: OntologyPanelProps) {
         </div>
       </div>
 
-      <Tabs.Root defaultValue="classes" className="space-y-3">
+      <Tabs.Root defaultValue="editor" className="space-y-3">
         <Tabs.List className="flex flex-wrap gap-1 border-b border-[var(--border)]">
           {[
+            { value: "editor", label: "Editor", icon: PenSquare },
             { value: "classes", label: `Classes (${classes.length})` },
             {
               value: "relationships",
@@ -608,6 +781,21 @@ export function OntologyPanel({ tenant, onNotify }: OntologyPanelProps) {
           })}
         </Tabs.List>
 
+        <Tabs.Content value="editor">
+          <OntologyEditor
+            tenant={tenant}
+            activeVersion={activeVersion}
+            activeKoid={activeKoid}
+            activeSource={activeSource}
+            ontologyProps={ontologyProps}
+            onPublished={() => {
+              void load();
+              void loadHistoryAndCerts();
+            }}
+            onNotify={onNotify}
+          />
+        </Tabs.Content>
+
         <Tabs.Content value="classes">
           <DataTable
             rows={classes}
@@ -626,7 +814,54 @@ export function OntologyPanel({ tenant, onNotify }: OntologyPanelProps) {
           />
         </Tabs.Content>
 
-        <Tabs.Content value="history">
+        <Tabs.Content value="history" className="space-y-3">
+          {activeVersion !== null && historyRows.length > 1 && (
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 text-xs">
+              <RotateCcw className="h-3.5 w-3.5 text-[var(--muted)]" />
+              <span className="font-medium text-[var(--text)]">Quick rollback:</span>
+              {historyRows
+                .map((r) => (typeof r.version === "number" ? r.version : null))
+                .filter((v): v is number => v !== null && v !== activeVersion)
+                .slice(0, 6)
+                .map((v) =>
+                  pendingRollback === v ? (
+                    <span
+                      key={v}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/45 bg-amber-500/10 px-2 py-1"
+                    >
+                      <span className="font-mono text-[11px] text-amber-500">
+                        Reinstate v{v}?
+                      </span>
+                      <button
+                        type="button"
+                        disabled={rollingBack !== null}
+                        onClick={() => void rollbackTo(v)}
+                        className="rounded bg-amber-500 px-2 py-0.5 text-[10px] font-semibold text-black hover:bg-amber-400 cursor-pointer"
+                      >
+                        Confirm
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPendingRollback(null)}
+                        className="rounded border border-[var(--border)] px-1.5 py-0.5 text-[10px] text-[var(--muted)] hover:text-[var(--text-strong)] cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </span>
+                  ) : (
+                    <button
+                      key={v}
+                      type="button"
+                      disabled={rollingBack !== null}
+                      onClick={() => setPendingRollback(v)}
+                      className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1 font-mono text-[11px] text-[var(--text-strong)] hover:border-[var(--accent)] disabled:opacity-45 cursor-pointer"
+                    >
+                      {rollingBack === v ? `Restoring v${v}...` : `Restore v${v}`}
+                    </button>
+                  )
+                )}
+            </div>
+          )}
           <DataTable
             rows={historyRows}
             exportName="ontology-history"

@@ -1250,13 +1250,42 @@ fn ontology_search_json(def: &aikoql_kernel::OntologyDef, query: &str) -> J {
         .map(|d| d.id.clone())
         .collect();
     dimensions.sort();
-    let mut terms: Vec<String> = def
-        .terms
+    let mut terms_matched = Vec::new();
+    let mut alias_classes = std::collections::BTreeSet::new();
+    for t in &def.terms {
+        let matched = hits(&t.id)
+            || hits(&t.label)
+            || t.description.as_deref().is_some_and(hits)
+            || t.aliases.iter().any(|a| hits(&a.text));
+        if matched {
+            terms_matched.push(t.id.clone());
+            if matches!(
+                t.status,
+                aikoql_kernel::knowledge::definitions::DefinitionStatus::Certified
+                    | aikoql_kernel::knowledge::definitions::DefinitionStatus::Published
+            ) {
+                if let aikoql_kernel::knowledge::definitions::SemanticRef::Class(ref cname) =
+                    t.refers_to
+                {
+                    alias_classes.insert(cname.clone());
+                }
+            }
+        }
+    }
+    terms_matched.sort();
+    let terms = terms_matched;
+    let existing_classes: std::collections::BTreeSet<String> = classes
         .iter()
-        .filter(|t| hits(&t.id) || hits(&t.label))
-        .map(|t| t.id.clone())
+        .filter_map(|c| c["class"].as_str().map(str::to_string))
         .collect();
-    terms.sort();
+    for cname in alias_classes {
+        if !existing_classes.contains(&cname) {
+            if let Some(c) = def.classes.get(&cname) {
+                classes.push(json!({"class": c.name, "description": c.description}));
+            }
+        }
+    }
+    classes.sort_by(|a, b| a["class"].as_str().cmp(&b["class"].as_str()));
     let sources: Vec<String> = def
         .mappings
         .iter()
@@ -2255,5 +2284,92 @@ mod ontology_context_tests {
         assert!(paths
             .iter()
             .any(|p| p["kind"] == "relationship" && p["edges"][0] == "in_postal_area"));
+    }
+
+    #[test]
+    fn ontology_search_matches_term_aliases_and_respects_status() {
+        use aikoql_kernel::knowledge::definitions::{
+            DefinitionStatus, SemanticRef, TermAlias, TermDef,
+        };
+        let mut def = two_class_def();
+        def.terms.push(TermDef {
+            id: "term_inspection".into(),
+            label: "Audit".into(),
+            aliases: vec![
+                TermAlias {
+                    text: "Health Check".into(),
+                    locale: None,
+                    preferred: false,
+                    source: None,
+                },
+                TermAlias {
+                    text: "Food Safety Visit".into(),
+                    locale: None,
+                    preferred: false,
+                    source: None,
+                },
+            ],
+            description: Some("Official municipal hygiene verification".into()),
+            refers_to: SemanticRef::Class("RestaurantInspection".into()),
+            locale: None,
+            domain: None,
+            evidence_refs: vec![],
+            status: DefinitionStatus::Published,
+        });
+        def.terms.push(TermDef {
+            id: "term_draft_area".into(),
+            label: "Zip".into(),
+            aliases: vec![TermAlias {
+                text: "SecretDraftAlias".into(),
+                locale: None,
+                preferred: false,
+                source: None,
+            }],
+            description: None,
+            refers_to: SemanticRef::Class("PostalArea".into()),
+            locale: None,
+            domain: None,
+            evidence_refs: vec![],
+            status: DefinitionStatus::Draft,
+        });
+
+        // Case-insensitive alias match surfaces both term and published class.
+        let r = super::ontology_search_json(&def, "health check");
+        assert_eq!(r["terms"], serde_json::json!(["term_inspection"]));
+        assert_eq!(
+            r["classes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| c["class"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            vec!["RestaurantInspection"]
+        );
+
+        // Description match also surfaces term and class.
+        let d = super::ontology_search_json(&def, "hygiene verification");
+        assert_eq!(d["terms"], serde_json::json!(["term_inspection"]));
+        assert_eq!(d["classes"].as_array().unwrap().len(), 1);
+        assert_eq!(d["classes"][0]["class"], "RestaurantInspection");
+
+        // No duplicate class when both class name and alias match.
+        let dup = super::ontology_search_json(&def, "restaurant");
+        let cls_names: Vec<&str> = dup["classes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["class"].as_str().unwrap())
+            .collect();
+        assert_eq!(cls_names, vec!["RestaurantInspection"]);
+
+        // Draft term is searchable in `terms` but must NOT surface into `classes`.
+        let draft = super::ontology_search_json(&def, "secretdraftalias");
+        assert_eq!(draft["terms"], serde_json::json!(["term_draft_area"]));
+        assert!(draft["classes"].as_array().unwrap().is_empty());
+
+        // Non-matching query returns empty sets.
+        let miss = super::ontology_search_json(&def, "zzz_no_such_synonym");
+        assert!(miss["terms"].as_array().unwrap().is_empty());
+        assert!(miss["classes"].as_array().unwrap().is_empty());
     }
 }

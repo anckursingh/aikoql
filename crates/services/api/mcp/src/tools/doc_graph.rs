@@ -1144,13 +1144,15 @@ pub(crate) fn tool_document_commit(k: &Kernel, args: &J, db_path: &str) -> Resul
     };
     let sha = sha_of(&ko)?;
     let artifact = format!("{db_path}.artifacts/{sha}");
-    if mime.contains("markdown")
-        || artifact.ends_with(".md")
-        || mime.contains("rust")
-        || artifact.ends_with(".rs")
-    {
-        return Err("saving Markdown and Rust sources into the knowledge graph is not supported yet (their compilers produce a different shape); ingest them as plain text instead".into());
+    let is_markdown = mime.contains("markdown") || mime == "text/md" || artifact.ends_with(".md");
+    if mime.contains("rust") || artifact.ends_with(".rs") {
+        return Err("saving Rust sources into the knowledge graph is not supported yet (their compiler produces a different shape); ingest them as plain text instead".into());
     }
+    let commit_mime = if is_markdown {
+        "text/plain".to_string()
+    } else {
+        mime.clone()
+    };
     if !std::path::Path::new(&artifact).exists() {
         return Err(format!("artifact not found: {artifact}"));
     }
@@ -1182,14 +1184,14 @@ pub(crate) fn tool_document_commit(k: &Kernel, args: &J, db_path: &str) -> Resul
         Some(Value::Int(n)) => *n,
         _ => 0,
     };
-    let (k2, db_path, mime) = (k.clone(), db_path.to_string(), mime);
+    let (k2, db_path) = (k.clone(), db_path.to_string());
     std::thread::spawn(move || {
         let _guard = guard;
         let result = (|| -> Result<J, String> {
             let (doc, cr, batches) = crate::tools::ingestion::compile_document_pipeline(
                 &db_path,
                 &sha,
-                &mime,
+                &commit_mime,
                 &artifact,
                 batches_total,
                 &sha, // the content hash: unambiguous across documents (a KOID minted a minute apart shares its first characters)
@@ -1690,15 +1692,45 @@ mod tests {
             )
             .unwrap();
         assert_eq!(graph_info(&ko)["status"], "not_saved");
-        // markdown is refused loudly, not half-saved
+        // markdown commits cleanly via the text/plain DocumentModel pipeline
         let md = tool_document_ingest(
             &k,
             &json!({"filename": "n.md", "mime_type": "text/markdown",
-            "content_base64": base64::engine::general_purpose::STANDARD.encode("# T\n\nbody")}),
+            "content_base64": base64::engine::general_purpose::STANDARD.encode("# Title\n\nPolicy body with SLA 99.95% uptime.")}),
             db.to_str().unwrap(),
         )
         .unwrap();
-        let e = tool_document_commit(&k, &json!({"koid": md["koid"]}), db.to_str().unwrap())
+        let md_koid = md["koid"].as_str().unwrap().to_string();
+        let started = tool_document_commit(&k, &json!({"koid": md_koid}), db.to_str().unwrap())
+            .expect("markdown commit should succeed");
+        assert_eq!(started["graph"]["status"], "saving");
+        let mut md_ko = None;
+        for _ in 0..100 {
+            let ko = k
+                .get(
+                    crate::KnowledgeContext::from(crate::Subject::with_roles("t", &["admin"])),
+                    &aikoql_kernel::KOID::from_hex(&md_koid).unwrap(),
+                )
+                .unwrap();
+            if graph_info(&ko)["status"] == "saved" {
+                md_ko = Some(ko);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let md_ko = md_ko.expect("markdown commit did not reach saved state");
+        assert_eq!(graph_info(&md_ko)["status"], "saved");
+        assert!(!live(&k, T_PAGE, None).is_empty());
+
+        // rust source is still refused loudly, not half-saved
+        let rs = tool_document_ingest(
+            &k,
+            &json!({"filename": "lib.rs", "mime_type": "text/x-rust",
+            "content_base64": base64::engine::general_purpose::STANDARD.encode("fn main() {}")}),
+            db.to_str().unwrap(),
+        )
+        .unwrap();
+        let e = tool_document_commit(&k, &json!({"koid": rs["koid"]}), db.to_str().unwrap())
             .unwrap_err();
         assert!(e.contains("not supported yet"), "{e}");
     }

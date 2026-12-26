@@ -1,6 +1,6 @@
 # rig-aikoql
 
-A Rig 0.46 vector store backed by an authenticated AIKOQL Rust SDK connection. The AIKOQL server must support routing on `find_similar`. The store searches records of type `rig_document`.
+A Rig 0.46 vector store backed by an authenticated AIKOQL Rust SDK connection. The AIKOQL server must support routing on `find_similar`. By default the store writes and searches records of type `rig_document`; override it with `.with_type_name("phone_file")` (must be non-empty) for domain-specific record types.
 
 Use the same model name for the supplied document embeddings and the server's
 query embedding configuration. Insert one embedding per document. Each
@@ -24,7 +24,8 @@ server-ranked, authorized candidates and can return fewer than requested.
 Other filter expressions return an error. The requested result limit is 1–100.
 
 The Rig tool is named `search_vector_store`. The lineage tool traverses one
-hop from an exact ID. Register the destructive erase tool separately if your
+hop from an exact ID (matching the server's routed graph traversal contract of
+`max_hops=1`). Register the destructive erase tool separately if your
 agent needs it. The example uses only the read tools. For retrieval ahead of
 every prompt, Rig also accepts the store through
 `.dynamic_context(samples, store)`.

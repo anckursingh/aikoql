@@ -9,7 +9,7 @@ import {
   AlertCircle,
   Download,
 } from "lucide-react";
-import { apiGet, apiPost, normalizeRows } from "@/lib/api";
+import { apiGet, apiPost, apiPut, normalizeRows } from "@/lib/api";
 import { downloadText } from "@/lib/utils";
 import { DataTable } from "@/components/DataTable";
 
@@ -224,30 +224,11 @@ export function AdminPanel({ onNotify }: AdminPanelProps) {
             emptyMessage="No users returned."
             onNotify={onNotify}
           />
+          <UserAccessEditor users={users} onSaved={() => void load()} onNotify={onNotify} />
         </Tabs.Content>
 
         <Tabs.Content value="audit" className="space-y-3">
-          <div className="flex justify-end">
-            <button
-              type="button"
-              onClick={() =>
-                downloadText(
-                  "aikoql-audit.json",
-                  JSON.stringify(auditRows, null, 2),
-                  "application/json"
-                )
-              }
-              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--text)] cursor-pointer"
-            >
-              <Download className="h-3.5 w-3.5" /> Download Audit JSON
-            </button>
-          </div>
-          <DataTable
-            rows={auditRows}
-            exportName="aikoql-audit"
-            emptyMessage="No audit entries returned."
-            onNotify={onNotify}
-          />
+          <AuditTabContent auditRows={auditRows} onNotify={onNotify} />
         </Tabs.Content>
 
         <Tabs.Content value="license">
@@ -263,6 +244,190 @@ export function AdminPanel({ onNotify }: AdminPanelProps) {
           </div>
         </Tabs.Content>
       </Tabs.Root>
+    </div>
+  );
+}
+
+function AuditTabContent({
+  auditRows,
+  onNotify,
+}: {
+  auditRows: Record<string, unknown>[];
+  onNotify: (kind: "info" | "success" | "error", msg: string) => void;
+}) {
+  const [search, setSearch] = useState("");
+  const [decision, setDecision] = useState<"all" | "allowed" | "denied">("all");
+
+  const filtered = auditRows.filter((row) => {
+    const raw = JSON.stringify(row).toLowerCase();
+    if (decision === "allowed" && !raw.includes('"allowed":true') && !raw.includes('"allow"')) {
+      return false;
+    }
+    if (decision === "denied" && !raw.includes('"allowed":false') && !raw.includes('"deny"')) {
+      return false;
+    }
+    if (search.trim() && !raw.includes(search.trim().toLowerCase())) return false;
+    return true;
+  });
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Filter by actor, action, resource..."
+            className="w-64 rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-xs text-[var(--text-strong)]"
+          />
+          <select
+            aria-label="Filter audit decision"
+            value={decision}
+            onChange={(e) => setDecision(e.target.value as "all" | "allowed" | "denied")}
+            className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-xs text-[var(--text-strong)]"
+          >
+            <option value="all">All decisions</option>
+            <option value="allowed">Allowed</option>
+            <option value="denied">Denied</option>
+          </select>
+          <span className="text-[11px] text-[var(--muted)]">
+            {filtered.length} / {auditRows.length} entries
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={() =>
+            downloadText(
+              "aikoql-audit.json",
+              JSON.stringify(filtered, null, 2),
+              "application/json"
+            )
+          }
+          className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--text)] cursor-pointer"
+        >
+          <Download className="h-3.5 w-3.5" /> Download Audit JSON
+        </button>
+      </div>
+      <DataTable
+        rows={filtered}
+        exportName="aikoql-audit"
+        emptyMessage="No audit entries match this filter."
+        onNotify={onNotify}
+      />
+    </div>
+  );
+}
+
+function UserAccessEditor({
+  users,
+  onSaved,
+  onNotify,
+}: {
+  users: Record<string, unknown>[];
+  onSaved: () => void;
+  onNotify: (kind: "info" | "success" | "error", msg: string) => void;
+}) {
+  const names = users
+    .map((u) => String(u.sub ?? u.username ?? u.user ?? ""))
+    .filter(Boolean);
+  const [target, setTarget] = useState(names[0] ?? "");
+  const [roles, setRoles] = useState("viewer");
+  const [tenants, setTenants] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const selected = target || names[0] || "";
+  if (names.length === 0) return null;
+
+  const saveRoles = async () => {
+    if (!selected) return;
+    setBusy(true);
+    try {
+      const list = roles
+        .split(",")
+        .map((r) => r.trim())
+        .filter(Boolean);
+      await apiPut(`/api/users/${encodeURIComponent(selected)}/roles`, {
+        roles: list,
+      });
+      onNotify("success", `Updated roles for ${selected}`);
+      onSaved();
+    } catch (err) {
+      onNotify("error", err instanceof Error ? err.message : "Failed to update roles");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveTenants = async () => {
+    if (!selected) return;
+    setBusy(true);
+    try {
+      const list = tenants
+        .split(",")
+        .map((t) => t.trim())
+        .filter(Boolean);
+      await apiPut(`/api/users/${encodeURIComponent(selected)}/tenants`, {
+        tenants: list,
+      });
+      onNotify("success", `Updated tenants for ${selected}`);
+      onSaved();
+    } catch (err) {
+      onNotify("error", err instanceof Error ? err.message : "Failed to update tenants");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-2.5 text-xs">
+      <div className="font-semibold text-[var(--text-strong)]">
+        Update User Roles &amp; Tenant Access
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <select
+          aria-label="Select user"
+          value={selected}
+          onChange={(e) => setTarget(e.target.value)}
+          className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-strong)]"
+        >
+          {names.map((n) => (
+            <option key={n} value={n}>
+              {n}
+            </option>
+          ))}
+        </select>
+        <input
+          type="text"
+          value={roles}
+          onChange={(e) => setRoles(e.target.value)}
+          placeholder="admin or viewer"
+          className="w-40 rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-strong)]"
+        />
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void saveRoles()}
+          className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-strong)] hover:border-[var(--accent)] disabled:opacity-45 cursor-pointer"
+        >
+          Save Roles
+        </button>
+        <input
+          type="text"
+          value={tenants}
+          onChange={(e) => setTenants(e.target.value)}
+          placeholder="Tenants (comma-sep)"
+          className="w-48 rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-strong)]"
+        />
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void saveTenants()}
+          className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-strong)] hover:border-[var(--accent)] disabled:opacity-45 cursor-pointer"
+        >
+          Save Tenants
+        </button>
+      </div>
     </div>
   );
 }

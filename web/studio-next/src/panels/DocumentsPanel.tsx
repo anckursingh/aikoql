@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
-import { RefreshCw, FileText, Play, CheckCircle2, Undo2 } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { RefreshCw, FileText, Play, CheckCircle2, Undo2, UploadCloud } from "lucide-react";
 import { apiGet, apiPost } from "@/lib/api";
 import { DataTable } from "@/components/DataTable";
 
@@ -17,6 +17,9 @@ export function DocumentsPanel({
   const [busy, setBusy] = useState<string | null>(null);
   const [selected, setSelected] = useState<Record<string, unknown> | null>(null);
   const [statusData, setStatusData] = useState<unknown>(null);
+  const [dragging, setDragging] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -40,6 +43,29 @@ export function DocumentsPanel({
   useEffect(() => {
     load();
   }, [load]);
+
+  const uploadFile = async (file: File) => {
+    setUploading(true);
+    try {
+      const buf = await file.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      let binary = "";
+      for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+      const content_base64 = btoa(binary);
+      const res = await apiPost<unknown>("/api/v1/documents", {
+        filename: file.name,
+        mime_type: file.type || "application/octet-stream",
+        content_base64,
+      });
+      setStatusData(res);
+      onNotify("success", `Uploaded ${file.name}`);
+      await load();
+    } catch (err) {
+      onNotify("error", err instanceof Error ? err.message : `Failed to upload ${file.name}`);
+    } finally {
+      setUploading(false);
+    }
+  };
 
   const checkStatus = async (doc: Record<string, unknown>) => {
     const koid = String(doc.koid ?? "");
@@ -107,6 +133,46 @@ export function DocumentsPanel({
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
           Refresh
         </button>
+      </div>
+
+      {/* Drag-and-drop upload zone */}
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragging(true);
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragging(false);
+          const f = e.dataTransfer.files?.[0];
+          if (f) void uploadFile(f);
+        }}
+        onClick={() => fileInputRef.current?.click()}
+        className={`flex flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed px-4 py-5 text-center transition cursor-pointer ${
+          dragging
+            ? "border-[var(--accent)] bg-[var(--accent)]/10"
+            : "border-[var(--border-strong)] bg-[var(--surface)] hover:border-[var(--accent)]/60"
+        }`}
+      >
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".pdf,.md,.markdown,.txt,.png,.jpg,.jpeg,.json,.csv"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) void uploadFile(f);
+            e.target.value = "";
+          }}
+        />
+        <UploadCloud className="h-5 w-5 text-[var(--accent)]" />
+        <div className="text-xs font-medium text-[var(--text-strong)]">
+          {uploading ? "Uploading document..." : "Drop a file here or click to upload"}
+        </div>
+        <div className="text-[11px] text-[var(--muted)]">
+          Supports PDF, Markdown, TXT, CSV, JSON, PNG, JPG — automatically indexed for Ask &amp; OCR
+        </div>
       </div>
 
       {docs.length > 0 && (

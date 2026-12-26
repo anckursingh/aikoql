@@ -359,10 +359,15 @@ pub(crate) fn retrieve_evidence(
         k: MAX_FACTS * 4,
         fusion: crate::helpers::parse_fusion(&json!({})),
     });
+    // Minimum retrieval score required to treat a hit as relevant evidence
+    // (filters near-zero noise hits so off-topic questions abstain cleanly).
+    const MIN_EVIDENCE_SCORE: f32 = 0.005;
     let hits = hits.map_err(|_| "AikoQL could not retrieve document evidence".to_string())?;
     let hits: Vec<_> = hits
         .into_iter()
-        .filter(|h| h.score > 0.0 && !h.ko.metadata.type_name.starts_with("aikoql:"))
+        .filter(|h| {
+            h.score >= MIN_EVIDENCE_SCORE && !h.ko.metadata.type_name.starts_with("aikoql:")
+        })
         .filter(|h| {
             ctx.tenant
                 .as_ref()

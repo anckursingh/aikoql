@@ -445,6 +445,12 @@ export function SourcesPanel({ tenant, onNotify }: SourcesPanelProps) {
           </p>
         </div>
         <div className="flex items-center gap-2">
+          <a
+            href="#/ontology"
+            className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--text-strong)] hover:border-[var(--accent)]"
+          >
+            Open in Ontology Editor
+          </a>
           <button
             type="button"
             onClick={() => openConnectModal()}

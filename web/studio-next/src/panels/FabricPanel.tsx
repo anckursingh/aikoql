@@ -16,11 +16,40 @@ import {
   Search,
   ArrowRight,
   X,
+  Cpu,
 } from "lucide-react";
 import { ApiError, apiGet, apiPost } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
-type FabricTab = "overview" | "catalog" | "products" | "query" | "audit";
+type FabricTab = "overview" | "catalog" | "products" | "query" | "plugins" | "audit";
+
+interface InsightCheckResult {
+  id?: string;
+  run_id?: string;
+  check_id?: string;
+  plugin_id?: string;
+  plugin_version?: string;
+  artifact_digest?: string;
+  resource_id?: string;
+  status?: string;
+  evidence?: Record<string, unknown>;
+  created_at?: string;
+}
+
+interface InsightFinding {
+  id?: string;
+  run_id?: string;
+  check_result_id?: string;
+  plugin_id?: string;
+  plugin_version?: string;
+  resource_id?: string;
+  field?: string;
+  severity?: string;
+  score?: number;
+  status?: string;
+  evidence?: Record<string, unknown>;
+  created_at?: string;
+}
 
 interface FabricOverview {
   tenant?: string;
@@ -179,6 +208,46 @@ export function FabricPanel({ tenant, onNotify }: Props) {
   >("all");
   const [auditSearch, setAuditSearch] = useState("");
 
+  // Plugin Plane (read-only evidence + allow-listed runner) state
+  const [pluginCandidateId, setPluginCandidateId] = useState("");
+  const pluginCandidateIdRef = useRef("");
+  pluginCandidateIdRef.current = pluginCandidateId;
+  const [checkResults, setCheckResults] = useState<InsightCheckResult[]>([]);
+  const [findings, setFindings] = useState<InsightFinding[]>([]);
+  const [availablePlugins, setAvailablePlugins] = useState<
+    {
+      id: string;
+      version: string;
+      name: string;
+      description: string;
+      mode: string;
+      default_field: string;
+    }[]
+  >([]);
+  const [pluginClasses, setPluginClasses] = useState<string[]>([
+    "Invoice",
+    "Customer",
+    "Album",
+    "Artist",
+    "Track",
+    "InvoiceLine",
+  ]);
+  const [selectedPluginId, setSelectedPluginId] = useState(
+    "anomaly-isolation-forest"
+  );
+  const [pluginTypeName, setPluginTypeName] = useState("Invoice");
+  const [pluginField, setPluginField] = useState("total");
+  const [pluginLimit, setPluginLimit] = useState("100");
+  const [pluginRunning, setPluginRunning] = useState(false);
+  const [pluginRunSummary, setPluginRunSummary] = useState<string | null>(null);
+  const [persistToCandidate, setPersistToCandidate] = useState(false);
+  const [pluginRunPersisted, setPluginRunPersisted] = useState<{
+    runId: string;
+    candidateId: string;
+    checks: number;
+    findings: number;
+  } | null>(null);
+
   // Separate version counters prevent tab loads from stranding query spinners
   // and enforce AGENTS.md §16 across tenant, tab, and selection switches.
   const tabVerRef = useRef(0);
@@ -218,6 +287,11 @@ export function FabricPanel({ tenant, onNotify }: Props) {
     setNewVersionInputs("");
     setAuditEntries([]);
     setAuditSearch("");
+    setCheckResults([]);
+    setFindings([]);
+    setPluginRunSummary(null);
+    setPluginRunPersisted(null);
+    setPluginRunning(false);
     setQEntity("District");
     setQReturn("district_name");
     setQDatasets([]);
@@ -281,6 +355,79 @@ export function FabricPanel({ tenant, onNotify }: Props) {
             throw new Error("Malformed data-products response from fabric service.");
           }
           setProducts(list);
+        } else if (targetTab === "plugins") {
+          const [plRes, ontRes] = await Promise.all([
+            apiGet<{
+              data?: {
+                plugins?: {
+                  id: string;
+                  version: string;
+                  name: string;
+                  description: string;
+                  mode: string;
+                  default_field: string;
+                }[];
+              };
+              plugins?: {
+                id: string;
+                version: string;
+                name: string;
+                description: string;
+                mode: string;
+                default_field: string;
+              }[];
+            }>("/fabric/v1/plugins", { skipAuthRedirect: true, headers }).catch(
+              () => null
+            ),
+            apiGet<{
+              data?: { properties?: { classes?: { name?: string }[] } };
+            }>(
+              `/api/v1/ontology${targetTenant ? `?tenant=${encodeURIComponent(targetTenant)}` : ""}`,
+              { skipAuthRedirect: true, headers }
+            ).catch(() => null),
+          ]);
+          if (tabVerRef.current !== ver) return;
+          const pluginsList = plRes?.data?.plugins ?? plRes?.plugins;
+          if (Array.isArray(pluginsList) && pluginsList.length > 0) {
+            setAvailablePlugins(pluginsList);
+          }
+          const classes = ontRes?.data?.properties?.classes;
+          if (Array.isArray(classes) && classes.length > 0) {
+            const names = classes
+              .map((c) => c?.name)
+              .filter((n): n is string => Boolean(n));
+            if (names.length > 0) setPluginClasses(names);
+          }
+          const cid = pluginCandidateIdRef.current.trim();
+          if (!cid) {
+            return;
+          }
+          const qs = `?candidate_id=${encodeURIComponent(cid)}`;
+          const [crRes, fRes] = await Promise.all([
+            apiGet<{ check_results?: InsightCheckResult[]; results?: InsightCheckResult[] }>(
+              `/fabric/v1/insights/check-results${qs}`,
+              { skipAuthRedirect: true, headers }
+            ),
+            apiGet<{ findings?: InsightFinding[] }>(
+              `/fabric/v1/insights/findings${qs}`,
+              { skipAuthRedirect: true, headers }
+            ),
+          ]);
+          if (tabVerRef.current !== ver) return;
+          const crList = Array.isArray(crRes)
+            ? (crRes as unknown as InsightCheckResult[])
+            : Array.isArray(crRes?.check_results)
+            ? crRes.check_results
+            : Array.isArray(crRes?.results)
+            ? crRes.results
+            : [];
+          const fList = Array.isArray(fRes)
+            ? (fRes as unknown as InsightFinding[])
+            : Array.isArray(fRes?.findings)
+            ? fRes.findings
+            : [];
+          setCheckResults(crList);
+          setFindings(fList);
         } else if (targetTab === "audit") {
           const data = await apiGet<{ entries?: AuditEntry[] }>(
             "/fabric/v1/audit?limit=100",
@@ -317,6 +464,120 @@ export function FabricPanel({ tenant, onNotify }: Props) {
     clearAll();
     void loadCurrentTab(tab, tenant);
   }, [tenant, tab, clearAll, loadCurrentTab]);
+
+  const runPlugin = async () => {
+    const typeName = pluginTypeName.trim();
+    if (!typeName) {
+      setErrorMsg("Enter a dataset/class name to scan.");
+      return;
+    }
+    const candidateId = pluginCandidateId.trim();
+    if (persistToCandidate && !candidateId) {
+      setErrorMsg("Enter a Fabric candidate_id below to persist evidence to the promotion gate.");
+      return;
+    }
+    const ver = tabVerRef.current;
+    const reqTenant = tenant;
+    const headers = tenantHeaders(reqTenant);
+    setPluginRunning(true);
+    setPluginRunSummary(null);
+    setPluginRunPersisted(null);
+    setErrorMsg(null);
+    try {
+      const limitNum = Math.min(100, Math.max(1, Number(pluginLimit) || 100));
+      const reqBody: Record<string, unknown> = {
+        plugin_id: selectedPluginId,
+        type_name: typeName,
+        field: pluginField.trim(),
+        limit: limitNum,
+      };
+      if (persistToCandidate && candidateId) {
+        reqBody.candidate_id = candidateId;
+        reqBody.persist_evidence = true;
+      }
+      const res = await apiPost<{
+        data?: {
+          artifact_digest?: string;
+          rows_sent_to_plugin?: number;
+          type_name?: string;
+          evidence_persisted?: boolean;
+          candidate_id?: string;
+          run_id?: string;
+          check_results_persisted?: number;
+          findings_persisted?: number;
+          output?: {
+            plugin_id?: string;
+            plugin_version?: string;
+            summary?: string;
+            check_results?: InsightCheckResult[];
+            findings?: InsightFinding[];
+          };
+        };
+        artifact_digest?: string;
+        rows_sent_to_plugin?: number;
+        type_name?: string;
+        evidence_persisted?: boolean;
+        candidate_id?: string;
+        run_id?: string;
+        check_results_persisted?: number;
+        findings_persisted?: number;
+        output?: {
+          plugin_id?: string;
+          plugin_version?: string;
+          summary?: string;
+          check_results?: InsightCheckResult[];
+          findings?: InsightFinding[];
+        };
+      }>("/fabric/v1/plugins/run", reqBody, { skipAuthRedirect: true, headers });
+      if (tabVerRef.current !== ver || tenantRef.current !== reqTenant) return;
+      const payload = res?.data ?? res;
+      const out = payload?.output;
+      const digest = payload?.artifact_digest ?? "";
+      const pid = out?.plugin_id ?? selectedPluginId;
+      const pver = out?.plugin_version ?? "0.1.0";
+      const mappedChecks: InsightCheckResult[] = (out?.check_results ?? []).map(
+        (cr, idx) => ({
+          ...cr,
+          id: `live-cr-${idx}`,
+          plugin_id: pid,
+          plugin_version: pver,
+          resource_id: payload?.type_name ?? typeName,
+          artifact_digest: digest,
+        })
+      );
+      const mappedFindings: InsightFinding[] = (out?.findings ?? []).map(
+        (f, idx) => ({
+          ...f,
+          id: `live-f-${idx}`,
+          plugin_id: pid,
+          plugin_version: pver,
+          resource_id: payload?.type_name ?? typeName,
+        })
+      );
+      setCheckResults(mappedChecks);
+      setFindings(mappedFindings);
+      const persisted = Boolean(payload?.evidence_persisted && payload?.run_id);
+      if (persisted && payload?.run_id) {
+        setPluginRunPersisted({
+          runId: payload.run_id,
+          candidateId: payload.candidate_id ?? candidateId,
+          checks: payload.check_results_persisted ?? mappedChecks.length,
+          findings: payload.findings_persisted ?? mappedFindings.length,
+        });
+        void loadCurrentTab("plugins", reqTenant);
+      }
+      const msg = `${out?.summary ?? "Plugin run completed."} (${payload?.rows_sent_to_plugin ?? 0} rows scanned · ${digest ? digest.slice(0, 19) : "verified"}${persisted ? ` · persisted to ${payload?.candidate_id ?? candidateId}` : ""})`;
+      setPluginRunSummary(msg);
+      onNotify("success", msg);
+    } catch (err) {
+      if (tabVerRef.current !== ver || tenantRef.current !== reqTenant) return;
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (tabVerRef.current === ver && tenantRef.current === reqTenant) {
+        setPluginRunning(false);
+      }
+    }
+  };
 
   // Load versions for a selected product.
   const openProduct = async (product: DataProduct, targetTenant = tenant) => {
@@ -693,6 +954,7 @@ export function FabricPanel({ tenant, onNotify }: Props) {
     { id: "catalog", label: "Catalog", icon: Database },
     { id: "products", label: "Data Products", icon: ShieldCheck },
     { id: "query", label: "Governed Query", icon: TerminalSquare },
+    { id: "plugins", label: "Plugins & Findings", icon: Cpu },
     { id: "audit", label: "Audit", icon: ScrollText },
   ];
 
@@ -1543,6 +1805,397 @@ export function FabricPanel({ tenant, onNotify }: Props) {
       )}
 
       {/* AUDIT */}
+      {tab === "plugins" && !unavailableMsg && (
+        <div className="space-y-4">
+          {/* One-Click Allow-Listed Plugin Launcher */}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void runPlugin();
+            }}
+            className="rounded-xl border border-[var(--accent)]/30 bg-[var(--surface)] p-4 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-[var(--text-strong)]">
+                  Run Plugin on Knowledge Base
+                </h3>
+                <p className="text-xs text-[var(--muted)]">
+                  Runs a server-allow-listed plugin out-of-process with scrubbed
+                  env, timeout, and 1 MiB output cap. Findings are always{" "}
+                  <code className="font-mono">PROPOSED</code> only.
+                </p>
+              </div>
+              <button
+                type="submit"
+                disabled={pluginRunning}
+                className="inline-flex items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 py-1.5 text-xs font-semibold text-[var(--on-accent)] hover:bg-[var(--accent-hover)] disabled:opacity-50 cursor-pointer"
+              >
+                <Play className="h-3.5 w-3.5" />
+                {pluginRunning ? "Running..." : "Run Plugin"}
+              </button>
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+              <label className="space-y-1 text-xs">
+                <span className="font-medium text-[var(--text)]">Plugin</span>
+                <select
+                  aria-label="Select plugin"
+                  value={selectedPluginId}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setSelectedPluginId(next);
+                    const spec = availablePlugins.find((p) => p.id === next);
+                    if (spec?.default_field) {
+                      setPluginField(spec.default_field);
+                    } else if (next === "pii-dpdp-triage") {
+                      setPluginField("");
+                    } else {
+                      setPluginField("total");
+                    }
+                  }}
+                  className="block w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-xs text-[var(--text-strong)]"
+                >
+                  {(availablePlugins.length > 0
+                    ? availablePlugins
+                    : [
+                        {
+                          id: "anomaly-isolation-forest",
+                          name: "Fraud & Anomaly Detection",
+                          version: "0.1.0",
+                          description: "",
+                          mode: "numeric",
+                          default_field: "total",
+                        },
+                        {
+                          id: "pii-dpdp-triage",
+                          name: "PII / DPDP Risk Triage",
+                          version: "0.1.0",
+                          description: "",
+                          mode: "text",
+                          default_field: "",
+                        },
+                      ]
+                  ).map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.version})
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="space-y-1 text-xs">
+                <span className="font-medium text-[var(--text)]">
+                  Dataset / Class
+                </span>
+                <input
+                  type="text"
+                  list="aikoql-plugin-classes"
+                  value={pluginTypeName}
+                  onChange={(e) => setPluginTypeName(e.target.value)}
+                  placeholder="Invoice"
+                  className="block w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-strong)]"
+                />
+                <datalist id="aikoql-plugin-classes">
+                  {pluginClasses.map((name) => (
+                    <option key={name} value={name} />
+                  ))}
+                </datalist>
+              </label>
+              <label className="space-y-1 text-xs">
+                <span className="font-medium text-[var(--text)]">
+                  Field{" "}
+                  <span className="font-normal text-[var(--muted)]">
+                    (blank = all for PII)
+                  </span>
+                </span>
+                <input
+                  type="text"
+                  value={pluginField}
+                  onChange={(e) => setPluginField(e.target.value)}
+                  placeholder={
+                    selectedPluginId === "pii-dpdp-triage"
+                      ? "all text fields"
+                      : "total"
+                  }
+                  className="block w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-strong)]"
+                />
+              </label>
+              <label className="space-y-1 text-xs">
+                <span className="font-medium text-[var(--text)]">
+                  Row Limit (max 100)
+                </span>
+                <input
+                  type="number"
+                  min={1}
+                  max={100}
+                  value={pluginLimit}
+                  onChange={(e) => setPluginLimit(e.target.value)}
+                  className="block w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-strong)]"
+                />
+              </label>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)]/70 pt-2.5 text-xs">
+              <label className="inline-flex items-center gap-2 text-[var(--text)] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={persistToCandidate}
+                  onChange={(e) => setPersistToCandidate(e.target.checked)}
+                  className="rounded border-[var(--border)] accent-[var(--accent)]"
+                />
+                <span>
+                  Persist results to Candidate Gate{" "}
+                  <span className="text-[var(--muted)]">
+                    (records run, checks &amp; <code className="font-mono">PROPOSED</code> findings server-side)
+                  </span>
+                </span>
+              </label>
+              {persistToCandidate && (
+                <span className="font-mono text-[11px] text-[var(--muted)]">
+                  Target:{" "}
+                  {pluginCandidateId.trim() ? (
+                    <span className="text-[var(--text-strong)]">
+                      {pluginCandidateId.trim()}
+                    </span>
+                  ) : (
+                    <span className="text-amber-500">set candidate_id below</span>
+                  )}
+                </span>
+              )}
+            </div>
+            {pluginRunSummary && (
+              <div className="flex flex-wrap items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-300">
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+                <span>{pluginRunSummary}</span>
+                {pluginRunPersisted && (
+                  <span className="ml-auto inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px]">
+                    Gate persisted · {pluginRunPersisted.checks} check(s) ·{" "}
+                    {pluginRunPersisted.findings} finding(s) ·{" "}
+                    {pluginRunPersisted.runId.slice(0, 18)}
+                  </span>
+                )}
+              </div>
+            )}
+          </form>
+
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+                Check Results
+              </div>
+              <div className="mt-1 text-xl font-semibold text-[var(--text-strong)]">
+                {checkResults.length}
+              </div>
+            </div>
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+                Findings
+              </div>
+              <div className="mt-1 text-xl font-semibold text-[var(--text-strong)]">
+                {findings.length}
+              </div>
+            </div>
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+                High / Critical
+              </div>
+              <div className="mt-1 text-xl font-semibold text-amber-400">
+                {
+                  findings.filter(
+                    (f) => f.severity === "HIGH" || f.severity === "CRITICAL"
+                  ).length
+                }
+              </div>
+            </div>
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+                Plugins Seen
+              </div>
+              <div className="mt-1 text-xl font-semibold text-[var(--text-strong)]">
+                {
+                  new Set(
+                    [...checkResults, ...findings]
+                      .map((x) =>
+                        x.plugin_id
+                          ? `${x.plugin_id}@${x.plugin_version ?? "?"}`
+                          : ""
+                      )
+                      .filter(Boolean)
+                  ).size
+                }
+              </div>
+            </div>
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void loadCurrentTab("plugins", tenant);
+            }}
+            className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3 text-xs"
+          >
+            <input
+              type="text"
+              value={pluginCandidateId}
+              onChange={(e) => setPluginCandidateId(e.target.value)}
+              placeholder="Enter Fabric candidate_id (e.g. cand-123)..."
+              className="flex-1 min-w-[220px] rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-strong)] placeholder:text-[var(--muted)] focus:border-[var(--accent)] focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={loading || !pluginCandidateId.trim()}
+              className="rounded-md bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--on-accent)] hover:bg-[var(--accent-hover)] disabled:opacity-50 cursor-pointer"
+            >
+              {loading ? "Loading..." : "Load Evidence"}
+            </button>
+          </form>
+
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3 text-xs text-[var(--muted)]">
+            Read-only view of HMAC-verified evidence ingested from out-of-process
+            plugins hosted by Fabric (
+            <code className="font-mono">POST /fabric/v1/plugins/run</code>).
+            Browser write routes remain disabled so plugins cannot self-approve
+            findings.
+          </div>
+
+          <div className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]">
+            <div className="border-b border-[var(--border)] bg-[var(--surface-elevated)] px-3.5 py-2 text-xs font-semibold text-[var(--text-strong)]">
+              Check Results ({checkResults.length})
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-[var(--border)] text-[10px] uppercase tracking-wider text-[var(--muted)]">
+                  <tr>
+                    <th className="px-3 py-2">Plugin</th>
+                    <th className="px-3 py-2">Check</th>
+                    <th className="px-3 py-2">Resource</th>
+                    <th className="px-3 py-2">Status</th>
+                    <th className="px-3 py-2">Artifact Digest</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border)]">
+                  {checkResults.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={5}
+                        className="px-3 py-6 text-center text-[var(--muted)]"
+                      >
+                        No plugin check results ingested yet. Use the{" "}
+                        <strong className="text-[var(--text)]">Run Plugin</strong>{" "}
+                        action above or run Fabric&apos;s{" "}
+                        <code className="font-mono">
+                          python3 plugins/runner.py --submit-fabric
+                        </code>{" "}
+                        to submit anomaly or PII triage evidence.
+                      </td>
+                    </tr>
+                  ) : (
+                    checkResults.map((cr, idx) => (
+                      <tr
+                        key={cr.id ?? idx}
+                        className="hover:bg-[var(--surface-elevated)]/60"
+                      >
+                        <td className="px-3 py-2 font-mono text-[var(--text-strong)]">
+                          {cr.plugin_id ?? "—"}@{cr.plugin_version ?? "?"}
+                        </td>
+                        <td className="px-3 py-2 font-mono">{cr.check_id ?? "—"}</td>
+                        <td className="px-3 py-2 font-mono">{cr.resource_id ?? "—"}</td>
+                        <td className="px-3 py-2">
+                          <span
+                            className={cn(
+                              "inline-flex rounded px-1.5 py-0.5 text-[10px] font-semibold",
+                              cr.status === "PASS"
+                                ? "bg-emerald-500/15 text-emerald-300"
+                                : cr.status === "FAIL"
+                                ? "bg-red-500/15 text-red-300"
+                                : "bg-amber-500/15 text-amber-300"
+                            )}
+                          >
+                            {cr.status ?? "UNKNOWN"}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2 font-mono text-[10px] text-[var(--muted)]">
+                          {cr.artifact_digest
+                            ? `${cr.artifact_digest.slice(0, 20)}…`
+                            : "—"}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]">
+            <div className="border-b border-[var(--border)] bg-[var(--surface-elevated)] px-3.5 py-2 text-xs font-semibold text-[var(--text-strong)]">
+              Findings ({findings.length})
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-[var(--border)] text-[10px] uppercase tracking-wider text-[var(--muted)]">
+                  <tr>
+                    <th className="px-3 py-2">Severity</th>
+                    <th className="px-3 py-2">Score</th>
+                    <th className="px-3 py-2">Field</th>
+                    <th className="px-3 py-2">Plugin</th>
+                    <th className="px-3 py-2">Status</th>
+                    <th className="px-3 py-2">Evidence</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border)]">
+                  {findings.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={6}
+                        className="px-3 py-6 text-center text-[var(--muted)]"
+                      >
+                        No findings recorded.
+                      </td>
+                    </tr>
+                  ) : (
+                    findings.map((f, idx) => (
+                      <tr
+                        key={f.id ?? idx}
+                        className="hover:bg-[var(--surface-elevated)]/60"
+                      >
+                        <td className="px-3 py-2">
+                          <span
+                            className={cn(
+                              "inline-flex rounded px-1.5 py-0.5 text-[10px] font-semibold",
+                              f.severity === "CRITICAL" || f.severity === "HIGH"
+                                ? "bg-red-500/15 text-red-300"
+                                : f.severity === "MEDIUM"
+                                ? "bg-amber-500/15 text-amber-300"
+                                : "bg-sky-500/15 text-sky-300"
+                            )}
+                          >
+                            {f.severity ?? "LOW"}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2 font-mono">
+                          {typeof f.score === "number" ? f.score.toFixed(3) : "—"}
+                        </td>
+                        <td className="px-3 py-2 font-mono">{f.field ?? "—"}</td>
+                        <td className="px-3 py-2 font-mono">
+                          {f.plugin_id ?? "—"}@{f.plugin_version ?? "?"}
+                        </td>
+                        <td className="px-3 py-2">
+                          <span className="inline-flex rounded bg-[var(--surface-elevated)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text)]">
+                            {f.status ?? "PROPOSED"}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2 font-mono text-[10px] text-[var(--muted)] max-w-xs truncate">
+                          {f.evidence ? JSON.stringify(f.evidence) : "—"}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
       {tab === "audit" && !unavailableMsg && (
         <div className="space-y-3">
           <div className="flex flex-wrap items-center gap-2">

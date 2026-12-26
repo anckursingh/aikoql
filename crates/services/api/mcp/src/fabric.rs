@@ -218,9 +218,16 @@ pub(crate) fn allowed(method: &str, route: &str) -> bool {
             | ["v1", "fabric", "overview"]
             | ["v1", "data-products"]
             | ["v1", "insights", "check-results"]
-            | ["v1", "insights", "findings"],
+            | ["v1", "insights", "findings"]
+            | ["v1", "plugins"],
         ) => true,
-        ("POST", ["v1", "query"] | ["v1", "query", "stream"] | ["v1", "data-products"]) => true,
+        (
+            "POST",
+            ["v1", "query"]
+            | ["v1", "query", "stream"]
+            | ["v1", "data-products"]
+            | ["v1", "plugins", "run"],
+        ) => true,
         ("GET", ["v1", "schemas", id]) => safe_segment(id),
         ("GET", ["v1", "sources", id]) | ("GET", ["v1", "sources", id, "rows", "stream"]) => {
             safe_segment(id)

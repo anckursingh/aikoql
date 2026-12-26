@@ -641,6 +641,11 @@ jobs:
         run: |
           set -euo pipefail
           AIKOQL_MCP_BIN="$PWD/target/debug/aikoql" cargo test -p aikoql-sdk
+      - name: rig-aikoql adapter (tests + clippy)
+        run: |
+          set -euo pipefail
+          cargo test --manifest-path rig-aikoql/Cargo.toml
+          cargo clippy --manifest-path rig-aikoql/Cargo.toml --all-targets -- -D warnings
 
   # D-19 (SDK plan §28): the cross-language §16 golden corpus as ONE gate —
   # the five per-SDK pins plus version parity, so the same-input →
