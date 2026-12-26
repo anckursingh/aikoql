@@ -27,6 +27,13 @@ interface GraphPreviewPanelProps {
   onNotify: (kind: "info" | "success" | "error", msg: string) => void;
 }
 
+interface OntologyRelationship {
+  name: string;
+  domain: string;
+  range: string;
+  cardinality?: string;
+}
+
 interface PathEntry {
   kind: "relationship" | "join";
   edges?: string[];
@@ -41,6 +48,11 @@ interface PathHighlight {
   paths: PathEntry[];
   classes: string[];
   edges: string[];
+}
+
+function shortTypeName(raw: string): string {
+  const lower = raw.toLowerCase();
+  return lower.includes(":") ? lower.split(":").pop() ?? lower : lower;
 }
 
 function loadVisNetwork(): Promise<boolean> {
@@ -72,6 +84,9 @@ export function GraphPreviewPanel({
 }: GraphPreviewPanelProps) {
   const [nodes, setNodes] = useState<Record<string, unknown>[]>([]);
   const [edges, setEdges] = useState<Record<string, unknown>[]>([]);
+  const [ontologyClasses, setOntologyClasses] = useState<string[]>([]);
+  const [ontologyRels, setOntologyRels] = useState<OntologyRelationship[]>([]);
+  const [showSchemaEdges, setShowSchemaEdges] = useState(true);
   const [loading, setLoading] = useState(false);
   const [viewMode, setViewMode] = useState<"canvas" | "table">("canvas");
   const [canvasError, setCanvasError] = useState<string | null>(null);
@@ -88,20 +103,50 @@ export function GraphPreviewPanel({
       setLoading(true);
       try {
         const qs = tenant ? `?tenant=${encodeURIComponent(tenant)}` : "";
-        const data = await apiGet<Record<string, unknown>>(`/api/graph${qs}`);
+        const [graphData, ontData] = await Promise.all([
+          apiGet<Record<string, unknown>>(`/api/graph${qs}`).catch(() => null),
+          apiGet<{
+            data?: {
+              properties?: {
+                classes?: { name?: string }[];
+                relationships?: {
+                  name?: string;
+                  domain?: string;
+                  range?: string;
+                  cardinality?: string;
+                }[];
+              };
+            };
+          }>(`/api/v1/ontology${qs}`).catch(() => null),
+        ]);
         if (!cancelled) {
-          const norm = normalizeRows(data?.nodes ?? data);
-          setNodes(norm.rows);
-          setEdges(
-            Array.isArray(data?.edges)
-              ? (data.edges as Record<string, unknown>[])
-              : []
-          );
-        }
-      } catch {
-        if (!cancelled) {
-          setNodes([]);
-          setEdges([]);
+          if (graphData) {
+            const norm = normalizeRows(graphData?.nodes ?? graphData);
+            setNodes(norm.rows);
+            setEdges(
+              Array.isArray(graphData?.edges)
+                ? (graphData.edges as Record<string, unknown>[])
+                : []
+            );
+          } else {
+            setNodes([]);
+            setEdges([]);
+          }
+          const props = ontData?.data?.properties;
+          const cls = (props?.classes ?? [])
+            .map((c) => c.name ?? "")
+            .filter(Boolean)
+            .sort();
+          setOntologyClasses(cls);
+          const rels = (props?.relationships ?? [])
+            .filter((r) => r.name && r.domain && r.range)
+            .map((r) => ({
+              name: String(r.name),
+              domain: String(r.domain),
+              range: String(r.range),
+              cardinality: r.cardinality,
+            }));
+          setOntologyRels(rels);
         }
       } finally {
         if (!cancelled) setLoading(false);
@@ -127,9 +172,9 @@ export function GraphPreviewPanel({
 
   const nodeMatchesHighlight = (n: Record<string, unknown>) => {
     const group = nodeGroup(n).toLowerCase();
-    const shortGroup = group.includes(":") ? group.split(":").pop() ?? group : group;
+    const shortGroup = shortTypeName(group);
     const label = String(n.name ?? n.label ?? "").toLowerCase();
-    const shortLabel = label.includes(":") ? label.split(":").pop() ?? label : label;
+    const shortLabel = shortTypeName(label);
     return (
       highlightClassSet.has(group) ||
       highlightClassSet.has(shortGroup) ||
@@ -141,18 +186,149 @@ export function GraphPreviewPanel({
   const edgeRelLabel = (e: Record<string, unknown>) =>
     String(e.rel_type ?? e.label ?? e.type ?? e.predicate ?? "");
 
+  // Build representative class->node mapping and overlaid schema-level edges.
+  const schemaOverlay = useMemo(() => {
+    const sliced = nodes.slice(0, 120);
+    const repNodeByClass = new Map<string, string>();
+    // Prefer real instance nodes over aikoql:source-freshness metadata nodes.
+    for (const [pass, n] of sliced.flatMap((x) => [
+      [0, x] as const,
+      [1, x] as const,
+    ])) {
+      const id = String(n.koid ?? n.id ?? "");
+      if (!id) continue;
+      const g = nodeGroup(n);
+      const isMeta = g.toLowerCase().startsWith("aikoql:");
+      if (pass === 0 && isMeta) continue;
+      const key =
+        pass === 0
+          ? shortTypeName(g)
+          : shortTypeName(String(n.name ?? n.label ?? g));
+      if (key && !repNodeByClass.has(key)) {
+        repNodeByClass.set(key, id);
+      }
+    }
+
+    const syntheticNodes: { id: string; label: string; className: string }[] =
+      [];
+    const ensureClassNode = (className: string): string => {
+      const key = className.toLowerCase();
+      const existing = repNodeByClass.get(key);
+      if (existing) return existing;
+      const synthId = `ont-class:${className}`;
+      repNodeByClass.set(key, synthId);
+      syntheticNodes.push({ id: synthId, label: className, className });
+      return synthId;
+    };
+
+    const schemaEdges: {
+      id: string;
+      from: string;
+      to: string;
+      label: string;
+      isJoin: boolean;
+      isHit: boolean;
+      title: string;
+    }[] = [];
+
+    if (showSchemaEdges) {
+      const seen = new Set<string>();
+      for (const rel of ontologyRels) {
+        const key = `${rel.domain.toLowerCase()}|${rel.name.toLowerCase()}|${rel.range.toLowerCase()}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+
+        const isHit =
+          highlightEdgeSet.has(rel.name.toLowerCase()) ||
+          (highlight !== null &&
+            highlightClassSet.has(rel.domain.toLowerCase()) &&
+            highlightClassSet.has(rel.range.toLowerCase()) &&
+            highlightEdgeSet.has(rel.name.toLowerCase()));
+
+        let fromId = repNodeByClass.get(rel.domain.toLowerCase());
+        let toId = repNodeByClass.get(rel.range.toLowerCase());
+
+        if (isHit && highlight) {
+          fromId = fromId ?? ensureClassNode(rel.domain);
+          toId = toId ?? ensureClassNode(rel.range);
+        }
+        if (!fromId || !toId) continue;
+
+        schemaEdges.push({
+          id: `ont-edge:${key}`,
+          from: fromId,
+          to: toId,
+          label: rel.name,
+          isJoin: false,
+          isHit,
+          title: `Ontology: ${rel.domain} —[${rel.name}]→ ${rel.range}${rel.cardinality ? ` (${rel.cardinality})` : ""}`,
+        });
+      }
+
+      if (highlight) {
+        for (const p of highlight.paths) {
+          if (p.kind === "join") {
+            const fromId = ensureClassNode(highlight.from);
+            const toId = ensureClassNode(highlight.to);
+            const joinLabel = `ON ${(p.keys ?? []).join(", ")}`;
+            schemaEdges.push({
+              id: `ont-join:${highlight.from}:${highlight.to}:${joinLabel}`,
+              from: fromId,
+              to: toId,
+              label: joinLabel,
+              isJoin: true,
+              isHit: true,
+              title: `Key join: ${highlight.from} —[${joinLabel}]— ${highlight.to}`,
+            });
+          }
+        }
+      }
+    }
+
+    return { syntheticNodes, schemaEdges };
+  }, [
+    highlight,
+    highlightClassSet,
+    highlightEdgeSet,
+    nodes,
+    ontologyRels,
+    showSchemaEdges,
+  ]);
+
   // Count how many canvas nodes/edges actually matched the highlighted ontology path.
   const canvasMatchCount = useMemo(() => {
     if (!highlight) return null;
-    const matchedNodes = nodes.slice(0, 120).filter(nodeMatchesHighlight).length;
-    const matchedEdges = edges.filter((e) =>
+    const matchedRealNodes = nodes
+      .slice(0, 120)
+      .filter(nodeMatchesHighlight).length;
+    const matchedSynthNodes = schemaOverlay.syntheticNodes.filter((n) =>
+      highlightClassSet.has(n.className.toLowerCase())
+    ).length;
+    const matchedRealEdges = edges.filter((e) =>
       highlightEdgeSet.has(edgeRelLabel(e).toLowerCase())
     ).length;
-    return { matchedNodes, matchedEdges };
-  }, [edges, highlight, highlightClassSet, highlightEdgeSet, nodes]);
+    const matchedSchemaEdges = schemaOverlay.schemaEdges.filter(
+      (e) => e.isHit
+    ).length;
+    return {
+      matchedNodes: matchedRealNodes + matchedSynthNodes,
+      matchedEdges: matchedRealEdges + matchedSchemaEdges,
+    };
+  }, [
+    edges,
+    highlight,
+    highlightClassSet,
+    highlightEdgeSet,
+    nodes,
+    schemaOverlay,
+  ]);
 
   useEffect(() => {
-    if (viewMode !== "canvas" || !containerRef.current || nodes.length === 0) {
+    if (
+      viewMode !== "canvas" ||
+      !containerRef.current ||
+      (nodes.length === 0 && schemaOverlay.syntheticNodes.length === 0)
+    ) {
       return;
     }
     let network: {
@@ -182,8 +358,10 @@ export function GraphPreviewPanel({
         document.documentElement.classList.contains("light");
       const hitFontColor = isLight ? "#78350f" : "#fef3c7";
       const hitBorderColor = isLight ? "#b45309" : "#fef3c7";
+      const schemaEdgeColor = isLight ? "#6366f1" : "#818cf8";
+      const joinEdgeColor = isLight ? "#0284c7" : "#38bdf8";
 
-      const visNodes = nodes.slice(0, 120).map((n, idx) => {
+      const realVisNodes = nodes.slice(0, 120).map((n, idx) => {
         const id = String(n.koid ?? n.id ?? idx);
         const label = String(n.name ?? n.label ?? nodeGroup(n) ?? id.slice(0, 10));
         const group = nodeGroup(n);
@@ -214,8 +392,40 @@ export function GraphPreviewPanel({
             : {}),
         };
       });
+
+      const synthVisNodes = schemaOverlay.syntheticNodes.map((sn) => {
+        const isHit =
+          hasHighlight && highlightClassSet.has(sn.className.toLowerCase());
+        return {
+          id: sn.id,
+          label: sn.label,
+          shape: "box",
+          margin: 8,
+          title: `Ontology class: ${sn.className}\n(not in first 120 instance rows)`,
+          group: sn.className,
+          borderWidth: isHit ? 3 : 1.5,
+          color: isHit
+            ? {
+                background: "#f59e0b",
+                border: hitBorderColor,
+                highlight: { background: "#fbbf24", border: textColor },
+              }
+            : {
+                background: isLight ? "#eef2ff" : "#1e1b4b",
+                border: schemaEdgeColor,
+              },
+          font: {
+            color: isHit ? hitFontColor : textColor,
+            size: 13,
+            bold: isHit,
+          },
+        };
+      });
+
+      const visNodes = [...realVisNodes, ...synthVisNodes];
       const nodeIdSet = new Set(visNodes.map((n) => n.id));
-      const visEdges = edges
+
+      const realVisEdges = edges
         .map((e, idx) => {
           const edgeLabel = edgeRelLabel(e);
           const isHit =
@@ -242,6 +452,44 @@ export function GraphPreviewPanel({
           };
         })
         .filter((e) => nodeIdSet.has(e.from) && nodeIdSet.has(e.to));
+
+      const schemaVisEdges = schemaOverlay.schemaEdges
+        .filter((e) => nodeIdSet.has(e.from) && nodeIdSet.has(e.to))
+        .map((e) => ({
+          id: e.id,
+          from: e.from,
+          to: e.to,
+          label: e.label,
+          title: e.title,
+          arrows: e.isJoin ? undefined : "to",
+          dashes: e.isJoin ? [6, 4] : [4, 4],
+          width: e.isHit ? 3.5 : 1.5,
+          smooth: { type: "curvedCW", roundness: 0.14 },
+          color: e.isHit
+            ? {
+                color: e.isJoin ? joinEdgeColor : "#f59e0b",
+                highlight: e.isJoin ? joinEdgeColor : "#fbbf24",
+              }
+            : {
+                color: schemaEdgeColor,
+                opacity: hasHighlight ? 0.18 : 0.65,
+              },
+          font: {
+            color: e.isHit
+              ? e.isJoin
+                ? joinEdgeColor
+                : hitFontColor
+              : hasHighlight
+                ? mutedColor
+                : schemaEdgeColor,
+            size: e.isHit ? 11 : 10,
+            strokeWidth: 3,
+            strokeColor: isLight ? "#ffffff" : "#0b1120",
+            align: "top",
+          },
+        }));
+
+      const visEdges = [...realVisEdges, ...schemaVisEdges];
 
       network = new window.vis.Network(
         containerRef.current,
@@ -276,7 +524,15 @@ export function GraphPreviewPanel({
       cancelled = true;
       network?.destroy();
     };
-  }, [edges, highlightClassSet, highlightEdgeSet, nodes, onInspectKoid, viewMode]);
+  }, [
+    edges,
+    highlightClassSet,
+    highlightEdgeSet,
+    nodes,
+    onInspectKoid,
+    schemaOverlay,
+    viewMode,
+  ]);
 
   return (
     <div className="space-y-4">
@@ -287,7 +543,23 @@ export function GraphPreviewPanel({
           </h2>
           <p className="text-xs text-[var(--muted)]">{description}</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {ontologyRels.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowSchemaEdges((v) => !v)}
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium cursor-pointer",
+                showSchemaEdges
+                  ? "border-indigo-500/40 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300"
+                  : "border-[var(--border)] bg-[var(--surface)] text-[var(--muted)]"
+              )}
+              title="Overlay schema-level ontology relationship edges on the graph canvas"
+            >
+              <Route className="h-3.5 w-3.5" />
+              Schema edges ({schemaOverlay.schemaEdges.length})
+            </button>
+          )}
           <div className="flex rounded-lg border border-[var(--border)] bg-[var(--surface)] p-0.5">
             <button
               type="button"
@@ -338,6 +610,11 @@ export function GraphPreviewPanel({
           </div>
           <div className="mt-1 text-2xl font-semibold text-[var(--text-strong)]">
             {loading ? "…" : edges.length}
+            {showSchemaEdges && schemaOverlay.schemaEdges.length > 0 && (
+              <span className="ml-1.5 text-xs font-normal text-indigo-600 dark:text-indigo-400">
+                +{schemaOverlay.schemaEdges.length} schema
+              </span>
+            )}
           </div>
         </div>
         <div className="hidden rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3.5 sm:block">
@@ -352,6 +629,7 @@ export function GraphPreviewPanel({
 
       <PathFinderBar
         tenant={tenant}
+        classes={ontologyClasses}
         canvasMatchCount={canvasMatchCount}
         highlight={highlight}
         onHighlight={setHighlight}
@@ -363,7 +641,13 @@ export function GraphPreviewPanel({
           <span className="h-2 w-2 rounded-full bg-indigo-400" /> Knowledge Object
         </span>
         <span className="inline-flex items-center gap-1">
+          <span className="h-0.5 w-4 border-t-2 border-dashed border-indigo-500" /> Schema FK Edge
+        </span>
+        <span className="inline-flex items-center gap-1">
           <span className="h-2 w-2 rounded-full bg-amber-500" /> Highlighted Path Node / Edge
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <span className="h-0.5 w-4 border-t-2 border-dashed border-sky-500" /> Key Join Edge
         </span>
         <span className="inline-flex items-center gap-1">
           <span className="h-2 w-2 rounded-full bg-emerald-400" /> Click node → Inspector
@@ -404,16 +688,17 @@ export function GraphPreviewPanel({
 
 function PathFinderBar({
   tenant,
+  classes,
   highlight,
   canvasMatchCount,
   onHighlight,
 }: {
   tenant: string;
+  classes: string[];
   highlight: PathHighlight | null;
   canvasMatchCount: { matchedNodes: number; matchedEdges: number } | null;
   onHighlight: (h: PathHighlight | null) => void;
 }) {
-  const [classes, setClasses] = useState<string[]>([]);
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [busy, setBusy] = useState(false);
@@ -421,30 +706,17 @@ function PathFinderBar({
   const [noPath, setNoPath] = useState(false);
 
   useEffect(() => {
-    let alive = true;
     setErrorMsg(null);
     setNoPath(false);
-    const qs = tenant ? `?tenant=${encodeURIComponent(tenant)}` : "";
-    apiGet<{ data?: { properties?: { classes?: { name?: string }[] } } }>(
-      `/api/v1/ontology${qs}`
-    )
-      .then((res) => {
-        if (!alive) return;
-        const names = (res?.data?.properties?.classes ?? [])
-          .map((c) => c?.name ?? "")
-          .filter(Boolean)
-          .sort();
-        setClasses(names);
-        if (names.length >= 2) {
-          setFrom(names.includes("Order") ? "Order" : names[0]);
-          setTo(names.includes("Customer") ? "Customer" : names[1]);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, [tenant]);
+    if (classes.length >= 2) {
+      setFrom((prev) =>
+        classes.includes(prev) ? prev : classes.includes("Order") ? "Order" : classes[0]
+      );
+      setTo((prev) =>
+        classes.includes(prev) ? prev : classes.includes("Customer") ? "Customer" : classes[1]
+      );
+    }
+  }, [classes, tenant]);
 
   const findPath = async () => {
     if (!from || !to) return;
