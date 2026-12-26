@@ -240,6 +240,13 @@ export function FabricPanel({ tenant, onNotify }: Props) {
   const [pluginLimit, setPluginLimit] = useState("100");
   const [pluginRunning, setPluginRunning] = useState(false);
   const [pluginRunSummary, setPluginRunSummary] = useState<string | null>(null);
+  const [persistToCandidate, setPersistToCandidate] = useState(false);
+  const [pluginRunPersisted, setPluginRunPersisted] = useState<{
+    runId: string;
+    candidateId: string;
+    checks: number;
+    findings: number;
+  } | null>(null);
 
   // Separate version counters prevent tab loads from stranding query spinners
   // and enforce AGENTS.md §16 across tenant, tab, and selection switches.
@@ -283,6 +290,7 @@ export function FabricPanel({ tenant, onNotify }: Props) {
     setCheckResults([]);
     setFindings([]);
     setPluginRunSummary(null);
+    setPluginRunPersisted(null);
     setPluginRunning(false);
     setQEntity("District");
     setQReturn("district_name");
@@ -463,18 +471,40 @@ export function FabricPanel({ tenant, onNotify }: Props) {
       setErrorMsg("Enter a dataset/class name to scan.");
       return;
     }
+    const candidateId = pluginCandidateId.trim();
+    if (persistToCandidate && !candidateId) {
+      setErrorMsg("Enter a Fabric candidate_id below to persist evidence to the promotion gate.");
+      return;
+    }
     const ver = tabVerRef.current;
-    const headers = tenantHeaders(tenant);
+    const reqTenant = tenant;
+    const headers = tenantHeaders(reqTenant);
     setPluginRunning(true);
     setPluginRunSummary(null);
+    setPluginRunPersisted(null);
     setErrorMsg(null);
     try {
       const limitNum = Math.min(100, Math.max(1, Number(pluginLimit) || 100));
+      const reqBody: Record<string, unknown> = {
+        plugin_id: selectedPluginId,
+        type_name: typeName,
+        field: pluginField.trim(),
+        limit: limitNum,
+      };
+      if (persistToCandidate && candidateId) {
+        reqBody.candidate_id = candidateId;
+        reqBody.persist_evidence = true;
+      }
       const res = await apiPost<{
         data?: {
           artifact_digest?: string;
           rows_sent_to_plugin?: number;
           type_name?: string;
+          evidence_persisted?: boolean;
+          candidate_id?: string;
+          run_id?: string;
+          check_results_persisted?: number;
+          findings_persisted?: number;
           output?: {
             plugin_id?: string;
             plugin_version?: string;
@@ -486,6 +516,11 @@ export function FabricPanel({ tenant, onNotify }: Props) {
         artifact_digest?: string;
         rows_sent_to_plugin?: number;
         type_name?: string;
+        evidence_persisted?: boolean;
+        candidate_id?: string;
+        run_id?: string;
+        check_results_persisted?: number;
+        findings_persisted?: number;
         output?: {
           plugin_id?: string;
           plugin_version?: string;
@@ -493,17 +528,8 @@ export function FabricPanel({ tenant, onNotify }: Props) {
           check_results?: InsightCheckResult[];
           findings?: InsightFinding[];
         };
-      }>(
-        "/fabric/v1/plugins/run",
-        {
-          plugin_id: selectedPluginId,
-          type_name: typeName,
-          field: pluginField.trim(),
-          limit: limitNum,
-        },
-        { skipAuthRedirect: true, headers }
-      );
-      if (tabVerRef.current !== ver) return;
+      }>("/fabric/v1/plugins/run", reqBody, { skipAuthRedirect: true, headers });
+      if (tabVerRef.current !== ver || tenantRef.current !== reqTenant) return;
       const payload = res?.data ?? res;
       const out = payload?.output;
       const digest = payload?.artifact_digest ?? "";
@@ -530,14 +556,26 @@ export function FabricPanel({ tenant, onNotify }: Props) {
       );
       setCheckResults(mappedChecks);
       setFindings(mappedFindings);
-      const msg = `${out?.summary ?? "Plugin run completed."} (${payload?.rows_sent_to_plugin ?? 0} rows scanned · ${digest ? digest.slice(0, 19) : "verified"})`;
+      const persisted = Boolean(payload?.evidence_persisted && payload?.run_id);
+      if (persisted && payload?.run_id) {
+        setPluginRunPersisted({
+          runId: payload.run_id,
+          candidateId: payload.candidate_id ?? candidateId,
+          checks: payload.check_results_persisted ?? mappedChecks.length,
+          findings: payload.findings_persisted ?? mappedFindings.length,
+        });
+        void loadCurrentTab("plugins", reqTenant);
+      }
+      const msg = `${out?.summary ?? "Plugin run completed."} (${payload?.rows_sent_to_plugin ?? 0} rows scanned · ${digest ? digest.slice(0, 19) : "verified"}${persisted ? ` · persisted to ${payload?.candidate_id ?? candidateId}` : ""})`;
       setPluginRunSummary(msg);
       onNotify("success", msg);
     } catch (err) {
-      if (tabVerRef.current !== ver) return;
+      if (tabVerRef.current !== ver || tenantRef.current !== reqTenant) return;
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
-      if (tabVerRef.current === ver) setPluginRunning(false);
+      if (tabVerRef.current === ver && tenantRef.current === reqTenant) {
+        setPluginRunning(false);
+      }
     }
   };
 
@@ -1895,10 +1933,45 @@ export function FabricPanel({ tenant, onNotify }: Props) {
                 />
               </label>
             </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)]/70 pt-2.5 text-xs">
+              <label className="inline-flex items-center gap-2 text-[var(--text)] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={persistToCandidate}
+                  onChange={(e) => setPersistToCandidate(e.target.checked)}
+                  className="rounded border-[var(--border)] accent-[var(--accent)]"
+                />
+                <span>
+                  Persist results to Candidate Gate{" "}
+                  <span className="text-[var(--muted)]">
+                    (records run, checks &amp; <code className="font-mono">PROPOSED</code> findings server-side)
+                  </span>
+                </span>
+              </label>
+              {persistToCandidate && (
+                <span className="font-mono text-[11px] text-[var(--muted)]">
+                  Target:{" "}
+                  {pluginCandidateId.trim() ? (
+                    <span className="text-[var(--text-strong)]">
+                      {pluginCandidateId.trim()}
+                    </span>
+                  ) : (
+                    <span className="text-amber-500">set candidate_id below</span>
+                  )}
+                </span>
+              )}
+            </div>
             {pluginRunSummary && (
-              <div className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-300">
+              <div className="flex flex-wrap items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-300">
                 <CheckCircle2 className="h-4 w-4 shrink-0" />
                 <span>{pluginRunSummary}</span>
+                {pluginRunPersisted && (
+                  <span className="ml-auto inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px]">
+                    Gate persisted · {pluginRunPersisted.checks} check(s) ·{" "}
+                    {pluginRunPersisted.findings} finding(s) ·{" "}
+                    {pluginRunPersisted.runId.slice(0, 18)}
+                  </span>
+                )}
               </div>
             )}
           </form>
