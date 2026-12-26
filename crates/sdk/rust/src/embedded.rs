@@ -3,14 +3,31 @@
 //! admin Subject (ACL parity with the server's TOKEN::admin).
 
 use crate::error::{Error, McpError};
-use crate::tools::{FindSimilarParams, KnowledgeObject, RememberParams, Remembered, ScoredKO};
+use crate::tools::{
+    FindSimilarParams, KnowledgeObject, RelationshipInput, RememberParams, Remembered, ScoredKO,
+};
 use aikoql_kernel::kernel::{ForgetMode, RememberRequest, SimilarityQuery, Subject};
-use aikoql_kernel::kom::{Metadata, PropertyMap, Value as KomValue, KOID};
+use aikoql_kernel::kom::{
+    Direction, Metadata, PropertyMap, RelationshipRef, Value as KomValue, KOID,
+};
+use aikoql_kernel::security::crypto::{Aes256Gcm, ChaCha20Poly1305, Crypto};
+use aikoql_kernel::storage::encrypted::EncryptedStore;
 use aikoql_kernel::{AsyncKernel, Fusion, Kernel, SystemClock};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
+
+/// Symmetric AEAD cipher for `Embedded::open_encrypted`.
+/// Both provide 256-bit keys (128-bit post-quantum Grover security) with
+/// 12-byte random nonces and storage-key AAD binding to block key-swapping.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EmbeddedCipher {
+    /// AES-256-GCM (version byte `0x01`, hardware-accelerated on ARM64 / x86 AES-NI).
+    Aes256Gcm,
+    /// ChaCha20-Poly1305 (version byte `0x02`, constant-time software crypto agility).
+    ChaCha20Poly1305,
+}
 
 /// An embedded connection: the kernel runs in this process. Not Clone —
 /// the kernel behind it is shared; wrap in Arc to share.
@@ -33,13 +50,39 @@ impl Embedded {
         })
     }
 
+    /// Opens (creating if needed) an **AEAD-encrypted** `aikoql-v2` database at `path`.
+    /// Every storage value is encrypted through [`EncryptedStore`] with the storage key
+    /// bound as AAD; opening an existing database with a wrong key fails closed.
+    pub fn open_encrypted(
+        path: &str,
+        key: [u8; 32],
+        cipher: EmbeddedCipher,
+    ) -> Result<Embedded, Error> {
+        let (engine, _admin) = aikoql_runtime::backend::open_engine(Path::new(path))
+            .map_err(|e| Error::Kernel(format!("open_engine: {e:?}")))?;
+        let crypto = match cipher {
+            EmbeddedCipher::Aes256Gcm => Arc::new(Crypto::new(Box::new(Aes256Gcm::new()))),
+            EmbeddedCipher::ChaCha20Poly1305 => {
+                Arc::new(Crypto::new(Box::new(ChaCha20Poly1305::new())))
+            }
+        };
+        let encrypted: Arc<dyn aikoql_kernel::storage::store::StorageEngine> =
+            Arc::new(EncryptedStore::new(engine, crypto, key));
+        let kernel = Kernel::open(encrypted, Arc::new(SystemClock), 0xA9C9)
+            .map_err(|e| Error::Kernel(format!("encrypted kernel open failed: {e:?}")))?;
+        Ok(Embedded {
+            kernel: AsyncKernel::new(kernel),
+            subject: Subject::with_roles("embedded", &["admin"]),
+        })
+    }
+
     /// Commits a knowledge object; with a koid it is a new version.
     pub async fn remember(&self, p: RememberParams) -> Result<Remembered, Error> {
         let metadata = Metadata {
             type_name: p.type_name,
             tenant: None,
             schema_version: 1,
-            tags: vec![],
+            tags: p.tags.unwrap_or_default(),
         };
         let mut req = match &p.koid {
             None => RememberRequest::create(self.subject.clone(), metadata),
@@ -54,6 +97,22 @@ impl Embedded {
                 out.insert(k, json_to_value(&v)?);
             }
             req.properties = out;
+        }
+        if let Some(rels) = p.relationships {
+            let mut out = Vec::with_capacity(rels.len());
+            for r in rels {
+                if r.rel_type.trim().is_empty() {
+                    return Err(Error::Mcp(McpError::invalid_argument(
+                        "relationship rel_type must be non-empty".to_string(),
+                    )));
+                }
+                out.push(RelationshipRef {
+                    rel_type: r.rel_type,
+                    target: koid(&r.target)?,
+                    direction: Direction::Outbound,
+                });
+            }
+            req.relationships = out;
         }
         let rem = self
             .kernel
@@ -83,6 +142,15 @@ impl Embedded {
                 .properties
                 .iter()
                 .map(|(k, v)| (k.clone(), value_to_json(v)))
+                .collect(),
+            tags: ko.metadata.tags,
+            relationships: ko
+                .relationships
+                .into_iter()
+                .map(|r| RelationshipInput {
+                    rel_type: r.rel_type,
+                    target: r.target.to_string(),
+                })
                 .collect(),
         })
     }
