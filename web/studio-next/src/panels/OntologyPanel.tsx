@@ -290,15 +290,11 @@ export function OntologyPanel({ tenant, onNotify }: OntologyPanelProps) {
         ? ontology.source
         : null;
 
+  const [pendingRollback, setPendingRollback] = useState<number | null>(null);
+
   const rollbackTo = async (toVersion: number) => {
     if (activeVersion === null) return;
-    if (
-      !window.confirm(
-        `Reinstate ontology v${toVersion} as a new revision (current: v${activeVersion})?`
-      )
-    ) {
-      return;
-    }
+    setPendingRollback(null);
     setRollingBack(toVersion);
     try {
       const body: Record<string, unknown> = {
@@ -827,17 +823,43 @@ export function OntologyPanel({ tenant, onNotify }: OntologyPanelProps) {
                 .map((r) => (typeof r.version === "number" ? r.version : null))
                 .filter((v): v is number => v !== null && v !== activeVersion)
                 .slice(0, 6)
-                .map((v) => (
-                  <button
-                    key={v}
-                    type="button"
-                    disabled={rollingBack !== null}
-                    onClick={() => void rollbackTo(v)}
-                    className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1 font-mono text-[11px] text-[var(--text-strong)] hover:border-[var(--accent)] disabled:opacity-45 cursor-pointer"
-                  >
-                    {rollingBack === v ? `Restoring v${v}...` : `Restore v${v}`}
-                  </button>
-                ))}
+                .map((v) =>
+                  pendingRollback === v ? (
+                    <span
+                      key={v}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/45 bg-amber-500/10 px-2 py-1"
+                    >
+                      <span className="font-mono text-[11px] text-amber-500">
+                        Reinstate v{v}?
+                      </span>
+                      <button
+                        type="button"
+                        disabled={rollingBack !== null}
+                        onClick={() => void rollbackTo(v)}
+                        className="rounded bg-amber-500 px-2 py-0.5 text-[10px] font-semibold text-black hover:bg-amber-400 cursor-pointer"
+                      >
+                        Confirm
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPendingRollback(null)}
+                        className="rounded border border-[var(--border)] px-1.5 py-0.5 text-[10px] text-[var(--muted)] hover:text-[var(--text-strong)] cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </span>
+                  ) : (
+                    <button
+                      key={v}
+                      type="button"
+                      disabled={rollingBack !== null}
+                      onClick={() => setPendingRollback(v)}
+                      className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1 font-mono text-[11px] text-[var(--text-strong)] hover:border-[var(--accent)] disabled:opacity-45 cursor-pointer"
+                    >
+                      {rollingBack === v ? `Restoring v${v}...` : `Restore v${v}`}
+                    </button>
+                  )
+                )}
             </div>
           )}
           <DataTable

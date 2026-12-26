@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Network, Table2, ExternalLink } from "lucide-react";
-import { apiGet, normalizeRows } from "@/lib/api";
+import { apiGet, apiPost, normalizeRows } from "@/lib/api";
 import { DataTable } from "@/components/DataTable";
 import { cn } from "@/lib/utils";
 
@@ -245,6 +245,15 @@ export function GraphPreviewPanel({
         </div>
       </div>
 
+      <PathFinderBar tenant={tenant} />
+
+      <div className="flex flex-wrap items-center gap-3 rounded-lg border border-[var(--border)]/70 bg-[var(--surface)] px-3 py-1.5 text-[11px] text-[var(--muted)]">
+        <span className="font-semibold text-[var(--text)]">Legend:</span>
+        <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-indigo-400" /> Knowledge Object</span>
+        <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-emerald-400" /> Click node → Inspector</span>
+        <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-amber-400" /> Path Finder uses active ontology</span>
+      </div>
+
       {viewMode === "canvas" ? (
         <div className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]">
           {canvasError ? (
@@ -272,6 +281,105 @@ export function GraphPreviewPanel({
           onInspectKoid={onInspectKoid}
           onNotify={onNotify}
         />
+      )}
+    </div>
+  );
+}
+
+function PathFinderBar({ tenant }: { tenant: string }) {
+  const [classes, setClasses] = useState<string[]>([]);
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    const qs = tenant ? `?tenant=${encodeURIComponent(tenant)}` : "";
+    apiGet<{ data?: { properties?: { classes?: { name?: string }[] } } }>(
+      `/api/v1/ontology${qs}`
+    )
+      .then((res) => {
+        if (!alive) return;
+        const names = (res?.data?.properties?.classes ?? [])
+          .map((c) => c?.name ?? "")
+          .filter(Boolean);
+        setClasses(names);
+        if (names.length >= 2) {
+          setFrom(names[0]);
+          setTo(names[1]);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [tenant]);
+
+  const findPath = async () => {
+    if (!from || !to) return;
+    setBusy(true);
+    setResult(null);
+    try {
+      const body = await apiPost<{ data?: { paths?: Record<string, unknown>[] } }>(
+        "/api/v1/ontology/path",
+        tenant ? { from, to, tenant } : { from, to }
+      );
+      const paths = body?.data?.paths;
+      if (Array.isArray(paths) && paths.length > 0) {
+        setResult(
+          paths
+            .slice(0, 3)
+            .map((p) =>
+              Array.isArray(p.edges) ? `${from} → [${p.edges.join(" → ")}] → ${to}` : JSON.stringify(p)
+            )
+            .join("\n")
+        );
+      } else {
+        setResult("No relationship path found between those classes.");
+      }
+    } catch (e) {
+      setResult(e instanceof Error ? e.message : "Path lookup failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (classes.length < 2) return null;
+  return (
+    <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 space-y-2 text-xs">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-semibold text-[var(--text-strong)]">Shortest Relationship Path</span>
+        <select
+          aria-label="Path from class"
+          value={from}
+          onChange={(e) => setFrom(e.target.value)}
+          className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-1 text-xs text-[var(--text-strong)]"
+        >
+          {classes.map((c) => <option key={c} value={c}>{c}</option>)}
+        </select>
+        <span className="text-[var(--muted)]">→</span>
+        <select
+          aria-label="Path to class"
+          value={to}
+          onChange={(e) => setTo(e.target.value)}
+          className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-1 text-xs text-[var(--text-strong)]"
+        >
+          {classes.map((c) => <option key={c} value={c}>{c}</option>)}
+        </select>
+        <button
+          type="button"
+          disabled={busy || !from || !to}
+          onClick={() => void findPath()}
+          className="rounded-md bg-[var(--accent)] px-3 py-1 text-xs font-semibold text-[var(--on-accent)] hover:bg-[var(--accent-hover)] disabled:opacity-45 cursor-pointer"
+        >
+          {busy ? "Finding..." : "Find Path"}
+        </button>
+      </div>
+      {result && (
+        <pre className="rounded bg-[var(--bg)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--accent)] whitespace-pre-wrap">
+          {result}
+        </pre>
       )}
     </div>
   );

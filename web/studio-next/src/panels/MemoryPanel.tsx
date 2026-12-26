@@ -680,6 +680,74 @@ export function MemoryPanel({
           )}
         </div>
       )}
+
+      <MemoryEvalCard tenant={tenant} onNotify={onNotify} />
+    </div>
+  );
+}
+
+function MemoryEvalCard({
+  tenant,
+  onNotify,
+}: {
+  tenant: string;
+  onNotify: (kind: "info" | "success" | "error", msg: string) => void;
+}) {
+  const [running, setRunning] = useState<"recall" | "staleness" | null>(null);
+  const [out, setOut] = useState<string | null>(null);
+
+  const runEval = async (kind: "recall" | "staleness") => {
+    setRunning(kind);
+    setOut(null);
+    try {
+      const body = tenant ? { tenant } : {};
+      const res = await apiPost<unknown>(`/api/v1/eval/${kind}`, body);
+      setOut(JSON.stringify(res, null, 2));
+      onNotify("success", `Memory ${kind} eval complete`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : `${kind} eval failed`;
+      setOut(msg);
+      onNotify("error", msg);
+    } finally {
+      setRunning(null);
+    }
+  };
+
+  return (
+    <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3.5 space-y-2 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <div className="font-semibold text-[var(--text-strong)]">
+            Memory Quality Scorecard
+          </div>
+          <div className="text-[11px] text-[var(--muted)]">
+            Run live recall and staleness evaluations against the current memory store.
+          </div>
+        </div>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            disabled={running !== null}
+            onClick={() => void runEval("recall")}
+            className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1 text-xs font-medium text-[var(--text-strong)] hover:border-[var(--accent)] disabled:opacity-45 cursor-pointer"
+          >
+            {running === "recall" ? "Running..." : "Run Recall Eval"}
+          </button>
+          <button
+            type="button"
+            disabled={running !== null}
+            onClick={() => void runEval("staleness")}
+            className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1 text-xs font-medium text-[var(--text-strong)] hover:border-[var(--accent)] disabled:opacity-45 cursor-pointer"
+          >
+            {running === "staleness" ? "Running..." : "Run Staleness Eval"}
+          </button>
+        </div>
+      </div>
+      {out && (
+        <pre className="max-h-40 overflow-auto rounded bg-[var(--bg)] p-2.5 font-mono text-[11px] text-[var(--text)]">
+          {out}
+        </pre>
+      )}
     </div>
   );
 }

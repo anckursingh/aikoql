@@ -814,6 +814,13 @@ export function OntologyEditor({
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <a
+            href="#/ask"
+            className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1 text-xs text-[var(--text)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+          >
+            <Sparkles className="h-3 w-3" />
+            Try in Ask
+          </a>
           <input
             type="text"
             value={rationale}

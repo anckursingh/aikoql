@@ -10,6 +10,8 @@ import {
   CheckCircle2,
   Lock,
   Zap,
+  ThumbsUp,
+  ThumbsDown,
 } from "lucide-react";
 import { apiGet, apiPost } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -51,9 +53,44 @@ export function AskPanel({ tenant }: AskPanelProps) {
   const [asking, setAsking] = useState(false);
   const [verifyingKey, setVerifyingKey] = useState<string | null>(null);
   const [verifiedMsg, setVerifiedMsg] = useState<Record<string, string>>({});
+  const [feedback, setFeedback] = useState<Record<string, "up" | "down">>({});
+  const [starterPrompts, setStarterPrompts] = useState<string[]>([
+    "Show top 5 records by total",
+    "Summarize connected data sources",
+  ]);
   const requestSeqRef = useRef(0);
   const statusSeqRef = useRef(0);
   const mountedRef = useRef(true);
+
+  useEffect(() => {
+    let alive = true;
+    const qs = tenant ? `?tenant=${encodeURIComponent(tenant)}` : "";
+    apiGet<{ data?: { properties?: Record<string, unknown> } }>(`/api/v1/ontology${qs}`)
+      .then((res) => {
+        if (!alive) return;
+        const props = res?.data?.properties ?? {};
+        const prompts: string[] = [];
+        const classes = Array.isArray(props.classes)
+          ? (props.classes as Record<string, unknown>[])
+          : [];
+        const terms = Array.isArray(props.terms)
+          ? (props.terms as Record<string, unknown>[])
+          : [];
+        if (classes[0]?.name) prompts.push(`List the first 10 ${String(classes[0].name)} records`);
+        if (classes[1]?.name) prompts.push(`Count all ${String(classes[1].name)} entries`);
+        const liveTerm = terms.find((t) => {
+          const st = String(t?.status ?? "").toLowerCase();
+          return (st === "published" || st === "certified") && typeof t?.label === "string";
+        });
+        if (liveTerm) prompts.push(`Show recent ${String(liveTerm.label)} details`);
+        prompts.push("Which classes contain confidential or PII data?");
+        if (prompts.length > 0) setStarterPrompts(prompts.slice(0, 4));
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [tenant]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -297,10 +334,24 @@ export function AskPanel({ tenant }: AskPanelProps) {
 
       <div className="space-y-3">
         {turns.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--surface)] px-6 py-10 text-center text-sm text-[var(--muted)]">
-            <Sparkles className="mx-auto mb-2 h-5 w-5 text-[var(--accent)]" />
-            Default mode executes schema-only queries so database rows stay
-            inside AikoQL. Switch to <span className="font-medium text-[var(--text)]">Document Evidence Only</span> to search with zero LLM tokens.
+          <div className="rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--surface)] px-6 py-8 text-center text-sm text-[var(--muted)] space-y-4">
+            <div>
+              <Sparkles className="mx-auto mb-2 h-5 w-5 text-[var(--accent)]" />
+              Default mode executes schema-only queries so database rows stay
+              inside AikoQL. Switch to <span className="font-medium text-[var(--text)]">Document Evidence Only</span> to search with zero LLM tokens.
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {starterPrompts.map((prompt) => (
+                <button
+                  key={prompt}
+                  type="button"
+                  onClick={() => setQuestion(prompt)}
+                  className="rounded-full border border-[var(--border)] bg-[var(--bg)] px-3 py-1.5 text-xs text-[var(--text)] hover:border-[var(--accent)] hover:text-[var(--accent)] cursor-pointer transition"
+                >
+                  {prompt}
+                </button>
+              ))}
+            </div>
           </div>
         ) : (
           turns.map((t, i) => {
@@ -349,6 +400,45 @@ export function AskPanel({ tenant }: AskPanelProps) {
                       </span>
                     )}
                     {renderBadge(t.mode)}
+                    {!t.error && (
+                      <div className="inline-flex items-center gap-0.5 ml-1">
+                        <button
+                          type="button"
+                          aria-label="Helpful answer"
+                          onClick={() => {
+                            setFeedback((prev) => ({ ...prev, [turnKey]: "up" }));
+                            if (query && !boundary?.verified_cache_hit) {
+                              void verifyQuery(turnKey, t.question, query);
+                            }
+                          }}
+                          className={cn(
+                            "rounded p-1 cursor-pointer transition",
+                            feedback[turnKey] === "up"
+                              ? "bg-emerald-500/15 text-emerald-500"
+                              : "text-[var(--muted)] hover:text-emerald-500"
+                          )}
+                          title="Helpful (auto-verifies generated query for 0-token reuse)"
+                        >
+                          <ThumbsUp className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Unhelpful answer"
+                          onClick={() =>
+                            setFeedback((prev) => ({ ...prev, [turnKey]: "down" }))
+                          }
+                          className={cn(
+                            "rounded p-1 cursor-pointer transition",
+                            feedback[turnKey] === "down"
+                              ? "bg-red-500/15 text-red-500"
+                              : "text-[var(--muted)] hover:text-red-500"
+                          )}
+                          title="Needs improvement"
+                        >
+                          <ThumbsDown className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
                 {boundary && (

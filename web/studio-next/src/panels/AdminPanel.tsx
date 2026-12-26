@@ -227,27 +227,7 @@ export function AdminPanel({ onNotify }: AdminPanelProps) {
         </Tabs.Content>
 
         <Tabs.Content value="audit" className="space-y-3">
-          <div className="flex justify-end">
-            <button
-              type="button"
-              onClick={() =>
-                downloadText(
-                  "aikoql-audit.json",
-                  JSON.stringify(auditRows, null, 2),
-                  "application/json"
-                )
-              }
-              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--text)] cursor-pointer"
-            >
-              <Download className="h-3.5 w-3.5" /> Download Audit JSON
-            </button>
-          </div>
-          <DataTable
-            rows={auditRows}
-            exportName="aikoql-audit"
-            emptyMessage="No audit entries returned."
-            onNotify={onNotify}
-          />
+          <AuditTabContent auditRows={auditRows} onNotify={onNotify} />
         </Tabs.Content>
 
         <Tabs.Content value="license">
@@ -263,6 +243,77 @@ export function AdminPanel({ onNotify }: AdminPanelProps) {
           </div>
         </Tabs.Content>
       </Tabs.Root>
+    </div>
+  );
+}
+
+function AuditTabContent({
+  auditRows,
+  onNotify,
+}: {
+  auditRows: Record<string, unknown>[];
+  onNotify: (kind: "info" | "success" | "error", msg: string) => void;
+}) {
+  const [search, setSearch] = useState("");
+  const [decision, setDecision] = useState<"all" | "allowed" | "denied">("all");
+
+  const filtered = auditRows.filter((row) => {
+    const raw = JSON.stringify(row).toLowerCase();
+    if (decision === "allowed" && !raw.includes('"allowed":true') && !raw.includes('"allow"')) {
+      return false;
+    }
+    if (decision === "denied" && !raw.includes('"allowed":false') && !raw.includes('"deny"')) {
+      return false;
+    }
+    if (search.trim() && !raw.includes(search.trim().toLowerCase())) return false;
+    return true;
+  });
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Filter by actor, action, resource..."
+            className="w-64 rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-xs text-[var(--text-strong)]"
+          />
+          <select
+            aria-label="Filter audit decision"
+            value={decision}
+            onChange={(e) => setDecision(e.target.value as "all" | "allowed" | "denied")}
+            className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-xs text-[var(--text-strong)]"
+          >
+            <option value="all">All decisions</option>
+            <option value="allowed">Allowed</option>
+            <option value="denied">Denied</option>
+          </select>
+          <span className="text-[11px] text-[var(--muted)]">
+            {filtered.length} / {auditRows.length} entries
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={() =>
+            downloadText(
+              "aikoql-audit.json",
+              JSON.stringify(filtered, null, 2),
+              "application/json"
+            )
+          }
+          className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--text)] cursor-pointer"
+        >
+          <Download className="h-3.5 w-3.5" /> Download Audit JSON
+        </button>
+      </div>
+      <DataTable
+        rows={filtered}
+        exportName="aikoql-audit"
+        emptyMessage="No audit entries match this filter."
+        onNotify={onNotify}
+      />
     </div>
   );
 }

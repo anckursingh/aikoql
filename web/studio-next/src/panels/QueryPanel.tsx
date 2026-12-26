@@ -61,9 +61,121 @@ export function QueryPanel({
     storageGet<SavedQuery[]>(SAVED_KEY, [])
   );
 
+const AIKOQL_KEYWORDS = [
+  "MATCH",
+  "WHERE",
+  "LIMIT",
+  "RETURN",
+  "EXPLAIN",
+  "AS_OF",
+  "HISTORICAL",
+  "EPISTEMIC",
+  "AND",
+  "OR",
+  "NOT",
+  "ORDER BY",
+  "GROUP BY",
+  "CONTAINS",
+  "EXISTS",
+  "DISTINCT",
+];
+
+type CompletionItem = { label: string; kind: "kw" | "class" | "prop" | "alias"; insert: string };
+
   useEffect(() => {
     storageSet(DRAFT_KEY, query);
   }, [query]);
+
+  const [ontoTokens, setOntoTokens] = useState<CompletionItem[]>([]);
+  const [cursorPos, setCursorPos] = useState(0);
+
+  useEffect(() => {
+    let alive = true;
+    const qs = tenant ? `?tenant=${encodeURIComponent(tenant)}` : "";
+    apiGet<{ data?: { properties?: Record<string, unknown> } }>(`/api/v1/ontology${qs}`)
+      .then((res) => {
+        if (!alive) return;
+        const props = res?.data?.properties ?? {};
+        const items: CompletionItem[] = [];
+        const seen = new Set<string>();
+        const push = (label: string, kind: CompletionItem["kind"], insert = label) => {
+          const key = `${kind}:${label.toLowerCase()}`;
+          if (!label || seen.has(key)) return;
+          seen.add(key);
+          items.push({ label, kind, insert });
+        };
+        if (Array.isArray(props.classes)) {
+          for (const c of props.classes as Record<string, unknown>[]) {
+            if (typeof c?.name === "string") push(c.name, "class");
+            if (Array.isArray(c?.properties)) {
+              for (const p of c.properties) {
+                if (typeof p === "string") push(p, "prop");
+              }
+            }
+          }
+        }
+        if (Array.isArray(props.terms)) {
+          for (const t of props.terms as Record<string, unknown>[]) {
+            const st = String(t?.status ?? "").toLowerCase();
+            if (st !== "published" && st !== "certified") continue;
+            const ref = t?.refers_to as Record<string, unknown> | undefined;
+            const cls = typeof ref?.class === "string" ? ref.class : "";
+            if (!cls) continue;
+            if (typeof t?.label === "string") push(`${t.label} → ${cls}`, "alias", cls);
+            if (Array.isArray(t?.aliases)) {
+              for (const a of t.aliases) {
+                const text =
+                  typeof a === "string"
+                    ? a
+                    : typeof (a as Record<string, unknown>)?.text === "string"
+                      ? ((a as Record<string, unknown>).text as string)
+                      : "";
+                if (text) push(`${text} → ${cls}`, "alias", cls);
+              }
+            }
+          }
+        }
+        setOntoTokens(items);
+      })
+      .catch(() => {
+        if (alive) setOntoTokens([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [tenant]);
+
+  const activePrefix = (() => {
+    const before = query.slice(0, cursorPos);
+    const m = before.match(/[A-Za-z0-9_:]+$/);
+    return m ? m[0] : "";
+  })();
+
+  const suggestions: CompletionItem[] = (() => {
+    if (!activePrefix || activePrefix.length < 1) return [];
+    const low = activePrefix.toLowerCase();
+    const pool: CompletionItem[] = [
+      ...ontoTokens,
+      ...AIKOQL_KEYWORDS.map((kw) => ({ label: kw, kind: "kw" as const, insert: kw })),
+    ];
+    return pool
+      .filter((it) => it.label.toLowerCase().includes(low) && it.insert.toLowerCase() !== low)
+      .slice(0, 8);
+  })();
+
+  const applySuggestion = (item: CompletionItem) => {
+    const start = cursorPos - activePrefix.length;
+    const next = query.slice(0, start) + item.insert + query.slice(cursorPos);
+    const nextPos = start + item.insert.length;
+    setQuery(next);
+    setCursorPos(nextPos);
+    requestAnimationFrame(() => {
+      if (textareaRef.current) {
+        textareaRef.current.focus();
+        textareaRef.current.setSelectionRange(nextPos, nextPos);
+      }
+    });
+  };
 
   const buildUrl = useCallback(
     (endpoint: string, q: string) => {
@@ -328,12 +440,63 @@ export function QueryPanel({
             ))}
           </div>
 
+          {suggestions.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1 border-b border-[var(--border)] bg-[var(--surface-elevated)]/60 px-3 py-1.5 text-[11px]">
+              <span className="mr-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+                Tab:
+              </span>
+              {suggestions.map((s) => (
+                <button
+                  key={`${s.kind}:${s.label}`}
+                  type="button"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    applySuggestion(s);
+                  }}
+                  className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--bg)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-strong)] hover:border-[var(--accent)] cursor-pointer"
+                >
+                  <span
+                    className={cn(
+                      "rounded px-1 text-[9px] uppercase font-sans font-semibold",
+                      s.kind === "class"
+                        ? "bg-emerald-500/15 text-emerald-500"
+                        : s.kind === "alias"
+                          ? "bg-[var(--accent)]/15 text-[var(--accent)]"
+                          : s.kind === "prop"
+                            ? "bg-sky-500/15 text-sky-500"
+                            : "bg-[var(--surface)] text-[var(--muted)]"
+                    )}
+                  >
+                    {s.kind}
+                  </span>
+                  {s.label}
+                </button>
+              ))}
+            </div>
+          )}
+
           <textarea
             ref={textareaRef}
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setCursorPos(e.target.selectionStart ?? e.target.value.length);
+            }}
+            onClick={(e) =>
+              setCursorPos(
+                (e.target as HTMLTextAreaElement).selectionStart ?? query.length
+              )
+            }
+            onKeyUp={(e) =>
+              setCursorPos(
+                (e.target as HTMLTextAreaElement).selectionStart ?? query.length
+              )
+            }
             onKeyDown={(e) => {
-              if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+              if (e.key === "Tab" && suggestions.length > 0) {
+                e.preventDefault();
+                applySuggestion(suggestions[0]);
+              } else if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
                 e.preventDefault();
                 execute("results");
               } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
