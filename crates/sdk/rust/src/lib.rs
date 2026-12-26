@@ -17,6 +17,7 @@ pub mod niches;
 pub mod tools;
 pub mod tx;
 
+pub use aikoql_ocr as ocr;
 pub use client::{Client, SessionParams, Tls, MIN_SERVER_VERSION};
 pub use embedded::{ContradictionRecord, Embedded, EmbeddedCipher};
 pub use error::{codes, Error, McpError};

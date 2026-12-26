@@ -202,6 +202,7 @@ version = "0.5.2"
 dependencies = [
  "aikoql-graph",
  "aikoql-kernel",
+ "aikoql-ocr",
  "aikoql-scheduler",
  "aikoql-storage-v2",
  "criterion",
@@ -278,6 +279,13 @@ dependencies = [
  "serde",
  "serde_json",
  "ureq 2.12.1",
+]
+
+[[package]]
+name = "aikoql-ocr"
+version = "0.5.2"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
@@ -373,6 +381,7 @@ version = "0.5.2"
 dependencies = [
  "aikoql-kernel",
  "aikoql-native",
+ "aikoql-ocr",
  "aikoql-runtime",
  "getrandom 0.2.17",
  "rustls",

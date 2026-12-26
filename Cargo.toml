@@ -22,6 +22,7 @@ members = [
     "crates/sdk/rust",
     "crates/sdk/fault-proxy",
     "crates/ingestion",
+    "crates/ocr-core",
     "crates/providers/sdk",
     "crates/providers/postgres",
     "crates/providers/sqlite",
@@ -47,6 +48,7 @@ repository = "https://github.com/anckursingh/aikoql"
 [workspace.dependencies]
 aikoql-native = { path = "crates/protocol/native", version = "0.5.2" }
 aikoql-kernel = { path = "crates/kernel", version = "0.5.2" }
+aikoql-ocr = { path = "crates/ocr-core", version = "0.5.2" }
 aikoql-storage-v2 = { path = "crates/storage/aikoql-v2", version = "0.5.2" }
 aikoql-vector = { path = "crates/engines/vector", version = "0.5.2" }
 aikoql-scheduler = { path = "crates/engines/scheduler", version = "0.5.2" }
