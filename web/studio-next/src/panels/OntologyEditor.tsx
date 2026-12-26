@@ -430,25 +430,42 @@ export function OntologyEditor({
   // Fetch registered sources for table/column picker dropdowns (best-effort; read-only).
   useEffect(() => {
     let alive = true;
-    apiGet<{ data?: { sources?: Record<string, unknown>[] }; sources?: Record<string, unknown>[] }>(
-      "/api/v1/sources",
-      { skipAuthRedirect: true }
-    )
+    apiGet<{
+      data?: Record<string, unknown>[] | { sources?: Record<string, unknown>[] };
+      sources?: Record<string, unknown>[];
+    }>("/api/v1/sources", { skipAuthRedirect: true })
       .then((res) => {
         if (!alive) return;
-        const list = res?.data?.sources ?? res?.sources ?? [];
-        const parsed: SourceSummary[] = Array.isArray(list)
-          ? list
-              .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === "object"))
-              .map((s) => ({
-                name: String(s.name ?? ""),
-                kind: typeof s.kind === "string" ? s.kind : undefined,
-                tables: Array.isArray(s.tables)
-                  ? s.tables.filter((t): t is string => typeof t === "string")
-                  : [],
-              }))
-              .filter((s) => s.name.length > 0)
-          : [];
+        const list = Array.isArray(res?.data)
+          ? res.data
+          : Array.isArray(res?.data?.sources)
+            ? res.data.sources
+            : Array.isArray(res?.sources)
+              ? res.sources
+              : [];
+        const parsed: SourceSummary[] = list
+          .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === "object"))
+          .map((s) => {
+            const name = String(s.name ?? "");
+            const last =
+              s.last && typeof s.last === "object"
+                ? (s.last as Record<string, unknown>)
+                : {};
+            const rawNames = Array.isArray(last.container_names)
+              ? last.container_names
+              : Array.isArray(s.tables)
+                ? s.tables
+                : [];
+            const tables = rawNames
+              .filter((t): t is string => typeof t === "string")
+              .map((t) => (t.includes(":") ? t : name ? `${name}:${t}` : t));
+            return {
+              name,
+              kind: typeof s.kind === "string" ? s.kind : undefined,
+              tables,
+            };
+          })
+          .filter((s) => s.name.length > 0);
         setSources(parsed);
       })
       .catch(() => {
