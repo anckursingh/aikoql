@@ -12,13 +12,15 @@ pub mod error;
 /// out-of-workspace fuzz crate is the consumer).
 #[doc(hidden)]
 pub mod fuzz;
+pub mod guard;
 pub mod tools;
 pub mod tx;
 
 pub use client::{Client, SessionParams, Tls, MIN_SERVER_VERSION};
-pub use embedded::{Embedded, EmbeddedCipher};
+pub use embedded::{ContradictionRecord, Embedded, EmbeddedCipher};
 pub use error::{codes, Error, McpError};
 pub use fuzz::{SessionIdentity, SourceParams, ToolInfo};
+pub use guard::{extract_invariants_from_markdown, offline_embedding, GuardStore, InvariantDraft};
 pub use tools::{
     decode_schema_profile, decode_stream_chunk, query_args, FindSimilarParams, KnowledgeObject,
     Metrics, QueryMode, QueryParams, RelationshipInput, RememberParams, Remembered, SchemaProfile,
