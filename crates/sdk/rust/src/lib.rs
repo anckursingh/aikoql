@@ -13,6 +13,7 @@ pub mod error;
 #[doc(hidden)]
 pub mod fuzz;
 pub mod guard;
+pub mod niches;
 pub mod tools;
 pub mod tx;
 
@@ -21,6 +22,7 @@ pub use embedded::{ContradictionRecord, Embedded, EmbeddedCipher};
 pub use error::{codes, Error, McpError};
 pub use fuzz::{SessionIdentity, SourceParams, ToolInfo};
 pub use guard::{extract_invariants_from_markdown, offline_embedding, GuardStore, InvariantDraft};
+pub use niches::{ComplianceVault, ContractGraph, DecisionMemory, ResearchTracker};
 pub use tools::{
     decode_schema_profile, decode_stream_chunk, query_args, FindSimilarParams, KnowledgeObject,
     Metrics, QueryMode, QueryParams, RelationshipInput, RememberParams, Remembered, SchemaProfile,
