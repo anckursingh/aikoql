@@ -16,11 +16,40 @@ import {
   Search,
   ArrowRight,
   X,
+  Cpu,
 } from "lucide-react";
 import { ApiError, apiGet, apiPost } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
-type FabricTab = "overview" | "catalog" | "products" | "query" | "audit";
+type FabricTab = "overview" | "catalog" | "products" | "query" | "plugins" | "audit";
+
+interface InsightCheckResult {
+  id?: string;
+  run_id?: string;
+  check_id?: string;
+  plugin_id?: string;
+  plugin_version?: string;
+  artifact_digest?: string;
+  resource_id?: string;
+  status?: string;
+  evidence?: Record<string, unknown>;
+  created_at?: string;
+}
+
+interface InsightFinding {
+  id?: string;
+  run_id?: string;
+  check_result_id?: string;
+  plugin_id?: string;
+  plugin_version?: string;
+  resource_id?: string;
+  field?: string;
+  severity?: string;
+  score?: number;
+  status?: string;
+  evidence?: Record<string, unknown>;
+  created_at?: string;
+}
 
 interface FabricOverview {
   tenant?: string;
@@ -179,6 +208,10 @@ export function FabricPanel({ tenant, onNotify }: Props) {
   >("all");
   const [auditSearch, setAuditSearch] = useState("");
 
+  // Plugin Plane (read-only evidence) state
+  const [checkResults, setCheckResults] = useState<InsightCheckResult[]>([]);
+  const [findings, setFindings] = useState<InsightFinding[]>([]);
+
   // Separate version counters prevent tab loads from stranding query spinners
   // and enforce AGENTS.md §16 across tenant, tab, and selection switches.
   const tabVerRef = useRef(0);
@@ -218,6 +251,8 @@ export function FabricPanel({ tenant, onNotify }: Props) {
     setNewVersionInputs("");
     setAuditEntries([]);
     setAuditSearch("");
+    setCheckResults([]);
+    setFindings([]);
     setQEntity("District");
     setQReturn("district_name");
     setQDatasets([]);
@@ -281,6 +316,32 @@ export function FabricPanel({ tenant, onNotify }: Props) {
             throw new Error("Malformed data-products response from fabric service.");
           }
           setProducts(list);
+        } else if (targetTab === "plugins") {
+          const [crRes, fRes] = await Promise.all([
+            apiGet<{ check_results?: InsightCheckResult[]; results?: InsightCheckResult[] }>(
+              "/fabric/v1/insights/check-results",
+              { skipAuthRedirect: true, headers }
+            ),
+            apiGet<{ findings?: InsightFinding[] }>(
+              "/fabric/v1/insights/findings",
+              { skipAuthRedirect: true, headers }
+            ),
+          ]);
+          if (tabVerRef.current !== ver) return;
+          const crList = Array.isArray(crRes)
+            ? (crRes as unknown as InsightCheckResult[])
+            : Array.isArray(crRes?.check_results)
+            ? crRes.check_results
+            : Array.isArray(crRes?.results)
+            ? crRes.results
+            : [];
+          const fList = Array.isArray(fRes)
+            ? (fRes as unknown as InsightFinding[])
+            : Array.isArray(fRes?.findings)
+            ? fRes.findings
+            : [];
+          setCheckResults(crList);
+          setFindings(fList);
         } else if (targetTab === "audit") {
           const data = await apiGet<{ entries?: AuditEntry[] }>(
             "/fabric/v1/audit?limit=100",
@@ -693,6 +754,7 @@ export function FabricPanel({ tenant, onNotify }: Props) {
     { id: "catalog", label: "Catalog", icon: Database },
     { id: "products", label: "Data Products", icon: ShieldCheck },
     { id: "query", label: "Governed Query", icon: TerminalSquare },
+    { id: "plugins", label: "Plugins & Findings", icon: Cpu },
     { id: "audit", label: "Audit", icon: ScrollText },
   ];
 
@@ -1543,6 +1605,201 @@ export function FabricPanel({ tenant, onNotify }: Props) {
       )}
 
       {/* AUDIT */}
+      {tab === "plugins" && !unavailableMsg && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+                Check Results
+              </div>
+              <div className="mt-1 text-xl font-semibold text-[var(--text-strong)]">
+                {checkResults.length}
+              </div>
+            </div>
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+                Findings
+              </div>
+              <div className="mt-1 text-xl font-semibold text-[var(--text-strong)]">
+                {findings.length}
+              </div>
+            </div>
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+                High / Critical
+              </div>
+              <div className="mt-1 text-xl font-semibold text-amber-400">
+                {
+                  findings.filter(
+                    (f) => f.severity === "HIGH" || f.severity === "CRITICAL"
+                  ).length
+                }
+              </div>
+            </div>
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+                Plugins Seen
+              </div>
+              <div className="mt-1 text-xl font-semibold text-[var(--text-strong)]">
+                {
+                  new Set(
+                    [...checkResults, ...findings]
+                      .map((x) =>
+                        x.plugin_id
+                          ? `${x.plugin_id}@${x.plugin_version ?? "?"}`
+                          : ""
+                      )
+                      .filter(Boolean)
+                  ).size
+                }
+              </div>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3 text-xs text-[var(--muted)]">
+            Read-only view of HMAC-verified evidence ingested from out-of-process
+            plugins (<code className="font-mono">plugins/runner.py</code>). Browser
+            write routes remain disabled so plugins cannot self-approve findings.
+          </div>
+
+          <div className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]">
+            <div className="border-b border-[var(--border)] bg-[var(--surface-elevated)] px-3.5 py-2 text-xs font-semibold text-[var(--text-strong)]">
+              Check Results ({checkResults.length})
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-[var(--border)] text-[10px] uppercase tracking-wider text-[var(--muted)]">
+                  <tr>
+                    <th className="px-3 py-2">Plugin</th>
+                    <th className="px-3 py-2">Check</th>
+                    <th className="px-3 py-2">Resource</th>
+                    <th className="px-3 py-2">Status</th>
+                    <th className="px-3 py-2">Artifact Digest</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border)]">
+                  {checkResults.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={5}
+                        className="px-3 py-6 text-center text-[var(--muted)]"
+                      >
+                        No plugin check results ingested yet. Run{" "}
+                        <code className="font-mono">
+                          python3 plugins/runner.py --submit-fabric
+                        </code>{" "}
+                        to submit anomaly or PII triage evidence.
+                      </td>
+                    </tr>
+                  ) : (
+                    checkResults.map((cr, idx) => (
+                      <tr
+                        key={cr.id ?? idx}
+                        className="hover:bg-[var(--surface-elevated)]/60"
+                      >
+                        <td className="px-3 py-2 font-mono text-[var(--text-strong)]">
+                          {cr.plugin_id ?? "—"}@{cr.plugin_version ?? "?"}
+                        </td>
+                        <td className="px-3 py-2 font-mono">{cr.check_id ?? "—"}</td>
+                        <td className="px-3 py-2 font-mono">{cr.resource_id ?? "—"}</td>
+                        <td className="px-3 py-2">
+                          <span
+                            className={cn(
+                              "inline-flex rounded px-1.5 py-0.5 text-[10px] font-semibold",
+                              cr.status === "PASS"
+                                ? "bg-emerald-500/15 text-emerald-300"
+                                : cr.status === "FAIL"
+                                ? "bg-red-500/15 text-red-300"
+                                : "bg-amber-500/15 text-amber-300"
+                            )}
+                          >
+                            {cr.status ?? "UNKNOWN"}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2 font-mono text-[10px] text-[var(--muted)]">
+                          {cr.artifact_digest
+                            ? `${cr.artifact_digest.slice(0, 20)}…`
+                            : "—"}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]">
+            <div className="border-b border-[var(--border)] bg-[var(--surface-elevated)] px-3.5 py-2 text-xs font-semibold text-[var(--text-strong)]">
+              Findings ({findings.length})
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-[var(--border)] text-[10px] uppercase tracking-wider text-[var(--muted)]">
+                  <tr>
+                    <th className="px-3 py-2">Severity</th>
+                    <th className="px-3 py-2">Score</th>
+                    <th className="px-3 py-2">Field</th>
+                    <th className="px-3 py-2">Plugin</th>
+                    <th className="px-3 py-2">Status</th>
+                    <th className="px-3 py-2">Evidence</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border)]">
+                  {findings.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={6}
+                        className="px-3 py-6 text-center text-[var(--muted)]"
+                      >
+                        No findings recorded.
+                      </td>
+                    </tr>
+                  ) : (
+                    findings.map((f, idx) => (
+                      <tr
+                        key={f.id ?? idx}
+                        className="hover:bg-[var(--surface-elevated)]/60"
+                      >
+                        <td className="px-3 py-2">
+                          <span
+                            className={cn(
+                              "inline-flex rounded px-1.5 py-0.5 text-[10px] font-semibold",
+                              f.severity === "CRITICAL" || f.severity === "HIGH"
+                                ? "bg-red-500/15 text-red-300"
+                                : f.severity === "MEDIUM"
+                                ? "bg-amber-500/15 text-amber-300"
+                                : "bg-sky-500/15 text-sky-300"
+                            )}
+                          >
+                            {f.severity ?? "LOW"}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2 font-mono">
+                          {typeof f.score === "number" ? f.score.toFixed(3) : "—"}
+                        </td>
+                        <td className="px-3 py-2 font-mono">{f.field ?? "—"}</td>
+                        <td className="px-3 py-2 font-mono">
+                          {f.plugin_id ?? "—"}@{f.plugin_version ?? "?"}
+                        </td>
+                        <td className="px-3 py-2">
+                          <span className="inline-flex rounded bg-[var(--surface-elevated)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text)]">
+                            {f.status ?? "PROPOSED"}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2 font-mono text-[10px] text-[var(--muted)] max-w-xs truncate">
+                          {f.evidence ? JSON.stringify(f.evidence) : "—"}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
       {tab === "audit" && !unavailableMsg && (
         <div className="space-y-3">
           <div className="flex flex-wrap items-center gap-2">
