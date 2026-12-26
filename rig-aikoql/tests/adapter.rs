@@ -327,3 +327,76 @@ async fn rig_batch_validation_and_principal_scoped_retries() {
     assert_eq!(alice_keys[0], alice_keys[1]);
     assert_ne!(alice_keys[0], bob_keys[0]);
 }
+
+#[tokio::test]
+async fn custom_type_name_applies_to_writes_and_reads_and_blank_type_is_rejected() {
+    let doc = json!({"number":7});
+    let (store, server) = fixture(vec![
+        (
+            "remember",
+            json!({
+                "type_name":"phone_file","tenant":"tenant-a",
+                "properties":{"rig_document":doc.to_string(),"text":"Warranty PDF","rig_tags":[]},
+                "semantic":{"embedding_model":"bge-large","embedding":[0.25,0.5]}
+            }),
+            json!({"koid":FIRST}),
+        ),
+        (
+            "find_similar",
+            json!({"text":"warranty","k":1,"route":"auto","type_name":"phone_file",
+                   "embedding_model":"bge-large","tenant":"tenant-a"}),
+            json!({"results":[hit(FIRST, 0.95)],"graph_context":[]}),
+        ),
+        (
+            "get",
+            json!({"koid":FIRST,"tenant":"tenant-a"}),
+            json!({
+                "koid":FIRST,"version":1,"type_name":"phone_file",
+                "properties":{"rig_document":doc.to_string(),"rig_tags":[]}
+            }),
+        ),
+    ])
+    .await;
+
+    let store = store.with_type_name("phone_file");
+    assert_eq!(store.type_name(), "phone_file");
+    let embedding = Embedding {
+        document: "Warranty PDF".into(),
+        vec: vec![0.25, 0.5],
+    };
+    assert_eq!(
+        store
+            .insert_with_links(&doc, &embedding, &[])
+            .await
+            .unwrap(),
+        FIRST
+    );
+
+    let req = VectorSearchRequest::builder()
+        .query("warranty")
+        .samples(1)
+        .build();
+    let hits = store.top_n::<AikoqlDocument<Policy>>(req).await.unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].id, FIRST);
+    assert_eq!(hits[0].document.document.number, 7);
+
+    let blank = store.with_type_name("   ");
+    let write_err = blank
+        .insert_with_links(&doc, &embedding, &[])
+        .await
+        .unwrap_err();
+    assert!(write_err.to_string().contains("type name"));
+    let read_err = blank
+        .top_n_ids(
+            VectorSearchRequest::builder()
+                .query("warranty")
+                .samples(1)
+                .build(),
+        )
+        .await
+        .unwrap_err();
+    assert!(read_err.to_string().contains("type name"));
+
+    finish(server).await;
+}
