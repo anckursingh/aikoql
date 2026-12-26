@@ -16,11 +16,11 @@ use serde_json::{json, Map, Value};
 pub const MAX_TEXT_BYTES: usize = 64 * 1024;
 pub const MAX_ID_BYTES: usize = 256;
 
-pub const POLICY_TYPE: &str = "compliance.policy";
-pub const EVIDENCE_TYPE: &str = "compliance.evidence";
-pub const ADR_TYPE: &str = "eng.adr";
-pub const CLAUSE_TYPE: &str = "legal.clause";
-pub const CLAIM_TYPE: &str = "research.claim";
+pub const POLICY_TYPE: &str = "compliance:policy";
+pub const EVIDENCE_TYPE: &str = "compliance:evidence";
+pub const ADR_TYPE: &str = "eng:adr";
+pub const CLAUSE_TYPE: &str = "legal:clause";
+pub const CLAIM_TYPE: &str = "research:claim";
 
 fn invalid(msg: impl Into<String>) -> Error {
     Error::Mcp(McpError::invalid_argument(msg.into()))

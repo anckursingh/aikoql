@@ -28,9 +28,9 @@ built on the existing `aikoql` kernel and expanded `Embedded` Rust SDK
   `trace()`/`explain()` with evidence graphs, `prove()` hash-chained audit,
   field/store AEAD encryption, and `forget("erase")`.
 - **KO model:**
-  - `compliance.policy` (`title`, `framework`, `control_id`, `owner`)
-  - `compliance.evidence` (`summary`, `artifact_ref`, `collected_at_ms`) linked
-    via outbound `evidences` edge to `compliance.policy`
+  - `compliance:policy` (`title`, `framework`, `control_id`, `owner`)
+  - `compliance:evidence` (`summary`, `artifact_ref`, `collected_at_ms`) linked
+    via outbound `evidences` edge to `compliance:policy`
 - **Verification test:** `niche6_compliance_audit_vault` in
   `crates/sdk/rust/tests/vertical_niches.rs`.
 
@@ -46,7 +46,7 @@ built on the existing `aikoql` kernel and expanded `Embedded` Rust SDK
   `resolve_contradiction()`, `trace()` full revision metadata (`create` →
   `update`, `parent_version`, `timestamp_ms`), and `get_version()`.
 - **KO model:**
-  - `eng.adr` (`title`, `decision`, `queue_backend`, `status`, `embedding`)
+  - `eng:adr` (`title`, `decision`, `queue_backend`, `status`, `embedding`)
   - `eng.runbook` (`service`, `command`, `owner`) linked via `implements` edge
 - **Verification test:** `niche7_engineering_decision_contradictions` in
   `crates/sdk/rust/tests/vertical_niches.rs`.
@@ -63,7 +63,7 @@ built on the existing `aikoql` kernel and expanded `Embedded` Rust SDK
   `get_as_of(closing_ts_ms)`, typed `amends`/`supersedes` edges, and
   `trace()`/`explain()` clause lineage.
 - **KO model:**
-  - `legal.clause` (`deal`, `clause_id`, `cap_usd`, `text`, `effective_date`)
+  - `legal:clause` (`deal`, `clause_id`, `cap_usd`, `text`, `effective_date`)
   - Typed relationships: `amends`, `supersedes`
 - **Verification test:** `niche8_legal_contract_redline_graph` in
   `crates/sdk/rust/tests/vertical_niches.rs`.
@@ -80,7 +80,7 @@ built on the existing `aikoql` kernel and expanded `Embedded` Rust SDK
   a single call (no N+1 `get()`), and `list_contradictions()` flagging
   conflicting rules before code is written.
 - **KO model:**
-  - `guard.invariant` (`rule_id`, `scope`, `severity`, `enforcement`, `text`,
+  - `guard:invariant` (`rule_id`, `scope`, `severity`, `enforcement`, `text`,
     `embedding`)
 - **Verification test:** `niche9_ai_codebase_governance_guard` in
   `crates/sdk/rust/tests/vertical_niches.rs`.
@@ -94,9 +94,9 @@ built on the existing `aikoql` kernel and expanded `Embedded` Rust SDK
 - **Why incumbents fail:** Reference managers and ELNs are silos with no
   contradiction graph or bitemporal belief reconstruction.
 - **AikoQL moat:** `list_contradictions()`, `get_version()`, `trace()`, and
-  `find_similar` over `research.claim` KOs with confidence and origin tracking.
+  `find_similar` over `research:claim` KOs with confidence and origin tracking.
 - **KO model:**
-  - `research.claim` (`topic`, `hypothesis`, `result`, `confidence`, `source`,
+  - `research:claim` (`topic`, `hypothesis`, `result`, `confidence`, `source`,
     `embedding`)
 - **Verification test:** `niche10_clinical_research_evidence_tracker` in
   `crates/sdk/rust/tests/vertical_niches.rs`.

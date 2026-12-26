@@ -31,16 +31,16 @@ const VERTICALS: VerticalMeta[] = [
     id: "compliance",
     label: "Compliance Vault",
     nicheTag: "Niche #6",
-    typeName: "compliance.policy",
+    typeName: "compliance:policy",
     description: "Audit policies, linked evidence, AS_OF snapshots & GDPR erasure proofs.",
     icon: FileCheck2,
     color: "text-emerald-400",
     sampleQueries: [
-      { label: "List policies", query: "MATCH compliance.policy LIMIT 50 RETURN *" },
-      { label: "List evidence", query: "MATCH compliance.evidence LIMIT 50 RETURN *" },
+      { label: "List policies", query: "MATCH compliance:policy LIMIT 50 RETURN *" },
+      { label: "List evidence", query: "MATCH compliance:evidence LIMIT 50 RETURN *" },
       {
         label: "Audit AS_OF snapshot",
-        query: 'MATCH compliance.policy AS_OF "2026-06-01" LIMIT 50 RETURN *',
+        query: 'MATCH compliance:policy AS_OF "2026-06-01" LIMIT 50 RETURN *',
       },
     ],
   },
@@ -48,29 +48,29 @@ const VERTICALS: VerticalMeta[] = [
     id: "decisions",
     label: "Engineering ADRs",
     nicheTag: "Niche #7",
-    typeName: "eng.adr",
+    typeName: "eng:adr",
     description: "Architecture decisions, supersession lineage & contradicting specs.",
     icon: GitCompareArrows,
     color: "text-sky-400",
     sampleQueries: [
-      { label: "List ADRs", query: "MATCH eng.adr LIMIT 50 RETURN *" },
-      { label: "Accepted ADRs", query: 'MATCH eng.adr WHERE status = "accepted" LIMIT 50 RETURN *' },
-      { label: "Historical timeline", query: "MATCH eng.adr HISTORICAL LIMIT 50 RETURN *" },
+      { label: "List ADRs", query: "MATCH eng:adr LIMIT 50 RETURN *" },
+      { label: "Accepted ADRs", query: 'MATCH eng:adr WHERE status == "accepted" LIMIT 50 RETURN *' },
+      { label: "Historical timeline", query: "MATCH eng:adr HISTORICAL LIMIT 50 RETURN *" },
     ],
   },
   {
     id: "legal",
     label: "Legal Redlines",
     nicheTag: "Niche #8",
-    typeName: "legal.clause",
+    typeName: "legal:clause",
     description: "Contracts, amendments, typed amends/supersedes edges & closing-date reads.",
     icon: Scale,
     color: "text-amber-400",
     sampleQueries: [
-      { label: "List clauses", query: "MATCH legal.clause LIMIT 50 RETURN *" },
+      { label: "List clauses", query: "MATCH legal:clause LIMIT 50 RETURN *" },
       {
         label: "Closing-date AS_OF",
-        query: 'MATCH legal.clause AS_OF "2026-06-01" LIMIT 50 RETURN *',
+        query: 'MATCH legal:clause AS_OF "2026-06-01" LIMIT 50 RETURN *',
       },
     ],
   },
@@ -78,15 +78,15 @@ const VERTICALS: VerticalMeta[] = [
     id: "guard",
     label: "Codebase Guard",
     nicheTag: "Niche #9",
-    typeName: "guard.invariant",
+    typeName: "guard:invariant",
     description: "AI coding-agent rules extracted from AGENTS.md / ADRs with conflict detection.",
     icon: ShieldAlert,
     color: "text-rose-400",
     sampleQueries: [
-      { label: "List invariants", query: "MATCH guard.invariant LIMIT 50 RETURN *" },
+      { label: "List invariants", query: "MATCH guard:invariant LIMIT 50 RETURN *" },
       {
         label: "Blocker rules",
-        query: 'MATCH guard.invariant WHERE severity = "blocker" LIMIT 50 RETURN *',
+        query: 'MATCH guard:invariant WHERE severity == "blocker" LIMIT 50 RETURN *',
       },
     ],
   },
@@ -94,13 +94,13 @@ const VERTICALS: VerticalMeta[] = [
     id: "research",
     label: "Research Tracker",
     nicheTag: "Niche #10",
-    typeName: "research.claim",
+    typeName: "research:claim",
     description: "Hypotheses, assay results, confidence scores & overturning evidence.",
     icon: FlaskConical,
     color: "text-purple-400",
     sampleQueries: [
-      { label: "List claims", query: "MATCH research.claim LIMIT 50 RETURN *" },
-      { label: "Historical beliefs", query: "MATCH research.claim HISTORICAL LIMIT 50 RETURN *" },
+      { label: "List claims", query: "MATCH research:claim LIMIT 50 RETURN *" },
+      { label: "Historical beliefs", query: "MATCH research:claim HISTORICAL LIMIT 50 RETURN *" },
     ],
   },
 ];
@@ -183,7 +183,13 @@ export function SolutionsPanel({
       setRows(extractRows(data));
     } catch (e) {
       if (reqVerRef.current !== reqId) return;
-      setError(e instanceof Error ? e.message : String(e));
+      const msg = e instanceof Error ? e.message : String(e);
+      if (msg.includes("UNKNOWN_ONTOLOGY_CONCEPT")) {
+        setRows([]);
+        setError(null);
+      } else {
+        setError(msg);
+      }
     } finally {
       if (reqVerRef.current === reqId) setLoading(false);
     }

@@ -30,7 +30,7 @@ async fn niche6_compliance_audit_vault() {
 
     let policy = emb
         .remember(RememberParams {
-            type_name: "compliance.policy".into(),
+            type_name: "compliance:policy".into(),
             properties: Some(props(json!({
                 "framework": "SOC2",
                 "control_id": "CC6.1",
@@ -47,7 +47,7 @@ async fn niche6_compliance_audit_vault() {
 
     let evidence = emb
         .remember(RememberParams {
-            type_name: "compliance.evidence".into(),
+            type_name: "compliance:evidence".into(),
             properties: Some(props(json!({
                 "artifact_ref": "s3://audit/2026-q4/kms-report.pdf",
                 "summary": "AES-256-GCM encryption verified on all volumes"
@@ -62,7 +62,7 @@ async fn niche6_compliance_audit_vault() {
         .unwrap();
 
     emb.remember(RememberParams {
-        type_name: "compliance.policy".into(),
+        type_name: "compliance:policy".into(),
         koid: Some(policy.koid.clone()),
         properties: Some(props(json!({
             "framework": "SOC2",
@@ -90,7 +90,7 @@ async fn niche6_compliance_audit_vault() {
 
     // GDPR erasure cascades child evidence and purges both
     let res = emb
-        .forget_cascade(&policy.koid, "erase", "compliance.evidence", "evidences")
+        .forget_cascade(&policy.koid, "erase", "compliance:evidence", "evidences")
         .await
         .unwrap();
     assert_eq!(res["children_deleted"].as_u64().unwrap(), 1);
@@ -106,7 +106,7 @@ async fn niche7_engineering_decision_contradictions() {
 
     let adr_old = emb
         .remember(RememberParams {
-            type_name: "eng.adr".into(),
+            type_name: "eng:adr".into(),
             properties: Some(props(json!({
                 "title": "ADR-012 Queue backend",
                 "queue_backend": "rabbitmq",
@@ -119,7 +119,7 @@ async fn niche7_engineering_decision_contradictions() {
         .unwrap();
     let adr_new = emb
         .remember(RememberParams {
-            type_name: "eng.adr".into(),
+            type_name: "eng:adr".into(),
             properties: Some(props(json!({
                 "title": "ADR-047 Queue backend update",
                 "queue_backend": "nats",
@@ -132,7 +132,7 @@ async fn niche7_engineering_decision_contradictions() {
         .unwrap();
 
     let conflicts = emb
-        .list_contradictions("eng.adr", "queue_backend", 0.9, 10, Some(&adr_new.koid))
+        .list_contradictions("eng:adr", "queue_backend", 0.9, 10, Some(&adr_new.koid))
         .await
         .unwrap();
     assert!(!conflicts.is_empty());
@@ -143,7 +143,7 @@ async fn niche7_engineering_decision_contradictions() {
 
     // Mark old ADR deprecated and verify full revision lineage
     emb.remember(RememberParams {
-        type_name: "eng.adr".into(),
+        type_name: "eng:adr".into(),
         koid: Some(adr_old.koid.clone()),
         properties: Some(props(json!({
             "title": "ADR-012 Queue backend",
@@ -173,7 +173,7 @@ async fn niche8_legal_contract_redline_graph() {
         let emb = Embedded::open_encrypted(&db, key, EmbeddedCipher::ChaCha20Poly1305).unwrap();
         let msa = emb
             .remember(RememberParams {
-                type_name: "legal.clause".into(),
+                type_name: "legal:clause".into(),
                 properties: Some(props(json!({
                     "deal": "Acme-2026",
                     "clause_id": "liability-cap",
@@ -189,7 +189,7 @@ async fn niche8_legal_contract_redline_graph() {
 
         let amend = emb
             .remember(RememberParams {
-                type_name: "legal.clause".into(),
+                type_name: "legal:clause".into(),
                 properties: Some(props(json!({
                     "deal": "Acme-2026",
                     "clause_id": "liability-cap-amendment-1",
@@ -204,7 +204,7 @@ async fn niche8_legal_contract_redline_graph() {
             .await
             .unwrap();
         emb.remember(RememberParams {
-            type_name: "legal.clause".into(),
+            type_name: "legal:clause".into(),
             koid: Some(msa.koid.clone()),
             properties: Some(props(json!({
                 "deal": "Acme-2026",
@@ -239,7 +239,7 @@ async fn niche9_ai_codebase_governance_guard() {
     let emb = Embedded::open(&db).unwrap();
 
     emb.remember(RememberParams {
-        type_name: "guard.invariant".into(),
+        type_name: "guard:invariant".into(),
         properties: Some(props(json!({
             "rule_id": "SEC-001",
             "severity": "blocker",
@@ -252,7 +252,7 @@ async fn niche9_ai_codebase_governance_guard() {
     .await
     .unwrap();
     emb.remember(RememberParams {
-        type_name: "guard.invariant".into(),
+        type_name: "guard:invariant".into(),
         properties: Some(props(json!({
             "rule_id": "SEC-002",
             "severity": "blocker",
@@ -270,7 +270,7 @@ async fn niche9_ai_codebase_governance_guard() {
         .find_similar(FindSimilarParams {
             text: Some("bearer token tenant".into()),
             vector: Some(vec![0.8, 0.2, 0.0, 0.0]),
-            type_name: Some("guard.invariant".into()),
+            type_name: Some("guard:invariant".into()),
             include_properties: Some(true),
             ..Default::default()
         })
@@ -282,7 +282,7 @@ async fn niche9_ai_codebase_governance_guard() {
 
     // Guard detects conflicting enforcement policies on the same security rule
     let conflicts = emb
-        .list_contradictions("guard.invariant", "enforcement", 0.9, 10, None)
+        .list_contradictions("guard:invariant", "enforcement", 0.9, 10, None)
         .await
         .unwrap();
     assert!(!conflicts.is_empty());
@@ -297,7 +297,7 @@ async fn niche10_clinical_research_evidence_tracker() {
 
     let h1 = emb
         .remember(RememberParams {
-            type_name: "research.claim".into(),
+            type_name: "research:claim".into(),
             properties: Some(props(json!({
                 "topic": "compound-x",
                 "result": "effective",
@@ -311,7 +311,7 @@ async fn niche10_clinical_research_evidence_tracker() {
         .unwrap();
     let h2 = emb
         .remember(RememberParams {
-            type_name: "research.claim".into(),
+            type_name: "research:claim".into(),
             properties: Some(props(json!({
                 "topic": "compound-x",
                 "result": "ineffective",
@@ -325,7 +325,7 @@ async fn niche10_clinical_research_evidence_tracker() {
         .unwrap();
 
     let conflicts = emb
-        .list_contradictions("research.claim", "result", 0.9, 10, Some(&h1.koid))
+        .list_contradictions("research:claim", "result", 0.9, 10, Some(&h1.koid))
         .await
         .unwrap();
     assert!(!conflicts.is_empty());

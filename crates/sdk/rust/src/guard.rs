@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::path::Path;
 
-pub const INVARIANT_TYPE: &str = "guard.invariant";
+pub const INVARIANT_TYPE: &str = "guard:invariant";
 pub const EMBED_DIM: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
