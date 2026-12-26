@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { Network, Table2, ExternalLink } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Network, Table2, ExternalLink, ArrowRight, ArrowLeft, X, Route } from "lucide-react";
 import { apiGet, apiPost, normalizeRows } from "@/lib/api";
 import { DataTable } from "@/components/DataTable";
 import { cn } from "@/lib/utils";
@@ -25,6 +25,22 @@ interface GraphPreviewPanelProps {
   description: string;
   onInspectKoid: (koid: string) => void;
   onNotify: (kind: "info" | "success" | "error", msg: string) => void;
+}
+
+interface PathEntry {
+  kind: "relationship" | "join";
+  edges?: string[];
+  keys?: string[];
+  reverse?: boolean;
+  via?: string | null;
+}
+
+interface PathHighlight {
+  from: string;
+  to: string;
+  paths: PathEntry[];
+  classes: string[];
+  edges: string[];
 }
 
 function loadVisNetwork(): Promise<boolean> {
@@ -59,7 +75,12 @@ export function GraphPreviewPanel({
   const [loading, setLoading] = useState(false);
   const [viewMode, setViewMode] = useState<"canvas" | "table">("canvas");
   const [canvasError, setCanvasError] = useState<string | null>(null);
+  const [highlight, setHighlight] = useState<PathHighlight | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setHighlight(null);
+  }, [tenant]);
 
   useEffect(() => {
     let cancelled = false;
@@ -92,6 +113,44 @@ export function GraphPreviewPanel({
     };
   }, [tenant]);
 
+  const highlightClassSet = useMemo(
+    () => new Set((highlight?.classes ?? []).map((c) => c.toLowerCase())),
+    [highlight]
+  );
+  const highlightEdgeSet = useMemo(
+    () => new Set((highlight?.edges ?? []).map((e) => e.toLowerCase())),
+    [highlight]
+  );
+
+  const nodeGroup = (n: Record<string, unknown>) =>
+    String(n.type_name ?? n.type ?? n.class ?? "node");
+
+  const nodeMatchesHighlight = (n: Record<string, unknown>) => {
+    const group = nodeGroup(n).toLowerCase();
+    const shortGroup = group.includes(":") ? group.split(":").pop() ?? group : group;
+    const label = String(n.name ?? n.label ?? "").toLowerCase();
+    const shortLabel = label.includes(":") ? label.split(":").pop() ?? label : label;
+    return (
+      highlightClassSet.has(group) ||
+      highlightClassSet.has(shortGroup) ||
+      highlightClassSet.has(label) ||
+      highlightClassSet.has(shortLabel)
+    );
+  };
+
+  const edgeRelLabel = (e: Record<string, unknown>) =>
+    String(e.rel_type ?? e.label ?? e.type ?? e.predicate ?? "");
+
+  // Count how many canvas nodes/edges actually matched the highlighted ontology path.
+  const canvasMatchCount = useMemo(() => {
+    if (!highlight) return null;
+    const matchedNodes = nodes.slice(0, 120).filter(nodeMatchesHighlight).length;
+    const matchedEdges = edges.filter((e) =>
+      highlightEdgeSet.has(edgeRelLabel(e).toLowerCase())
+    ).length;
+    return { matchedNodes, matchedEdges };
+  }, [edges, highlight, highlightClassSet, highlightEdgeSet, nodes]);
+
   useEffect(() => {
     if (viewMode !== "canvas" || !containerRef.current || nodes.length === 0) {
       return;
@@ -111,32 +170,78 @@ export function GraphPreviewPanel({
         return;
       }
       setCanvasError(null);
-      const visNodes = nodes.slice(0, 120).map((n, idx) => {
-        const id = String(n.koid ?? n.id ?? idx);
-        const label = String(n.name ?? n.label ?? n.type ?? id.slice(0, 10));
-        const group = String(n.type ?? n.class ?? "node");
-        return {
-          id,
-          label: label.length > 26 ? `${label.slice(0, 24)}…` : label,
-          title: `${group}\n${id}`,
-          group,
-        };
-      });
-      const nodeIdSet = new Set(visNodes.map((n) => n.id));
-      const visEdges = edges
-        .map((e, idx) => ({
-          id: String(e.id ?? `e-${idx}`),
-          from: String(e.from ?? e.source ?? e.src ?? ""),
-          to: String(e.to ?? e.target ?? e.dst ?? ""),
-          label: String(e.label ?? e.type ?? e.predicate ?? ""),
-          arrows: "to",
-        }))
-        .filter((e) => nodeIdSet.has(e.from) && nodeIdSet.has(e.to));
+      const hasHighlight = highlightClassSet.size > 0;
 
       const styles = getComputedStyle(document.documentElement);
       const textColor = styles.getPropertyValue("--text-strong").trim() || "#f6f8fc";
       const mutedColor = styles.getPropertyValue("--muted").trim() || "#8e98b4";
       const borderColor = styles.getPropertyValue("--border-strong").trim() || "#39425c";
+
+      const isLight =
+        document.documentElement.getAttribute("data-theme") === "light" ||
+        document.documentElement.classList.contains("light");
+      const hitFontColor = isLight ? "#78350f" : "#fef3c7";
+      const hitBorderColor = isLight ? "#b45309" : "#fef3c7";
+
+      const visNodes = nodes.slice(0, 120).map((n, idx) => {
+        const id = String(n.koid ?? n.id ?? idx);
+        const label = String(n.name ?? n.label ?? nodeGroup(n) ?? id.slice(0, 10));
+        const group = nodeGroup(n);
+        const isHit = hasHighlight && nodeMatchesHighlight(n);
+        return {
+          id,
+          label: label.length > 26 ? `${label.slice(0, 24)}…` : label,
+          title: `${group}\n${id}`,
+          group,
+          ...(hasHighlight
+            ? isHit
+              ? {
+                  size: 24,
+                  borderWidth: 3,
+                  color: {
+                    background: "#f59e0b",
+                    border: hitBorderColor,
+                    highlight: { background: "#fbbf24", border: textColor },
+                  },
+                  font: { color: hitFontColor, size: 13, bold: true },
+                }
+              : {
+                  size: 11,
+                  opacity: 0.25,
+                  color: { background: borderColor, border: borderColor },
+                  font: { color: mutedColor, size: 10 },
+                }
+            : {}),
+        };
+      });
+      const nodeIdSet = new Set(visNodes.map((n) => n.id));
+      const visEdges = edges
+        .map((e, idx) => {
+          const edgeLabel = edgeRelLabel(e);
+          const isHit =
+            hasHighlight && highlightEdgeSet.has(edgeLabel.toLowerCase());
+          return {
+            id: String(e.id ?? `e-${idx}`),
+            from: String(e.from ?? e.source ?? e.src ?? ""),
+            to: String(e.to ?? e.target ?? e.dst ?? ""),
+            label: edgeLabel,
+            arrows: "to",
+            ...(hasHighlight
+              ? isHit
+                ? {
+                    width: 3.5,
+                    color: { color: "#f59e0b", highlight: "#fbbf24" },
+                    font: { color: hitFontColor, size: 11, strokeWidth: 0 },
+                  }
+                : {
+                    width: 1,
+                    color: { color: borderColor, opacity: 0.2 },
+                    font: { color: mutedColor, size: 9, strokeWidth: 0 },
+                  }
+              : {}),
+          };
+        })
+        .filter((e) => nodeIdSet.has(e.from) && nodeIdSet.has(e.to));
 
       network = new window.vis.Network(
         containerRef.current,
@@ -171,7 +276,7 @@ export function GraphPreviewPanel({
       cancelled = true;
       network?.destroy();
     };
-  }, [edges, nodes, onInspectKoid, viewMode]);
+  }, [edges, highlightClassSet, highlightEdgeSet, nodes, onInspectKoid, viewMode]);
 
   return (
     <div className="space-y-4">
@@ -245,13 +350,24 @@ export function GraphPreviewPanel({
         </div>
       </div>
 
-      <PathFinderBar tenant={tenant} />
+      <PathFinderBar
+        tenant={tenant}
+        canvasMatchCount={canvasMatchCount}
+        highlight={highlight}
+        onHighlight={setHighlight}
+      />
 
       <div className="flex flex-wrap items-center gap-3 rounded-lg border border-[var(--border)]/70 bg-[var(--surface)] px-3 py-1.5 text-[11px] text-[var(--muted)]">
         <span className="font-semibold text-[var(--text)]">Legend:</span>
-        <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-indigo-400" /> Knowledge Object</span>
-        <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-emerald-400" /> Click node → Inspector</span>
-        <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-amber-400" /> Path Finder uses active ontology</span>
+        <span className="inline-flex items-center gap-1">
+          <span className="h-2 w-2 rounded-full bg-indigo-400" /> Knowledge Object
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <span className="h-2 w-2 rounded-full bg-amber-500" /> Highlighted Path Node / Edge
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <span className="h-2 w-2 rounded-full bg-emerald-400" /> Click node → Inspector
+        </span>
       </div>
 
       {viewMode === "canvas" ? (
@@ -286,15 +402,28 @@ export function GraphPreviewPanel({
   );
 }
 
-function PathFinderBar({ tenant }: { tenant: string }) {
+function PathFinderBar({
+  tenant,
+  highlight,
+  canvasMatchCount,
+  onHighlight,
+}: {
+  tenant: string;
+  highlight: PathHighlight | null;
+  canvasMatchCount: { matchedNodes: number; matchedEdges: number } | null;
+  onHighlight: (h: PathHighlight | null) => void;
+}) {
   const [classes, setClasses] = useState<string[]>([]);
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [noPath, setNoPath] = useState(false);
 
   useEffect(() => {
     let alive = true;
+    setErrorMsg(null);
+    setNoPath(false);
     const qs = tenant ? `?tenant=${encodeURIComponent(tenant)}` : "";
     apiGet<{ data?: { properties?: { classes?: { name?: string }[] } } }>(
       `/api/v1/ontology${qs}`
@@ -303,11 +432,12 @@ function PathFinderBar({ tenant }: { tenant: string }) {
         if (!alive) return;
         const names = (res?.data?.properties?.classes ?? [])
           .map((c) => c?.name ?? "")
-          .filter(Boolean);
+          .filter(Boolean)
+          .sort();
         setClasses(names);
         if (names.length >= 2) {
-          setFrom(names[0]);
-          setTo(names[1]);
+          setFrom(names.includes("Order") ? "Order" : names[0]);
+          setTo(names.includes("Customer") ? "Customer" : names[1]);
         }
       })
       .catch(() => {});
@@ -319,27 +449,37 @@ function PathFinderBar({ tenant }: { tenant: string }) {
   const findPath = async () => {
     if (!from || !to) return;
     setBusy(true);
-    setResult(null);
+    setErrorMsg(null);
+    setNoPath(false);
     try {
-      const body = await apiPost<{ data?: { paths?: Record<string, unknown>[] } }>(
+      const body = await apiPost<{ data?: { paths?: PathEntry[] } }>(
         "/api/v1/ontology/path",
         tenant ? { from, to, tenant } : { from, to }
       );
-      const paths = body?.data?.paths;
-      if (Array.isArray(paths) && paths.length > 0) {
-        setResult(
-          paths
-            .slice(0, 3)
-            .map((p) =>
-              Array.isArray(p.edges) ? `${from} → [${p.edges.join(" → ")}] → ${to}` : JSON.stringify(p)
-            )
-            .join("\n")
-        );
-      } else {
-        setResult("No relationship path found between those classes.");
+      const paths = Array.isArray(body?.data?.paths) ? body.data.paths : [];
+      if (paths.length === 0) {
+        onHighlight(null);
+        setNoPath(true);
+        return;
       }
+      const clsSet = new Set<string>([from, to]);
+      const edgeSet = new Set<string>();
+      for (const p of paths) {
+        if (p.via) clsSet.add(p.via);
+        if (Array.isArray(p.edges)) {
+          for (const e of p.edges) edgeSet.add(e);
+        }
+      }
+      onHighlight({
+        from,
+        to,
+        paths: paths.slice(0, 6),
+        classes: Array.from(clsSet),
+        edges: Array.from(edgeSet),
+      });
     } catch (e) {
-      setResult(e instanceof Error ? e.message : "Path lookup failed");
+      onHighlight(null);
+      setErrorMsg(e instanceof Error ? e.message : "Path lookup failed");
     } finally {
       setBusy(false);
     }
@@ -347,25 +487,36 @@ function PathFinderBar({ tenant }: { tenant: string }) {
 
   if (classes.length < 2) return null;
   return (
-    <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 space-y-2 text-xs">
+    <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-3 space-y-2.5 text-xs">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="font-semibold text-[var(--text-strong)]">Shortest Relationship Path</span>
+        <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--text-strong)]">
+          <Route className="h-3.5 w-3.5 text-amber-400" />
+          Shortest Relationship Path
+        </span>
         <select
           aria-label="Path from class"
           value={from}
           onChange={(e) => setFrom(e.target.value)}
           className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-1 text-xs text-[var(--text-strong)]"
         >
-          {classes.map((c) => <option key={c} value={c}>{c}</option>)}
+          {classes.map((c) => (
+            <option key={c} value={c}>
+              {c}
+            </option>
+          ))}
         </select>
-        <span className="text-[var(--muted)]">→</span>
+        <ArrowRight className="h-3.5 w-3.5 text-[var(--muted)]" />
         <select
           aria-label="Path to class"
           value={to}
           onChange={(e) => setTo(e.target.value)}
           className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-1 text-xs text-[var(--text-strong)]"
         >
-          {classes.map((c) => <option key={c} value={c}>{c}</option>)}
+          {classes.map((c) => (
+            <option key={c} value={c}>
+              {c}
+            </option>
+          ))}
         </select>
         <button
           type="button"
@@ -375,12 +526,125 @@ function PathFinderBar({ tenant }: { tenant: string }) {
         >
           {busy ? "Finding..." : "Find Path"}
         </button>
+        {highlight && (
+          <button
+            type="button"
+            onClick={() => {
+              onHighlight(null);
+              setNoPath(false);
+            }}
+            className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1 text-xs text-[var(--muted)] hover:text-[var(--text-strong)] cursor-pointer"
+          >
+            <X className="h-3 w-3" /> Clear
+          </button>
+        )}
       </div>
-      {result && (
-        <pre className="rounded bg-[var(--bg)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--accent)] whitespace-pre-wrap">
-          {result}
-        </pre>
+
+      {errorMsg && (
+        <div className="rounded bg-red-500/10 border border-red-500/30 px-2.5 py-1.5 text-[11px] text-red-400">
+          {errorMsg}
+        </div>
       )}
+
+      {noPath && (
+        <div className="rounded bg-[var(--bg)] border border-[var(--border)] px-2.5 py-1.5 text-[11px] text-[var(--muted)]">
+          No relationship path found between <strong className="text-[var(--text)]">{from}</strong> and{" "}
+          <strong className="text-[var(--text)]">{to}</strong> in the active ontology.
+        </div>
+      )}
+
+      {highlight && (
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-[var(--muted)]">
+            <span className="font-semibold uppercase tracking-wider">
+              {highlight.paths.length} visual path{highlight.paths.length === 1 ? "" : "s"} found
+            </span>
+            {canvasMatchCount && (
+              <span className="font-mono">
+                Canvas highlighted: {canvasMatchCount.matchedNodes} node(s), {canvasMatchCount.matchedEdges} edge(s)
+              </span>
+            )}
+          </div>
+          <div className="space-y-1.5">
+            {highlight.paths.map((p, idx) => (
+              <VisualPathRow
+                key={idx}
+                from={highlight.from}
+                to={highlight.to}
+                path={p}
+              />
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function VisualPathRow({
+  from,
+  to,
+  path,
+}: {
+  from: string;
+  to: string;
+  path: PathEntry;
+}) {
+  const nodeClass =
+    "inline-flex items-center rounded-lg border border-amber-500/60 bg-amber-500/15 px-2.5 py-1 font-mono text-[11px] font-semibold text-amber-800 dark:text-amber-300";
+  const edgeClass =
+    "inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--surface-elevated)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-strong)]";
+
+  if (path.kind === "join") {
+    const keys = (path.keys ?? []).join(", ");
+    return (
+      <div className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/30 bg-[var(--bg)] px-3 py-2">
+        <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-sky-700 dark:text-sky-400">
+          key join
+        </span>
+        <span className={nodeClass}>{from}</span>
+        <span className="h-0.5 w-4 bg-amber-500/60" />
+        <span className={edgeClass}>ON {keys}</span>
+        <span className="h-0.5 w-4 bg-amber-500/60" />
+        <span className={nodeClass}>{to}</span>
+      </div>
+    );
+  }
+
+  const edges = path.edges ?? [];
+  const hops = edges.length;
+  const isTwoHop = hops === 2 && path.via && path.via !== to;
+
+  return (
+    <div className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/30 bg-[var(--bg)] px-3 py-2">
+      <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-amber-800 dark:text-amber-300">
+        {hops} hop{hops === 1 ? "" : "s"}
+      </span>
+      <span className={nodeClass}>{from}</span>
+      {isTwoHop ? (
+        <>
+          <span className={edgeClass}>
+            {edges[0]} <ArrowRight className="h-3 w-3 text-amber-600 dark:text-amber-400" />
+          </span>
+          <span className="inline-flex items-center rounded-lg border border-amber-500/45 bg-amber-500/10 px-2.5 py-1 font-mono text-[11px] font-medium text-amber-900 dark:text-amber-200">
+            {path.via}
+          </span>
+          <span className={edgeClass}>
+            {edges[1]} <ArrowRight className="h-3 w-3 text-amber-600 dark:text-amber-400" />
+          </span>
+        </>
+      ) : (
+        <span className={edgeClass}>
+          {path.reverse ? (
+            <ArrowLeft className="h-3 w-3 text-amber-600 dark:text-amber-400" />
+          ) : null}
+          {edges[0] ?? "related"}
+          {!path.reverse ? (
+            <ArrowRight className="h-3 w-3 text-amber-600 dark:text-amber-400" />
+          ) : null}
+        </span>
+      )}
+      <span className={nodeClass}>{to}</span>
     </div>
   );
 }
