@@ -15,6 +15,7 @@ import {
   X,
   Edit3,
   Undo2,
+  Sparkles,
 } from "lucide-react";
 import { apiGet, apiPost } from "@/lib/api";
 
@@ -86,15 +87,62 @@ interface OntologyEditorProps {
   onNotify: (kind: "info" | "success" | "error", msg: string) => void;
 }
 
+interface TermItem {
+  id: string;
+  label: string;
+  class: string;
+  aliases: string[];
+  description?: string;
+  status: string;
+}
+
 type Selection =
   | { kind: "class"; name: string; isNew?: boolean }
   | { kind: "relationship"; name: string; domain?: string; isNew?: boolean }
-  | { kind: "mapping"; source: string; physical_type: string; isNew?: boolean };
+  | { kind: "mapping"; source: string; physical_type: string; isNew?: boolean }
+  | { kind: "term"; id: string; isNew?: boolean };
 
 const SENSITIVITY_OPTIONS = ["", "public", "internal", "confidential", "restricted"];
 const CARDINALITY_OPTIONS = ["", "1:1", "1:N", "N:1", "N:M"];
 const DANGLING_OPTIONS = ["", "allow", "warn", "reject"];
 const STORAGE_OPTIONS = ["", "materialized", "federated", "virtual"];
+const TERM_STATUS_OPTIONS = ["published", "certified", "draft", "deprecated"];
+
+function parseTerms(props: Record<string, unknown>): TermItem[] {
+  const arr = Array.isArray(props.terms) ? props.terms : [];
+  return arr
+    .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === "object"))
+    .map((t) => {
+      const ref = t.refers_to;
+      let targetClass = "";
+      if (ref && typeof ref === "object") {
+        const refObj = ref as Record<string, unknown>;
+        if (typeof refObj.class === "string") targetClass = refObj.class;
+        else if (typeof refObj.Class === "string") targetClass = refObj.Class;
+      } else if (typeof ref === "string") {
+        targetClass = ref;
+      }
+      const rawAliases = Array.isArray(t.aliases) ? t.aliases : [];
+      const aliases = rawAliases
+        .map((a) => {
+          if (typeof a === "string") return a;
+          if (a && typeof a === "object" && typeof (a as Record<string, unknown>).text === "string") {
+            return (a as Record<string, unknown>).text as string;
+          }
+          return "";
+        })
+        .filter(Boolean);
+      return {
+        id: String(t.id ?? ""),
+        label: String(t.label ?? ""),
+        class: targetClass,
+        aliases,
+        description: typeof t.description === "string" ? t.description : undefined,
+        status: typeof t.status === "string" ? t.status.toLowerCase() : "published",
+      };
+    })
+    .filter((t) => t.id.length > 0);
+}
 
 function parseClasses(props: Record<string, unknown>): ClassItem[] {
   const arr = Array.isArray(props.classes) ? props.classes : [];
@@ -348,6 +396,10 @@ function summarizeOp(op: EditOp): string {
       return `PK: ${String(op.source ?? "")}.${String(op.physical_type ?? "")} [${Array.isArray(op.identity) ? op.identity.join(", ") : ""}]`;
     case "upsert_property":
       return `Property: ${String(op.name ?? "")} (${String(op.value_type ?? "Text")})`;
+    case "upsert_term":
+      return `Alias: ${String(op.label ?? op.id ?? "")} → ${String(op.class ?? "")}`;
+    case "remove_term":
+      return `Remove term: ${String(op.id ?? "")}`;
     default:
       return op.op;
   }
@@ -379,6 +431,7 @@ export function OntologyEditor({
   const baseClasses = useMemo(() => parseClasses(ontologyProps), [ontologyProps]);
   const baseRels = useMemo(() => parseRelationships(ontologyProps), [ontologyProps]);
   const baseMappings = useMemo(() => parseMappings(ontologyProps), [ontologyProps]);
+  const baseTerms = useMemo(() => parseTerms(ontologyProps), [ontologyProps]);
   const basePropertyNames = useMemo(() => {
     const set = new Set<string>();
     const rawDefs = ontologyProps.property_defs;
@@ -479,6 +532,55 @@ export function OntologyEditor({
   const working = useMemo(
     () => applyOpsLocal(baseClasses, baseRels, baseMappings, ops),
     [baseClasses, baseRels, baseMappings, ops]
+  );
+
+  const workingTerms = useMemo(() => {
+    let list = baseTerms.map((t) => ({ ...t, aliases: [...t.aliases] }));
+    for (const op of ops) {
+      if (op.op === "upsert_term") {
+        const id = String(op.id ?? "").trim();
+        if (!id) continue;
+        const next: TermItem = {
+          id,
+          label: String(op.label ?? ""),
+          class: String(op.class ?? ""),
+          aliases: Array.isArray(op.aliases) ? op.aliases.map(String).filter(Boolean) : [],
+          description: op.description ? String(op.description) : undefined,
+          status: op.status ? String(op.status).toLowerCase() : "published",
+        };
+        const idx = list.findIndex((t) => t.id === id);
+        if (idx >= 0) list[idx] = next;
+        else list.push(next);
+      } else if (op.op === "remove_term") {
+        const id = String(op.id ?? "");
+        list = list.filter((t) => t.id !== id);
+      }
+    }
+    return list;
+  }, [baseTerms, ops]);
+
+  const aiAliasCount = useMemo(
+    () =>
+      workingTerms
+        .filter((t) => t.status === "published" || t.status === "certified")
+        .reduce((acc, t) => acc + t.aliases.length, 0),
+    [workingTerms]
+  );
+
+  const describedClassCount = useMemo(
+    () => working.classes.filter((c) => (c.description ?? "").trim().length > 0).length,
+    [working.classes]
+  );
+
+  const sensitiveCount = useMemo(
+    () =>
+      working.classes.filter(
+        (c) =>
+          c.sensitivity === "confidential" ||
+          c.sensitivity === "restricted" ||
+          (c.classification ?? "").toLowerCase().includes("pii")
+      ).length,
+    [working.classes]
   );
 
   const mappedClassNames = useMemo(
@@ -684,6 +786,27 @@ export function OntologyEditor({
             Base: {activeVersion ? `v${activeVersion}` : "none"}
             {activeSource ? ` · ${activeSource}` : ""}
           </span>
+          <span
+            className="rounded-full border border-[var(--border)] bg-[var(--bg)] px-2 py-0.5 text-[10px] text-[var(--muted)]"
+            title="Classes with business definitions (used by Ask)"
+          >
+            {describedClassCount}/{working.classes.length} described
+          </span>
+          <span
+            className="inline-flex items-center gap-1 rounded-full border border-[var(--accent)]/30 bg-[var(--accent)]/10 px-2 py-0.5 text-[10px] text-[var(--accent)]"
+            title="Published/certified synonyms feeding Ask (GET /api/v1/ontology/context)"
+          >
+            <Sparkles className="h-2.5 w-2.5" />
+            {aiAliasCount} AI synonym{aiAliasCount === 1 ? "" : "s"}
+          </span>
+          {sensitiveCount > 0 && (
+            <span
+              className="rounded-full border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[10px] text-amber-500"
+              title="Classes tagged confidential, restricted, or PII"
+            >
+              {sensitiveCount} sensitive
+            </span>
+          )}
           {ops.length > 0 && (
             <span className="rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold text-amber-500">
               {ops.length} pending edit{ops.length === 1 ? "" : "s"}
@@ -923,6 +1046,67 @@ export function OntologyEditor({
               {visibleMappings.length === 0 && (
                 <div className="px-2 py-2 text-[11px] text-[var(--muted)]">
                   No table mappings yet.
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* AI Terms & Aliases (feeds Ask / intelligence/context.rs) */}
+          <div className="space-y-1 border-t border-[var(--border)]/70 pt-2">
+            <div className="flex items-center justify-between px-1">
+              <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+                <Sparkles className="h-3 w-3 text-[var(--accent)]" /> AI Aliases ({workingTerms.length})
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelection({ kind: "term", id: "", isNew: true })}
+                className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-[var(--accent)] hover:underline cursor-pointer"
+              >
+                <Plus className="h-3 w-3" /> New
+              </button>
+            </div>
+            <div className="max-h-36 overflow-auto space-y-0.5">
+              {workingTerms
+                .filter(
+                  (t) =>
+                    !lowerFilter ||
+                    t.label.toLowerCase().includes(lowerFilter) ||
+                    t.class.toLowerCase().includes(lowerFilter) ||
+                    t.aliases.some((a) => a.toLowerCase().includes(lowerFilter))
+                )
+                .map((t) => {
+                  const active =
+                    selection?.kind === "term" && !selection.isNew && selection.id === t.id;
+                  const live = t.status === "published" || t.status === "certified";
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setSelection({ kind: "term", id: t.id })}
+                      className={`flex w-full items-center justify-between rounded-md px-2 py-1 text-left text-xs cursor-pointer ${
+                        active
+                          ? "bg-[var(--accent)]/15 text-[var(--text-strong)] font-semibold"
+                          : "text-[var(--text)] hover:bg-[var(--surface-elevated)]"
+                      }`}
+                    >
+                      <span className="truncate flex items-center gap-1.5">
+                        <span
+                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                            live ? "bg-[var(--accent)]" : "bg-[var(--muted)]/50"
+                          }`}
+                          title={live ? "Active in Ask context" : `Status: ${t.status}`}
+                        />
+                        {t.label || t.id}
+                      </span>
+                      <span className="text-[10px] text-[var(--muted)] font-mono">
+                        {t.aliases.length}a
+                      </span>
+                    </button>
+                  );
+                })}
+              {workingTerms.length === 0 && (
+                <div className="px-2 py-2 text-[11px] text-[var(--muted)]">
+                  No AI synonyms yet.
                 </div>
               )}
             </div>
@@ -1195,6 +1379,38 @@ export function OntologyEditor({
                 }}
                 onRemove={(source, physical_type) => {
                   queueOp({ op: "remove_mapping", source, physical_type });
+                  setSelection(null);
+                }}
+              />
+            )}
+            {selection?.kind === "term" && (
+              <TermInspector
+                key={`term-${selection.isNew ? "new" : selection.id}`}
+                isNew={Boolean(selection.isNew)}
+                initial={
+                  selection.isNew
+                    ? {
+                        id: "",
+                        label: "",
+                        class: working.classes[0]?.name ?? "",
+                        aliases: [],
+                        status: "published",
+                      }
+                    : workingTerms.find((t) => t.id === selection.id) ?? {
+                        id: selection.id,
+                        label: "",
+                        class: working.classes[0]?.name ?? "",
+                        aliases: [],
+                        status: "published",
+                      }
+                }
+                allClassNames={working.classes.map((c) => c.name)}
+                onStage={(op, nextId) => {
+                  queueOp(op);
+                  setSelection({ kind: "term", id: nextId });
+                }}
+                onRemove={(id) => {
+                  queueOp({ op: "remove_term", id });
                   setSelection(null);
                 }}
               />
@@ -2078,6 +2294,196 @@ function MappingInspector({
             className="block w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-1 text-xs text-[var(--text-strong)]"
           />
         </label>
+      </div>
+    </div>
+  );
+}
+
+function TermInspector({
+  isNew,
+  initial,
+  allClassNames,
+  onStage,
+  onRemove,
+}: {
+  isNew: boolean;
+  initial: TermItem;
+  allClassNames: string[];
+  onStage: (op: EditOp, nextId: string) => void;
+  onRemove: (id: string) => void;
+}) {
+  const [id, setId] = useState(initial.id);
+  const [label, setLabel] = useState(initial.label);
+  const [targetClass, setTargetClass] = useState(initial.class);
+  const [description, setDescription] = useState(initial.description ?? "");
+  const [status, setStatus] = useState(initial.status || "published");
+  const [aliases, setAliases] = useState<string[]>(initial.aliases);
+  const [newAlias, setNewAlias] = useState("");
+
+  const addAlias = () => {
+    const a = newAlias.trim();
+    if (!a || aliases.includes(a)) return;
+    setAliases([...aliases, a]);
+    setNewAlias("");
+  };
+
+  const stage = () => {
+    const cleanId = id.trim() || label.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_");
+    const cleanLabel = label.trim();
+    if (!cleanId || !cleanLabel || !targetClass) return;
+    onStage(
+      {
+        op: "upsert_term",
+        id: cleanId,
+        label: cleanLabel,
+        class: targetClass,
+        aliases,
+        description: description.trim() || null,
+        status,
+      },
+      cleanId
+    );
+  };
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h4 className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--text-strong)]">
+          <Sparkles className="h-4 w-4 text-[var(--accent)]" />
+          {isNew ? "New AI Term / Synonym" : `AI Term: ${initial.label || initial.id}`}
+        </h4>
+        <div className="flex gap-2">
+          {!isNew && (
+            <button
+              type="button"
+              onClick={() => onRemove(initial.id)}
+              className="inline-flex items-center gap-1 rounded-md border border-red-500/30 px-2.5 py-1 text-xs text-red-500 hover:bg-red-500/10 cursor-pointer"
+            >
+              <Trash2 className="h-3.5 w-3.5" /> Remove
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={!label.trim() || !targetClass}
+            onClick={stage}
+            className="inline-flex items-center gap-1 rounded-md bg-[var(--accent)] px-3 py-1 text-xs font-semibold text-[var(--on-accent)] hover:bg-[var(--accent-hover)] disabled:opacity-45 cursor-pointer"
+          >
+            <Plus className="h-3.5 w-3.5" /> Stage AI Term
+          </button>
+        </div>
+      </div>
+
+      <p className="text-[11px] text-[var(--muted)]">
+        Published and certified terms + synonyms are fed directly into{" "}
+        <strong className="text-[var(--text)]">Ask</strong> (
+        <code className="font-mono">GET /api/v1/ontology/context</code>) so users can query by business language instead of physical table names.
+      </p>
+
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-4 text-xs">
+        <label className="space-y-1">
+          <span className="font-medium text-[var(--text)]">Term ID</span>
+          <input
+            type="text"
+            value={id}
+            disabled={!isNew}
+            onChange={(e) => setId(e.target.value)}
+            placeholder="auto from label"
+            className="block w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-strong)] disabled:opacity-60"
+          />
+        </label>
+        <label className="space-y-1">
+          <span className="font-medium text-[var(--text)]">Preferred Label</span>
+          <input
+            type="text"
+            value={label}
+            onChange={(e) => setLabel(e.target.value)}
+            placeholder="e.g. Bill"
+            className="block w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-xs text-[var(--text-strong)]"
+          />
+        </label>
+        <label className="space-y-1">
+          <span className="font-medium text-[var(--text)]">Refers to Class</span>
+          <select
+            value={targetClass}
+            onChange={(e) => setTargetClass(e.target.value)}
+            className="block w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-xs text-[var(--text-strong)]"
+          >
+            <option value="">Select class...</option>
+            {allClassNames.map((c) => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="space-y-1">
+          <span className="font-medium text-[var(--text)]">Status</span>
+          <select
+            value={status}
+            onChange={(e) => setStatus(e.target.value)}
+            className="block w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-xs text-[var(--text-strong)]"
+          >
+            {TERM_STATUS_OPTIONS.map((s) => (
+              <option key={s} value={s}>
+                {s}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+
+      <label className="block space-y-1 text-xs">
+        <span className="font-medium text-[var(--text)]">Business Definition</span>
+        <input
+          type="text"
+          value={description}
+          onChange={(e) => setDescription(e.target.value)}
+          placeholder="Plain-English meaning for Ask and data stewards..."
+          className="block w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-xs text-[var(--text-strong)]"
+        />
+      </label>
+
+      <div className="space-y-1.5 text-xs">
+        <span className="font-medium text-[var(--text)]">Synonyms / Aliases</span>
+        <div className="flex flex-wrap gap-1.5">
+          {aliases.map((a) => (
+            <span
+              key={a}
+              className="inline-flex items-center gap-1 rounded-full border border-[var(--accent)]/40 bg-[var(--accent)]/10 px-2.5 py-0.5 text-[11px] text-[var(--accent)]"
+            >
+              {a}
+              <button
+                type="button"
+                onClick={() => setAliases(aliases.filter((x) => x !== a))}
+                className="text-[var(--muted)] hover:text-red-500 cursor-pointer"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          ))}
+          <div className="inline-flex items-center gap-1">
+            <input
+              type="text"
+              value={newAlias}
+              onChange={(e) => setNewAlias(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  addAlias();
+                }
+              }}
+              placeholder="Add synonym (e.g. receipt)..."
+              className="w-44 rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-0.5 text-[11px] text-[var(--text-strong)]"
+            />
+            <button
+              type="button"
+              onClick={addAlias}
+              className="rounded-md border border-[var(--border)] px-2 py-0.5 text-[11px] text-[var(--accent)] hover:bg-[var(--accent)]/10 cursor-pointer"
+            >
+              Add
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   );

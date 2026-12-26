@@ -178,6 +178,8 @@ pub fn route_v1(
                 || msg.starts_with("operations must be a list of")
                 || msg.starts_with("unknown ontology edit operation '")
                 || msg.starts_with("invalid cardinality '")
+                || msg.starts_with("invalid term status '")
+                || msg.starts_with("upsert_term ")
                 || msg.starts_with("set_identity requires ")
                 || msg.starts_with("to_version must name an earlier version than the current ")
                 || msg.starts_with("max_count must be ")
