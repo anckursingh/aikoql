@@ -620,6 +620,24 @@ fn route_inner(
             crate::audit::audit_log(db_path, &caller.name, "intelligence_policy", outcome, "");
             result
         }
+        ("GET", "/api/v1/plugins") => {
+            need_auth()?;
+            Ok(crate::intelligence::list_plugins())
+        }
+        ("POST", "/api/v1/plugins/run") => {
+            need_auth()?;
+            let caller = intelligence_subject()?;
+            let input = intelligence_request_body(body)?;
+            let result = crate::intelligence::run_allowlisted_plugin(
+                k,
+                &caller,
+                &input,
+                intelligence_subject,
+            );
+            let outcome = if result.is_ok() { "ok" } else { "refused" };
+            crate::audit::audit_log(db_path, &caller.name, "plugin_run", outcome, "");
+            result
+        }
         ("GET", "/api/v1/chat/status") => {
             need_auth()?;
             Ok(crate::chat::chat_status())

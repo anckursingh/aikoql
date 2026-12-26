@@ -208,12 +208,38 @@ export function FabricPanel({ tenant, onNotify }: Props) {
   >("all");
   const [auditSearch, setAuditSearch] = useState("");
 
-  // Plugin Plane (read-only evidence) state
+  // Plugin Plane (read-only evidence + allow-listed runner) state
   const [pluginCandidateId, setPluginCandidateId] = useState("");
   const pluginCandidateIdRef = useRef("");
   pluginCandidateIdRef.current = pluginCandidateId;
   const [checkResults, setCheckResults] = useState<InsightCheckResult[]>([]);
   const [findings, setFindings] = useState<InsightFinding[]>([]);
+  const [availablePlugins, setAvailablePlugins] = useState<
+    {
+      id: string;
+      version: string;
+      name: string;
+      description: string;
+      mode: string;
+      default_field: string;
+    }[]
+  >([]);
+  const [pluginClasses, setPluginClasses] = useState<string[]>([
+    "Invoice",
+    "Customer",
+    "Album",
+    "Artist",
+    "Track",
+    "InvoiceLine",
+  ]);
+  const [selectedPluginId, setSelectedPluginId] = useState(
+    "anomaly-isolation-forest"
+  );
+  const [pluginTypeName, setPluginTypeName] = useState("Invoice");
+  const [pluginField, setPluginField] = useState("total");
+  const [pluginLimit, setPluginLimit] = useState("100");
+  const [pluginRunning, setPluginRunning] = useState(false);
+  const [pluginRunSummary, setPluginRunSummary] = useState<string | null>(null);
 
   // Separate version counters prevent tab loads from stranding query spinners
   // and enforce AGENTS.md §16 across tenant, tab, and selection switches.
@@ -256,6 +282,8 @@ export function FabricPanel({ tenant, onNotify }: Props) {
     setAuditSearch("");
     setCheckResults([]);
     setFindings([]);
+    setPluginRunSummary(null);
+    setPluginRunning(false);
     setQEntity("District");
     setQReturn("district_name");
     setQDatasets([]);
@@ -320,10 +348,50 @@ export function FabricPanel({ tenant, onNotify }: Props) {
           }
           setProducts(list);
         } else if (targetTab === "plugins") {
+          const [plRes, ontRes] = await Promise.all([
+            apiGet<{
+              data?: {
+                plugins?: {
+                  id: string;
+                  version: string;
+                  name: string;
+                  description: string;
+                  mode: string;
+                  default_field: string;
+                }[];
+              };
+              plugins?: {
+                id: string;
+                version: string;
+                name: string;
+                description: string;
+                mode: string;
+                default_field: string;
+              }[];
+            }>("/api/v1/plugins", { skipAuthRedirect: true, headers }).catch(
+              () => null
+            ),
+            apiGet<{
+              data?: { properties?: { classes?: { name?: string }[] } };
+            }>(
+              `/api/v1/ontology${targetTenant ? `?tenant=${encodeURIComponent(targetTenant)}` : ""}`,
+              { skipAuthRedirect: true, headers }
+            ).catch(() => null),
+          ]);
+          if (tabVerRef.current !== ver) return;
+          const pluginsList = plRes?.data?.plugins ?? plRes?.plugins;
+          if (Array.isArray(pluginsList) && pluginsList.length > 0) {
+            setAvailablePlugins(pluginsList);
+          }
+          const classes = ontRes?.data?.properties?.classes;
+          if (Array.isArray(classes) && classes.length > 0) {
+            const names = classes
+              .map((c) => c?.name)
+              .filter((n): n is string => Boolean(n));
+            if (names.length > 0) setPluginClasses(names);
+          }
           const cid = pluginCandidateIdRef.current.trim();
           if (!cid) {
-            setCheckResults([]);
-            setFindings([]);
             return;
           }
           const qs = `?candidate_id=${encodeURIComponent(cid)}`;
@@ -388,6 +456,90 @@ export function FabricPanel({ tenant, onNotify }: Props) {
     clearAll();
     void loadCurrentTab(tab, tenant);
   }, [tenant, tab, clearAll, loadCurrentTab]);
+
+  const runPlugin = async () => {
+    const typeName = pluginTypeName.trim();
+    if (!typeName) {
+      setErrorMsg("Enter a dataset/class name to scan.");
+      return;
+    }
+    const ver = tabVerRef.current;
+    const headers = tenantHeaders(tenant);
+    setPluginRunning(true);
+    setPluginRunSummary(null);
+    setErrorMsg(null);
+    try {
+      const limitNum = Math.min(100, Math.max(1, Number(pluginLimit) || 100));
+      const res = await apiPost<{
+        data?: {
+          artifact_digest?: string;
+          rows_sent_to_plugin?: number;
+          type_name?: string;
+          output?: {
+            plugin_id?: string;
+            plugin_version?: string;
+            summary?: string;
+            check_results?: InsightCheckResult[];
+            findings?: InsightFinding[];
+          };
+        };
+        artifact_digest?: string;
+        rows_sent_to_plugin?: number;
+        type_name?: string;
+        output?: {
+          plugin_id?: string;
+          plugin_version?: string;
+          summary?: string;
+          check_results?: InsightCheckResult[];
+          findings?: InsightFinding[];
+        };
+      }>(
+        "/api/v1/plugins/run",
+        {
+          plugin_id: selectedPluginId,
+          type_name: typeName,
+          field: pluginField.trim(),
+          limit: limitNum,
+        },
+        { skipAuthRedirect: true, headers }
+      );
+      if (tabVerRef.current !== ver) return;
+      const payload = res?.data ?? res;
+      const out = payload?.output;
+      const digest = payload?.artifact_digest ?? "";
+      const pid = out?.plugin_id ?? selectedPluginId;
+      const pver = out?.plugin_version ?? "0.1.0";
+      const mappedChecks: InsightCheckResult[] = (out?.check_results ?? []).map(
+        (cr, idx) => ({
+          ...cr,
+          id: `live-cr-${idx}`,
+          plugin_id: pid,
+          plugin_version: pver,
+          resource_id: payload?.type_name ?? typeName,
+          artifact_digest: digest,
+        })
+      );
+      const mappedFindings: InsightFinding[] = (out?.findings ?? []).map(
+        (f, idx) => ({
+          ...f,
+          id: `live-f-${idx}`,
+          plugin_id: pid,
+          plugin_version: pver,
+          resource_id: payload?.type_name ?? typeName,
+        })
+      );
+      setCheckResults(mappedChecks);
+      setFindings(mappedFindings);
+      const msg = `${out?.summary ?? "Plugin run completed."} (${payload?.rows_sent_to_plugin ?? 0} rows scanned · ${digest ? digest.slice(0, 19) : "verified"})`;
+      setPluginRunSummary(msg);
+      onNotify("success", msg);
+    } catch (err) {
+      if (tabVerRef.current !== ver) return;
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (tabVerRef.current === ver) setPluginRunning(false);
+    }
+  };
 
   // Load versions for a selected product.
   const openProduct = async (product: DataProduct, targetTenant = tenant) => {
@@ -1617,6 +1769,140 @@ export function FabricPanel({ tenant, onNotify }: Props) {
       {/* AUDIT */}
       {tab === "plugins" && !unavailableMsg && (
         <div className="space-y-4">
+          {/* One-Click Allow-Listed Plugin Launcher */}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void runPlugin();
+            }}
+            className="rounded-xl border border-[var(--accent)]/30 bg-[var(--surface)] p-4 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-[var(--text-strong)]">
+                  Run Plugin on Knowledge Base
+                </h3>
+                <p className="text-xs text-[var(--muted)]">
+                  Runs a server-allow-listed plugin out-of-process with scrubbed
+                  env, timeout, and 1 MiB output cap. Findings are always{" "}
+                  <code className="font-mono">PROPOSED</code> only.
+                </p>
+              </div>
+              <button
+                type="submit"
+                disabled={pluginRunning}
+                className="inline-flex items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 py-1.5 text-xs font-semibold text-[var(--on-accent)] hover:bg-[var(--accent-hover)] disabled:opacity-50 cursor-pointer"
+              >
+                <Play className="h-3.5 w-3.5" />
+                {pluginRunning ? "Running..." : "Run Plugin"}
+              </button>
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+              <label className="space-y-1 text-xs">
+                <span className="font-medium text-[var(--text)]">Plugin</span>
+                <select
+                  aria-label="Select plugin"
+                  value={selectedPluginId}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setSelectedPluginId(next);
+                    const spec = availablePlugins.find((p) => p.id === next);
+                    if (spec?.default_field) {
+                      setPluginField(spec.default_field);
+                    } else if (next === "pii-dpdp-triage") {
+                      setPluginField("");
+                    } else {
+                      setPluginField("total");
+                    }
+                  }}
+                  className="block w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-xs text-[var(--text-strong)]"
+                >
+                  {(availablePlugins.length > 0
+                    ? availablePlugins
+                    : [
+                        {
+                          id: "anomaly-isolation-forest",
+                          name: "Fraud & Anomaly Detection",
+                          version: "0.1.0",
+                          description: "",
+                          mode: "numeric",
+                          default_field: "total",
+                        },
+                        {
+                          id: "pii-dpdp-triage",
+                          name: "PII / DPDP Risk Triage",
+                          version: "0.1.0",
+                          description: "",
+                          mode: "text",
+                          default_field: "",
+                        },
+                      ]
+                  ).map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.version})
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="space-y-1 text-xs">
+                <span className="font-medium text-[var(--text)]">
+                  Dataset / Class
+                </span>
+                <input
+                  type="text"
+                  list="aikoql-plugin-classes"
+                  value={pluginTypeName}
+                  onChange={(e) => setPluginTypeName(e.target.value)}
+                  placeholder="Invoice"
+                  className="block w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-strong)]"
+                />
+                <datalist id="aikoql-plugin-classes">
+                  {pluginClasses.map((name) => (
+                    <option key={name} value={name} />
+                  ))}
+                </datalist>
+              </label>
+              <label className="space-y-1 text-xs">
+                <span className="font-medium text-[var(--text)]">
+                  Field{" "}
+                  <span className="font-normal text-[var(--muted)]">
+                    (blank = all for PII)
+                  </span>
+                </span>
+                <input
+                  type="text"
+                  value={pluginField}
+                  onChange={(e) => setPluginField(e.target.value)}
+                  placeholder={
+                    selectedPluginId === "pii-dpdp-triage"
+                      ? "all text fields"
+                      : "total"
+                  }
+                  className="block w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-strong)]"
+                />
+              </label>
+              <label className="space-y-1 text-xs">
+                <span className="font-medium text-[var(--text)]">
+                  Row Limit (max 100)
+                </span>
+                <input
+                  type="number"
+                  min={1}
+                  max={100}
+                  value={pluginLimit}
+                  onChange={(e) => setPluginLimit(e.target.value)}
+                  className="block w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-strong)]"
+                />
+              </label>
+            </div>
+            {pluginRunSummary && (
+              <div className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-300">
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+                <span>{pluginRunSummary}</span>
+              </div>
+            )}
+          </form>
+
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3">
               <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--muted)]">

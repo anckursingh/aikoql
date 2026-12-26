@@ -1311,6 +1311,208 @@ pub(crate) fn validate_read_query(source: &str) -> Result<MatchStatement, ReadQu
     }
 }
 
+pub(crate) fn list_plugins() -> serde_json::Value {
+    serde_json::json!({
+        "plugins": [
+            {
+                "id": "anomaly-isolation-forest",
+                "version": "0.1.0",
+                "name": "Fraud & Anomaly Detection",
+                "description": "Isolation Forest + Modified Z-Score (MAD) + Benford's Law outlier detection on numeric columns.",
+                "mode": "numeric",
+                "default_field": "total"
+            },
+            {
+                "id": "pii-dpdp-triage",
+                "version": "0.1.0",
+                "name": "PII / DPDP Risk Triage",
+                "description": "Detects PAN, Aadhaar-like IDs, API keys, emails, and phones; emits masked previews only.",
+                "mode": "text",
+                "default_field": "email"
+            }
+        ]
+    })
+}
+
+fn find_plugins_root() -> Result<std::path::PathBuf, String> {
+    let candidates = [
+        std::path::PathBuf::from("plugins"),
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent()?.parent()?.parent().map(|d| d.join("plugins")))
+            .unwrap_or_default(),
+    ];
+    for c in candidates {
+        if c.join("runner.py").is_file() {
+            return Ok(c);
+        }
+    }
+    Err("plugin runner not found on server (expected plugins/runner.py)".into())
+}
+
+fn ko_value_to_json(val: &aikoql_kernel::Value) -> serde_json::Value {
+    match val {
+        aikoql_kernel::Value::Null => serde_json::Value::Null,
+        aikoql_kernel::Value::Bool(b) => serde_json::json!(b),
+        aikoql_kernel::Value::Int(i) => serde_json::json!(i),
+        aikoql_kernel::Value::Float(f) => serde_json::json!(f),
+        aikoql_kernel::Value::Text(s) => serde_json::json!(s),
+        aikoql_kernel::Value::List(items) => {
+            serde_json::Value::Array(items.iter().map(ko_value_to_json).collect())
+        }
+        aikoql_kernel::Value::Map(m) => {
+            let mut obj = serde_json::Map::new();
+            for (k, v) in m {
+                obj.insert(k.clone(), ko_value_to_json(v));
+            }
+            serde_json::Value::Object(obj)
+        }
+        aikoql_kernel::Value::Bytes(b) => serde_json::json!(format!("<{} bytes>", b.len())),
+    }
+}
+
+pub(crate) fn run_allowlisted_plugin(
+    kernel: &Kernel,
+    caller: &Subject,
+    body: &serde_json::Value,
+    reauthorize: impl Fn() -> Result<Subject, String>,
+) -> Result<serde_json::Value, String> {
+    let plugin_id = body
+        .get("plugin_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .ok_or_else(|| "plugin_id is required".to_string())?;
+    let plugin_rel = match plugin_id {
+        "anomaly-isolation-forest" => "anomaly_isolation_forest/plugin.py",
+        "pii-dpdp-triage" => "pii_dpdp_triage/plugin.py",
+        _ => return Err("unsupported or disallowed plugin_id".into()),
+    };
+    let type_name = body
+        .get("type_name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| {
+            !s.is_empty()
+                && s.len() <= 128
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '.' | '-'))
+        })
+        .ok_or_else(|| "type_name must be a valid class/type identifier".to_string())?;
+    let field = body
+        .get("field")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+    let limit = body
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(100)
+        .clamp(1, 100) as usize;
+
+    // Fetch caller-visible rows: prefer active ontology query execution, else kernel scan.
+    let mut rows: Vec<serde_json::Value> = Vec::new();
+    if let Some(ontology) =
+        crate::http::registry_for(caller.tenant.as_deref()).filter(|r| r.identity().is_some())
+    {
+        let query = format!("MATCH {type_name} LIMIT {limit} RETURN *");
+        if let Ok(resp) = execute_verified_query(
+            kernel,
+            caller,
+            &format!("plugin scan {type_name}"),
+            &query,
+            "plugin",
+            &ontology,
+            &reauthorize,
+        ) {
+            if let Some(ev) = resp["evidence"].as_array() {
+                for item in ev.iter().take(limit) {
+                    let mut obj = serde_json::Map::new();
+                    if let Some(id) = item.get("koid").and_then(|v| v.as_str()) {
+                        obj.insert("id".to_string(), serde_json::json!(id));
+                    }
+                    if let Some(props) = item.get("properties").and_then(|v| v.as_object()) {
+                        for (k, v) in props {
+                            obj.insert(k.clone(), v.clone());
+                        }
+                    } else if let Some(map) = item.as_object() {
+                        for (k, v) in map {
+                            obj.insert(k.clone(), v.clone());
+                        }
+                    }
+                    rows.push(serde_json::Value::Object(obj));
+                }
+            }
+        }
+    }
+    if rows.is_empty() {
+        let items = kernel
+            .scan_by_type(caller, type_name)
+            .map_err(|e| format!("failed to scan {type_name}: {e}"))?;
+        for ko in items.into_iter().take(limit) {
+            let mut obj = serde_json::Map::new();
+            obj.insert("id".to_string(), serde_json::json!(ko.koid.to_hex()));
+            for (k, v) in &ko.properties {
+                obj.insert(k.clone(), ko_value_to_json(v));
+            }
+            rows.push(serde_json::Value::Object(obj));
+        }
+    }
+
+    let mut payload = serde_json::json!({ "rows": rows });
+    if plugin_id == "anomaly-isolation-forest" {
+        payload["numeric_field"] =
+            serde_json::json!(if field.is_empty() { "total" } else { field });
+    } else if !field.is_empty() {
+        payload["text_fields"] = serde_json::json!([field]);
+    }
+
+    let plugins_root = find_plugins_root()?;
+    let runner_path = plugins_root.join("runner.py");
+    let plugin_path = plugins_root.join(plugin_rel);
+    let tmp_path = std::env::temp_dir().join(format!(
+        "aikoql-plugin-in-{}-{}.json",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let payload_bytes = serde_json::to_vec(&payload)
+        .map_err(|e| format!("failed to serialize plugin input: {e}"))?;
+    std::fs::write(&tmp_path, &payload_bytes)
+        .map_err(|e| format!("failed to stage plugin input: {e}"))?;
+
+    let python_bin = if std::process::Command::new("python3")
+        .arg("--version")
+        .output()
+        .is_ok()
+    {
+        "python3"
+    } else {
+        "python"
+    };
+    let output = std::process::Command::new(python_bin)
+        .arg(&runner_path)
+        .arg("--plugin")
+        .arg(&plugin_path)
+        .arg("--input")
+        .arg(&tmp_path)
+        .arg("--timeout")
+        .arg("15")
+        .output();
+    let _ = std::fs::remove_file(&tmp_path);
+    let output = output.map_err(|e| format!("failed to launch plugin runner: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("plugin run failed: {}", stderr.trim()));
+    }
+    let mut parsed: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .map_err(|e| format!("invalid runner output JSON: {e}"))?;
+    parsed["rows_sent_to_plugin"] = serde_json::json!(rows.len());
+    parsed["type_name"] = serde_json::json!(type_name);
+    Ok(parsed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ensure_context_current, preview_request, validate_read_query, ReadQueryError};
