@@ -162,6 +162,9 @@ pub fn route_v1(
             } else if msg.contains("VERSION_CONFLICT")
                 || msg.starts_with(crate::tools::ingestion::STILL_PROCESSING)
                 || msg.starts_with(crate::tools::ingestion::INTERRUPTED)
+                || (msg.starts_with("target class '") && msg.ends_with("' already exists"))
+                || (msg.starts_with("rename_class '")
+                    && msg.contains("collides with existing relationship"))
             {
                 409
             } else if msg.starts_with("saving Rust sources") {
@@ -171,10 +174,23 @@ pub fn route_v1(
                 || msg.contains("unsupported mime type")
                 || aikoql_ingestion::is_limit_error(&msg)
                 || msg.starts_with("invalid ontology")
+                || msg.starts_with("INVALID_OBJECT:")
+                || msg.starts_with("operations must be a list of")
+                || msg.starts_with("unknown ontology edit operation '")
+                || msg.starts_with("invalid cardinality '")
+                || msg.starts_with("set_identity requires ")
+                || msg.starts_with("to_version must name an earlier version than the current ")
+                || msg.starts_with("max_count must be ")
+                || msg.starts_with("max_count exceeds ")
                 || msg.starts_with("expected_version required")
             {
                 400
-            } else if msg.contains("not found") || msg.contains("NotFound") || msg == "Not Found" {
+            } else if msg.contains("not found")
+                || msg.contains("NotFound")
+                || msg == "Not Found"
+                || (msg.starts_with("version ")
+                    && msg.ends_with(" of this ontology does not exist"))
+            {
                 404
             } else if msg.contains("AccessDenied")
                 || msg.contains("login")

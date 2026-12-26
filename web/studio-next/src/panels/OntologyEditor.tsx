@@ -1108,7 +1108,7 @@ export function OntologyEditor({
                       }
                 }
                 allClassNames={working.classes.map((c) => c.name)}
-                onStage={(op, selectName) => {
+                onStage={(op, selectName, propertyTypes) => {
                   if (op.op === "upsert_class" && Array.isArray(op.properties)) {
                     const known = new Set(basePropertyNames);
                     for (const queued of ops) {
@@ -1119,7 +1119,8 @@ export function OntologyEditor({
                     for (const propName of op.properties) {
                       if (typeof propName === "string" && propName && !known.has(propName)) {
                         known.add(propName);
-                        queueOp({ op: "upsert_property", name: propName, value_type: "Text" });
+                        const vt = propertyTypes?.[propName] ?? "Text";
+                        queueOp({ op: "upsert_property", name: propName, value_type: vt });
                       }
                     }
                   }
@@ -1261,6 +1262,63 @@ export function OntologyEditor({
                       {preview.dependents_truncated ? "+" : ""}
                     </span>
                   </div>
+                  {(() => {
+                    const changes = Array.isArray(preview.diff?.changes)
+                      ? (preview.diff?.changes as Record<string, unknown>[])
+                      : [];
+                    if (changes.length === 0) return null;
+                    return (
+                      <div className="rounded-md border border-[var(--border)]/70 bg-[var(--bg)]/80 p-2 space-y-1 max-h-48 overflow-auto">
+                        <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+                          Structural Diff ({changes.length})
+                          {typeof preview.diff?.level === "string" && (
+                            <span className="ml-2 rounded bg-[var(--surface)] px-1.5 py-0.5 font-mono text-[9px] text-[var(--text-strong)]">
+                              impact: {preview.diff.level}
+                            </span>
+                          )}
+                        </div>
+                        <ul className="space-y-0.5">
+                          {changes.slice(0, 40).map((ch, i) => {
+                            const kind = String(ch.kind ?? "changed");
+                            const badgeCls =
+                              kind === "added"
+                                ? "bg-emerald-500/20 text-emerald-600 dark:text-emerald-400"
+                                : kind === "removed"
+                                  ? "bg-red-500/20 text-red-500"
+                                  : "bg-amber-500/20 text-amber-600 dark:text-amber-400";
+                            const sym = kind === "added" ? "+" : kind === "removed" ? "−" : "~";
+                            const fields = Array.isArray(ch.fields)
+                              ? (ch.fields as string[]).join(", ")
+                              : "";
+                            return (
+                              <li
+                                key={i}
+                                className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]"
+                              >
+                                <span className={`rounded px-1 font-bold ${badgeCls}`}>
+                                  {sym} {kind}
+                                </span>
+                                <span className="text-[var(--muted)]">
+                                  {String(ch.section ?? "")}:
+                                </span>
+                                <span className="text-[var(--text-strong)] font-semibold">
+                                  {String(ch.element ?? "")}
+                                </span>
+                                {fields && (
+                                  <span className="text-[var(--muted)]">[{fields}]</span>
+                                )}
+                              </li>
+                            );
+                          })}
+                          {changes.length > 40 && (
+                            <li className="text-[10px] text-[var(--muted)]">
+                              … and {changes.length - 40} more change(s)
+                            </li>
+                          )}
+                        </ul>
+                      </div>
+                    );
+                  })()}
                   {preview.diagnostics.length > 0 && (
                     <ul className="space-y-1">
                       {preview.diagnostics.map((d, i) => (
@@ -1305,7 +1363,7 @@ function ClassInspector({
   isNew: boolean;
   initial: ClassItem;
   allClassNames: string[];
-  onStage: (op: EditOp, selectName?: string) => void;
+  onStage: (op: EditOp, selectName?: string, propertyTypes?: Record<string, string>) => void;
   onRemove: (name: string) => void;
 }) {
   const [name, setName] = useState(initial.name);
@@ -1315,13 +1373,16 @@ function ClassInspector({
   const [classification, setClassification] = useState(initial.classification ?? "");
   const [sensitivity, setSensitivity] = useState(initial.sensitivity ?? "");
   const [props, setProps] = useState<string[]>(initial.properties);
+  const [propTypes, setPropTypes] = useState<Record<string, string>>({});
   const [newProp, setNewProp] = useState("");
+  const [newPropType, setNewPropType] = useState("Text");
   const [renameTo, setRenameTo] = useState("");
 
   const addProp = () => {
     const trimmed = newProp.trim();
     if (!trimmed || props.includes(trimmed)) return;
     setProps([...props, trimmed]);
+    setPropTypes((prev) => ({ ...prev, [trimmed]: newPropType }));
     setNewProp("");
   };
 
@@ -1338,7 +1399,7 @@ function ClassInspector({
       classification: classification.trim() || null,
       sensitivity: sensitivity || null,
     };
-    onStage(op, trimmed);
+    onStage(op, trimmed, propTypes);
   };
 
   return (
@@ -1467,6 +1528,17 @@ function ClassInspector({
               placeholder="Add property..."
               className="w-32 rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-strong)]"
             />
+            <select
+              aria-label="Property type"
+              value={newPropType}
+              onChange={(e) => setNewPropType(e.target.value)}
+              className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-1.5 py-0.5 text-[11px] text-[var(--text-strong)]"
+            >
+              <option value="Text">Text</option>
+              <option value="Int">Int</option>
+              <option value="Float">Float</option>
+              <option value="Bool">Bool</option>
+            </select>
             <button
               type="button"
               onClick={addProp}
