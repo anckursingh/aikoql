@@ -209,6 +209,9 @@ export function FabricPanel({ tenant, onNotify }: Props) {
   const [auditSearch, setAuditSearch] = useState("");
 
   // Plugin Plane (read-only evidence) state
+  const [pluginCandidateId, setPluginCandidateId] = useState("");
+  const pluginCandidateIdRef = useRef("");
+  pluginCandidateIdRef.current = pluginCandidateId;
   const [checkResults, setCheckResults] = useState<InsightCheckResult[]>([]);
   const [findings, setFindings] = useState<InsightFinding[]>([]);
 
@@ -317,13 +320,20 @@ export function FabricPanel({ tenant, onNotify }: Props) {
           }
           setProducts(list);
         } else if (targetTab === "plugins") {
+          const cid = pluginCandidateIdRef.current.trim();
+          if (!cid) {
+            setCheckResults([]);
+            setFindings([]);
+            return;
+          }
+          const qs = `?candidate_id=${encodeURIComponent(cid)}`;
           const [crRes, fRes] = await Promise.all([
             apiGet<{ check_results?: InsightCheckResult[]; results?: InsightCheckResult[] }>(
-              "/fabric/v1/insights/check-results",
+              `/fabric/v1/insights/check-results${qs}`,
               { skipAuthRedirect: true, headers }
             ),
             apiGet<{ findings?: InsightFinding[] }>(
-              "/fabric/v1/insights/findings",
+              `/fabric/v1/insights/findings${qs}`,
               { skipAuthRedirect: true, headers }
             ),
           ]);
@@ -1655,6 +1665,29 @@ export function FabricPanel({ tenant, onNotify }: Props) {
               </div>
             </div>
           </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void loadCurrentTab("plugins", tenant);
+            }}
+            className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3 text-xs"
+          >
+            <input
+              type="text"
+              value={pluginCandidateId}
+              onChange={(e) => setPluginCandidateId(e.target.value)}
+              placeholder="Enter Fabric candidate_id (e.g. cand-123)..."
+              className="flex-1 min-w-[220px] rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-strong)] placeholder:text-[var(--muted)] focus:border-[var(--accent)] focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={loading || !pluginCandidateId.trim()}
+              className="rounded-md bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--on-accent)] hover:bg-[var(--accent-hover)] disabled:opacity-50 cursor-pointer"
+            >
+              {loading ? "Loading..." : "Load Evidence"}
+            </button>
+          </form>
 
           <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3 text-xs text-[var(--muted)]">
             Read-only view of HMAC-verified evidence ingested from out-of-process
