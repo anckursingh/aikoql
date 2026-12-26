@@ -9,7 +9,7 @@ import {
   TerminalSquare,
   SearchCode,
 } from "lucide-react";
-import { apiGet } from "@/lib/api";
+import { apiGet, normalizeRows } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { AsOfDatePicker } from "@/components/AsOfDatePicker";
 
@@ -113,25 +113,24 @@ interface RecordRow {
 }
 
 function extractRows(payload: unknown): RecordRow[] {
-  const raw = Array.isArray(payload)
-    ? payload
-    : payload && typeof payload === "object" && Array.isArray((payload as { rows?: unknown[] }).rows)
-      ? (payload as { rows: unknown[] }).rows
-      : [];
-  return raw
-    .filter((r): r is Record<string, unknown> => !!r && typeof r === "object")
-    .map((r) => {
-      const props =
-        r.properties && typeof r.properties === "object"
-          ? (r.properties as Record<string, unknown>)
-          : r;
-      return {
-        koid: typeof r.koid === "string" ? r.koid : undefined,
-        version: typeof r.version === "number" ? r.version : undefined,
-        state: typeof r.state === "string" ? r.state : undefined,
-        properties: props,
-      };
-    });
+  return normalizeRows(payload).rows.map((r) => {
+    const props =
+      r.properties && typeof r.properties === "object"
+        ? (r.properties as Record<string, unknown>)
+        : r;
+    const koid =
+      typeof r.koid === "string"
+        ? r.koid
+        : typeof props.koid === "string"
+          ? props.koid
+          : undefined;
+    return {
+      koid,
+      version: typeof r.version === "number" ? r.version : undefined,
+      state: typeof r.state === "string" ? r.state : undefined,
+      properties: props,
+    };
+  });
 }
 
 function previewRow(props: Record<string, unknown>): string {
