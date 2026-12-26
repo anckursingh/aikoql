@@ -15,7 +15,7 @@ async fn embedded_crud_vector_lineage_roundtrip() {
     let dir = std::env::temp_dir().join(format!("aikoql-sdk-embedded-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let db = dir.join("db.redb");
+    let db = dir.join("db");
     let emb = Embedded::open(db.to_str().unwrap()).unwrap();
 
     // CRUD: create, get, update, tombstone.

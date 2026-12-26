@@ -8,7 +8,7 @@ async fn guard_indexes_real_agents_md_checks_and_detects_conflicts() {
     let dir = std::env::temp_dir().join(format!("aikoql-guard-dogfood-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let db = dir.join("guard.redb").to_string_lossy().to_string();
+    let db = dir.join("guard-db").to_string_lossy().to_string();
 
     let store = GuardStore::open(&db).unwrap();
     let agents_md = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../AGENTS.md");

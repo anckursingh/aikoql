@@ -18,7 +18,7 @@ fn temp_db(tag: &str) -> (std::path::PathBuf, String) {
     let dir = std::env::temp_dir().join(format!("aikoql-sdk-feat-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let db = dir.join("db.redb").to_string_lossy().to_string();
+    let db = dir.join("db").to_string_lossy().to_string();
     (dir, db)
 }
 
