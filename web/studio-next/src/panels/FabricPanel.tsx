@@ -368,7 +368,7 @@ export function FabricPanel({ tenant, onNotify }: Props) {
                 mode: string;
                 default_field: string;
               }[];
-            }>("/api/v1/plugins", { skipAuthRedirect: true, headers }).catch(
+            }>("/fabric/v1/plugins", { skipAuthRedirect: true, headers }).catch(
               () => null
             ),
             apiGet<{
@@ -494,7 +494,7 @@ export function FabricPanel({ tenant, onNotify }: Props) {
           findings?: InsightFinding[];
         };
       }>(
-        "/api/v1/plugins/run",
+        "/fabric/v1/plugins/run",
         {
           plugin_id: selectedPluginId,
           type_name: typeName,
@@ -1977,8 +1977,10 @@ export function FabricPanel({ tenant, onNotify }: Props) {
 
           <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3 text-xs text-[var(--muted)]">
             Read-only view of HMAC-verified evidence ingested from out-of-process
-            plugins (<code className="font-mono">plugins/runner.py</code>). Browser
-            write routes remain disabled so plugins cannot self-approve findings.
+            plugins hosted by Fabric (
+            <code className="font-mono">POST /fabric/v1/plugins/run</code>).
+            Browser write routes remain disabled so plugins cannot self-approve
+            findings.
           </div>
 
           <div className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]">
@@ -2003,7 +2005,9 @@ export function FabricPanel({ tenant, onNotify }: Props) {
                         colSpan={5}
                         className="px-3 py-6 text-center text-[var(--muted)]"
                       >
-                        No plugin check results ingested yet. Run{" "}
+                        No plugin check results ingested yet. Use the{" "}
+                        <strong className="text-[var(--text)]">Run Plugin</strong>{" "}
+                        action above or run Fabric&apos;s{" "}
                         <code className="font-mono">
                           python3 plugins/runner.py --submit-fabric
                         </code>{" "}
