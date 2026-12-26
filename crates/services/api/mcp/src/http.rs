@@ -2124,6 +2124,11 @@ pub(crate) fn handle_http(
             "text/css; charset=utf-8",
             studio::STUDIO_NEXT_CSS.to_string(),
         ),
+        "/studio-next/ask-widget.js" => (
+            "200 OK",
+            "application/javascript; charset=utf-8",
+            studio::STUDIO_NEXT_ASK_WIDGET_JS.to_string(),
+        ),
         // PROD-4: three questions, three answers. Liveness consults no
         // state (the process answered); readiness is by traffic class —
         // a standby is ready for reads and not for writes.

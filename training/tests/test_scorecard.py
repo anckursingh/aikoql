@@ -358,7 +358,8 @@ def test_finetune_script_targets_a_05b_class_model_with_lora():
     assert p.is_file()
     text = p.read_text(encoding="utf-8")
     assert "LoraConfig" in text
-    assert re.search(r"qwen2\.?5-0\.5b", text, re.I)
+    assert "--model-id" in text
+    assert re.search(r"qwen2\.?5-(0\.5|1\.5|3|7)b", text, re.I)
 
 
 # (T-20: the marker-parse pins moved to tests/test_protocol.py —

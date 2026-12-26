@@ -198,15 +198,23 @@ export function ExplorerPanel({
                     {activeInfo.properties.length} properties
                   </span>
                 </div>
-                {onQueryType && (
-                  <button
-                    type="button"
-                    onClick={() => onQueryType(activeInfo.name)}
-                    className="inline-flex items-center gap-1 rounded-md bg-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-[var(--on-accent)] hover:bg-[var(--accent-hover)] cursor-pointer"
+                <div className="flex items-center gap-2">
+                  {onQueryType && (
+                    <button
+                      type="button"
+                      onClick={() => onQueryType(activeInfo.name)}
+                      className="inline-flex items-center gap-1 rounded-md bg-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-[var(--on-accent)] hover:bg-[var(--accent-hover)] cursor-pointer"
+                    >
+                      <Play className="h-3 w-3" /> Query in Workbench
+                    </button>
+                  )}
+                  <a
+                    href="#/fabric"
+                    className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-strong)] hover:border-[var(--accent)]"
                   >
-                    <Play className="h-3 w-3" /> Query in Workbench
-                  </button>
-                )}
+                    Scan in Fabric
+                  </a>
+                </div>
               </div>
               {activeInfo.properties.length > 0 && (
                 <div className="flex flex-wrap gap-1">

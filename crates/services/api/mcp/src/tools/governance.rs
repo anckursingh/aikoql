@@ -1566,6 +1566,93 @@ pub(crate) fn tool_ontology_edit(k: &Kernel, args: &crate::J) -> Result<crate::J
                     .ok_or_else(|| format!("mapping '{source}.{physical_type}' not found"))?;
                 m.asserts.retain(|a| a.class != class);
             }
+            "upsert_term" => {
+                use aikoql_kernel::knowledge::definitions::TermAlias;
+                let id = req_str(o, "id", &op)?;
+                let label = req_str(o, "label", &op)?;
+                let class = req_str(o, "class", &op)?;
+                let status = match opt_str(o, "status").as_deref() {
+                    None | Some("published") => DefinitionStatus::Published,
+                    Some("certified") => DefinitionStatus::Certified,
+                    Some("approved") => DefinitionStatus::Approved,
+                    Some("review_required") => DefinitionStatus::ReviewRequired,
+                    Some("draft") => DefinitionStatus::Draft,
+                    Some("deprecated") => DefinitionStatus::Deprecated,
+                    Some(other) => {
+                        return Err(format!("invalid term status '{other}'"));
+                    }
+                };
+                let aliases = match o.get("aliases") {
+                    None | Some(crate::J::Null) => Vec::new(),
+                    Some(crate::J::Array(arr)) => {
+                        if arr.len() > 50 {
+                            return Err("upsert_term allows at most 50 aliases per term".into());
+                        }
+                        let mut out = Vec::with_capacity(arr.len());
+                        for item in arr {
+                            let text = match item {
+                                crate::J::String(s) => s.trim().to_string(),
+                                crate::J::Object(m) => m
+                                    .get("text")
+                                    .and_then(|v| v.as_str())
+                                    .map(|s| s.trim().to_string())
+                                    .unwrap_or_default(),
+                                _ => {
+                                    return Err(
+                                        "upsert_term aliases entries must be non-empty strings"
+                                            .into(),
+                                    );
+                                }
+                            };
+                            if text.is_empty() {
+                                return Err(
+                                    "upsert_term aliases entries must be non-empty strings".into(),
+                                );
+                            }
+                            out.push(TermAlias {
+                                text,
+                                locale: opt_str(o, "locale"),
+                                preferred: false,
+                                source: Some("ontology_edit".into()),
+                            });
+                        }
+                        out
+                    }
+                    Some(_) => return Err("upsert_term field 'aliases' must be an array".into()),
+                };
+                let description = opt_str(o, "description");
+                let domain = opt_str(o, "domain");
+                let locale = opt_str(o, "locale");
+                if let Some(existing) = def.terms.iter_mut().find(|t| t.id == id) {
+                    existing.label = label;
+                    existing.aliases = aliases;
+                    existing.description = description;
+                    existing.refers_to = SemanticRef::Class(class);
+                    existing.domain = domain;
+                    existing.locale = locale;
+                    existing.status = status;
+                } else {
+                    def.terms.push(TermDef {
+                        id,
+                        label,
+                        aliases,
+                        description,
+                        refers_to: SemanticRef::Class(class),
+                        domain,
+                        locale,
+                        status,
+                        evidence_refs: vec![],
+                    });
+                }
+            }
+            "remove_term" => {
+                let id = req_str(o, "id", &op)?;
+                let before = def.terms.len();
+                def.terms.retain(|t| t.id != id);
+                if def.terms.len() == before {
+                    return Err(format!("term '{id}' not found"));
+                }
+            }
             other => return Err(format!("unknown ontology edit operation '{other}'")),
         }
     }
@@ -1584,7 +1671,17 @@ pub(crate) fn tool_ontology_edit(k: &Kernel, args: &crate::J) -> Result<crate::J
             "message": d.to_string(),
         }));
     }
-    let valid = def.validate().is_ok()
+    let validate_err = def.validate().err().map(|e| e.to_string());
+    if let Some(ref msg) = validate_err {
+        diagnostics.push(serde_json::json!({
+            "code": "ONT-VAL-001",
+            "severity": "error",
+            "section": "definition",
+            "element": serde_json::Value::Null,
+            "message": msg,
+        }));
+    }
+    let valid = validate_err.is_none()
         && !source_diags
             .iter()
             .any(|d| d.severity() == aikoql_kernel::knowledge::diagnostics::Severity::Error);

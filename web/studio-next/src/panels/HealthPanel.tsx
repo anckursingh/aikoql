@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Activity, RefreshCw, CheckCircle2, AlertTriangle } from "lucide-react";
-import { ApiError, apiGet } from "@/lib/api";
+import { ApiError, apiGet, apiPost } from "@/lib/api";
 
 type FabricStatus = "checking" | "ok" | "unconfigured" | "down";
 
@@ -142,6 +142,9 @@ export function HealthPanel({ tenant }: { tenant?: string }) {
         </div>
       </div>
 
+      <LiveMetricsStrip />
+      <BackupVerifyBar />
+
       {[
         { title: "Metrics Info", data: metrics },
         { title: "Backups", data: backups },
@@ -161,6 +164,112 @@ export function HealthPanel({ tenant }: { tenant?: string }) {
           </pre>
         </div>
       ))}
+    </div>
+  );
+}
+
+function LiveMetricsStrip() {
+  const [items, setItems] = useState<{ label: string; value: string }[]>([]);
+
+  useEffect(() => {
+    let alive = true;
+    fetch("/metrics", { credentials: "same-origin" })
+      .then((r) => (r.ok ? r.text() : ""))
+      .then((txt) => {
+        if (!alive || !txt) return;
+        const wanted: { match: RegExp; label: string }[] = [
+          { match: /^aikoql_queries_total\s+([0-9.eE+-]+)/m, label: "Queries Total" },
+          { match: /^aikoql_errors_total\s+([0-9.eE+-]+)/m, label: "Errors Total" },
+          { match: /^aikoql_objects_total\s+([0-9.eE+-]+)/m, label: "Objects Stored" },
+          { match: /^process_resident_memory_bytes\s+([0-9.eE+-]+)/m, label: "Process RSS" },
+        ];
+        const out: { label: string; value: string }[] = [];
+        for (const w of wanted) {
+          const m = txt.match(w.match);
+          if (!m) continue;
+          const num = Number(m[1]);
+          const fmt =
+            w.label === "Process RSS"
+              ? `${(num / (1024 * 1024)).toFixed(1)} MB`
+              : Number.isFinite(num)
+                ? num.toLocaleString()
+                : m[1];
+          out.push({ label: w.label, value: fmt });
+        }
+        setItems(out);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  if (items.length === 0) return null;
+  return (
+    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      {items.map((it) => (
+        <div
+          key={it.label}
+          className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3.5"
+        >
+          <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+            {it.label}
+          </div>
+          <div className="mt-1 font-mono text-lg font-semibold text-[var(--text-strong)]">
+            {it.value}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function BackupVerifyBar() {
+  const [path, setPath] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<string | null>(null);
+
+  const verify = async () => {
+    if (!path.trim()) return;
+    setBusy(true);
+    setResult(null);
+    try {
+      const body = await apiPost<{ data?: unknown }>("/api/v1/verify-backup", {
+        path: path.trim(),
+      });
+      setResult(`Verified: ${JSON.stringify(body?.data ?? body)}`);
+    } catch (e) {
+      setResult(e instanceof Error ? e.message : "Verify failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3.5 space-y-2">
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <span className="font-semibold text-[var(--text-strong)]">Verify Backup Integrity</span>
+        <input
+          type="text"
+          value={path}
+          onChange={(e) => setPath(e.target.value)}
+          placeholder="Backup archive path (e.g. /backups/latest.tar.zst)"
+          className="flex-1 min-w-[220px] rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1 font-mono text-xs text-[var(--text-strong)]"
+        />
+        <button
+          type="button"
+          disabled={busy || !path.trim()}
+          onClick={() => void verify()}
+          className="rounded-md bg-[var(--accent)] px-3 py-1 text-xs font-semibold text-[var(--on-accent)] hover:bg-[var(--accent-hover)] disabled:opacity-45 cursor-pointer"
+        >
+          {busy ? "Verifying..." : "Verify Backup"}
+        </button>
+      </div>
+      {result && (
+        <pre className="max-h-24 overflow-auto rounded bg-[var(--bg)] p-2 font-mono text-[11px] text-[var(--text)]">
+          {result}
+        </pre>
+      )}
     </div>
   );
 }

@@ -8,6 +8,13 @@ use crate::error::{Error, McpError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+/// One outbound relationship edge for a knowledge object.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelationshipInput {
+    pub rel_type: String,
+    pub target: String,
+}
+
 /// RememberParams is one knowledge-object commit (create or new version).
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct RememberParams {
@@ -18,6 +25,10 @@ pub struct RememberParams {
     pub koid: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub properties: Option<Map<String, Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relationships: Option<Vec<RelationshipInput>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -53,6 +64,10 @@ pub struct KnowledgeObject {
     pub state: Option<String>,
     #[serde(default)]
     pub properties: Map<String, Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relationships: Vec<RelationshipInput>,
 }
 
 /// FindSimilarParams is a hybrid recall query (vector + text + filters,

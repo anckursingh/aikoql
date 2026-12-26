@@ -667,18 +667,159 @@ export function MemoryPanel({
                   </div>
                 </div>
                 {m.koid && (
-                  <button
-                    type="button"
-                    onClick={() => onInspectKoid(m.koid)}
-                    className="shrink-0 rounded border border-[var(--border)] bg-[var(--bg)] px-2 py-1 font-mono text-[10px] text-[var(--accent)] hover:border-[var(--accent)] cursor-pointer"
-                  >
-                    Inspect
-                  </button>
+                  <MemoryRowActions
+                    koid={m.koid}
+                    tenant={tenant}
+                    onInspectKoid={onInspectKoid}
+                    onForgotten={() => void load()}
+                    onNotify={onNotify}
+                  />
                 )}
               </div>
             ))
           )}
         </div>
+      )}
+
+      <MemoryEvalCard tenant={tenant} onNotify={onNotify} />
+    </div>
+  );
+}
+
+function MemoryEvalCard({
+  tenant,
+  onNotify,
+}: {
+  tenant: string;
+  onNotify: (kind: "info" | "success" | "error", msg: string) => void;
+}) {
+  const [running, setRunning] = useState<"recall" | "staleness" | null>(null);
+  const [out, setOut] = useState<string | null>(null);
+
+  const runEval = async (kind: "recall" | "staleness") => {
+    setRunning(kind);
+    setOut(null);
+    try {
+      const body = tenant ? { tenant } : {};
+      const res = await apiPost<unknown>(`/api/v1/eval/${kind}`, body);
+      setOut(JSON.stringify(res, null, 2));
+      onNotify("success", `Memory ${kind} eval complete`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : `${kind} eval failed`;
+      setOut(msg);
+      onNotify("error", msg);
+    } finally {
+      setRunning(null);
+    }
+  };
+
+  return (
+    <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3.5 space-y-2 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <div className="font-semibold text-[var(--text-strong)]">
+            Memory Quality Scorecard
+          </div>
+          <div className="text-[11px] text-[var(--muted)]">
+            Run live recall and staleness evaluations against the current memory store.
+          </div>
+        </div>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            disabled={running !== null}
+            onClick={() => void runEval("recall")}
+            className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1 text-xs font-medium text-[var(--text-strong)] hover:border-[var(--accent)] disabled:opacity-45 cursor-pointer"
+          >
+            {running === "recall" ? "Running..." : "Run Recall Eval"}
+          </button>
+          <button
+            type="button"
+            disabled={running !== null}
+            onClick={() => void runEval("staleness")}
+            className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1 text-xs font-medium text-[var(--text-strong)] hover:border-[var(--accent)] disabled:opacity-45 cursor-pointer"
+          >
+            {running === "staleness" ? "Running..." : "Run Staleness Eval"}
+          </button>
+        </div>
+      </div>
+      {out && (
+        <pre className="max-h-40 overflow-auto rounded bg-[var(--bg)] p-2.5 font-mono text-[11px] text-[var(--text)]">
+          {out}
+        </pre>
+      )}
+    </div>
+  );
+}
+
+function MemoryRowActions({
+  koid,
+  tenant,
+  onInspectKoid,
+  onForgotten,
+  onNotify,
+}: {
+  koid: string;
+  tenant: string;
+  onInspectKoid: (koid: string) => void;
+  onForgotten: () => void;
+  onNotify: (kind: "info" | "success" | "error", msg: string) => void;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const forget = async () => {
+    setBusy(true);
+    try {
+      const body: Record<string, unknown> = { koid, mode: "tombstone" };
+      if (tenant) body.tenant = tenant;
+      await apiPost("/api/v1/forget", body);
+      onNotify("success", `Forgotten memory ${koid.slice(0, 12)}…`);
+      setConfirming(false);
+      onForgotten();
+    } catch (err) {
+      onNotify("error", err instanceof Error ? err.message : "Forget failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="flex shrink-0 items-center gap-1">
+      <button
+        type="button"
+        onClick={() => onInspectKoid(koid)}
+        className="rounded border border-[var(--border)] bg-[var(--bg)] px-2 py-1 font-mono text-[10px] text-[var(--accent)] hover:border-[var(--accent)] cursor-pointer"
+      >
+        Inspect
+      </button>
+      {confirming ? (
+        <span className="inline-flex items-center gap-1 rounded border border-red-500/40 bg-red-500/10 px-1.5 py-0.5 text-[10px]">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void forget()}
+            className="font-semibold text-red-500 hover:underline cursor-pointer disabled:opacity-50"
+          >
+            {busy ? "…" : "Forget"}
+          </button>
+          <button
+            type="button"
+            onClick={() => setConfirming(false)}
+            className="text-[var(--muted)] hover:text-[var(--text-strong)] cursor-pointer"
+          >
+            Cancel
+          </button>
+        </span>
+      ) : (
+        <button
+          type="button"
+          onClick={() => setConfirming(true)}
+          className="rounded border border-[var(--border)] bg-[var(--bg)] px-2 py-1 font-mono text-[10px] text-[var(--muted)] hover:border-red-500/50 hover:text-red-500 cursor-pointer"
+          title="Tombstone this memory (GDPR / DPDP right to be forgotten)"
+        >
+          Forget
+        </button>
       )}
     </div>
   );
