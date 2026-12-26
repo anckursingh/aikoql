@@ -41,6 +41,9 @@ pub struct RememberParams {
     pub retention_ms: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub semantic: Option<Map<String, Value>>,
+    /// Optional pre-computed embedding vector for embedded/local hybrid recall.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub embedding: Option<Vec<f32>>,
 }
 
 /// The server's answer to remember.
@@ -90,6 +93,12 @@ pub struct FindSimilarParams {
     pub embedding_model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wait_for_freshness_ms: Option<i64>,
+    /// Optional point-in-time wall-clock millis for AS_OF recall (embedded mode).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub as_of_ms: Option<u64>,
+    /// When true, embedded `find_similar` returns KO properties inline to avoid N+1 `get()` calls.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub include_properties: Option<bool>,
 }
 
 /// One recall hit.
@@ -98,6 +107,12 @@ pub struct ScoredKO {
     pub koid: String,
     pub score: f64,
     pub type_name: String,
+    /// Recall scoring mode used (e.g. `"text_only"`, `"vector_only"`, `"hybrid"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fusion_mode: Option<String>,
+    /// Optional inline properties when `include_properties` is requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub properties: Option<Map<String, Value>>,
 }
 
 #[derive(Debug, Deserialize)]

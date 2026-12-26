@@ -6,17 +6,34 @@ use crate::error::{Error, McpError};
 use crate::tools::{
     FindSimilarParams, KnowledgeObject, RelationshipInput, RememberParams, Remembered, ScoredKO,
 };
-use aikoql_kernel::kernel::{ForgetMode, RememberRequest, SimilarityQuery, Subject};
+use aikoql_kernel::eval::EvalContradictionQuery;
+use aikoql_kernel::kernel::{
+    ConflictResolutionRequest, ForgetMode, PropertyFilter, RememberRequest, SimilarityQuery,
+    Subject,
+};
 use aikoql_kernel::kom::{
-    Direction, Metadata, PropertyMap, RelationshipRef, Value as KomValue, KOID,
+    ConflictResolution, Direction, Metadata, PropertyMap, RelationshipRef, SemanticBlock,
+    Value as KomValue, KOID,
 };
 use aikoql_kernel::security::crypto::{Aes256Gcm, ChaCha20Poly1305, Crypto};
 use aikoql_kernel::storage::encrypted::EncryptedStore;
 use aikoql_kernel::{AsyncKernel, Fusion, Kernel, SystemClock};
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
+
+/// A detected contradiction between two same-type knowledge objects.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ContradictionRecord {
+    pub koid_a: String,
+    pub koid_b: String,
+    pub field: String,
+    pub score: f32,
+    pub reason: String,
+    pub resolved: bool,
+}
 
 /// Symmetric AEAD cipher for `Embedded::open_encrypted`.
 /// Both provide 256-bit keys (128-bit post-quantum Grover security) with
@@ -98,6 +115,15 @@ impl Embedded {
             }
             req.properties = out;
         }
+        if let Some(vec) = p.embedding {
+            req.semantic = Some(SemanticBlock {
+                embedding_model: None,
+                embedding: Some(vec),
+                confidence: None,
+                source: None,
+                summary: None,
+            });
+        }
         if let Some(rels) = p.relationships {
             let mut out = Vec::with_capacity(rels.len());
             for r in rels {
@@ -134,38 +160,55 @@ impl Embedded {
             .get(self.subject.clone(), koid(koid_str)?)
             .await
             .map_err(|e| Error::Kernel(format!("{e:?}")))?;
-        Ok(KnowledgeObject {
-            koid: ko.koid.to_string(),
-            version: ko.version,
-            state: Some(ko.lifecycle.state.to_string()),
-            properties: ko
-                .properties
-                .iter()
-                .map(|(k, v)| (k.clone(), value_to_json(v)))
-                .collect(),
-            tags: ko.metadata.tags,
-            relationships: ko
-                .relationships
+        Ok(ko_to_sdk(ko))
+    }
+
+    /// Fetches a specific historical version snapshot of a KO for diffing/restore.
+    pub async fn get_version(
+        &self,
+        koid_str: &str,
+        version: u64,
+    ) -> Result<KnowledgeObject, Error> {
+        let target = koid(koid_str)?;
+        let subject = self.subject.clone();
+        let raw = self.kernel.raw().clone();
+        let ko = tokio::task::spawn_blocking(move || {
+            let versions = raw
+                .history(&subject, &target)
+                .map_err(|e| Error::Kernel(format!("{e:?}")))?;
+            versions
                 .into_iter()
-                .map(|r| RelationshipInput {
-                    rel_type: r.rel_type,
-                    target: r.target.to_string(),
-                })
-                .collect(),
+                .find(|(_, ko)| ko.version == version)
+                .map(|(_, ko)| ko)
+                .ok_or_else(|| Error::Kernel(format!("version {version} not found for {target}")))
         })
+        .await
+        .map_err(|e| Error::Kernel(format!("join: {e}")))??;
+        Ok(ko_to_sdk(ko))
+    }
+
+    /// Point-in-time (transaction-time) read as of wall-clock millis `ts_ms`.
+    pub async fn get_as_of(
+        &self,
+        koid_str: &str,
+        ts_ms: u64,
+    ) -> Result<Option<KnowledgeObject>, Error> {
+        let target = koid(koid_str)?;
+        let subject = self.subject.clone();
+        let raw = self.kernel.raw().clone();
+        let ko = tokio::task::spawn_blocking(move || {
+            raw.get_as_of(&subject, &target, ts_ms)
+                .map_err(|e| Error::Kernel(format!("{e:?}")))
+        })
+        .await
+        .map_err(|e| Error::Kernel(format!("join: {e}")))??;
+        Ok(ko.map(ko_to_sdk))
     }
 
     /// Tombstones ("tombstone") or legally erases ("erase") a KO.
+    /// Note: `ForgetMode::Tombstone` is the kernel's soft-delete mode (sets state to `"deleted"`).
     pub async fn forget(&self, koid_str: &str, mode: &str) -> Result<Value, Error> {
-        let mode = match mode {
-            "tombstone" => ForgetMode::Tombstone,
-            "erase" => ForgetMode::Erase,
-            other => {
-                return Err(Error::Mcp(McpError::invalid_argument(format!(
-                    "unknown forget mode {other:?}"
-                ))))
-            }
-        };
+        let mode = parse_forget_mode(mode)?;
         let f = self
             .kernel
             .forget(self.subject.clone(), koid(koid_str)?, mode, None, None)
@@ -174,56 +217,309 @@ impl Embedded {
         Ok(serde_json::json!({"koid": f.koid.to_string(), "version": f.version}))
     }
 
-    /// Runs hybrid recall in-process (text and/or type filter).
+    /// Deletes a parent KO and any child KOs of `child_type` linked via outbound `parent_rel`
+    /// edges pointing to `koid_str` (e.g. `child_type = "workspace.chunk"`, `parent_rel = "chunk_of"`).
+    pub async fn forget_cascade(
+        &self,
+        koid_str: &str,
+        mode: &str,
+        child_type: &str,
+        parent_rel: &str,
+    ) -> Result<Value, Error> {
+        let parsed_mode = parse_forget_mode(mode)?;
+        let parent_id = koid(koid_str)?;
+        let mut q = SimilarityQuery::new(self.subject.clone(), 10_000, Fusion::Exact);
+        q = q.with_filter(PropertyFilter {
+            type_name: Some(child_type.to_string()),
+            required: vec![],
+        });
+        let children = self
+            .kernel
+            .find_similar(q)
+            .await
+            .map_err(|e| Error::Kernel(format!("{e:?}")))?;
+        let mut deleted_children = 0usize;
+        for hit in children {
+            let is_child = hit
+                .ko
+                .relationships
+                .iter()
+                .any(|r| r.rel_type == parent_rel && r.target == parent_id);
+            if is_child {
+                self.kernel
+                    .forget(self.subject.clone(), hit.ko.koid, parsed_mode, None, None)
+                    .await
+                    .map_err(|e| Error::Kernel(format!("{e:?}")))?;
+                deleted_children += 1;
+            }
+        }
+        let f = self
+            .kernel
+            .forget(self.subject.clone(), parent_id, parsed_mode, None, None)
+            .await
+            .map_err(|e| Error::Kernel(format!("{e:?}")))?;
+        Ok(serde_json::json!({
+            "koid": f.koid.to_string(),
+            "version": f.version,
+            "children_deleted": deleted_children,
+        }))
+    }
+
+    /// Runs hybrid recall in-process (text, vector, type filter, AS_OF time-travel, inline props).
     pub async fn find_similar(&self, p: FindSimilarParams) -> Result<Vec<ScoredKO>, Error> {
-        let mut q = SimilarityQuery::new(self.subject.clone(), p.k.unwrap_or(10), Fusion::TextOnly);
+        let has_text = p.text.as_deref().is_some_and(|t| !t.is_empty());
+        let has_vec = p.vector.as_ref().is_some_and(|v| !v.is_empty());
+        let (fusion, fusion_label) = match (has_text, has_vec, p.fusion.as_deref()) {
+            (true, true, _) | (_, _, Some("hybrid")) => (Fusion::Rrf { k0: 60 }, "hybrid"),
+            (false, true, _) | (_, _, Some("vector_only")) => (Fusion::VectorOnly, "vector_only"),
+            _ => (Fusion::TextOnly, "text_only"),
+        };
+        let requested_k = p.k.unwrap_or(10);
+        let mut q = SimilarityQuery::new(self.subject.clone(), requested_k, fusion);
         if let Some(text) = p.text {
             q = q.with_text(text);
         }
+        if let Some(vec) = p.vector {
+            q = q.with_vector(vec.into_iter().map(|x| x as f32).collect());
+        }
+        if let Some(type_name) = p.type_name {
+            q = q.with_filter(PropertyFilter {
+                type_name: Some(type_name),
+                required: vec![],
+            });
+        }
+        q.embedding_model = p.embedding_model;
+        let include_props = p.include_properties.unwrap_or(false);
+        let as_of_ms = p.as_of_ms;
+
         let hits = self
             .kernel
             .find_similar(q)
             .await
             .map_err(|e| Error::Kernel(format!("{e:?}")))?;
-        Ok(hits
-            .into_iter()
-            .map(|s| ScoredKO {
-                koid: s.ko.koid.to_string(),
+
+        let mut out = Vec::with_capacity(hits.len());
+        for s in hits {
+            let ko = if let Some(ts_ms) = as_of_ms {
+                let target = s.ko.koid;
+                let subject = self.subject.clone();
+                let raw = self.kernel.raw().clone();
+                let snap =
+                    tokio::task::spawn_blocking(move || raw.get_as_of(&subject, &target, ts_ms))
+                        .await
+                        .map_err(|e| Error::Kernel(format!("join: {e}")))?
+                        .map_err(|e| Error::Kernel(format!("{e:?}")))?;
+                match snap {
+                    Some(k) => k,
+                    None => continue,
+                }
+            } else {
+                s.ko
+            };
+            let properties = if include_props {
+                Some(props_to_json(&ko.properties))
+            } else {
+                None
+            };
+            out.push(ScoredKO {
+                koid: ko.koid.to_string(),
                 score: s.score as f64,
-                type_name: s.ko.metadata.type_name,
-            })
-            .collect())
+                type_name: ko.metadata.type_name,
+                fusion_mode: Some(fusion_label.to_string()),
+                properties,
+            });
+        }
+        Ok(out)
     }
 
-    /// Lineage as {koid, versions}: the version count.
-    // ponytail: count-only lineage; the full version/event records ride the
-    // remote wire protocol — extend if embedded consumers need them.
+    /// Lineage as `{koid, versions, revisions}` where `versions` is kept as the count
+    /// for backward compatibility and `revisions` contains full per-version metadata.
     pub async fn trace(&self, koid_str: &str) -> Result<Value, Error> {
         let lineage = self
             .kernel
             .trace(self.subject.clone(), koid(koid_str)?)
             .await
             .map_err(|e| Error::Kernel(format!("{e:?}")))?;
+        let revisions: Vec<Value> = lineage
+            .versions
+            .iter()
+            .map(|v| {
+                let parent_version = if v.version > 1 {
+                    Some(v.version - 1)
+                } else {
+                    None
+                };
+                let op = if v.version == 1 {
+                    "create"
+                } else if v.state.to_string() == "deleted" {
+                    "delete"
+                } else {
+                    "update"
+                };
+                serde_json::json!({
+                    "version": v.version,
+                    "timestamp_ms": v.commit_ts >> 16,
+                    "commit_ts": v.commit_ts,
+                    "parent_version": parent_version,
+                    "op": op,
+                    "state": v.state.to_string(),
+                    "origin": format!("{:?}", v.origin),
+                    "valid_from": v.valid_from,
+                })
+            })
+            .collect();
         Ok(serde_json::json!({
             "koid": lineage.koid.to_string(),
             "versions": lineage.versions.len(),
+            "revisions": revisions,
         }))
     }
 
-    /// Explanation as {koid, version, verified}.
-    // ponytail: the minimal explanation shape; the full payload rides the
-    // remote wire protocol — extend if embedded consumers need it.
+    /// Explanation including full snapshot properties/tags/relationships for `version`
+    /// (or current head when `version` is `None`).
     pub async fn explain(&self, koid_str: &str, version: Option<u64>) -> Result<Value, Error> {
         let e = self
             .kernel
             .explain(self.subject.clone(), koid(koid_str)?, version)
             .await
             .map_err(|e| Error::Kernel(format!("{e:?}")))?;
+        let snapshot = self.get_version(koid_str, e.version).await.ok();
+        let evidence: Vec<Value> = e
+            .evidence
+            .iter()
+            .map(|(rel, target)| {
+                serde_json::json!({ "rel_type": rel, "target": target.to_string() })
+            })
+            .collect();
         Ok(serde_json::json!({
             "koid": e.koid.to_string(),
             "version": e.version,
             "verified": e.verified,
+            "origin": format!("{:?}", e.origin),
+            "source": e.source,
+            "confidence": e.confidence,
+            "evidence": evidence,
+            "snapshot": snapshot,
         }))
+    }
+
+    /// Lists detected contradictions among same-type objects whose embeddings exceed
+    /// `similarity_threshold` while disagreeing on `property`.
+    pub async fn list_contradictions(
+        &self,
+        type_name: &str,
+        property: &str,
+        similarity_threshold: f32,
+        max_results: usize,
+        koid_filter: Option<&str>,
+    ) -> Result<Vec<ContradictionRecord>, Error> {
+        let q = EvalContradictionQuery {
+            context: self.subject.clone().into(),
+            type_name: type_name.to_string(),
+            property: property.to_string(),
+            similarity_threshold,
+            max_results: max_results.max(1),
+        };
+        let found = self
+            .kernel
+            .eval_contradictions(q)
+            .await
+            .map_err(|e| Error::Kernel(format!("{e:?}")))?;
+        Ok(found
+            .into_iter()
+            .map(|c| ContradictionRecord {
+                koid_a: c.left.to_string(),
+                koid_b: c.right.to_string(),
+                field: property.to_string(),
+                score: c.score,
+                reason: c.reason,
+                resolved: false,
+            })
+            .filter(|r| match koid_filter {
+                Some(target) => r.koid_a == target || r.koid_b == target,
+                None => true,
+            })
+            .collect())
+    }
+
+    /// Resolves a persisted Conflict KO with a rationale and decision string.
+    pub async fn resolve_contradiction(
+        &self,
+        conflict_koid: &str,
+        decision: &str,
+        rationale: &str,
+        replacement: Option<&str>,
+    ) -> Result<Value, Error> {
+        let conflict = koid(conflict_koid)?;
+        let parsed_decision = match decision {
+            "resolved_a_preferred" | "resolved_keep_left" => ConflictResolution::ResolvedAPreferred,
+            "resolved_b_preferred" | "resolved_keep_right" => {
+                ConflictResolution::ResolvedBPreferred
+            }
+            "resolved_both_valid" => ConflictResolution::ResolvedBothValid,
+            "resolved_replaced" => ConflictResolution::ResolvedReplaced,
+            other => {
+                return Err(Error::Mcp(McpError::invalid_argument(format!(
+                    "unknown conflict resolution decision {other:?}"
+                ))))
+            }
+        };
+        let replacement_koid = match replacement {
+            Some(r) => Some(koid(r)?),
+            None => None,
+        };
+        let req = ConflictResolutionRequest {
+            context: self.subject.clone().into(),
+            conflict,
+            decision: parsed_decision,
+            rationale: rationale.to_string(),
+            replacement: replacement_koid,
+            split_at: None,
+        };
+        let raw = self.kernel.raw().clone();
+        let outcome = tokio::task::spawn_blocking(move || raw.resolve_conflict(req))
+            .await
+            .map_err(|e| Error::Kernel(format!("join: {e}")))?
+            .map_err(|e| Error::Kernel(format!("{e:?}")))?;
+        Ok(serde_json::json!({
+            "conflict": outcome.conflict.to_string(),
+            "decision": format!("{:?}", outcome.decision),
+        }))
+    }
+}
+
+fn parse_forget_mode(mode: &str) -> Result<ForgetMode, Error> {
+    match mode {
+        "tombstone" => Ok(ForgetMode::Tombstone),
+        "erase" => Ok(ForgetMode::Erase),
+        other => Err(Error::Mcp(McpError::invalid_argument(format!(
+            "unknown forget mode {other:?}"
+        )))),
+    }
+}
+
+fn props_to_json(props: &PropertyMap) -> Map<String, Value> {
+    props
+        .iter()
+        .map(|(k, v)| (k.clone(), value_to_json(v)))
+        .collect()
+}
+
+fn ko_to_sdk(ko: aikoql_kernel::kom::KnowledgeObject) -> KnowledgeObject {
+    KnowledgeObject {
+        koid: ko.koid.to_string(),
+        version: ko.version,
+        state: Some(ko.lifecycle.state.to_string()),
+        properties: props_to_json(&ko.properties),
+        tags: ko.metadata.tags,
+        relationships: ko
+            .relationships
+            .into_iter()
+            .map(|r| RelationshipInput {
+                rel_type: r.rel_type,
+                target: r.target.to_string(),
+            })
+            .collect(),
     }
 }
 
