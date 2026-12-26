@@ -2302,6 +2302,108 @@ function MappingInspector({
           />
         </label>
       </div>
+
+      {targetClass && <MappingSamplePreview targetClass={targetClass} />}
+    </div>
+  );
+}
+
+function MappingSamplePreview({ targetClass }: { targetClass: string }) {
+  const [busy, setBusy] = useState(false);
+  const [rows, setRows] = useState<Record<string, unknown>[] | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+
+  const loadSample = async () => {
+    setBusy(true);
+    setErr(null);
+    setRows(null);
+    try {
+      const q = `MATCH ${targetClass} LIMIT 3 RETURN *`;
+      const res = await apiGet<unknown>(
+        `/api/aikoql?query=${encodeURIComponent(q)}`,
+        { skipAuthRedirect: true }
+      );
+      const data =
+        res && typeof res === "object"
+          ? ((res as Record<string, unknown>).data ?? res)
+          : res;
+      const arr = Array.isArray(data)
+        ? data
+        : Array.isArray((data as Record<string, unknown>)?.results)
+          ? ((data as Record<string, unknown>).results as unknown[])
+          : Array.isArray((data as Record<string, unknown>)?.rows)
+            ? ((data as Record<string, unknown>).rows as unknown[])
+            : [];
+      setRows(
+        arr
+          .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === "object"))
+          .map((item) => {
+            const p = item.properties;
+            return p && typeof p === "object" && !Array.isArray(p)
+              ? (p as Record<string, unknown>)
+              : item;
+          })
+      );
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Sample preview failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const cols =
+    rows && rows.length > 0
+      ? Array.from(new Set(rows.flatMap((r) => Object.keys(r)))).slice(0, 6)
+      : [];
+
+  return (
+    <div className="rounded-lg border border-[var(--border)] bg-[var(--bg)] p-3 space-y-2 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="font-medium text-[var(--text-strong)]">
+          Live Sample Preview ({targetClass})
+        </span>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void loadSample()}
+          className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent)] hover:border-[var(--accent)] disabled:opacity-45 cursor-pointer"
+        >
+          <Eye className="h-3 w-3" />
+          {busy ? "Loading..." : "Preview 3 Sample Rows"}
+        </button>
+      </div>
+      {err && <div className="text-[11px] text-red-500">{err}</div>}
+      {rows !== null && rows.length === 0 && (
+        <div className="text-[11px] text-[var(--muted)]">
+          No imported rows found for <code className="font-mono">{targetClass}</code> yet. Import the source to see live data here.
+        </div>
+      )}
+      {rows && rows.length > 0 && (
+        <div className="overflow-x-auto rounded border border-[var(--border)]">
+          <table className="w-full text-left font-mono text-[10px]">
+            <thead className="border-b border-[var(--border)] bg-[var(--surface)] text-[var(--muted)]">
+              <tr>
+                {cols.map((c) => (
+                  <th key={c} className="px-2 py-1 font-semibold">
+                    {c}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[var(--border)]/60">
+              {rows.map((r, i) => (
+                <tr key={i}>
+                  {cols.map((c) => (
+                    <td key={c} className="px-2 py-1 text-[var(--text-strong)] truncate max-w-[160px]">
+                      {r[c] == null ? "—" : String(r[c])}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   );
 }

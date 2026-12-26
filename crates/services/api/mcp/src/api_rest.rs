@@ -175,6 +175,8 @@ pub fn route_v1(
                 || aikoql_ingestion::is_limit_error(&msg)
                 || msg.starts_with("invalid ontology")
                 || msg.starts_with("INVALID_OBJECT:")
+                || msg.starts_with("missing argument:")
+                || msg.starts_with("invalid argument:")
                 || msg.starts_with("operations must be a list of")
                 || msg.starts_with("unknown ontology edit operation '")
                 || msg.starts_with("invalid cardinality '")
