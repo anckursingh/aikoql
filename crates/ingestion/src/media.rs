@@ -465,8 +465,9 @@ fn parse_json_time_ms(
     Ok((sec * 1000.0).round() as u64)
 }
 
-/// Merges adjacent short [`TranscriptSegment`]s into bounded retrieval chunks
-/// preserving exact `[start_ms, end_ms]` and distinct speaker provenance.
+/// Merges adjacent short [`TranscriptSegment`]s into retrieval chunks strictly
+/// bounded by `MAX_CHUNK_CHARS` while preserving `[start_ms, end_ms]` and
+/// distinct speaker provenance. Overlong single segments are split safely.
 pub fn chunk_transcript_segments(segments: &[TranscriptSegment]) -> Vec<MediaChunk> {
     let mut chunks = Vec::new();
     let mut buf = String::new();
@@ -482,30 +483,52 @@ pub fn chunk_transcript_segments(segments: &[TranscriptSegment]) -> Vec<MediaChu
         if clean.is_empty() {
             continue;
         }
-        let add_len = clean.chars().count() + usize::from(!buf.is_empty());
-        if !buf.is_empty() && buf.chars().count() + add_len > MAX_CHUNK_CHARS {
-            chunks.push(MediaChunk {
-                chunk_index: chunks.len(),
-                start_ms,
-                end_ms,
-                speakers: std::mem::take(&mut speakers),
-                text: std::mem::take(&mut buf),
-            });
-            if chunks.len() >= MAX_CHUNKS_PER_MEDIA {
-                break;
+        let mut rest = clean.as_str();
+        while !rest.is_empty() && chunks.len() < MAX_CHUNKS_PER_MEDIA {
+            let char_count = rest.chars().count();
+            let piece_end = if char_count <= MAX_CHUNK_CHARS {
+                rest.len()
+            } else {
+                let hard_end = rest
+                    .char_indices()
+                    .nth(MAX_CHUNK_CHARS)
+                    .map(|(i, _)| i)
+                    .unwrap_or(rest.len());
+                rest[..hard_end]
+                    .rfind(char::is_whitespace)
+                    .filter(|&ws| ws > 0)
+                    .unwrap_or(hard_end)
+            };
+            let piece = rest[..piece_end].trim();
+            rest = rest[piece_end..].trim_start();
+            if piece.is_empty() {
+                continue;
             }
-        }
-        if buf.is_empty() {
-            start_ms = seg.start_ms;
-        }
-        end_ms = end_ms.max(seg.end_ms).max(seg.start_ms);
-        if !buf.is_empty() {
-            buf.push(' ');
-        }
-        buf.push_str(&clean);
-        if let Some(sp) = &seg.speaker {
-            if !speakers.iter().any(|existing| existing == sp) {
-                speakers.push(sp.clone());
+            let add_len = piece.chars().count() + usize::from(!buf.is_empty());
+            if !buf.is_empty() && buf.chars().count() + add_len > MAX_CHUNK_CHARS {
+                chunks.push(MediaChunk {
+                    chunk_index: chunks.len(),
+                    start_ms,
+                    end_ms,
+                    speakers: std::mem::take(&mut speakers),
+                    text: std::mem::take(&mut buf),
+                });
+                if chunks.len() >= MAX_CHUNKS_PER_MEDIA {
+                    break;
+                }
+            }
+            if buf.is_empty() {
+                start_ms = seg.start_ms;
+            }
+            end_ms = end_ms.max(seg.end_ms).max(seg.start_ms);
+            if !buf.is_empty() {
+                buf.push(' ');
+            }
+            buf.push_str(piece);
+            if let Some(sp) = &seg.speaker {
+                if !speakers.iter().any(|existing| existing == sp) {
+                    speakers.push(sp.clone());
+                }
             }
         }
     }
@@ -626,5 +649,16 @@ mod tests {
         assert!(chunks[0].end_ms > chunks[0].start_ms);
         assert!(chunks[0].speakers.contains(&"Alice".to_string()));
         assert!(chunks[0].speakers.contains(&"Bob".to_string()));
+
+        // Single overlong segment (> MAX_CHUNK_CHARS) must split cleanly without exceeding cap.
+        let long_seg = vec![TranscriptSegment {
+            start_ms: 0,
+            end_ms: 60_000,
+            speaker: Some("Prof".into()),
+            text: "algorithm ".repeat(350),
+        }];
+        let split = chunk_transcript_segments(&long_seg);
+        assert!(split.len() >= 3);
+        assert!(split.iter().all(|c| c.text.chars().count() <= MAX_CHUNK_CHARS));
     }
 }
