@@ -786,13 +786,13 @@ evidence = "vs_scan_004_a_top_k_query_asks_the_index_for_a_bounded_pool"
 
 [[claim]]
 file = "crates/kernel/src/index/coordinator.rs"
-line = 373
+line = 375
 text = "// AG-20: with indexes, hybrid fusions score the union of a bounded"
 evidence = "vs_scan_008_hybrid_asks_both_indexes_for_a_bounded_pool"
 
 [[claim]]
 file = "crates/kernel/src/index/coordinator.rs"
-line = 374
+line = 376
 text = "// vector pool and a bounded text pool, widened 4x while fewer than k"
 evidence = "vs_scan_008_hybrid_asks_both_indexes_for_a_bounded_pool"
 
@@ -912,13 +912,13 @@ evidence = "run_warnings_ride_the_record_but_never_its_id"
 
 [[claim]]
 file = "crates/kernel/src/transaction/kernel.rs"
-line = 6893
+line = 6898
 text = "    /// A bounded page of source-table schema revisions. Discovery writes these with one fixed"
 evidence = "source_schema_page_seeks_and_crosses_tombstones"
 
 [[claim]]
 file = "crates/kernel/src/transaction/kernel.rs"
-line = 7415
+line = 7420
 text = "    /// An exact tenant/type page with a KOID cursor, for bounded read-only"
 evidence = "legacy_catalog_pages_past_other_sources_without_cross_tenant_rows"
 
@@ -948,6 +948,6 @@ evidence = "alias_index_rejects_excess_aliases_and_ignores_oversize_labels"
 
 [[claim]]
 file = "crates/kernel/src/transaction/kernel.rs"
-line = 1231
+line = 1236
 text = "    /// Pin the journal state for a bounded read that uses the standby's"
 evidence = "standby_bounded_read_waits_for_replicated_property_policy"
