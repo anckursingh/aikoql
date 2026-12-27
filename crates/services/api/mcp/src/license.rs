@@ -14,7 +14,7 @@ use std::time::{Duration, SystemTime};
 /// The production ed25519 public key (base64url, no padding), generated
 /// with `scripts/license-keygen keygen` (Task 1); the private half is
 /// owner custody, off-repo.
-pub(crate) const LICENSE_PUBLIC_KEY_B64: &str = "8W3MHcAeYRwLYiLYmJZDpim66gGwigRXEY_nTzebrHA";
+pub(crate) const LICENSE_PUBLIC_KEY_B64: &str = "cvO9nZbCDua0F5MRC575NY7Oe5FEMEFtaCN5l5S6UxY";
 
 /// The wire `ver` this server accepts (the keygen emits 1).
 const LICENSE_VERSION: u32 = 1;

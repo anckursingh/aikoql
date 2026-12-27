@@ -2453,8 +2453,12 @@ fn callback(
                 Err(e) => return page("500 Internal Server Error", format!("session: {e}")),
             };
             let user = enc_query(&claims.sub);
+            let home = std::env::var("AIKOQL_SSO_REDIRECT_PATH")
+                .ok()
+                .filter(|s| s.starts_with('/'))
+                .unwrap_or_else(|| "/".to_string());
             let mut h = vec![("Cache-Control", "no-store".to_string())];
-            h.push(("Location", format!("/#token={token}&user={user}")));
+            h.push(("Location", format!("{home}#token={token}&user={user}")));
             ("302 Found", h, "text/plain", String::new())
         }
     }

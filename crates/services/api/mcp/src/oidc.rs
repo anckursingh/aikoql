@@ -93,13 +93,29 @@ impl std::fmt::Display for OidcError {
     }
 }
 
-/// One RSA JWKS key: the modulus and exponent as big-endian bytes — exactly
-/// what ring's `RsaPublicKeyComponents` verifies with (no DER needed).
-struct RsaKey {
-    kid: Option<String>,
-    n: Vec<u8>,
-    e: Vec<u8>,
+/// One JWKS key used by the Cloud/Enterprise OIDC client: RSA (RS256) or EC P-256 (ES256).
+/// Community Edition never enables OIDC unless a license + `AIKOQL_OIDC_ISSUER` are set.
+enum JwkKey {
+    Rsa {
+        kid: Option<String>,
+        n: Vec<u8>,
+        e: Vec<u8>,
+    },
+    EcP256 {
+        kid: Option<String>,
+        point: Vec<u8>, // 65-byte uncompressed point: 0x04 || x(32) || y(32)
+    },
 }
+
+impl JwkKey {
+    fn kid(&self) -> Option<&str> {
+        match self {
+            JwkKey::Rsa { kid, .. } | JwkKey::EcP256 { kid, .. } => kid.as_deref(),
+        }
+    }
+}
+
+type RsaKey = JwkKey;
 
 /// The real IdP client: discovery + JWKS at construction, then
 /// `authorize_url` / `exchange`. Config: `AIKOQL_OIDC_ISSUER` (required —
@@ -153,29 +169,60 @@ impl HttpOidcProvider {
             .map(Vec::as_slice)
             .unwrap_or_default()
         {
-            if key.get("kty").and_then(|v| v.as_str()) != Some("RSA") {
-                continue;
-            }
-            if let Some(alg) = key.get("alg").and_then(|v| v.as_str()) {
-                if alg != "RS256" {
-                    continue;
+            match key.get("kty").and_then(|v| v.as_str()) {
+                Some("RSA") => {
+                    if let Some(alg) = key.get("alg").and_then(|v| v.as_str()) {
+                        if alg != "RS256" {
+                            continue;
+                        }
+                    }
+                    let decode = |f: &str| -> Result<Vec<u8>, OidcError> {
+                        let b64 = key
+                            .get(f)
+                            .and_then(|v| v.as_str())
+                            .ok_or(OidcError::Missing("a JWKS RSA key has no n/e".into()))?;
+                        URL_SAFE_NO_PAD.decode(b64).map_err(OidcError::Base64)
+                    };
+                    keys.push(JwkKey::Rsa {
+                        kid: key.get("kid").and_then(|v| v.as_str()).map(str::to_string),
+                        n: decode("n")?,
+                        e: decode("e")?,
+                    });
                 }
+                Some("EC") if key.get("crv").and_then(|v| v.as_str()) == Some("P-256") => {
+                    if let Some(alg) = key.get("alg").and_then(|v| v.as_str()) {
+                        if alg != "ES256" {
+                            continue;
+                        }
+                    }
+                    let decode = |f: &str| -> Result<Vec<u8>, OidcError> {
+                        let b64 = key
+                            .get(f)
+                            .and_then(|v| v.as_str())
+                            .ok_or(OidcError::Missing("a JWKS EC key has no x/y".into()))?;
+                        URL_SAFE_NO_PAD.decode(b64).map_err(OidcError::Base64)
+                    };
+                    let x = decode("x")?;
+                    let y = decode("y")?;
+                    if x.len() != 32 || y.len() != 32 {
+                        continue;
+                    }
+                    let mut point = Vec::with_capacity(65);
+                    point.push(0x04);
+                    point.extend_from_slice(&x);
+                    point.extend_from_slice(&y);
+                    keys.push(JwkKey::EcP256 {
+                        kid: key.get("kid").and_then(|v| v.as_str()).map(str::to_string),
+                        point,
+                    });
+                }
+                _ => continue,
             }
-            let decode = |f: &str| -> Result<Vec<u8>, OidcError> {
-                let b64 = key
-                    .get(f)
-                    .and_then(|v| v.as_str())
-                    .ok_or(OidcError::Missing("a JWKS RSA key has no n/e".into()))?;
-                URL_SAFE_NO_PAD.decode(b64).map_err(OidcError::Base64)
-            };
-            keys.push(RsaKey {
-                kid: key.get("kid").and_then(|v| v.as_str()).map(str::to_string),
-                n: decode("n")?,
-                e: decode("e")?,
-            });
         }
         if keys.is_empty() {
-            return Err(OidcError::Missing("the JWKS has no RS256 RSA keys".into()));
+            return Err(OidcError::Missing(
+                "the JWKS has no RS256 RSA or ES256 P-256 keys".into(),
+            ));
         }
         Ok(Self {
             issuer,
@@ -344,7 +391,7 @@ impl MockOidcProvider {
     /// the same key-selection path the HTTP provider uses.
     fn keys(&self) -> Vec<RsaKey> {
         let components = RsaPublicKeyComponents::<Vec<u8>>::from(self.key.public());
-        vec![RsaKey {
+        vec![JwkKey::Rsa {
             kid: Some("mock".into()),
             n: components.n,
             e: components.e,
@@ -401,29 +448,38 @@ fn verify_id_token(
             })
     };
     let header = decode_json(header_b64, "id_token header")?;
-    match header.get("alg").and_then(|v| v.as_str()) {
-        Some("RS256") => {}
+    let alg = match header.get("alg").and_then(|v| v.as_str()) {
+        Some("RS256") => "RS256",
+        Some("ES256") => "ES256",
         Some(other) => return Err(OidcError::UnsupportedAlg(other.to_string())),
         None => return Err(OidcError::Malformed("the header has no alg")),
-    }
+    };
     let kid = header.get("kid").and_then(|v| v.as_str());
     let signature = URL_SAFE_NO_PAD.decode(sig_b64).map_err(OidcError::Base64)?;
     let signed = format!("{header_b64}.{payload_b64}");
     // the kid's key first (rotation-safe), then any other key
     let mut candidates: Vec<&RsaKey> = keys.iter().collect();
     if let Some(k) = kid {
-        candidates.sort_by_key(|c| if c.kid.as_deref() == Some(k) { 0 } else { 1 });
+        candidates.sort_by_key(|c| if c.kid() == Some(k) { 0 } else { 1 });
     }
     if candidates.is_empty() {
         return Err(OidcError::Key("no JWKS keys"));
     }
-    if !candidates.iter().any(|c| {
-        RsaPublicKeyComponents {
-            n: c.n.as_slice(),
-            e: c.e.as_slice(),
+    if !candidates.iter().any(|c| match (alg, c) {
+        ("RS256", JwkKey::Rsa { n, e, .. }) => RsaPublicKeyComponents {
+            n: n.as_slice(),
+            e: e.as_slice(),
         }
         .verify(&RSA_PKCS1_2048_8192_SHA256, signed.as_bytes(), &signature)
-        .is_ok()
+        .is_ok(),
+        ("ES256", JwkKey::EcP256 { point, .. }) => signature.len() == 64
+            && ring::signature::UnparsedPublicKey::new(
+                &ring::signature::ECDSA_P256_SHA256_FIXED,
+                point.as_slice(),
+            )
+            .verify(signed.as_bytes(), &signature)
+            .is_ok(),
+        _ => false,
     }) {
         return Err(OidcError::Signature);
     }

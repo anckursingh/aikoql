@@ -22,7 +22,7 @@ import {
   BookOpen,
   Briefcase,
 } from "lucide-react";
-import { apiGet, apiPost, setUnauthorizedHandler } from "@/lib/api";
+import { apiGet, apiPost, setBearerToken, setUnauthorizedHandler } from "@/lib/api";
 import { cn, storageGet, storageRemove, storageSet } from "@/lib/utils";
 import type { PanelId, SessionInfo, ThemeMode, ToastItem } from "@/types";
 import { LoginView } from "@/components/LoginView";
@@ -184,7 +184,15 @@ export function App() {
   const [loginError, setLoginError] = useState<string | undefined>();
   const [activePanel, setActivePanel] = useState<PanelId>(parseHashPanel);
   const [inspectKoid, setInspectKoid] = useState("");
-  const [tenant, setTenant] = useState(() => storageGet<string>(TENANT_KEY, ""));
+  const [tenant, setTenant] = useState(() => {
+    try {
+      const fromUrl = new URLSearchParams(window.location.search).get("tenant");
+      if (fromUrl && fromUrl.trim()) return fromUrl.trim();
+    } catch {
+      // ignore
+    }
+    return storageGet<string>(TENANT_KEY, "");
+  });
   const [tenants, setTenants] = useState<string[]>([]);
   const [theme, setTheme] = useState<ThemeMode>(() => {
     const saved = storageGet<string | null>(THEME_KEY, null);
@@ -267,6 +275,31 @@ export function App() {
 
   const bootstrap = useCallback(async () => {
     try {
+      const hash = window.location.hash || "";
+      if (hash.includes("token=")) {
+        const params = new URLSearchParams(hash.replace(/^#/, ""));
+        const tok = params.get("token");
+        if (tok) {
+          setBearerToken(tok);
+          try {
+            window.sessionStorage.setItem("aikoql.studio-next.bearer", tok);
+          } catch {
+            // ignore
+          }
+          try {
+            window.history.replaceState(null, "", window.location.pathname + window.location.search + "#/query");
+          } catch {
+            // ignore
+          }
+        }
+      } else {
+        try {
+          const saved = window.sessionStorage.getItem("aikoql.studio-next.bearer");
+          if (saved) setBearerToken(saved);
+        } catch {
+          // ignore
+        }
+      }
       const me = await apiGet<SessionInfo>("/api/session", {
         skipAuthRedirect: true,
       });
@@ -307,9 +340,11 @@ export function App() {
       // ignore
     }
     setSession(null);
+    setBearerToken(null);
     setTenant("");
     setInspectKoid("");
     try {
+      window.sessionStorage.removeItem("aikoql.studio-next.bearer");
       window.localStorage.removeItem(TENANT_KEY);
       window.localStorage.removeItem("aikoql.studio-next.query.draft");
     } catch {
