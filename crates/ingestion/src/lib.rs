@@ -13,6 +13,7 @@ use aikoql_kernel::knowledge::kom::*;
 use aikoql_kernel::transaction::kernel::Kernel;
 
 pub mod interchange;
+pub mod media;
 
 /// Result of ingesting one document.
 #[derive(Clone, Debug)]
