@@ -598,7 +598,8 @@ mod tests {
         assert!(parse_whisper_json(r#"[{"start": -1.0, "end": 2.0, "text": "bad"}]"#).is_err());
         assert!(parse_whisper_json(r#"[{"start": 1e12, "end": 2e12, "text": "bad"}]"#).is_err());
         // XSS / script tags / NUL bytes sanitized out.
-        let dirty = "WEBVTT\n\n00:00:00.000 --> 00:00:03.000\n<script>alert('xss')</script>Safe\0 text\n";
+        let dirty =
+            "WEBVTT\n\n00:00:00.000 --> 00:00:03.000\n<script>alert('xss')</script>Safe\0 text\n";
         let segs = parse_vtt(dirty).expect("sanitize dirty vtt");
         assert_eq!(segs.len(), 1);
         assert!(!segs[0].text.contains("script"));
@@ -630,7 +631,12 @@ mod tests {
         assert!(parse_timestamp_ms("+00:+01:+02.000").is_err());
         assert!(parse_timestamp_ms("00:00:01.").is_err());
         assert!(parse_timestamp_ms("00:00:01.123xyz").is_err());
-        assert!(parse_whisper_json(&format!(r#"[{{"start_ms":{},"end_ms":{},"text":"hi"}}]"#, u64::MAX - 1, u64::MAX)).is_err());
+        assert!(parse_whisper_json(&format!(
+            r#"[{{"start_ms":{},"end_ms":{},"text":"hi"}}]"#,
+            u64::MAX - 1,
+            u64::MAX
+        ))
+        .is_err());
     }
 
     #[test]
@@ -639,7 +645,11 @@ mod tests {
             .map(|i| TranscriptSegment {
                 start_ms: i * 5_000,
                 end_ms: i * 5_000 + 4_000,
-                speaker: Some(if i % 2 == 0 { "Alice".into() } else { "Bob".into() }),
+                speaker: Some(if i % 2 == 0 {
+                    "Alice".into()
+                } else {
+                    "Bob".into()
+                }),
                 text: format!("Sentence {i} explaining graph traversal and dynamic programming."),
             })
             .collect();
@@ -659,6 +669,8 @@ mod tests {
         }];
         let split = chunk_transcript_segments(&long_seg);
         assert!(split.len() >= 3);
-        assert!(split.iter().all(|c| c.text.chars().count() <= MAX_CHUNK_CHARS));
+        assert!(split
+            .iter()
+            .all(|c| c.text.chars().count() <= MAX_CHUNK_CHARS));
     }
 }
