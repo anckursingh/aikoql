@@ -112,10 +112,7 @@ export function LoginView({ initialError, onSuccess }: LoginViewProps) {
           </button>
         </form>
 
-        <div className="mt-5 flex items-center justify-between border-t border-[var(--border)] pt-4 text-xs text-[var(--muted)]">
-          <a href="/studio" className="text-[var(--accent)] hover:underline">
-            Classic Studio
-          </a>
+        <div className="mt-5 flex items-center justify-end border-t border-[var(--border)] pt-4 text-xs text-[var(--muted)]">
           <a href="/api/login/sso" className="hover:text-[var(--text-strong)]">
             Sign in with SSO
           </a>

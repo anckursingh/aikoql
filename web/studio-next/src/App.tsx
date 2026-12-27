@@ -18,7 +18,6 @@ import {
   Menu,
   X,
   Database,
-  ExternalLink,
   BookOpen,
   Briefcase,
 } from "lucide-react";
@@ -452,13 +451,6 @@ export function App() {
         </nav>
 
         <div className="border-t border-[var(--border)] p-3 space-y-2">
-          <a
-            href="/studio"
-            className="flex items-center justify-between rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-xs text-[var(--muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-strong)]"
-          >
-            <span>Classic Studio</span>
-            <ExternalLink className="h-3 w-3" />
-          </a>
           <div className="flex items-center justify-between px-1 text-xs">
             <span className="truncate font-medium text-[var(--text-strong)]">
               {session?.username ?? "user"}

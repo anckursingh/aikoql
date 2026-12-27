@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Network, Table2, ExternalLink, ArrowRight, ArrowLeft, X, Route } from "lucide-react";
+import { Network, Table2, ArrowRight, ArrowLeft, X, Route } from "lucide-react";
 import { apiGet, apiPost, normalizeRows } from "@/lib/api";
 import { DataTable } from "@/components/DataTable";
 import { cn } from "@/lib/utils";
@@ -59,7 +59,7 @@ function loadVisNetwork(): Promise<boolean> {
   if (window.vis?.Network) return Promise.resolve(true);
   return new Promise((resolve) => {
     const existing = document.querySelector(
-      'script[src="/studio/assets/vis-network.js"]'
+      'script[src="/studio-next/vis-network.js"]'
     );
     if (existing) {
       existing.addEventListener("load", () => resolve(!!window.vis?.Network));
@@ -67,7 +67,7 @@ function loadVisNetwork(): Promise<boolean> {
       return;
     }
     const script = document.createElement("script");
-    script.src = "/studio/assets/vis-network.js";
+    script.src = "/studio-next/vis-network.js";
     script.async = true;
     script.onload = () => resolve(!!window.vis?.Network);
     script.onerror = () => resolve(false);
@@ -341,7 +341,7 @@ export function GraphPreviewPanel({
       if (cancelled || !containerRef.current) return;
       if (!ok || !window.vis?.Network) {
         setCanvasError(
-          "Interactive canvas script (/studio/assets/vis-network.js) could not be loaded."
+          "Interactive canvas script (/studio-next/vis-network.js) could not be loaded."
         );
         return;
       }
@@ -586,12 +586,6 @@ export function GraphPreviewPanel({
               <Table2 className="h-3.5 w-3.5" /> Table
             </button>
           </div>
-          <a
-            href="/studio"
-            className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--text)] hover:border-[var(--border-strong)]"
-          >
-            <ExternalLink className="h-3.5 w-3.5" /> Classic
-          </a>
         </div>
       </div>
 

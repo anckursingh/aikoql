@@ -2081,35 +2081,7 @@ pub(crate) fn handle_http(
             "text/html; charset=utf-8",
             graph_ui::GRAPH_UI_HTML.to_string(),
         ),
-        "/" | "/studio" => (
-            "200 OK",
-            "text/html; charset=utf-8",
-            studio::studio_html(
-                crate::oidc::gate().is_some(),
-                crate::license::LICENSE_STATE.get(),
-            ),
-        ),
-        "/studio/assets/app.js" => (
-            "200 OK",
-            "application/javascript; charset=utf-8",
-            studio::APP_JS.to_string(),
-        ),
-        "/studio/assets/editor.js" => (
-            "200 OK",
-            "application/javascript; charset=utf-8",
-            studio::EDITOR_JS.to_string(),
-        ),
-        "/studio/assets/vis-network.js" => (
-            "200 OK",
-            "application/javascript; charset=utf-8",
-            studio::VIS_JS.to_string(),
-        ),
-        "/studio/assets/fabric.js" => (
-            "200 OK",
-            "application/javascript; charset=utf-8",
-            studio::FABRIC_JS.to_string(),
-        ),
-        "/studio-next" | "/studio-next/" => (
+        "/" | "/studio" | "/studio-next" | "/studio-next/" => (
             "200 OK",
             "text/html; charset=utf-8",
             studio::STUDIO_NEXT_HTML.to_string(),
@@ -2128,6 +2100,11 @@ pub(crate) fn handle_http(
             "200 OK",
             "application/javascript; charset=utf-8",
             studio::STUDIO_NEXT_ASK_WIDGET_JS.to_string(),
+        ),
+        "/studio-next/vis-network.js" => (
+            "200 OK",
+            "application/javascript; charset=utf-8",
+            studio::STUDIO_NEXT_VIS_JS.to_string(),
         ),
         // PROD-4: three questions, three answers. Liveness consults no
         // state (the process answered); readiness is by traffic class —
