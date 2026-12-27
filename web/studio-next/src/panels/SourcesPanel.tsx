@@ -17,6 +17,13 @@ import {
   Trash2,
   AlertCircle,
   Loader2,
+  Shield,
+  Lock,
+  Upload,
+  Eye,
+  EyeOff,
+  Link2,
+  ChevronDown,
 } from "lucide-react";
 import { apiGet, apiPost } from "@/lib/api";
 import type { P2ConnectorInfo, SourceSummary } from "@/types";
@@ -40,36 +47,48 @@ const CORE_KINDS = [
   {
     kind: "postgres",
     label: "PostgreSQL",
+    defaultPort: "5432",
+    scheme: "postgresql",
     placeholder: "env:POSTGRES_URL",
     hint: "e.g. env:POSTGRES_URL or file:/run/secrets/pg_url",
   },
   {
     kind: "sqlite",
     label: "SQLite",
+    defaultPort: "",
+    scheme: "sqlite",
     placeholder: "env:SQLITE_PATH",
     hint: "e.g. env:SQLITE_PATH or file:/path/to/sqlite_ref",
   },
   {
     kind: "clickhouse",
     label: "ClickHouse",
+    defaultPort: "8123",
+    scheme: "https",
     placeholder: "env:CLICKHOUSE_URL",
     hint: "e.g. env:CLICKHOUSE_URL or file:/run/secrets/ch_url",
   },
   {
     kind: "mongodb",
     label: "MongoDB",
+    defaultPort: "27017",
+    scheme: "mongodb",
     placeholder: "env:MONGODB_URL",
     hint: "e.g. env:MONGODB_URL or file:/run/secrets/mongo_url",
   },
   {
     kind: "neo4j",
     label: "Neo4j",
+    defaultPort: "7687",
+    scheme: "bolt+s",
     placeholder: "env:NEO4J_URL",
     hint: "e.g. env:NEO4J_URL or file:/run/secrets/neo4j_url",
   },
 ] as const;
 
 type CoreKind = (typeof CORE_KINDS)[number]["kind"];
+type ConnectMode = "fields" | "uri" | "secret_ref";
+type SslMode = "disable" | "prefer" | "require" | "verify-ca" | "verify-full";
 
 interface P2FieldDef {
   key: string;
@@ -151,8 +170,22 @@ export function SourcesPanel({ tenant, onNotify }: SourcesPanelProps) {
     null
   );
   const [connectOpen, setConnectOpen] = useState(false);
+  const [connMode, setConnMode] = useState<ConnectMode>("fields");
   const [connName, setConnName] = useState("");
   const [connKind, setConnKind] = useState<CoreKind>("postgres");
+  const [connHost, setConnHost] = useState("");
+  const [connPort, setConnPort] = useState("5432");
+  const [connUser, setConnUser] = useState("");
+  const [connPassword, setConnPassword] = useState("");
+  const [connShowPass, setConnShowPass] = useState(false);
+  const [connPath, setConnPath] = useState("");
+  const [connUri, setConnUri] = useState("");
+  const [connTlsOpen, setConnTlsOpen] = useState(false);
+  const [connSslMode, setConnSslMode] = useState<SslMode>("require");
+  const [connTlsSni, setConnTlsSni] = useState("");
+  const [connCaCert, setConnCaCert] = useState("");
+  const [connClientCert, setConnClientCert] = useState("");
+  const [connClientKey, setConnClientKey] = useState("");
   const [connRef, setConnRef] = useState("env:POSTGRES_URL");
   const [connDatabase, setConnDatabase] = useState("");
   const [connSampleLimit, setConnSampleLimit] = useState("100");
@@ -261,41 +294,171 @@ export function SourcesPanel({ tenant, onNotify }: SourcesPanelProps) {
     }
   };
 
+  const readPemFile = (file: File | null, setter: (v: string) => void) => {
+    if (!file) return;
+    if (file.size > 64 * 1024) {
+      setConnError("Certificate/key file must be at most 64 KiB.");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = typeof reader.result === "string" ? reader.result : "";
+      setter(text.trim());
+      setConnError(null);
+    };
+    reader.onerror = () => setConnError("Failed to read certificate file.");
+    reader.readAsText(file);
+  };
+
+  const parseUriIntoFields = () => {
+    const raw = connUri.trim();
+    if (!raw) return;
+    try {
+      const u = new URL(raw);
+      const proto = u.protocol.replace(/:$/, "").toLowerCase();
+      if (proto === "postgres" || proto === "postgresql") setConnKind("postgres");
+      else if (proto === "mongodb" || proto === "mongodb+srv") setConnKind("mongodb");
+      else if (proto === "bolt" || proto === "bolt+s" || proto === "neo4j" || proto === "neo4j+s") setConnKind("neo4j");
+      else if (proto === "http" || proto === "https" || proto === "clickhouse") setConnKind("clickhouse");
+      if (u.hostname) setConnHost(u.hostname);
+      if (u.port) setConnPort(u.port);
+      if (u.username) setConnUser(decodeURIComponent(u.username));
+      if (u.password) setConnPassword(decodeURIComponent(u.password));
+      const db = u.pathname.replace(/^\/+/, "");
+      if (db) setConnDatabase(decodeURIComponent(db));
+      const ssl = u.searchParams.get("sslmode");
+      if (
+        ssl === "disable" ||
+        ssl === "prefer" ||
+        ssl === "require" ||
+        ssl === "verify-ca" ||
+        ssl === "verify-full"
+      ) {
+        setConnSslMode(ssl);
+        setConnTlsOpen(true);
+      }
+      setConnMode("fields");
+      setConnError(null);
+    } catch {
+      setConnError("Could not parse URI. Check the format (e.g. postgresql://user:pass@host:5432/db).");
+    }
+  };
+
+  const maskedPreview = useMemo(() => {
+    if (connKind === "sqlite") {
+      return connPath.trim() || "/path/to/database.sqlite";
+    }
+    const meta = CORE_KINDS.find((k) => k.kind === connKind) ?? CORE_KINDS[0];
+    const h = connHost.trim() || "host.example.com";
+    const p = connPort.trim() || meta.defaultPort;
+    const db = connDatabase.trim() || "database";
+    const auth = connUser.trim()
+      ? `${connUser.trim()}${connPassword ? ":••••••" : ""}@`
+      : "";
+    const qs = connKind === "postgres" ? `?sslmode=${connSslMode}` : "";
+    return `${meta.scheme}://${auth}${h}${p ? `:${p}` : ""}/${db}${qs}`;
+  }, [connKind, connHost, connPort, connDatabase, connUser, connPassword, connPath, connSslMode]);
+
   const openConnectModal = (presetKind?: CoreKind) => {
     const kind = presetKind ?? connKind;
     setConnKind(kind);
     const meta = CORE_KINDS.find((k) => k.kind === kind) ?? CORE_KINDS[0];
     setConnRef(meta.placeholder);
+    setConnPort(meta.defaultPort);
     setConnError(null);
+    setConnShowPass(false);
     setConnectOpen(true);
+  };
+
+  const resetConnectSecrets = () => {
+    setConnPassword("");
+    setConnUri("");
+    setConnCaCert("");
+    setConnClientCert("");
+    setConnClientKey("");
+    setConnShowPass(false);
   };
 
   const handleRegisterSource = async (e: React.FormEvent) => {
     e.preventDefault();
     setConnError(null);
     const name = connName.trim();
-    const connection = connRef.trim();
     if (!name) {
       setConnError("Source name is required.");
       return;
     }
-    if (!connection.startsWith("env:") && !connection.startsWith("file:")) {
-      setConnError(
-        "Connection must be a secret reference: env:VAR_NAME or file:/path (plaintext URLs are refused by the server)."
-      );
+
+    const body: Record<string, unknown> = {
+      name,
+      kind: connKind,
+      sample_limit: Number(connSampleLimit) || 100,
+      timeout_secs: Number(connTimeout) || 15,
+    };
+    if (connDatabase.trim()) body.database = connDatabase.trim();
+    if (tenant) body.tenant = tenant;
+
+    const hasClientCert = connClientCert.trim().length > 0;
+    const hasClientKey = connClientKey.trim().length > 0;
+    if (hasClientCert !== hasClientKey) {
+      setConnError("Both Client Certificate and Client Private Key are required for mTLS.");
       return;
     }
+
+    if (connMode === "secret_ref") {
+      const connection = connRef.trim();
+      if (!connection.startsWith("env:") && !connection.startsWith("file:")) {
+        setConnError(
+          "Secret reference must start with env:VAR_NAME or file:/path. Switch to Connection Fields to enter host, port, and password directly."
+        );
+        return;
+      }
+      body.connection = connection;
+    } else if (connMode === "uri") {
+      if (!connUri.trim()) {
+        setConnError("Connection URI is required.");
+        return;
+      }
+      body.uri = connUri.trim();
+      if (connKind !== "sqlite") body.ssl_mode = connSslMode;
+      if (connTlsSni.trim()) body.tls_sni = connTlsSni.trim();
+      if (connCaCert.trim()) body.ca_cert_pem = connCaCert.trim();
+      if (hasClientCert) {
+        body.client_cert_pem = connClientCert.trim();
+        body.client_key_pem = connClientKey.trim();
+      }
+    } else {
+      if (connKind === "sqlite") {
+        if (!connPath.trim()) {
+          setConnError("SQLite database file path is required.");
+          return;
+        }
+        body.path = connPath.trim();
+      } else {
+        if (!connHost.trim()) {
+          setConnError("Host is required.");
+          return;
+        }
+        const portNum = Number(connPort);
+        if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+          setConnError("Port must be an integer between 1 and 65535.");
+          return;
+        }
+        body.host = connHost.trim();
+        body.port = portNum;
+        if (connUser.trim()) body.username = connUser.trim();
+        if (connPassword) body.password = connPassword;
+        body.ssl_mode = connSslMode;
+        if (connTlsSni.trim()) body.tls_sni = connTlsSni.trim();
+        if (connCaCert.trim()) body.ca_cert_pem = connCaCert.trim();
+        if (hasClientCert) {
+          body.client_cert_pem = connClientCert.trim();
+          body.client_key_pem = connClientKey.trim();
+        }
+      }
+    }
+
     setConnSubmitting(true);
     try {
-      const body: Record<string, unknown> = {
-        name,
-        kind: connKind,
-        connection,
-        sample_limit: Number(connSampleLimit) || 100,
-        timeout_secs: Number(connTimeout) || 15,
-      };
-      if (connDatabase.trim()) body.database = connDatabase.trim();
-      if (tenant) body.tenant = tenant;
       await apiPost("/api/v1/sources/register", body);
       onNotify(
         "success",
@@ -303,6 +466,11 @@ export function SourcesPanel({ tenant, onNotify }: SourcesPanelProps) {
       );
       setConnName("");
       setConnDatabase("");
+      setConnHost("");
+      setConnUser("");
+      setConnPath("");
+      setConnTlsSni("");
+      resetConnectSecrets();
       setConnectOpen(false);
       await load();
     } catch (err) {
@@ -1043,30 +1211,31 @@ export function SourcesPanel({ tenant, onNotify }: SourcesPanelProps) {
         </Dialog.Portal>
       </Dialog.Root>
 
-      {/* Real-Time Connect Source Modal */}
+      {/* Real-Time Connect Source Modal (Market-standard: Fields | URI | Secret Ref + TLS/mTLS Certs) */}
       <Dialog.Root
         open={connectOpen}
         onOpenChange={(open) => {
           setConnectOpen(open);
-          if (!open) setConnError(null);
+          if (!open) {
+            setConnError(null);
+            resetConnectSecrets();
+          }
         }}
       >
         <Dialog.Portal>
           <Dialog.Overlay className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[2px]" />
           <Dialog.Content
             aria-describedby={undefined}
-            className="fixed left-1/2 top-1/2 z-50 w-[min(520px,92vw)] -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] shadow-2xl"
+            className="fixed left-1/2 top-1/2 z-50 flex max-h-[90vh] w-[min(620px,94vw)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] shadow-2xl"
           >
-            <div className="flex items-start justify-between gap-3 border-b border-[var(--border)] px-5 py-4">
+            <div className="flex items-start justify-between gap-3 border-b border-[var(--border)] px-5 py-4 shrink-0">
               <div>
                 <Dialog.Title className="flex items-center gap-2 text-base font-semibold text-[var(--text-strong)]">
                   <Plug className="h-4 w-4 text-[var(--accent)]" />
                   Connect Live Source
                 </Dialog.Title>
                 <p className="mt-1 text-xs text-[var(--muted)]">
-                  Tests the live connection and registers it immediately — no
-                  server restart or <code className="font-mono">aikoql.toml</code>{" "}
-                  edit required.
+                  Connect directly with host, port, credentials &amp; TLS certificates — or use a server secret reference. Credentials are encrypted in owner-only storage and never echoed back.
                 </p>
               </div>
               <button
@@ -1079,7 +1248,10 @@ export function SourcesPanel({ tenant, onNotify }: SourcesPanelProps) {
               </button>
             </div>
 
-            <form onSubmit={handleRegisterSource} className="space-y-4 p-5 text-xs">
+            <form
+              onSubmit={handleRegisterSource}
+              className="space-y-4 overflow-y-auto p-5 text-xs"
+            >
               {connError && (
                 <div
                   role="alert"
@@ -1090,6 +1262,7 @@ export function SourcesPanel({ tenant, onNotify }: SourcesPanelProps) {
                 </div>
               )}
 
+              {/* Source Name & Connector Kind */}
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <label className="space-y-1">
                   <span className="font-medium text-[var(--text-strong)]">
@@ -1115,7 +1288,10 @@ export function SourcesPanel({ tenant, onNotify }: SourcesPanelProps) {
                       const k = e.target.value as CoreKind;
                       setConnKind(k);
                       const meta = CORE_KINDS.find((c) => c.kind === k);
-                      if (meta) setConnRef(meta.placeholder);
+                      if (meta) {
+                        setConnRef(meta.placeholder);
+                        setConnPort(meta.defaultPort);
+                      }
                     }}
                     className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-xs text-[var(--text-strong)] focus:border-[var(--accent)] focus:outline-none"
                   >
@@ -1128,37 +1304,458 @@ export function SourcesPanel({ tenant, onNotify }: SourcesPanelProps) {
                 </label>
               </div>
 
-              <label className="block space-y-1">
-                <span className="font-medium text-[var(--text-strong)]">
-                  Connection Secret Reference *
-                </span>
-                <input
-                  type="text"
-                  required
-                  value={connRef}
-                  onChange={(e) => setConnRef(e.target.value)}
-                  placeholder="env:POSTGRES_URL or file:/run/secrets/pg_url"
-                  className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-strong)] focus:border-[var(--accent)] focus:outline-none"
-                />
-                <span className="block text-[11px] text-[var(--muted)]">
-                  {CORE_KINDS.find((c) => c.kind === connKind)?.hint}. Secrets
-                  are resolved server-side and never stored in plaintext.
-                </span>
-              </label>
+              {/* Segmented Connection Mode Switcher */}
+              <div className="flex rounded-lg border border-[var(--border)] bg-[var(--bg)] p-0.5">
+                {(
+                  [
+                    { id: "fields", label: "Connection Fields" },
+                    { id: "uri", label: "Connection URI" },
+                    { id: "secret_ref", label: "Secret Ref (env / file)" },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => {
+                      setConnMode(tab.id);
+                      setConnError(null);
+                    }}
+                    className={`flex-1 rounded-md px-2.5 py-1.5 text-[11px] font-medium transition-colors cursor-pointer ${
+                      connMode === tab.id
+                        ? "bg-[var(--accent)] text-[var(--on-accent)] shadow-sm"
+                        : "text-[var(--muted)] hover:text-[var(--text-strong)]"
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <label className="space-y-1 sm:col-span-1">
-                  <span className="font-medium text-[var(--text-strong)]">
-                    Database (opt.)
-                  </span>
-                  <input
-                    type="text"
-                    value={connDatabase}
-                    onChange={(e) => setConnDatabase(e.target.value)}
-                    placeholder="default"
-                    className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-strong)] focus:border-[var(--accent)] focus:outline-none"
-                  />
-                </label>
+              {/* Mode 1: Standard Fields (Market Standard Default) */}
+              {connMode === "fields" && (
+                <div className="space-y-3">
+                  {connKind === "sqlite" ? (
+                    <label className="block space-y-1">
+                      <span className="font-medium text-[var(--text-strong)]">
+                        Database File Path *
+                      </span>
+                      <input
+                        type="text"
+                        required
+                        value={connPath}
+                        onChange={(e) => setConnPath(e.target.value)}
+                        placeholder="/data/analytics.sqlite"
+                        className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-strong)] focus:border-[var(--accent)] focus:outline-none"
+                      />
+                      <span className="block text-[11px] text-[var(--muted)]">
+                        Absolute path to the SQLite file readable by the server.
+                      </span>
+                    </label>
+                  ) : (
+                    <>
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+                        <label className="space-y-1 sm:col-span-3">
+                          <span className="font-medium text-[var(--text-strong)]">
+                            Host *
+                          </span>
+                          <input
+                            type="text"
+                            required
+                            value={connHost}
+                            onChange={(e) => setConnHost(e.target.value)}
+                            placeholder="db.example.com"
+                            autoComplete="off"
+                            className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-strong)] focus:border-[var(--accent)] focus:outline-none"
+                          />
+                        </label>
+                        <label className="space-y-1 sm:col-span-1">
+                          <span className="font-medium text-[var(--text-strong)]">
+                            Port *
+                          </span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={65535}
+                            required
+                            value={connPort}
+                            onChange={(e) => setConnPort(e.target.value)}
+                            placeholder={
+                              CORE_KINDS.find((c) => c.kind === connKind)
+                                ?.defaultPort || "5432"
+                            }
+                            className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-strong)] focus:border-[var(--accent)] focus:outline-none"
+                          />
+                        </label>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <label className="space-y-1">
+                          <span className="font-medium text-[var(--text-strong)]">
+                            Database{" "}
+                            {connKind === "mongodb" ||
+                            connKind === "clickhouse"
+                              ? "*"
+                              : "(opt.)"}
+                          </span>
+                          <input
+                            type="text"
+                            required={
+                              connKind === "mongodb" ||
+                              connKind === "clickhouse"
+                            }
+                            value={connDatabase}
+                            onChange={(e) => setConnDatabase(e.target.value)}
+                            placeholder={
+                              connKind === "postgres" ? "postgres" : "analytics"
+                            }
+                            className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-strong)] focus:border-[var(--accent)] focus:outline-none"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span className="font-medium text-[var(--text-strong)]">
+                            Username
+                          </span>
+                          <input
+                            type="text"
+                            value={connUser}
+                            onChange={(e) => setConnUser(e.target.value)}
+                            placeholder="readonly_user"
+                            autoComplete="off"
+                            className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-strong)] focus:border-[var(--accent)] focus:outline-none"
+                          />
+                        </label>
+                      </div>
+
+                      <label className="block space-y-1">
+                        <span className="font-medium text-[var(--text-strong)]">
+                          Password
+                        </span>
+                        <div className="relative">
+                          <input
+                            type={connShowPass ? "text" : "password"}
+                            value={connPassword}
+                            onChange={(e) => setConnPassword(e.target.value)}
+                            placeholder="Enter database password"
+                            autoComplete="new-password"
+                            className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 pr-9 font-mono text-xs text-[var(--text-strong)] focus:border-[var(--accent)] focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            aria-label={
+                              connShowPass ? "Hide password" : "Show password"
+                            }
+                            onClick={() => setConnShowPass((v) => !v)}
+                            className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--muted)] hover:text-[var(--text-strong)] cursor-pointer"
+                          >
+                            {connShowPass ? (
+                              <EyeOff className="h-3.5 w-3.5" />
+                            ) : (
+                              <Eye className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        </div>
+                      </label>
+                    </>
+                  )}
+
+                  {/* Masked live preview */}
+                  <div className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-2 font-mono text-[11px] text-[var(--muted)] truncate">
+                    <span className="mr-1.5 text-[var(--text)]">Preview:</span>
+                    {maskedPreview}
+                  </div>
+                </div>
+              )}
+
+              {/* Mode 2: Connection URI */}
+              {connMode === "uri" && (
+                <div className="space-y-2">
+                  <label className="block space-y-1">
+                    <span className="flex items-center gap-1.5 font-medium text-[var(--text-strong)]">
+                      <Link2 className="h-3.5 w-3.5 text-[var(--accent)]" />
+                      Connection URI *
+                    </span>
+                    <input
+                      type="password"
+                      required
+                      value={connUri}
+                      onChange={(e) => setConnUri(e.target.value)}
+                      placeholder="postgresql://user:password@host:5432/database?sslmode=require"
+                      autoComplete="new-password"
+                      className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-strong)] focus:border-[var(--accent)] focus:outline-none"
+                    />
+                  </label>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-[var(--muted)]">
+                      Paste your full connection string from Supabase, Neon, RDS, ClickHouse Cloud, or Atlas.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={parseUriIntoFields}
+                      className="shrink-0 rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent)] hover:border-[var(--accent)] cursor-pointer"
+                    >
+                      Parse into Fields
+                    </button>
+                  </div>
+                  {(connKind === "mongodb" || connKind === "clickhouse") && (
+                    <label className="block space-y-1">
+                      <span className="font-medium text-[var(--text-strong)]">
+                        Database *
+                      </span>
+                      <input
+                        type="text"
+                        required
+                        value={connDatabase}
+                        onChange={(e) => setConnDatabase(e.target.value)}
+                        placeholder="analytics"
+                        className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-strong)] focus:border-[var(--accent)] focus:outline-none"
+                      />
+                    </label>
+                  )}
+                </div>
+              )}
+
+              {/* Mode 3: Enterprise Secret Ref */}
+              {connMode === "secret_ref" && (
+                <div className="space-y-3">
+                  <label className="block space-y-1">
+                    <span className="flex items-center gap-1.5 font-medium text-[var(--text-strong)]">
+                      <Lock className="h-3.5 w-3.5 text-[var(--accent)]" />
+                      Connection Secret Reference *
+                    </span>
+                    <input
+                      type="text"
+                      required
+                      value={connRef}
+                      onChange={(e) => setConnRef(e.target.value)}
+                      placeholder="env:POSTGRES_URL or file:/run/secrets/pg_url"
+                      className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-strong)] focus:border-[var(--accent)] focus:outline-none"
+                    />
+                    <span className="block text-[11px] text-[var(--muted)]">
+                      {CORE_KINDS.find((c) => c.kind === connKind)?.hint}. For self-hosted / GitOps operators using server-side env vars or mounted secret files.
+                    </span>
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="font-medium text-[var(--text-strong)]">
+                      Database (opt.)
+                    </span>
+                    <input
+                      type="text"
+                      value={connDatabase}
+                      onChange={(e) => setConnDatabase(e.target.value)}
+                      placeholder="default"
+                      className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-strong)] focus:border-[var(--accent)] focus:outline-none"
+                    />
+                  </label>
+                </div>
+              )}
+
+              {/* TLS / SSL & Certificates (mTLS) — available in Fields & URI modes for networked DBs */}
+              {connMode !== "secret_ref" && connKind !== "sqlite" && (
+                <div className="rounded-lg border border-[var(--border)] bg-[var(--bg)]">
+                  <button
+                    type="button"
+                    onClick={() => setConnTlsOpen((v) => !v)}
+                    className="flex w-full items-center justify-between px-3 py-2 text-left text-xs font-medium text-[var(--text-strong)] cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Shield className="h-3.5 w-3.5 text-[var(--accent)]" />
+                      TLS / SSL &amp; Certificates (mTLS)
+                      {(connCaCert || connClientCert || connClientKey) && (
+                        <span className="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent)]">
+                          {[
+                            connCaCert && "CA",
+                            connClientCert && "Client Cert",
+                            connClientKey && "Key",
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </span>
+                      )}
+                    </span>
+                    <ChevronDown
+                      className={`h-4 w-4 text-[var(--muted)] transition-transform ${
+                        connTlsOpen ? "rotate-180" : ""
+                      }`}
+                    />
+                  </button>
+
+                  {connTlsOpen && (
+                    <div className="space-y-3 border-t border-[var(--border)] p-3">
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <label className="space-y-1">
+                          <span className="font-medium text-[var(--text-strong)]">
+                            SSL / TLS Mode
+                          </span>
+                          <select
+                            value={connSslMode}
+                            onChange={(e) =>
+                              setConnSslMode(e.target.value as SslMode)
+                            }
+                            className="w-full rounded-md border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-xs text-[var(--text-strong)] focus:border-[var(--accent)] focus:outline-none"
+                          >
+                            <option value="require">
+                              require (encrypted, recommended)
+                            </option>
+                            <option value="verify-full">
+                              verify-full (verify CA &amp; hostname)
+                            </option>
+                            <option value="verify-ca">
+                              verify-ca (verify CA only)
+                            </option>
+                            <option value="prefer">
+                              prefer (TLS if supported)
+                            </option>
+                            <option value="disable">
+                              disable (unencrypted — local only)
+                            </option>
+                          </select>
+                        </label>
+                        <label className="space-y-1">
+                          <span className="font-medium text-[var(--text-strong)]">
+                            Server Name / SNI (opt.)
+                          </span>
+                          <input
+                            type="text"
+                            value={connTlsSni}
+                            onChange={(e) => setConnTlsSni(e.target.value)}
+                            placeholder="e.g. db.internal.example.com"
+                            className="w-full rounded-md border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-strong)] focus:border-[var(--accent)] focus:outline-none"
+                          />
+                        </label>
+                      </div>
+
+                      {/* CA Certificate */}
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between">
+                          <span className="font-medium text-[var(--text-strong)]">
+                            CA Certificate (PEM / .crt, opt.)
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <label className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-2 py-0.5 text-[10px] font-medium text-[var(--text)] hover:border-[var(--accent)] cursor-pointer">
+                              <Upload className="h-3 w-3" /> Upload File
+                              <input
+                                type="file"
+                                accept=".pem,.crt,.cer,.txt"
+                                className="hidden"
+                                onChange={(e) =>
+                                  readPemFile(
+                                    e.target.files?.[0] ?? null,
+                                    setConnCaCert
+                                  )
+                                }
+                              />
+                            </label>
+                            {connCaCert && (
+                              <button
+                                type="button"
+                                onClick={() => setConnCaCert("")}
+                                className="text-[10px] text-[var(--red)] hover:underline cursor-pointer"
+                              >
+                                Clear
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        <textarea
+                          rows={2}
+                          value={connCaCert}
+                          onChange={(e) => setConnCaCert(e.target.value)}
+                          placeholder="-----BEGIN CERTIFICATE-----"
+                          className="w-full rounded-md border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--text-strong)] focus:border-[var(--accent)] focus:outline-none"
+                        />
+                      </div>
+
+                      {/* Client Certificate (mTLS) */}
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between">
+                          <span className="font-medium text-[var(--text-strong)]">
+                            Client Certificate (mTLS PEM / .crt, opt.)
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <label className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-2 py-0.5 text-[10px] font-medium text-[var(--text)] hover:border-[var(--accent)] cursor-pointer">
+                              <Upload className="h-3 w-3" /> Upload File
+                              <input
+                                type="file"
+                                accept=".pem,.crt,.cer,.txt"
+                                className="hidden"
+                                onChange={(e) =>
+                                  readPemFile(
+                                    e.target.files?.[0] ?? null,
+                                    setConnClientCert
+                                  )
+                                }
+                              />
+                            </label>
+                            {connClientCert && (
+                              <button
+                                type="button"
+                                onClick={() => setConnClientCert("")}
+                                className="text-[10px] text-[var(--red)] hover:underline cursor-pointer"
+                              >
+                                Clear
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        <textarea
+                          rows={2}
+                          value={connClientCert}
+                          onChange={(e) => setConnClientCert(e.target.value)}
+                          placeholder="-----BEGIN CERTIFICATE-----"
+                          className="w-full rounded-md border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--text-strong)] focus:border-[var(--accent)] focus:outline-none"
+                        />
+                      </div>
+
+                      {/* Client Private Key (mTLS) */}
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between">
+                          <span className="font-medium text-[var(--text-strong)]">
+                            Client Private Key (mTLS .key / PEM, opt.)
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <label className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-2 py-0.5 text-[10px] font-medium text-[var(--text)] hover:border-[var(--accent)] cursor-pointer">
+                              <Upload className="h-3 w-3" /> Upload File
+                              <input
+                                type="file"
+                                accept=".key,.pem,.txt"
+                                className="hidden"
+                                onChange={(e) =>
+                                  readPemFile(
+                                    e.target.files?.[0] ?? null,
+                                    setConnClientKey
+                                  )
+                                }
+                              />
+                            </label>
+                            {connClientKey && (
+                              <button
+                                type="button"
+                                onClick={() => setConnClientKey("")}
+                                className="text-[10px] text-[var(--red)] hover:underline cursor-pointer"
+                              >
+                                Clear
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        <textarea
+                          rows={2}
+                          value={connClientKey}
+                          onChange={(e) => setConnClientKey(e.target.value)}
+                          placeholder="-----BEGIN PRIVATE KEY-----"
+                          className="w-full rounded-md border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--text-strong)] focus:border-[var(--accent)] focus:outline-none"
+                        />
+                        <span className="block text-[10px] text-[var(--muted)]">
+                          Stored server-side with owner-only permissions (0600) and never returned by any API.
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Limits */}
+              <div className="grid grid-cols-2 gap-3">
                 <label className="space-y-1">
                   <span className="font-medium text-[var(--text-strong)]">
                     Sample Limit
