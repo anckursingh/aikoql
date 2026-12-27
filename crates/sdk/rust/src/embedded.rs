@@ -138,20 +138,13 @@ impl Embedded {
     /// Tantivy BM25 + HNSW RAM. Safe to call repeatedly (idempotent).
     /// Queries automatically fall back to the exact zero-index path afterward.
     pub fn release_indexes(&self) {
-        let old = self
-            .maintainer
-            .lock()
-            .ok()
-            .and_then(|mut g| g.take());
+        let old = self.maintainer.lock().ok().and_then(|mut g| g.take());
         drop(old);
     }
 
     /// Returns `true` when the in-memory BM25 + HNSW maintainer is currently active.
     pub fn indexes_active(&self) -> bool {
-        self.maintainer
-            .lock()
-            .map(|g| g.is_some())
-            .unwrap_or(false)
+        self.maintainer.lock().map(|g| g.is_some()).unwrap_or(false)
     }
 
     /// Waits up to `timeout` for the active in-memory index maintainer to catch up
