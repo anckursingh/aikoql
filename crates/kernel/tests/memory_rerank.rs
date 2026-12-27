@@ -31,6 +31,8 @@ fn hit(i: u8, text: &str, score: f32) -> ScoredKO {
         ko,
         score,
         index_lag_ms: 0,
+        vector_score: None,
+        text_score: None,
     }
 }
 

@@ -392,6 +392,8 @@ pub(crate) fn promote_walk_find(
                     ko: ko.clone(),
                     score: 0.0,
                     index_lag_ms: 0,
+                    vector_score: None,
+                    text_score: None,
                 })
             })?;
             ceiling = own.get(&koid).copied().unwrap_or(0.0).min(ceiling);
@@ -628,6 +630,8 @@ pub(crate) fn rerank_hits_graph(
                     ko: ko.clone(),
                     score: 0.0,
                     index_lag_ms: 0,
+                    vector_score: None,
+                    text_score: None,
                 });
             }
         }
@@ -676,6 +680,8 @@ pub(crate) fn rerank_hits_graph(
                     ko: ko.clone(),
                     score: 0.0,
                     index_lag_ms: 0,
+                    vector_score: None,
+                    text_score: None,
                 })
             })?;
             ceiling = own[&koid].min(ceiling);
@@ -1882,6 +1888,8 @@ mod tests {
             ko: ko.clone(),
             score,
             index_lag_ms: 0,
+            vector_score: None,
+            text_score: None,
         }
     }
 
@@ -2276,16 +2284,22 @@ mod tests {
                 ko: a,
                 score: 0.90,
                 index_lag_ms: 0,
+                vector_score: None,
+                text_score: None,
             },
             crate::ScoredKO {
                 ko: c,
                 score: 0.88,
                 index_lag_ms: 0,
+                vector_score: None,
+                text_score: None,
             },
             crate::ScoredKO {
                 ko: b,
                 score: 0.86,
                 index_lag_ms: 0,
+                vector_score: None,
+                text_score: None,
             },
         ];
         let boosted = graph_boost_hits(hits);
