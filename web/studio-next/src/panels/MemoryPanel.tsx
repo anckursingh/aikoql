@@ -11,11 +11,11 @@ import {
   ShieldAlert,
   Play,
   Layers,
-  History,
   CheckCircle2,
 } from "lucide-react";
 import { apiGet, apiPost, normalizeRows } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { AsOfDatePicker } from "@/components/AsOfDatePicker";
 
 type MemoryTab =
   | "all"
@@ -104,19 +104,6 @@ function summarizeRow(row: Record<string, unknown>): string {
     .map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`)
     .join(" · ");
   return preview || "(empty object)";
-}
-
-function normalizeAsOf(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  // AikoQL AS_OF expects "YYYY-MM-DD" or "YYYY-MM-DDTHH:MM:SS" (no Z / offset / ms).
-  const stripped = trimmed
-    .replace(/\.\d+/, "")
-    .replace(/(Z|[+-]\d{2}:\d{2})$/, "");
-  if (/^\d{4}-\d{2}-\d{2}$/.test(stripped)) return stripped;
-  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(stripped)) return `${stripped}:00`;
-  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(stripped)) return stripped;
-  return null;
 }
 
 export function MemoryPanel({
@@ -235,22 +222,6 @@ export function MemoryPanel({
       if (reqVerRef.current === ver) setLoading(false);
     }
   }, [runMatch, onNotify, asOf]);
-
-  const handleApplyAsOf = () => {
-    if (!asOfDraft.trim()) {
-      setAsOf(null);
-      return;
-    }
-    const normalized = normalizeAsOf(asOfDraft);
-    if (!normalized) {
-      onNotify(
-        "error",
-        'Invalid AS_OF timestamp. Use "YYYY-MM-DD" or "YYYY-MM-DDTHH:MM:SS".'
-      );
-      return;
-    }
-    setAsOf(normalized);
-  };
 
   const handleResolveConflict = async (
     conflictKoid: string,
@@ -386,50 +357,20 @@ export function MemoryPanel({
         </div>
       </div>
 
-      {/* AS_OF Time-Travel Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs">
-        <div className="flex flex-wrap items-center gap-2">
-          <History className={cn("h-3.5 w-3.5", asOf ? "text-amber-400" : "text-[var(--muted)]")} />
-          <span className="font-medium text-[var(--text)]">Time Travel (AS_OF)</span>
-          <input
-            type="text"
-            value={asOfDraft}
-            onChange={(e) => setAsOfDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") handleApplyAsOf();
-            }}
-            placeholder="YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS"
-            aria-label="AS_OF timestamp"
-            className="w-60 rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-1 font-mono text-[11px] text-[var(--text-strong)] placeholder:text-[var(--muted)] focus:border-[var(--accent)] focus:outline-none"
-          />
-          <button
-            type="button"
-            onClick={handleApplyAsOf}
-            className="rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--text)] hover:border-[var(--accent)] cursor-pointer"
-          >
-            Apply
-          </button>
-          {asOf && (
-            <button
-              type="button"
-              onClick={() => {
-                setAsOfDraft("");
-                setAsOf(null);
-              }}
-              className="rounded-md px-2 py-1 text-[11px] font-medium text-amber-300 hover:bg-amber-500/15 cursor-pointer"
-            >
-              Return to Live
-            </button>
-          )}
-        </div>
-        {asOf ? (
-          <span className="rounded bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-300">
-            HISTORICAL VIEW · AS_OF &quot;{asOf}&quot;
-          </span>
-        ) : (
-          <span className="text-[11px] text-[var(--muted)]">Showing live head state</span>
-        )}
-      </div>
+      {/* AS_OF Time-Travel Bar (date/time picker) */}
+      <AsOfDatePicker
+        draft={asOfDraft}
+        applied={asOf}
+        onDraftChange={setAsOfDraft}
+        onApply={(norm) => setAsOf(norm)}
+        onReset={() => {
+          setAsOfDraft("");
+          setAsOf(null);
+        }}
+        onInvalid={() =>
+          onNotify("error", "Invalid AS_OF timestamp. Pick a date/time in UTC.")
+        }
+      />
 
       {/* KPI cards across all 4 memory layers + conflicts */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">

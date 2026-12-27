@@ -18,11 +18,14 @@ use aikoql_kernel::kom::{
 use aikoql_kernel::security::crypto::{Aes256Gcm, ChaCha20Poly1305, Crypto};
 use aikoql_kernel::storage::encrypted::EncryptedStore;
 use aikoql_kernel::{AsyncKernel, Fusion, Kernel, SystemClock};
+use aikoql_scheduler::IndexMaintainer;
+use aikoql_vector::{ModelAwareVectorIndex, TantivyTextIndex};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// A detected contradiction between two same-type knowledge objects.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -51,6 +54,10 @@ pub enum EmbeddedCipher {
 pub struct Embedded {
     kernel: AsyncKernel,
     subject: Subject,
+    /// Optional bounded in-memory BM25 (Tantivy) + HNSW (ANN) maintainer.
+    /// The kernel holds only a `Weak` handle so dropping this value stops the
+    /// background thread synchronously and frees all index RAM immediately.
+    maintainer: Mutex<Option<Arc<IndexMaintainer>>>,
 }
 
 impl Embedded {
@@ -64,6 +71,7 @@ impl Embedded {
         Ok(Embedded {
             kernel: AsyncKernel::new(kernel),
             subject: Subject::with_roles("embedded", &["admin"]),
+            maintainer: Mutex::new(None),
         })
     }
 
@@ -90,7 +98,75 @@ impl Embedded {
         Ok(Embedded {
             kernel: AsyncKernel::new(kernel),
             subject: Subject::with_roles("embedded", &["admin"]),
+            maintainer: Mutex::new(None),
         })
+    }
+
+    /// Attaches bounded **in-memory** Tantivy BM25 (1 writer thread) + HNSW (ANN)
+    /// indexes rebuilt from the encrypted store journal. No plaintext index files
+    /// are ever written to disk.
+    ///
+    /// Calling this when indexes are already active is a safe no-op (never spawns
+    /// a duplicate maintainer thread).
+    pub fn enable_in_memory_indexes(
+        &self,
+        vector_capacity: usize,
+        tantivy_heap_bytes: usize,
+    ) -> Result<(), Error> {
+        let mut guard = self
+            .maintainer
+            .lock()
+            .map_err(|_| Error::Kernel("maintainer lock poisoned".into()))?;
+        if guard.is_some() {
+            return Ok(());
+        }
+        let bounded_cap = vector_capacity.clamp(64, 50_000);
+        let bounded_heap = tantivy_heap_bytes.clamp(15_000_000, 32_000_000);
+        let vectors = Arc::new(ModelAwareVectorIndex::new(bounded_cap));
+        let text = Arc::new(
+            TantivyTextIndex::new_with_budget(1, bounded_heap)
+                .map_err(|e| Error::Kernel(format!("tantivy init: {e:?}")))?,
+        );
+        let m = IndexMaintainer::start(self.kernel.raw(), vectors, text)
+            .map_err(|e| Error::Kernel(format!("index maintainer start: {e:?}")))?;
+        self.kernel.raw().attach_indexes(m.clone());
+        *guard = Some(m);
+        Ok(())
+    }
+
+    /// Synchronously stops the background index thread and frees all in-memory
+    /// Tantivy BM25 + HNSW RAM. Safe to call repeatedly (idempotent).
+    /// Queries automatically fall back to the exact zero-index path afterward.
+    pub fn release_indexes(&self) {
+        let old = self
+            .maintainer
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take());
+        drop(old);
+    }
+
+    /// Returns `true` when the in-memory BM25 + HNSW maintainer is currently active.
+    pub fn indexes_active(&self) -> bool {
+        self.maintainer
+            .lock()
+            .map(|g| g.is_some())
+            .unwrap_or(false)
+    }
+
+    /// Waits up to `timeout` for the active in-memory index maintainer to catch up
+    /// with the latest committed journal event. No-op when indexes are inactive.
+    pub fn wait_indexes_caught_up(&self, timeout: Duration) -> Result<(), Error> {
+        let m = self
+            .maintainer
+            .lock()
+            .map_err(|_| Error::Kernel("maintainer lock poisoned".into()))?
+            .clone();
+        if let Some(m) = m {
+            m.wait_caught_up(self.kernel.raw(), timeout)
+                .map_err(|e| Error::Kernel(format!("wait_caught_up: {e:?}")))?;
+        }
+        Ok(())
     }
 
     /// Commits a knowledge object; with a koid it is a new version.
@@ -324,6 +400,8 @@ impl Embedded {
             out.push(ScoredKO {
                 koid: ko.koid.to_string(),
                 score: s.score as f64,
+                vector_score: s.vector_score.map(|v| v as f64),
+                text_score: s.text_score.map(|t| t as f64),
                 type_name: ko.metadata.type_name,
                 fusion_mode: Some(fusion_label.to_string()),
                 properties,

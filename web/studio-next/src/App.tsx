@@ -20,6 +20,7 @@ import {
   Database,
   ExternalLink,
   BookOpen,
+  Briefcase,
 } from "lucide-react";
 import { apiGet, apiPost, setUnauthorizedHandler } from "@/lib/api";
 import { cn, storageGet, storageRemove, storageSet } from "@/lib/utils";
@@ -40,6 +41,7 @@ import { GraphPreviewPanel } from "@/panels/GraphPreviewPanel";
 import { FabricPanel } from "@/panels/FabricPanel";
 import { QueryGuidePanel } from "@/panels/QueryGuidePanel";
 import { MemoryPanel } from "@/panels/MemoryPanel";
+import { SolutionsPanel } from "@/panels/SolutionsPanel";
 
 const THEME_KEY = "aikoql.studio.theme";
 const TENANT_KEY = "aikoql.studio-next.tenant";
@@ -64,6 +66,13 @@ const NAV_ITEMS: {
     group: "Explore & Query",
     description: "Working, episodic, semantic, procedural memory & conflicts",
     icon: Sparkles,
+  },
+  {
+    id: "solutions",
+    label: "Solutions",
+    group: "Explore & Query",
+    description: "Compliance, ADRs, legal redlines, codebase guard & research",
+    icon: Briefcase,
   },
   {
     id: "guide",
@@ -496,6 +505,17 @@ export function App() {
           )}
           {activePanel === "memory" && (
             <MemoryPanel
+              tenant={tenant}
+              onInspectKoid={handleInspectKoid}
+              onQuery={(q) => {
+                storageSet("aikoql.studio-next.query.draft", q);
+                navigate("query");
+              }}
+              onNotify={notify}
+            />
+          )}
+          {activePanel === "solutions" && (
+            <SolutionsPanel
               tenant={tenant}
               onInspectKoid={handleInspectKoid}
               onQuery={(q) => {

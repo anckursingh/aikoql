@@ -282,6 +282,8 @@ pub(crate) fn decode_infer_result(buf: &[u8]) -> KResult<Vec<ScoredKO>> {
         out.push(ScoredKO {
             ko,
             score,
+            vector_score: None,
+            text_score: None,
             index_lag_ms,
         });
     }
