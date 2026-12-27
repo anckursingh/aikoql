@@ -660,4 +660,345 @@ mod tests {
         assert!(!dir.exists());
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn builds_all_connector_kinds_ipv6_and_loopback_defaults() {
+        // Loopback Postgres defaults to ssl_mode=prefer
+        let pg_local = build_from_fields(
+            SourceKind::Postgres,
+            Some("127.0.0.1"),
+            None,
+            Some("dev"),
+            None,
+            None,
+            None,
+            TlsCertInputs::default(),
+        )
+        .unwrap();
+        assert_eq!(pg_local.display.ssl_mode.as_deref(), Some("prefer"));
+        assert_eq!(pg_local.uri, "postgresql://127.0.0.1:5432/dev");
+
+        // IPv6 remote host gets bracketed and defaults to require
+        let pg_v6 = build_from_fields(
+            SourceKind::Postgres,
+            Some("2001:db8::1"),
+            Some(6432),
+            Some("prod"),
+            Some("u"),
+            Some("secret"),
+            None,
+            TlsCertInputs::default(),
+        )
+        .unwrap();
+        assert_eq!(pg_v6.display.ssl_mode.as_deref(), Some("require"));
+        assert!(pg_v6
+            .uri
+            .starts_with("postgresql://u:secret@[2001:db8::1]:6432/prod"));
+
+        // ClickHouse selects https for require and http for disable
+        let ch_tls = build_from_fields(
+            SourceKind::Clickhouse,
+            Some("ch.acme.com"),
+            None,
+            Some("events"),
+            Some("ro"),
+            Some("pw"),
+            None,
+            TlsCertInputs::default(),
+        )
+        .unwrap();
+        assert!(ch_tls
+            .uri
+            .starts_with("https://ro:pw@ch.acme.com:8123/events"));
+        let ch_plain = build_from_fields(
+            SourceKind::Clickhouse,
+            Some("ch.local"),
+            Some(8123),
+            Some("events"),
+            None,
+            None,
+            None,
+            TlsCertInputs {
+                ssl_mode: Some("disable".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(ch_plain.uri.starts_with("http://ch.local:8123/events"));
+
+        // Neo4j upgrades bolt -> bolt+s when TLS required
+        let neo = build_from_fields(
+            SourceKind::Neo4j,
+            Some("graph.acme.com"),
+            None,
+            None,
+            Some("neo4j"),
+            Some("pw"),
+            None,
+            TlsCertInputs::default(),
+        )
+        .unwrap();
+        assert!(neo.uri.starts_with("bolt+s://neo4j:pw@graph.acme.com:7687"));
+
+        // MongoDB requires database
+        assert!(build_from_fields(
+            SourceKind::Mongodb,
+            Some("mongo.acme.com"),
+            None,
+            None,
+            None,
+            None,
+            None,
+            TlsCertInputs::default(),
+        )
+        .is_err());
+
+        // SQLite uses path and rejects NUL bytes
+        let sq = build_from_fields(
+            SourceKind::Sqlite,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some("/data/app.sqlite"),
+            TlsCertInputs::default(),
+        )
+        .unwrap();
+        assert_eq!(sq.uri, "/data/app.sqlite");
+        assert!(build_from_fields(
+            SourceKind::Sqlite,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some("/data/bad\0.sqlite"),
+            TlsCertInputs::default(),
+        )
+        .is_err());
+
+        // Port 0 rejected
+        assert!(build_from_fields(
+            SourceKind::Postgres,
+            Some("db.acme.com"),
+            Some(0),
+            Some("db"),
+            None,
+            None,
+            None,
+            TlsCertInputs::default(),
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn uri_and_pem_boundary_checks_and_query_merging() {
+        // URI must have a scheme for networked DBs
+        assert!(build_from_uri(
+            SourceKind::Postgres,
+            "db.acme.com:5432/prod",
+            None,
+            TlsCertInputs::default()
+        )
+        .is_err());
+        // Control chars refused
+        assert!(build_from_uri(
+            SourceKind::Postgres,
+            "postgresql://db.acme.com/prod\r\nInjected: 1",
+            None,
+            TlsCertInputs::default()
+        )
+        .is_err());
+        // Oversize URI refused
+        let huge = format!("postgresql://db.acme.com/{}", "a".repeat(9000));
+        assert!(
+            build_from_uri(SourceKind::Postgres, &huge, None, TlsCertInputs::default()).is_err()
+        );
+
+        // PEM oversize, empty, NUL, and half-mTLS (key without cert)
+        let big_pem = format!(
+            "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----",
+            "A".repeat(MAX_PEM_BYTES + 10)
+        );
+        assert!(validate_pem("ca_cert_pem", &big_pem).is_err());
+        assert!(validate_pem("ca_cert_pem", "").is_err());
+        assert!(validate_pem(
+            "ca_cert_pem",
+            "-----BEGIN CERTIFICATE-----\0\n-----END CERTIFICATE-----"
+        )
+        .is_err());
+        assert!(validate_tls_inputs(&TlsCertInputs {
+            client_cert_pem: None,
+            client_key_pem: Some(
+                "-----BEGIN PRIVATE KEY-----\nK\n-----END PRIVATE KEY-----".into()
+            ),
+            ..Default::default()
+        })
+        .is_err());
+        assert!(validate_tls_inputs(&TlsCertInputs {
+            ssl_mode: Some("bogus".into()),
+            ..Default::default()
+        })
+        .is_err());
+
+        // append_tls_query_params preserves existing '?' and avoids duplicate sslmode=
+        let merged = append_tls_query_params(
+            SourceKind::Postgres,
+            "postgresql://u:p@h:5432/db?sslmode=verify-full&application_name=aiko",
+            Some("require"),
+            Some(Path::new("/tmp/ca.pem")),
+            None,
+            None,
+            None,
+        );
+        assert_eq!(merged.matches("sslmode=").count(), 1);
+        assert!(merged.contains("application_name=aiko&sslrootcert=%2Ftmp%2Fca.pem"));
+
+        // MongoDB tls=true added once
+        let mongo = append_tls_query_params(
+            SourceKind::Mongodb,
+            "mongodb://h:27017/db",
+            Some("require"),
+            Some(Path::new("/tmp/ca.pem")),
+            None,
+            None,
+            None,
+        );
+        assert!(mongo.contains("?tls=true&tlsCAFile=%2Ftmp%2Fca.pem"));
+    }
+
+    #[test]
+    fn fuzz_direct_connect_never_panics_and_never_leaks_secrets() {
+        let mut state: u64 = 0xA1B2_C3D4_E5F6_0718;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let kinds = [
+            SourceKind::Postgres,
+            SourceKind::Clickhouse,
+            SourceKind::Mongodb,
+            SourceKind::Neo4j,
+            SourceKind::Sqlite,
+        ];
+        let hosts = [
+            "",
+            "localhost",
+            "127.0.0.1",
+            "::1",
+            "2001:db8::42",
+            "db.example.com",
+            "bad host",
+            "evil@host.com",
+            "evil/path",
+            "evil?query",
+            "evil#frag",
+            "host\r\nheader",
+            "host\0nul",
+        ];
+        let passwords = [
+            "",
+            "FUZZ_SECRET_ALPHA_991!",
+            "p@ss:w/rd?x#y%20z",
+            "🔑üñîçødê_SECRET",
+            "line1\nline2_SECRET",
+        ];
+        let ssl_modes = [
+            "",
+            "disable",
+            "prefer",
+            "require",
+            "verify-ca",
+            "verify-full",
+            "invalid",
+            "require\0",
+        ];
+        let pems = [
+            "",
+            "not-a-pem-SECRET_KEY",
+            "-----BEGIN CERTIFICATE-----\nVALID_CA\n-----END CERTIFICATE-----",
+            "-----BEGIN PRIVATE KEY-----\nSECRET_KEY_BODY_777\n-----END PRIVATE KEY-----",
+            "-----BEGIN CERTIFICATE-----\0BAD\n-----END CERTIFICATE-----",
+        ];
+
+        for _ in 0..2_500 {
+            let kind = kinds[(next() as usize) % kinds.len()];
+            let host = hosts[(next() as usize) % hosts.len()];
+            let port_opt = match next() % 4 {
+                0 => None,
+                1 => Some(0),
+                2 => Some(((next() % 65535) + 1) as u16),
+                _ => Some(65535),
+            };
+            let pw = passwords[(next() as usize) % passwords.len()];
+            let ssl = ssl_modes[(next() as usize) % ssl_modes.len()];
+            let ca = pems[(next() as usize) % pems.len()];
+            let cc = pems[(next() as usize) % pems.len()];
+            let ck = pems[(next() as usize) % pems.len()];
+            let db = if next() % 3 == 0 {
+                None
+            } else {
+                Some("fuzzdb")
+            };
+            let path = if next() % 2 == 0 {
+                Some("/tmp/fuzz.sqlite")
+            } else {
+                Some("/tmp/bad\0.sqlite")
+            };
+
+            let res = build_from_fields(
+                kind,
+                Some(host),
+                port_opt,
+                db,
+                Some("fuzz_user"),
+                Some(pw),
+                path,
+                TlsCertInputs {
+                    ssl_mode: Some(ssl.into()),
+                    tls_sni: if next() % 2 == 0 {
+                        Some(host.into())
+                    } else {
+                        None
+                    },
+                    ca_cert_pem: Some(ca.into()),
+                    client_cert_pem: Some(cc.into()),
+                    client_key_pem: Some(ck.into()),
+                },
+            );
+            match res {
+                Ok(built) => {
+                    let meta_json = serde_json::to_string(&built.display).unwrap();
+                    if !pw.is_empty() {
+                        assert!(
+                            !meta_json.contains(pw),
+                            "password leaked in display meta: {meta_json}"
+                        );
+                    }
+                    assert!(
+                        !meta_json.contains("SECRET_KEY_BODY_777"),
+                        "private key leaked in display meta"
+                    );
+                    assert!(
+                        !meta_json.contains("VALID_CA"),
+                        "CA cert body leaked in display meta"
+                    );
+                    // mTLS half-pair must never succeed
+                    assert_eq!(built.display.has_client_cert, built.display.has_client_key);
+                }
+                Err(err) => {
+                    if !pw.is_empty() {
+                        assert!(!err.contains(pw), "password leaked in error: {err}");
+                    }
+                    assert!(
+                        !err.contains("SECRET_KEY_BODY_777"),
+                        "private key leaked in error"
+                    );
+                }
+            }
+        }
+    }
 }

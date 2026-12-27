@@ -1249,8 +1249,9 @@ export function SourcesPanel({ tenant, onNotify }: SourcesPanelProps) {
             </div>
 
             <form
+              id="connect-live-source-form"
               onSubmit={handleRegisterSource}
-              className="space-y-4 overflow-y-auto p-5 text-xs"
+              className="flex-1 min-h-0 space-y-4 overflow-y-auto p-5 text-xs"
             >
               {connError && (
                 <div
@@ -1459,7 +1460,7 @@ export function SourcesPanel({ tenant, onNotify }: SourcesPanelProps) {
                   )}
 
                   {/* Masked live preview */}
-                  <div className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-2 font-mono text-[11px] text-[var(--muted)] truncate">
+                  <div className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-2 font-mono text-[11px] text-[var(--muted)] break-all">
                     <span className="mr-1.5 text-[var(--text)]">Preview:</span>
                     {maskedPreview}
                   </div>
@@ -1783,34 +1784,35 @@ export function SourcesPanel({ tenant, onNotify }: SourcesPanelProps) {
                   />
                 </label>
               </div>
-
-              <div className="flex items-center justify-end gap-2 border-t border-[var(--border)] pt-3">
-                <button
-                  type="button"
-                  onClick={() => setConnectOpen(false)}
-                  className="rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--text)] hover:text-[var(--text-strong)] cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={connSubmitting}
-                  className="inline-flex items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 py-1.5 text-xs font-semibold text-[var(--on-accent)] hover:bg-[var(--accent-hover)] cursor-pointer disabled:opacity-50"
-                >
-                  {connSubmitting ? (
-                    <>
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      Testing &amp; Connecting...
-                    </>
-                  ) : (
-                    <>
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      Test &amp; Connect
-                    </>
-                  )}
-                </button>
-              </div>
             </form>
+
+            <div className="flex shrink-0 items-center justify-end gap-2 border-t border-[var(--border)] bg-[var(--surface)] px-5 py-3">
+              <button
+                type="button"
+                onClick={() => setConnectOpen(false)}
+                className="rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--text)] hover:text-[var(--text-strong)] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                form="connect-live-source-form"
+                disabled={connSubmitting}
+                className="inline-flex items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 py-1.5 text-xs font-semibold text-[var(--on-accent)] hover:bg-[var(--accent-hover)] cursor-pointer disabled:opacity-50"
+              >
+                {connSubmitting ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    Testing &amp; Connecting...
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    Test &amp; Connect
+                  </>
+                )}
+              </button>
+            </div>
           </Dialog.Content>
         </Dialog.Portal>
       </Dialog.Root>
