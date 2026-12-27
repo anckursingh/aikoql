@@ -714,13 +714,24 @@ impl TantivyTextIndex {
     /// R4: returns KResult — a failed tantivy writer is unrecoverable at
     /// this layer, so it propagates to the caller.
     pub fn new() -> KResult<Self> {
+        Self::new_with_budget(1, 15_000_000)
+    }
+
+    /// Creates an in-memory BM25 index with explicit thread and writer-heap budgets.
+    ///
+    /// Mobile/embedded callers should pass `num_threads = 1` so Tantivy allocates
+    /// only a single writer thread and its minimum 15 MB arena (freed on drop).
+    pub fn new_with_budget(num_threads: usize, heap_bytes: usize) -> KResult<Self> {
         let mut schema_builder = Schema::builder();
         let koid_field = schema_builder.add_text_field("koid", STRING | STORED);
         let tokens_field = schema_builder.add_text_field("tokens", TEXT | STORED);
         let schema = schema_builder.build();
         let index = Index::create_in_ram(schema);
+        // Tantivy 0.27 enforces a 15 MB minimum memory arena per writer thread.
+        let safe_threads = num_threads.max(1);
+        let safe_heap = heap_bytes.max(15_000_000 * safe_threads);
         let writer = index
-            .writer(15_000_000)
+            .writer_with_num_threads(safe_threads, safe_heap)
             .map_err(|e| KError::Store(format!("tantivy writer: {}", e)))?;
         Ok(TantivyTextIndex {
             koid_field,

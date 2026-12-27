@@ -106,6 +106,13 @@ pub struct FindSimilarParams {
 pub struct ScoredKO {
     pub koid: String,
     pub score: f64,
+    /// Raw cosine similarity when the vector leg scored this hit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vector_score: Option<f64>,
+    /// Raw BM25 (when in-memory index maintainer is active) or Jaccard score
+    /// when the text leg scored this hit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_score: Option<f64>,
     pub type_name: String,
     /// Recall scoring mode used (e.g. `"text_only"`, `"vector_only"`, `"hybrid"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]

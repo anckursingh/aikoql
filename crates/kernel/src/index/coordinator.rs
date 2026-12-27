@@ -364,6 +364,8 @@ impl IndexCoordinator {
                 merged.push(ScoredKO {
                     ko,
                     score,
+                    vector_score: None,
+                    text_score: None,
                     index_lag_ms: lag,
                 });
             }
@@ -513,6 +515,8 @@ impl IndexCoordinator {
                 merged.push(ScoredKO {
                     ko,
                     score,
+                    vector_score: if vscored { Some(vscore) } else { None },
+                    text_score: if tscore > 0.0 { Some(tscore) } else { None },
                     index_lag_ms: lag,
                 });
             }

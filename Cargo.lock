@@ -383,6 +383,8 @@ dependencies = [
  "aikoql-native",
  "aikoql-ocr",
  "aikoql-runtime",
+ "aikoql-scheduler",
+ "aikoql-vector",
  "getrandom 0.2.17",
  "rustls",
  "serde",

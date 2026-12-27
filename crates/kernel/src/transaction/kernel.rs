@@ -732,6 +732,11 @@ impl SimilarityQuery {
 pub struct ScoredKO {
     pub ko: KnowledgeObject,
     pub score: f32,
+    /// Raw cosine similarity when the vector leg scored this object.
+    pub vector_score: Option<f32>,
+    /// Raw BM25 (when index maintainer is attached) or Jaccard text score when
+    /// the text leg scored this object.
+    pub text_score: Option<f32>,
     /// Staleness of any consulted index. Inc-1 computes exact inline scores
     /// over committed state, so lag is 0; async indexes (Inc-2) report real lag.
     pub index_lag_ms: u64,
