@@ -937,8 +937,122 @@ impl aikoql_ingestion::KeyProbe for NoProbe {
     }
 }
 
+/// P1-10a (LLD §5) — per-session ontology verification probe accounting.
+/// Preserves the distinction between verified, disproved, budget/timeout,
+/// unsupported, and provider errors without changing caller decisions.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct ProbeStats {
+    pub calls: u64,
+    pub verified: u64,
+    pub disproved: u64,
+    pub unknown_budget: u64,
+    pub unsupported: u64,
+    pub provider_error: u64,
+    pub elapsed_us: u64,
+}
+
+impl ProbeStats {
+    fn record_bool(&mut self, r: &Result<Option<bool>, String>, elapsed_us: u64) {
+        self.calls += 1;
+        self.elapsed_us = self.elapsed_us.saturating_add(elapsed_us);
+        match r {
+            Ok(Some(true)) => self.verified += 1,
+            Ok(Some(false)) => self.disproved += 1,
+            Ok(None) => self.unknown_budget += 1,
+            Err(e) if e == "timed out" => self.unknown_budget += 1,
+            Err(_) => self.provider_error += 1,
+        }
+    }
+
+    fn record_counts(&mut self, r: &Result<Option<(u64, u64)>, String>, elapsed_us: u64) {
+        self.calls += 1;
+        self.elapsed_us = self.elapsed_us.saturating_add(elapsed_us);
+        match r {
+            Ok(Some(_)) => self.verified += 1,
+            Ok(None) => self.unknown_budget += 1,
+            Err(e) if e == "timed out" => self.unknown_budget += 1,
+            Err(_) => self.provider_error += 1,
+        }
+    }
+}
+
 /// Asks SQLite itself whether a parent's key holds the child's values.
 struct SqliteProbe<'a>(&'a mut aikoql_sqlite::SqliteConnector);
+
+/// Same SQLite probe, recording P1-10a outcome counters into `stats`.
+#[cfg(test)]
+struct TrackedSqliteProbe<'a> {
+    c: &'a mut aikoql_sqlite::SqliteConnector,
+    stats: &'a mut ProbeStats,
+}
+
+#[cfg(test)]
+impl aikoql_ingestion::KeyProbe for TrackedSqliteProbe<'_> {
+    fn unique_key(&mut self, parent: &str, column: &str, ms: u64) -> Option<bool> {
+        let t = std::time::Instant::now();
+        let res = self.c.column_is_unique(parent, column, ms);
+        self.stats.record_bool(&res, t.elapsed().as_micros() as u64);
+        res.ok().flatten()
+    }
+
+    fn full_relationship(
+        &mut self,
+        candidate: &aikoql_ingestion::LinkCandidate,
+        ms: u64,
+    ) -> Option<(u64, u64)> {
+        let ([child], [parent]) = (
+            candidate.child_cols.as_slice(),
+            candidate.parent_cols.as_slice(),
+        ) else {
+            self.stats.calls += 1;
+            self.stats.unsupported += 1;
+            return None;
+        };
+        let t = std::time::Instant::now();
+        let res =
+            self.c
+                .relationship_counts(&candidate.child, child, &candidate.parent, parent, ms);
+        self.stats
+            .record_counts(&res, t.elapsed().as_micros() as u64);
+        res.ok().flatten()
+    }
+
+    fn probe(
+        &mut self,
+        parent: &str,
+        key: &[String],
+        tuples: &[Vec<String>],
+        ms: u64,
+    ) -> aikoql_ingestion::Probed {
+        use aikoql_ingestion::Probed;
+        let t = std::time::Instant::now();
+        let key: Vec<&str> = key.iter().map(String::as_str).collect();
+        let res = self.c.count_present(parent, &key, tuples, ms);
+        self.stats.calls += 1;
+        self.stats.elapsed_us = self
+            .stats
+            .elapsed_us
+            .saturating_add(t.elapsed().as_micros() as u64);
+        match res {
+            Ok(aikoql_sqlite::Probe { found: Some(n), .. }) => {
+                self.stats.verified += 1;
+                Probed::Found(n)
+            }
+            Ok(_) => {
+                self.stats.unknown_budget += 1;
+                Probed::Budget
+            }
+            Err(e) if e == "timed out" => {
+                self.stats.unknown_budget += 1;
+                Probed::Budget
+            }
+            Err(_) => {
+                self.stats.provider_error += 1;
+                Probed::Unsupported
+            }
+        }
+    }
+}
 
 impl aikoql_ingestion::KeyProbe for SqliteProbe<'_> {
     fn unique_key(&mut self, parent: &str, column: &str, ms: u64) -> Option<bool> {
@@ -5499,5 +5613,54 @@ mod code_list_cut_tests {
             Some(&aikoql_ingestion::Unknown::Privacy),
             "{fp:?}"
         );
+    }
+
+    #[test]
+    fn p10a_probe_stats_distinguishes_all_outcomes() {
+        use aikoql_ingestion::KeyProbe;
+        let path = tmp_db("p10a-probe-stats");
+        make(
+            &path,
+            "CREATE TABLE parent (id INTEGER PRIMARY KEY, dup TEXT);
+             INSERT INTO parent VALUES (1, 'x'), (2, 'x');
+             CREATE TABLE child (pid INTEGER);
+             INSERT INTO child VALUES (1), (2);",
+        );
+        let mut conn = aikoql_sqlite::SqliteConnector::open(path.to_str().unwrap()).unwrap();
+        let mut stats = ProbeStats::default();
+        {
+            let mut probe = TrackedSqliteProbe {
+                c: &mut conn,
+                stats: &mut stats,
+            };
+            assert_eq!(probe.unique_key("parent", "id", 1_000), Some(true));
+            assert_eq!(probe.unique_key("parent", "dup", 1_000), Some(false));
+            assert!(matches!(
+                probe.probe("parent", &["id".into()], &[vec!["1".into()]], 1_000),
+                aikoql_ingestion::Probed::Found(1)
+            ));
+            let multi = aikoql_ingestion::LinkCandidate {
+                child: "child".into(),
+                child_cols: vec!["a".into(), "b".into()],
+                parent: "parent".into(),
+                parent_cols: vec!["x".into(), "y".into()],
+                predicate: "parent".into(),
+                rule: "composite_names",
+                score: 1.0,
+            };
+            assert_eq!(probe.full_relationship(&multi, 1_000), None);
+        }
+        // Also verify timeout vs provider error classification without collapsing them.
+        stats.record_bool(&Err("timed out".into()), 10);
+        stats.record_bool(&Err("connection lost".into()), 20);
+        stats.record_counts(&Ok(None), 5);
+        stats.record_counts(&Ok(Some((2, 2))), 7);
+
+        assert_eq!(stats.calls, 8);
+        assert_eq!(stats.verified, 3);
+        assert_eq!(stats.disproved, 1);
+        assert_eq!(stats.unknown_budget, 2);
+        assert_eq!(stats.unsupported, 1);
+        assert_eq!(stats.provider_error, 1);
     }
 }
