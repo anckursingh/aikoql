@@ -392,6 +392,85 @@ impl IdentityMutationContext {
         Ok(true)
     }
 
+    /// Authoritative canonical-backed deletion enforcing **R3-01** and **R3-02**:
+    /// - **R3-01:** Rejects any mismatch between stored reverse `charged_bytes` (or any other
+    ///   contribution field) and the canonical `expected` record **before** decrementing capacity,
+    ///   even when the subtraction would not underflow.
+    /// - **R3-02:** When the reverse entry is missing, checks the forward entry derived from
+    ///   `expected`: if the forward entry still exists, returns an explicit error instead of
+    ///   silently leaving an orphan mapping; only when **both** are absent returns `Ok(false)`.
+    ///
+    /// On any validation failure, leaves `capacities`, `pending_forward`, and `pending_reverse`
+    /// completely unchanged.
+    pub fn delete_verified(
+        &mut self,
+        engine: &dyn StorageEngine,
+        koid: &KOID,
+        expected: &ReverseContribution,
+    ) -> KResult<bool> {
+        let rev_key = encode_reverse_key(self.generation, koid);
+        let fwd_key = encode_identity_key(
+            identity_prefix_for(expected.class),
+            self.generation,
+            &expected.scope,
+            &expected.identity,
+        );
+        let Some(rc) = self.current_reverse(engine, &rev_key)? else {
+            // R3-02: distinguish legitimate idempotent delete from missing expected reverse row.
+            if self.current_forward(engine, &fwd_key)?.is_some() {
+                return Err(KError::InvalidObject(format!(
+                    "inconsistent derived state on delete: missing expected reverse entry for identity '{}'",
+                    expected.identity
+                )));
+            }
+            return Ok(false);
+        };
+        // R3-01: validate charged_bytes and full contribution integrity before any decrement.
+        if rc.charged_bytes != expected.charged_bytes {
+            return Err(KError::InvalidObject(format!(
+                "inconsistent derived state on delete: charged_bytes mismatch for identity '{}' (stored {}, expected {})",
+                expected.identity, rc.charged_bytes, expected.charged_bytes
+            )));
+        }
+        if rc != *expected {
+            return Err(KError::InvalidObject(format!(
+                "inconsistent derived state on delete: reverse contribution mismatch for identity '{}'",
+                expected.identity
+            )));
+        }
+        let Some(fwd) = self.current_forward(engine, &fwd_key)? else {
+            return Err(KError::InvalidObject(format!(
+                "inconsistent derived state on delete: missing forward entry for identity '{}'",
+                expected.identity
+            )));
+        };
+        if fwd.koid != *koid || fwd.digest != rc.digest || fwd.version != rc.version {
+            return Err(KError::InvalidObject(format!(
+                "inconsistent derived state on delete: forward ownership mismatch for identity '{}'",
+                expected.identity
+            )));
+        }
+
+        let cap_key = encode_capacity_key(self.generation, &rc.scope, rc.class);
+        let cur = match self.capacities.get(&cap_key).copied() {
+            Some(c) => c,
+            None => match engine.get(&cap_key)? {
+                Some(raw) => decode_capacity_value(&raw)?,
+                None => {
+                    return Err(KError::InvalidObject(
+                        "inconsistent derived state on delete: missing owner capacity row".into(),
+                    ))
+                }
+            },
+        };
+        let next = checked_capacity_sub(cur, rc.charged_bytes)?;
+
+        self.capacities.insert(cap_key, next);
+        self.pending_forward.insert(fwd_key, PendingOp::Delete);
+        self.pending_reverse.insert(rev_key, PendingOp::Delete);
+        Ok(true)
+    }
+
     /// Emit every net forward, reverse, and capacity mutation once into `batch`.
     pub fn finalize(self, batch: &mut WriteBatch) {
         for (k, op) in self.pending_forward {
@@ -926,5 +1005,95 @@ mod tests {
         .unwrap();
         assert_eq!(cap.count, 200);
         assert_eq!(cap.encoded_bytes, 200 * 64);
+    }
+
+    /// R3-01: Two records of 100 bytes each (total = 200). Corrupt record 1's reverse
+    /// `charged_bytes` to 50 so `200 - 50 = 150` is arithmetically valid. `delete_verified`
+    /// MUST reject the mismatch instead of silently drifting owner capacity.
+    #[test]
+    fn r3_01_corrupted_charged_bytes_rejected_even_when_subtraction_valid() {
+        let engine = MemoryEngine::new();
+        let s = scope(0x81);
+        let k1 = KOID(1u128.to_be_bytes());
+        let k2 = KOID(2u128.to_be_bytes());
+        let rc1 = rev(s, MemoryRecordClass::Evidence, "ev-1", 100, 0xA1);
+        let rc2 = rev(s, MemoryRecordClass::Evidence, "ev-2", 100, 0xA2);
+
+        let mut setup = IdentityMutationContext::new(1);
+        setup.put(&engine, &k1, rc1.clone()).unwrap();
+        setup.put(&engine, &k2, rc2).unwrap();
+        let mut b = WriteBatch::default();
+        setup.finalize(&mut b);
+        engine.write_batch(&b).unwrap();
+
+        // Corrupt record 1's reverse charged_bytes to 50 (200 - 50 = 150 would NOT underflow!).
+        let mut corrupted = rc1.clone();
+        corrupted.charged_bytes = 50;
+        let mut tamper = WriteBatch::default();
+        tamper
+            .puts
+            .push((encode_reverse_key(1, &k1), encode_reverse_value(&corrupted)));
+        engine.write_batch(&tamper).unwrap();
+
+        let mut del = IdentityMutationContext::new(1);
+        let err = del
+            .delete_verified(&engine, &k1, &rc1)
+            .expect_err("corrupted charged_bytes must be rejected even without underflow");
+        assert!(
+            matches!(err, KError::InvalidObject(ref m) if m.contains("charged_bytes mismatch"))
+        );
+        // Pending state untouched and committed capacity remains 200 (zero silent drift).
+        assert!(del
+            .cached_capacity(&s, MemoryRecordClass::Evidence)
+            .is_none());
+        let cap = decode_capacity_value(
+            &engine
+                .get(&encode_capacity_key(1, &s, MemoryRecordClass::Evidence))
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(cap.count, 2);
+        assert_eq!(cap.encoded_bytes, 200);
+    }
+
+    /// R3-02: Missing reverse entry with a live forward mapping MUST error loudly (never
+    /// silently leave an orphan forward entry); only when BOTH are absent is it an idempotent
+    /// no-op returning `Ok(false)`.
+    #[test]
+    fn r3_02_missing_reverse_with_live_forward_errors_while_both_absent_is_idempotent() {
+        let engine = MemoryEngine::new();
+        let s = scope(0x91);
+        let k1 = KOID(10u128.to_be_bytes());
+        let rc1 = rev(s, MemoryRecordClass::Evidence, "ev-orphan", 128, 0xB1);
+
+        let mut setup = IdentityMutationContext::new(1);
+        setup.put(&engine, &k1, rc1.clone()).unwrap();
+        let mut b = WriteBatch::default();
+        setup.finalize(&mut b);
+        engine.write_batch(&b).unwrap();
+
+        // Remove ONLY the reverse entry while forward entry stays live.
+        let mut tamper = WriteBatch::default();
+        tamper.dels.push(encode_reverse_key(1, &k1));
+        engine.write_batch(&tamper).unwrap();
+
+        let mut del = IdentityMutationContext::new(1);
+        let err = del
+            .delete_verified(&engine, &k1, &rc1)
+            .expect_err("missing expected reverse with live forward entry must fail loudly");
+        assert!(
+            matches!(err, KError::InvalidObject(ref m) if m.contains("missing expected reverse"))
+        );
+
+        // Now remove the forward entry too -> legitimate idempotent deletion returns Ok(false).
+        let mut clear_fwd = WriteBatch::default();
+        clear_fwd
+            .dels
+            .push(encode_identity_key(P_MEM_EVENT, 1, &s, "ev-orphan"));
+        engine.write_batch(&clear_fwd).unwrap();
+
+        let mut del2 = IdentityMutationContext::new(1);
+        assert!(!del2.delete_verified(&engine, &k1, &rc1).unwrap());
     }
 }
