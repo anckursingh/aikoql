@@ -447,6 +447,14 @@ export class Client {
     // generator's finally clears it (identity-checked against a newer
     // stream's gate).
     this.streamGate = release;
+    let released = false;
+    const unlock = () => {
+      if (released) return;
+      released = true;
+      if (this.streamGate === release) this.streamGate = null;
+      this.transport.cancelPendingRead();
+      release();
+    };
     await prev;
     try {
       if (this.closed) throw McpError.unavailable();
@@ -502,9 +510,11 @@ export class Client {
           // The response frame IS the first chunk (it carries the data;
           // for total_chunks == 1 there is no notify at all) — the Go,
           // Python and Rust SDKs yield it too.
-          yield resp["result"] ?? null;
           received += 1;
-          if (total <= 1 || received >= total) return; // total_chunks 0/1: the head is the whole stream
+          const isLast = total <= 1 || received >= total;
+          if (isLast) unlock(); // release before yielding so callers need not drain return
+          yield resp["result"] ?? null;
+          if (isLast) return; // total_chunks 0/1: the head is the whole stream
           continue;
         }
         if (streamId === null) continue; // push before the response frame
@@ -517,19 +527,17 @@ export class Client {
               "aikoql: stream chunk out of order",
             );
           }
-          yield resp["params"];
           received += 1;
-          if (p.done === true || (total > 0 && received >= total)) {
-            return; // the Go exit condition: done, or received == total_chunks
-          }
+          const isLast = p.done === true || (total > 0 && received >= total);
+          if (isLast) unlock(); // release before yielding so callers need not drain return
+          yield resp["params"];
+          if (isLast) return; // the Go exit condition: done, or received == total_chunks
           continue;
         }
         continue;
       }
     } finally {
-      if (this.streamGate === release) this.streamGate = null;
-      this.transport.cancelPendingRead();
-      release();
+      unlock();
     }
   }
 
