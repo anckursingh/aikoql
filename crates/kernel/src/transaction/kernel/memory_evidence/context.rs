@@ -341,3 +341,29 @@ impl Kernel {
         ))
     }
 }
+
+#[cfg(test)]
+pub(super) fn oracle_entity_links_for_test(
+    objects: Vec<KnowledgeObject>,
+    query: &MemoryContextQuery,
+    anchor: KOID,
+    limit: usize,
+) -> KResult<Vec<KOID>> {
+    let records: Vec<TemporalRecord> = objects
+        .into_iter()
+        .filter_map(|ko| TemporalRecord::from_object(ko, query))
+        .collect();
+    let graph = TemporalGraph::new(records);
+    let anchor_idx = graph
+        .records
+        .iter()
+        .position(|r| r.ko.koid == anchor)
+        .ok_or(KError::NotFound(anchor))?;
+    let visited = HashSet::from([anchor_idx]);
+    let mut budget = 250_000usize;
+    let links = graph.entity_links(anchor_idx, limit, &visited, &mut budget)?;
+    Ok(links
+        .into_iter()
+        .map(|l| graph.records[l.target].ko.koid)
+        .collect())
+}

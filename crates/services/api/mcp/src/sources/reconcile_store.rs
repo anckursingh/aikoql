@@ -1,17 +1,22 @@
-#![allow(dead_code)] // P1-7b durable per-run/per-fence reconciliation store; live imports.rs wiring pending.
-//! P1-7B integration (LLD §4B) — durable, crash-safe, **source-scoped** fenced reconciliation store
-//! with **per-run and per-fence files** (no whole-store rewrite amplification — **R2-12**).
+#![allow(dead_code)] // P1-7b file-backed prototype; NOT authoritative or crash-safe until moved into kernel WriteBatch.
+//! P1-7B (LLD §4B) — **non-authoritative file-backed prototype** for per-run / per-fence
+//! reconciliation state (preserves **R2-12** reduction in whole-store write amplification).
 //!
-//! Addresses PR #121 review findings **P0-10**, **P0-11**, **R2-10**, and **R2-12**:
-//! - **P0-10 / R2-10:** Persists via temp-file + `sync_all()` + atomic rename + abandoned `.tmp`
-//!   ignored on load; corrupt files fail loudly (**T13**).
-//! - **P0-11:** Maintains an authoritative `(tenant, source)` fencing lease shared across distinct
-//!   `run_id`s (**T14**, **T15**).
-//! - **R2-12:** Stores each run under `runs/<sha256(run_id)>.json` and each source fence under
-//!   `fences/<sha256(scope)>.json`, so updating one run never reads or rewrites other runs.
+//! **Honest scope warning (R2-09, R2-10, R2-11, R3-04):**
+//! This file-backed prototype performs separate file replacements for run and fence records.
+//! It MUST NOT be described as crash-safe, cross-process fenced, or authoritative in production.
+//! Production activation requires persisting reconciliation metadata and fencing epochs inside
+//! the kernel's single-`WriteBatch` transactional commit boundary alongside `imports.rs` tombstones.
 //!
-//! **Honest scope note (R2-09 / R2-11):** Full cross-process kernel-transaction fencing inside
-//! `Kernel::forget` / `imports.rs` conditional tombstones remains OPEN for the next integration PR.
+//! Addressed in this prototype:
+//! - **R2-12:** Per-run (`runs/<sha256(run_id)>.json`) and per-fence (`fences/<sha256(scope)>.json`)
+//!   files so updating one run never reads or rewrites unrelated historical runs.
+//! - **R3-04 (partial):** Best-effort rollback when fence persistence fails after writing a run
+//!   file in `begin_run` / `resume_fenced`, verified by injected-failure test (does NOT replace
+//!   true multi-record kernel transaction atomicity).
+//! - **R3-05:** Validates loaded `run.run_id` and `run.fencing_epoch` against the authoritative
+//!   fence **before** invoking mutation callbacks, and rejects callbacks that mutate immutable
+//!   `run_id`, `fencing_epoch`, or sealed proof scope before persisting.
 
 use super::reconcile::{ReconcileRun, ResumeContext};
 use serde::{Deserialize, Serialize};
@@ -47,10 +52,12 @@ struct SourceFenceRecord {
     owner_run_id: String,
 }
 
-/// Durable per-run / per-fence file store (zero whole-store rewrite amplification — R2-12).
+/// Non-authoritative per-run / per-fence file prototype (no whole-store rewrite — R2-12).
 pub(crate) struct FileReconcileStore {
     root: PathBuf,
     lock: Mutex<()>,
+    #[cfg(test)]
+    fail_next_fence_write: std::sync::atomic::AtomicBool,
 }
 
 impl FileReconcileStore {
@@ -63,6 +70,8 @@ impl FileReconcileStore {
         Ok(Self {
             root,
             lock: Mutex::new(()),
+            #[cfg(test)]
+            fail_next_fence_write: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -99,6 +108,17 @@ impl FileReconcileStore {
         Ok(())
     }
 
+    fn maybe_write_fence(&self, path: &Path, val: &SourceFenceRecord) -> Result<(), String> {
+        #[cfg(test)]
+        if self
+            .fail_next_fence_write
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err("injected fence write failure (R3-04)".into());
+        }
+        Self::write_atomic(path, val)
+    }
+
     fn read_opt<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>, String> {
         if !path.exists() {
             return Ok(None);
@@ -113,8 +133,8 @@ impl FileReconcileStore {
         })
     }
 
-    /// Acquire a strictly newer authoritative epoch for `(tenant, source)` and persist only
-    /// that source's fence record plus the new run record (R2-12).
+    /// Acquire a strictly newer epoch for `(tenant, source)` and persist that source's fence
+    /// record plus the new run record (R2-12). Rolls back the run file if fence write fails (R3-04).
     pub fn begin_run(
         &self,
         tenant: Option<&str>,
@@ -139,12 +159,16 @@ impl FileReconcileStore {
             owner_run_id: run_id,
         };
         Self::write_atomic(&r_path, &run)?;
-        Self::write_atomic(&f_path, &next_fence)?;
+        if let Err(e) = self.maybe_write_fence(&f_path, &next_fence) {
+            // Best-effort rollback of unreferenced run file (R3-04).
+            let _ = fs::remove_file(&r_path);
+            return Err(e);
+        }
         Ok(run)
     }
 
-    /// Validate `(tenant, source)` authoritative epoch AND owner run atomically before updating
-    /// only this single run file (zero reads/writes to unrelated runs — R2-12).
+    /// Validate `(tenant, source)` fence AND loaded run's immutable identity/epoch before
+    /// invoking `f`, and reject any callback attempting to mutate immutable fields (R3-05).
     pub fn update_fenced<F>(
         &self,
         tenant: Option<&str>,
@@ -167,12 +191,42 @@ impl FileReconcileStore {
         let r_path = self.run_path(run_id);
         let mut run = Self::read_opt::<ReconcileRun>(&r_path)?
             .ok_or_else(|| format!("reconcile run '{run_id}' not found"))?;
+        // R3-05: validate loaded run identity and epoch BEFORE invoking mutation callback.
+        if run.run_id != run_id || run.fencing_epoch != caller_epoch {
+            return Err("loaded reconcile run identity or epoch mismatches fence (R3-05)".into());
+        }
+        let orig_run_id = run.run_id.clone();
+        let orig_epoch = run.fencing_epoch;
+        let orig_proof_scope = run
+            .proof
+            .as_ref()
+            .map(|p| (p.source.clone(), p.tenant.clone(), p.container.clone()));
         f(&mut run)?;
+        // R3-05: reject any callback attempt to mutate immutable identity/fencing metadata.
+        if run.run_id != orig_run_id || run.fencing_epoch != orig_epoch {
+            return Err(
+                "mutation callback attempted to alter immutable run_id or fencing_epoch (R3-05)"
+                    .into(),
+            );
+        }
+        if let Some(expected_scope) = orig_proof_scope {
+            let new_scope = run
+                .proof
+                .as_ref()
+                .map(|p| (p.source.clone(), p.tenant.clone(), p.container.clone()));
+            if new_scope != Some(expected_scope) {
+                return Err(
+                    "mutation callback attempted to alter immutable sealed proof scope (R3-05)"
+                        .into(),
+                );
+            }
+        }
         Self::write_atomic(&r_path, &run)?;
         Ok(run)
     }
 
-    /// Resume a paused run with a strictly newer authoritative source epoch and full proof match.
+    /// Resume a paused run with a strictly newer source epoch and full proof match.
+    /// Restores previous run file contents if fence write fails (R3-04 best-effort rollback).
     pub fn resume_fenced(&self, run_id: &str, ctx: &ResumeContext) -> Result<ReconcileRun, String> {
         let _g = self.lock.lock().unwrap();
         let f_path = self.fence_path(ctx.tenant.as_deref(), &ctx.source);
@@ -181,15 +235,23 @@ impl FileReconcileStore {
             return Err("stale authoritative source epoch on resume".into());
         }
         let r_path = self.run_path(run_id);
-        let mut run = Self::read_opt::<ReconcileRun>(&r_path)?
+        let prev_run: ReconcileRun = Self::read_opt(&r_path)?
             .ok_or_else(|| format!("reconcile run '{run_id}' not found"))?;
+        if prev_run.run_id != run_id {
+            return Err("loaded reconcile run_id mismatch on resume (R3-05)".into());
+        }
+        let mut run = prev_run.clone();
         run.resume(ctx)?;
         let next_fence = SourceFenceRecord {
             epoch: ctx.authoritative_epoch,
             owner_run_id: run_id.to_string(),
         };
         Self::write_atomic(&r_path, &run)?;
-        Self::write_atomic(&f_path, &next_fence)?;
+        if let Err(e) = self.maybe_write_fence(&f_path, &next_fence) {
+            // Best-effort restore of previous run file on fence persistence failure (R3-04).
+            let _ = Self::write_atomic(&r_path, &prev_run);
+            return Err(e);
+        }
         Ok(run)
     }
 
@@ -291,6 +353,105 @@ mod tests {
 
         // Loading the corrupt unrelated file itself still fails loudly.
         assert!(store.load("unrelated-old-run").is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn r3_04_begin_and_resume_roll_back_on_injected_fence_write_failure() {
+        let dir = temp_store_dir("r3-04");
+        let store = FileReconcileStore::open(&dir).unwrap();
+
+        // 1. Inject failure between run write and fence write in begin_run -> run file removed.
+        store
+            .fail_next_fence_write
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let err = store
+            .begin_run(Some("acme"), "northwind", "run-fail-begin")
+            .expect_err("injected fence write failure must surface");
+        assert!(err.contains("R3-04"));
+        assert!(!store.run_path("run-fail-begin").exists());
+        assert!(store.load("run-fail-begin").unwrap().is_none());
+
+        // 2. Setup a valid paused run, then inject failure during resume_fenced -> previous state restored.
+        let r = store
+            .begin_run(Some("acme"), "northwind", "run-resume-rb")
+            .unwrap();
+        assert_eq!(r.fencing_epoch, 1);
+        store
+            .update_fenced(Some("acme"), "northwind", "run-resume-rb", 1, |run| {
+                run.seal(1, &clean_summary())?;
+                run.pause(1)
+            })
+            .unwrap();
+        store
+            .fail_next_fence_write
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let ctx = ResumeContext {
+            authoritative_epoch: 2,
+            source: "northwind".into(),
+            tenant: Some("acme".into()),
+            container: "orders".into(),
+            snapshot_token: "snap-1".into(),
+            mapping_rev: "map-1".into(),
+            config_rev: "cfg-1".into(),
+            dest_start_watermark: 10,
+        };
+        assert!(store.resume_fenced("run-resume-rb", &ctx).is_err());
+        let after = store.load("run-resume-rb").unwrap().unwrap();
+        assert_eq!(after.phase, ReconcilePhase::Paused);
+        assert_eq!(after.fencing_epoch, 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn r3_05_update_fenced_validates_loaded_identity_and_blocks_immutable_mutation() {
+        let dir = temp_store_dir("r3-05");
+        let store = FileReconcileStore::open(&dir).unwrap();
+        let r = store.begin_run(Some("acme"), "northwind", "run-1").unwrap();
+        assert_eq!(r.fencing_epoch, 1);
+        store
+            .update_fenced(Some("acme"), "northwind", "run-1", 1, |run| {
+                run.seal(1, &clean_summary())
+            })
+            .unwrap();
+
+        // 1. Callback trying to mutate immutable run_id, fencing_epoch, or sealed proof scope is rejected.
+        assert!(store
+            .update_fenced(Some("acme"), "northwind", "run-1", 1, |run| {
+                run.run_id = "hijacked".into();
+                Ok(())
+            })
+            .is_err());
+        assert!(store
+            .update_fenced(Some("acme"), "northwind", "run-1", 1, |run| {
+                run.fencing_epoch = 999;
+                Ok(())
+            })
+            .is_err());
+        assert!(store
+            .update_fenced(Some("acme"), "northwind", "run-1", 1, |run| {
+                run.proof.as_mut().unwrap().container = "other-table".into();
+                Ok(())
+            })
+            .is_err());
+        let persisted = store.load("run-1").unwrap().unwrap();
+        assert_eq!(persisted.run_id, "run-1");
+        assert_eq!(persisted.fencing_epoch, 1);
+        assert_eq!(persisted.proof.unwrap().container, "orders");
+
+        // 2. Tamper loaded run file's epoch -> callback must NEVER run.
+        let mut tampered = store.load("run-1").unwrap().unwrap();
+        tampered.fencing_epoch = 42;
+        FileReconcileStore::write_atomic(&store.run_path("run-1"), &tampered).unwrap();
+        let mut callback_called = false;
+        let err = store
+            .update_fenced(Some("acme"), "northwind", "run-1", 1, |_run| {
+                callback_called = true;
+                Ok(())
+            })
+            .expect_err("epoch mismatch between fence and loaded run must reject");
+        assert!(err.contains("R3-05"));
+        assert!(!callback_called);
         let _ = fs::remove_dir_all(&dir);
     }
 }

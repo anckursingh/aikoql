@@ -221,6 +221,167 @@ pub fn stage_posting_delete(
     Ok(true)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DesiredPosting {
+    source_token: SourceToken,
+    observed_ms: u64,
+    entity_tokens: Vec<EntityToken>,
+}
+
+struct PendingPostingEntry {
+    /// Committed reverse locator read from storage at most once per KOID.
+    original: Option<ReversePostingLocator>,
+    /// Final desired state at transaction commit (`None` = deleted/erased).
+    desired: Option<DesiredPosting>,
+}
+
+/// Transaction-local posting mutation coordinator (R2-06).
+///
+/// Tracks the initial committed reverse locator and final desired posting state for every
+/// mutated KOID so sequences like insert→delete, delete→reinsert, duplicate insert, source/
+/// timestamp/entity changes, and repeated mutations emit **no** orphan `mt/` or `mx/` postings
+/// and always leave `mp/` consistent.
+pub struct PostingMutationContext {
+    generation: u64,
+    scope: PersistedOwnerScope,
+    entries: BTreeMap<KOID, PendingPostingEntry>,
+}
+
+impl PostingMutationContext {
+    pub fn new(generation: u64, scope: PersistedOwnerScope) -> Self {
+        Self {
+            generation,
+            scope,
+            entries: BTreeMap::new(),
+        }
+    }
+
+    fn load_entry(
+        &mut self,
+        engine: &dyn StorageEngine,
+        koid: &KOID,
+    ) -> KResult<&mut PendingPostingEntry> {
+        if !self.entries.contains_key(koid) {
+            let rev_key = encode_posting_reverse_key(self.generation, &self.scope, koid);
+            let original = match engine.get(&rev_key)? {
+                Some(raw) => Some(decode_reverse_locator(&raw)?),
+                None => None,
+            };
+            let desired = original.as_ref().map(|loc| DesiredPosting {
+                source_token: loc.source_token,
+                observed_ms: loc.observed_ms,
+                entity_tokens: loc.entity_tokens.clone(),
+            });
+            self.entries
+                .insert(*koid, PendingPostingEntry { original, desired });
+        }
+        Ok(self.entries.get_mut(koid).expect("inserted above"))
+    }
+
+    /// Stage an insert or full replacement (source/timestamp/entities) for `koid`.
+    pub fn put(
+        &mut self,
+        engine: &dyn StorageEngine,
+        koid: &KOID,
+        source_id: &str,
+        observed_ms: u64,
+        raw_entities: &[&str],
+    ) -> KResult<()> {
+        let source_token = derive_source_token(&self.scope, source_id);
+        let norm_entities = normalize_entity_labels(raw_entities.iter().copied());
+        let entity_tokens: Vec<EntityToken> = norm_entities
+            .into_iter()
+            .map(|label| derive_entity_token(&self.scope, &label))
+            .collect();
+        let entry = self.load_entry(engine, koid)?;
+        entry.desired = Some(DesiredPosting {
+            source_token,
+            observed_ms,
+            entity_tokens,
+        });
+        Ok(())
+    }
+
+    /// Stage deletion / erasure for `koid`. Returns `true` if a posting existed either in
+    /// committed storage or in pending transaction state.
+    pub fn delete(&mut self, engine: &dyn StorageEngine, koid: &KOID) -> KResult<bool> {
+        let entry = self.load_entry(engine, koid)?;
+        let existed = entry.desired.is_some();
+        entry.desired = None;
+        Ok(existed)
+    }
+
+    /// Emit net deletes (excluding any key overwritten by a put) and net puts into `batch`.
+    /// This avoids `puts`-before-`dels` engines erasing a replaced `mt/`, `mx/`, or `mp/` key.
+    pub fn finalize(self, batch: &mut WriteBatch) {
+        let mut dels: Vec<Vec<u8>> = Vec::new();
+        let mut puts: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+        let mut put_keys: BTreeSet<Vec<u8>> = BTreeSet::new();
+
+        for (koid, entry) in self.entries {
+            if let Some(new) = entry.desired {
+                let t_key = encode_time_posting_key(&TemporalPostingKey {
+                    generation: self.generation,
+                    scope: self.scope,
+                    source_token: new.source_token,
+                    observed_ms: new.observed_ms,
+                    koid,
+                });
+                put_keys.insert(t_key.clone());
+                puts.push((t_key, Vec::new()));
+
+                for et in &new.entity_tokens {
+                    let e_key = encode_entity_posting_key(&EntityPostingKey {
+                        generation: self.generation,
+                        scope: self.scope,
+                        entity_token: *et,
+                        observed_ms: new.observed_ms,
+                        koid,
+                    });
+                    put_keys.insert(e_key.clone());
+                    puts.push((e_key, new.source_token.0.to_vec()));
+                }
+
+                let rev_key = encode_posting_reverse_key(self.generation, &self.scope, &koid);
+                let rev_val = encode_reverse_locator(&ReversePostingLocator {
+                    source_token: new.source_token,
+                    observed_ms: new.observed_ms,
+                    entity_tokens: new.entity_tokens,
+                });
+                put_keys.insert(rev_key.clone());
+                puts.push((rev_key, rev_val));
+            }
+            if let Some(old) = entry.original {
+                dels.push(encode_time_posting_key(&TemporalPostingKey {
+                    generation: self.generation,
+                    scope: self.scope,
+                    source_token: old.source_token,
+                    observed_ms: old.observed_ms,
+                    koid,
+                }));
+                for et in old.entity_tokens {
+                    dels.push(encode_entity_posting_key(&EntityPostingKey {
+                        generation: self.generation,
+                        scope: self.scope,
+                        entity_token: et,
+                        observed_ms: old.observed_ms,
+                        koid,
+                    }));
+                }
+                dels.push(encode_posting_reverse_key(
+                    self.generation,
+                    &self.scope,
+                    &koid,
+                ));
+            }
+        }
+        batch
+            .dels
+            .extend(dels.into_iter().filter(|k| !put_keys.contains(k)));
+        batch.puts.extend(puts);
+    }
+}
+
 /// Result of a seek-based `adjacent_in_source` lookup, including examined storage entries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AdjacentResult {
@@ -312,11 +473,20 @@ pub fn adjacent_in_source(
     })
 }
 
-/// Result of a budgeted `shared_entity_neighbors` query.
+/// Result of a budgeted `shared_entity_neighbors` query with separate accounting (R3-03).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SharedNeighborsResult {
     pub neighbors: Vec<(KOID, usize)>,
+    /// Legacy alias matching `evaluated_rows`.
     pub examined_entries: usize,
+    /// Total rows returned by `engine.scan_page(...)` before early `before_ms` stopping.
+    pub fetched_rows: usize,
+    /// Total rows decoded and evaluated against query predicates.
+    pub evaluated_rows: usize,
+    /// Total evaluated rows passing anchor, exclude_koids, exclude_source, and time bounds.
+    pub eligible_rows: usize,
+    /// Final number of rows returned after distinct-source filtering and `limit`.
+    pub returned_rows: usize,
     pub budget_exhausted: bool,
 }
 
@@ -332,55 +502,86 @@ pub struct SharedEntityQuery<'a> {
     /// Optional source excluded **before** limiting (prevents same-source starvation — P0-07 / T10).
     pub exclude_source: Option<&'a SourceToken>,
     pub exclude_koids: &'a BTreeSet<KOID>,
+    /// When `true`, select at most one neighbor per source **before** truncating to `limit`,
+    /// matching `context.rs` `TemporalGraph::entity_links` (R2-05).
+    pub distinct_sources: bool,
     pub candidate_budget: usize,
     pub limit: usize,
 }
 
-/// Retrieve up to `limit` entity-bridge candidates via paged `scan_page` reads bounded by
-/// `candidate_budget`. Applies time bounds, `exclude_koids`, and `exclude_source` **before**
-/// ranking and truncating to `limit` (P0-06, P0-07).
+/// Retrieve up to `limit` entity-bridge candidates via fair round-robin `scan_page` reads
+/// bounded by `candidate_budget`. Applies time bounds, `exclude_koids`, `exclude_source`, and
+/// optional `distinct_sources` **before** truncating to `limit` (P0-06, P0-07, R2-05, R2-07, R3-03).
 pub fn shared_entity_neighbors(
     engine: &dyn StorageEngine,
     q: &SharedEntityQuery<'_>,
 ) -> KResult<SharedNeighborsResult> {
-    let mut counts: BTreeMap<KOID, (usize, u64)> = BTreeMap::new();
-    let mut examined_entries = 0usize;
+    const ENTITY_FAIR_QUANTUM: usize = 8;
+
+    let mut counts: BTreeMap<KOID, (usize, u64, SourceToken)> = BTreeMap::new();
+    let mut fetched_rows = 0usize;
+    let mut evaluated_rows = 0usize;
+    let mut eligible_rows = 0usize;
     let mut budget_exhausted = false;
 
     // R2-07: deduplicate entity tokens deterministically before scanning postings.
     let unique_tokens: BTreeSet<EntityToken> = q.entity_tokens.iter().copied().collect();
+    struct EntityCursor {
+        prefix: Vec<u8>,
+        after: Option<Vec<u8>>,
+        done: bool,
+    }
+    let mut cursors: Vec<EntityCursor> = unique_tokens
+        .into_iter()
+        .map(|et| {
+            let prefix = entity_posting_prefix(q.generation, q.scope, &et);
+            // R2-07: seek directly to `from_ms` when provided so older postings are never consumed.
+            let after = q.from_ms.and_then(|from| {
+                let prev_ms = from.checked_sub(1)?;
+                let mut seek = Vec::with_capacity(prefix.len() + 8 + 16);
+                seek.extend_from_slice(&prefix);
+                seek.extend_from_slice(&prev_ms.to_be_bytes());
+                seek.extend_from_slice(&[0xFF; 16]);
+                Some(seek)
+            });
+            EntityCursor {
+                prefix,
+                after,
+                done: false,
+            }
+        })
+        .collect();
 
-    'entities: for et in unique_tokens {
-        let prefix = entity_posting_prefix(q.generation, q.scope, &et);
-        // R2-07: seek directly to `from_ms` when provided so older postings are never consumed.
-        let mut after: Option<Vec<u8>> = q.from_ms.and_then(|from| {
-            let prev_ms = from.checked_sub(1)?;
-            let mut seek = Vec::with_capacity(prefix.len() + 8 + 16);
-            seek.extend_from_slice(&prefix);
-            seek.extend_from_slice(&prev_ms.to_be_bytes());
-            seek.extend_from_slice(&[0xFF; 16]);
-            Some(seek)
-        });
-        loop {
-            let remaining = q.candidate_budget.saturating_sub(examined_entries);
+    // Fair round-robin across active entity cursors prevents one hot posting list from
+    // starving rare entity lists before `candidate_budget` is reached (R2-07).
+    let quantum = ENTITY_FAIR_QUANTUM.min(ENTITY_SCAN_PAGE_SIZE);
+    while cursors.iter().any(|c| !c.done) {
+        let mut made_progress = false;
+        for c in &mut cursors {
+            if c.done {
+                continue;
+            }
+            let remaining = q.candidate_budget.saturating_sub(evaluated_rows);
             if remaining == 0 {
                 budget_exhausted = true;
-                break 'entities;
-            }
-            let page_limit = remaining.min(ENTITY_SCAN_PAGE_SIZE);
-            let rows = engine.scan_page(&prefix, after.as_deref(), page_limit)?;
-            if rows.is_empty() {
                 break;
             }
+            let page_limit = remaining.min(quantum);
+            let rows = engine.scan_page(&c.prefix, c.after.as_deref(), page_limit)?;
+            fetched_rows += rows.len();
+            if rows.is_empty() {
+                c.done = true;
+                continue;
+            }
+            made_progress = true;
             let exhausted_prefix = rows.len() < page_limit;
-            let mut done_entity = false;
             for (k, v) in rows {
-                examined_entries += 1;
-                after = Some(k.clone());
+                evaluated_rows += 1;
+                c.after = Some(k.clone());
                 let decoded = decode_entity_posting_key(&k)?;
                 if q.before_ms.is_some_and(|at| decoded.observed_ms >= at) {
                     // Keys are ordered by observed_ms BE64 within this entity prefix.
-                    done_entity = true;
+                    c.done = true;
                     break;
                 }
                 // R2-05: validate source token length strictly on every posting row.
@@ -390,40 +591,69 @@ pub fn shared_entity_neighbors(
                         v.len()
                     )));
                 }
+                let mut src_arr = [0u8; 32];
+                src_arr.copy_from_slice(&v);
+                let src_token = SourceToken(src_arr);
                 if decoded.koid == *q.anchor_koid || q.exclude_koids.contains(&decoded.koid) {
                     continue;
                 }
                 if let Some(ex_src) = q.exclude_source {
-                    if v.as_slice() == ex_src.0.as_slice() {
+                    if src_token == *ex_src {
                         continue; // Cross-source filter BEFORE limiting (P0-07 / T10).
                     }
                 }
                 if q.from_ms.is_some_and(|at| decoded.observed_ms < at) {
                     continue;
                 }
+                eligible_rows += 1;
                 let delta = decoded.observed_ms.abs_diff(q.anchor_observed_ms);
-                counts
-                    .entry(decoded.koid)
-                    .and_modify(|(c, _)| *c += 1)
-                    .or_insert((1, delta));
+                match counts.get_mut(&decoded.koid) {
+                    Some((cnt, _, existing_src)) => {
+                        if *existing_src != src_token {
+                            return Err(KError::Codec(
+                                "inconsistent source token across entity postings for KOID".into(),
+                            ));
+                        }
+                        *cnt += 1;
+                    }
+                    None => {
+                        counts.insert(decoded.koid, (1, delta, src_token));
+                    }
+                }
             }
-            if exhausted_prefix || done_entity {
-                break;
+            if exhausted_prefix {
+                c.done = true;
             }
+        }
+        if budget_exhausted || !made_progress {
+            break;
         }
     }
 
-    let mut ranked: Vec<(KOID, usize, u64)> =
-        counts.into_iter().map(|(k, (c, d))| (k, c, d)).collect();
+    let mut ranked: Vec<(KOID, usize, u64, SourceToken)> = counts
+        .into_iter()
+        .map(|(k, (c, d, s))| (k, c, d, s))
+        .collect();
     ranked.sort_by(|a, b| {
         b.1.cmp(&a.1)
             .then_with(|| a.2.cmp(&b.2))
             .then_with(|| a.0.cmp(&b.0))
     });
-    ranked.truncate(q.limit);
+    let mut seen_sources = BTreeSet::new();
+    let neighbors: Vec<(KOID, usize)> = ranked
+        .into_iter()
+        .filter(|(_, _, _, src)| !q.distinct_sources || seen_sources.insert(*src))
+        .take(q.limit)
+        .map(|(k, c, _, _)| (k, c))
+        .collect();
+    let returned_rows = neighbors.len();
     Ok(SharedNeighborsResult {
-        neighbors: ranked.into_iter().map(|(k, c, _)| (k, c)).collect(),
-        examined_entries,
+        neighbors,
+        examined_entries: evaluated_rows,
+        fetched_rows,
+        evaluated_rows,
+        eligible_rows,
+        returned_rows,
         budget_exhausted,
     })
 }
@@ -527,6 +757,7 @@ mod tests {
                 before_ms: None,
                 exclude_source: Some(&src_slack),
                 exclude_koids: &BTreeSet::new(),
+                distinct_sources: false,
                 candidate_budget: 100,
                 limit: 1,
             },
@@ -548,6 +779,7 @@ mod tests {
                 before_ms: None,
                 exclude_source: None,
                 exclude_koids: &BTreeSet::new(),
+                distinct_sources: false,
                 candidate_budget: 1,
                 limit: 10,
             },
@@ -605,6 +837,7 @@ mod tests {
                 before_ms: None,
                 exclude_source: None,
                 exclude_koids: &BTreeSet::new(),
+                distinct_sources: false,
                 candidate_budget: 100,
                 limit: 10,
             },
@@ -749,6 +982,7 @@ mod tests {
                 before_ms: Some(9_030),
                 exclude_source: None,
                 exclude_koids: &BTreeSet::new(),
+                distinct_sources: false,
                 candidate_budget: 100,
                 limit: 10,
             },
@@ -783,11 +1017,288 @@ mod tests {
                 before_ms: Some(9_030),
                 exclude_source: None,
                 exclude_koids: &BTreeSet::new(),
+                distinct_sources: false,
                 candidate_budget: 100,
                 limit: 10,
             },
         )
         .expect_err("malformed source token length must fail loudly");
         assert!(matches!(err, KError::Codec(ref m) if m.contains("source token length")));
+    }
+
+    fn make_mem_ko(id: u128, source: &str, observed_ms: u64, entities: &[&str]) -> KnowledgeObject {
+        let mut ko = KnowledgeObject::new(
+            KOID(id.to_be_bytes()),
+            Metadata {
+                type_name: MEMORY_EVIDENCE_TYPE.into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec![],
+            },
+            SecurityDescriptor {
+                owner: "alice".into(),
+                acl: vec![],
+                classification: None,
+            },
+        );
+        ko.properties
+            .insert("content".into(), Value::Text(format!("obs-{id}")));
+        ko.properties
+            .insert("source_id".into(), Value::Text(source.into()));
+        ko.properties
+            .insert("observed_at_ms".into(), Value::Int(observed_ms as i64));
+        ko.properties.insert(
+            "entities".into(),
+            Value::List(
+                entities
+                    .iter()
+                    .map(|e| Value::Text((*e).to_string()))
+                    .collect(),
+            ),
+        );
+        ko
+    }
+
+    /// R2-05: Execute the real `context.rs` `TemporalGraph::entity_links` as an independent
+    /// differential oracle verifying distinct-source selection before truncation.
+    #[test]
+    fn r2_05_differential_oracle_matches_temporal_graph_distinct_sources() {
+        let engine = MemoryEngine::new();
+        let alice = scope(0xD1);
+        let spec = vec![
+            (1u128, "slack", 100u64, vec!["alpha", "beta", "gamma"]), // anchor
+            (2, "slack", 110, vec!["alpha", "beta", "gamma"]),        // same source -> excluded
+            (3, "email", 105, vec!["alpha", "beta"]),                 // email #1 (rank 1)
+            (4, "email", 108, vec!["alpha", "beta"]), // email #2 (same source, deduped!)
+            (5, "notes", 120, vec!["alpha"]),         // notes #1 (rank 2 after distinct-source)
+        ];
+
+        let mut b = WriteBatch::default();
+        let mut objects = Vec::new();
+        for (id, src, ts, ents) in &spec {
+            stage_posting_put(&mut b, 1, &alice, src, *ts, &KOID(id.to_be_bytes()), ents);
+            objects.push(make_mem_ko(*id, src, *ts, ents));
+        }
+        engine.write_batch(&b).unwrap();
+
+        let query = super::super::context::MemoryContextQuery {
+            anchor_koid: KOID(1u128.to_be_bytes()).to_hex(),
+            max_hops: 1,
+            max_nodes: 10,
+            entity_branches: 2,
+            observed_from_ms: Some(90),
+            observed_before_ms: Some(200),
+        };
+        let oracle = super::super::context::oracle_entity_links_for_test(
+            objects,
+            &query,
+            KOID(1u128.to_be_bytes()),
+            2,
+        )
+        .unwrap();
+
+        let et_a = derive_entity_token(&alice, "alpha");
+        let et_b = derive_entity_token(&alice, "beta");
+        let et_c = derive_entity_token(&alice, "gamma");
+        let src_slack = derive_source_token(&alice, "slack");
+        let postings = shared_entity_neighbors(
+            &engine,
+            &SharedEntityQuery {
+                generation: 1,
+                scope: &alice,
+                anchor_koid: &KOID(1u128.to_be_bytes()),
+                anchor_observed_ms: 100,
+                entity_tokens: &[et_a, et_b, et_c],
+                from_ms: Some(90),
+                before_ms: Some(200),
+                exclude_source: Some(&src_slack),
+                exclude_koids: &BTreeSet::new(),
+                distinct_sources: true,
+                candidate_budget: 100,
+                limit: 2,
+            },
+        )
+        .unwrap();
+
+        let got: Vec<KOID> = postings.neighbors.into_iter().map(|(k, _)| k).collect();
+        assert_eq!(got, oracle);
+        assert_eq!(
+            got,
+            vec![KOID(3u128.to_be_bytes()), KOID(5u128.to_be_bytes())],
+            "distinct-source selection must pick email #1 and notes #1, not two emails"
+        );
+    }
+
+    /// R2-06: Verify PostingMutationContext across insert→delete, delete→reinsert, duplicate
+    /// insert, changed source, changed timestamp, changed entities, repeated mutation, and erasure.
+    #[test]
+    fn r2_06_posting_mutation_context_handles_all_transitions_without_orphans() {
+        let engine = MemoryEngine::new();
+        let s = scope(0xE1);
+        let k1 = KOID(1u128.to_be_bytes());
+        let k2 = KOID(2u128.to_be_bytes());
+
+        // Tx1: insert k1, then delete k1 in same tx -> zero persisted keys.
+        let mut tx1 = PostingMutationContext::new(1, s);
+        tx1.put(&engine, &k1, "slack", 100, &["alpha"]).unwrap();
+        assert!(tx1.delete(&engine, &k1).unwrap());
+        let mut b1 = WriteBatch::default();
+        tx1.finalize(&mut b1);
+        engine.write_batch(&b1).unwrap();
+        assert!(engine
+            .get(&encode_posting_reverse_key(1, &s, &k1))
+            .unwrap()
+            .is_none());
+        assert!(engine
+            .scan(&time_source_prefix(
+                1,
+                &s,
+                &derive_source_token(&s, "slack")
+            ))
+            .unwrap()
+            .is_empty());
+
+        // Tx2: insert k2 initially.
+        let mut tx2 = PostingMutationContext::new(1, s);
+        tx2.put(&engine, &k2, "slack", 100, &["alpha", "beta"])
+            .unwrap();
+        let mut b2 = WriteBatch::default();
+        tx2.finalize(&mut b2);
+        engine.write_batch(&b2).unwrap();
+
+        // Tx3: delete→reinsert, duplicate put, change source/ts/entities repeatedly in one tx.
+        let mut tx3 = PostingMutationContext::new(1, s);
+        assert!(tx3.delete(&engine, &k2).unwrap());
+        tx3.put(&engine, &k2, "email", 200, &["gamma"]).unwrap();
+        tx3.put(&engine, &k2, "notes", 300, &["delta"]).unwrap();
+        tx3.put(&engine, &k2, "notes", 300, &["delta"]).unwrap(); // duplicate
+        let mut b3 = WriteBatch::default();
+        tx3.finalize(&mut b3);
+        engine.write_batch(&b3).unwrap();
+
+        // Old source/entity postings must be completely gone (no orphans).
+        assert!(engine
+            .scan(&time_source_prefix(
+                1,
+                &s,
+                &derive_source_token(&s, "slack")
+            ))
+            .unwrap()
+            .is_empty());
+        assert!(engine
+            .scan(&time_source_prefix(
+                1,
+                &s,
+                &derive_source_token(&s, "email")
+            ))
+            .unwrap()
+            .is_empty());
+        for old_ent in ["alpha", "beta", "gamma"] {
+            assert!(engine
+                .scan(&entity_posting_prefix(
+                    1,
+                    &s,
+                    &derive_entity_token(&s, old_ent)
+                ))
+                .unwrap()
+                .is_empty());
+        }
+        // Only final posting (notes, 300, delta) exists.
+        assert_eq!(
+            engine
+                .scan(&time_source_prefix(
+                    1,
+                    &s,
+                    &derive_source_token(&s, "notes")
+                ))
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            engine
+                .scan(&entity_posting_prefix(
+                    1,
+                    &s,
+                    &derive_entity_token(&s, "delta")
+                ))
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // Tx4: erasure removes everything cleanly.
+        let mut tx4 = PostingMutationContext::new(1, s);
+        assert!(tx4.delete(&engine, &k2).unwrap());
+        let mut b4 = WriteBatch::default();
+        tx4.finalize(&mut b4);
+        engine.write_batch(&b4).unwrap();
+        assert!(engine
+            .get(&encode_posting_reverse_key(1, &s, &k2))
+            .unwrap()
+            .is_none());
+        assert!(engine
+            .scan(&entity_posting_prefix(
+                1,
+                &s,
+                &derive_entity_token(&s, "delta")
+            ))
+            .unwrap()
+            .is_empty());
+    }
+
+    /// R2-07 & R3-03: Round-robin entity scanning prevents a hot entity from starving a rare
+    /// entity under a tight budget, and separates fetched/evaluated/eligible/returned counters.
+    #[test]
+    fn r2_07_r3_03_round_robin_prevents_hot_entity_starvation_and_separates_counters() {
+        let engine = MemoryEngine::new();
+        let alice = scope(0xF1);
+        let mut b = WriteBatch::default();
+        // 200 entries on hot entity "common" from same source "slack" (excluded).
+        for i in 1u64..=200 {
+            stage_posting_put(
+                &mut b,
+                1,
+                &alice,
+                "slack",
+                i * 10,
+                &KOID((i as u128).to_be_bytes()),
+                &["common"],
+            );
+        }
+        // 1 entry on rare entity "rare-gem" from cross-source "email" (eligible).
+        let k_rare = KOID(9001u128.to_be_bytes());
+        stage_posting_put(&mut b, 1, &alice, "email", 500, &k_rare, &["rare-gem"]);
+        engine.write_batch(&b).unwrap();
+
+        let et_common = derive_entity_token(&alice, "common");
+        let et_rare = derive_entity_token(&alice, "rare-gem");
+        let src_slack = derive_source_token(&alice, "slack");
+
+        let res = shared_entity_neighbors(
+            &engine,
+            &SharedEntityQuery {
+                generation: 1,
+                scope: &alice,
+                anchor_koid: &KOID(9999u128.to_be_bytes()),
+                anchor_observed_ms: 500,
+                entity_tokens: &[et_common, et_rare],
+                from_ms: None,
+                before_ms: None,
+                exclude_source: Some(&src_slack),
+                exclude_koids: &BTreeSet::new(),
+                distinct_sources: true,
+                candidate_budget: 20,
+                limit: 5,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(res.neighbors, vec![(k_rare, 1)]);
+        assert!(res.budget_exhausted);
+        assert_eq!(res.returned_rows, 1);
+        assert_eq!(res.eligible_rows, 1);
+        assert_eq!(res.evaluated_rows, 20);
+        assert!(res.fetched_rows >= res.evaluated_rows);
     }
 }

@@ -56,27 +56,35 @@ fn event_kind_from_tag(tag: u8) -> KResult<EventKind> {
     }
 }
 
+/// Shared invariant validation used by encode, decode, and bound reconstruction (R2-08).
+fn validate_delta_header_invariants(
+    base_watermark: u64,
+    total_event_count: u64,
+    delta_count: usize,
+) -> KResult<()> {
+    if delta_count > MAX_EVENT_REFS_PER_DELTA {
+        return Err(KError::Codec(format!(
+            "event history v2 delta count {delta_count} exceeds max {MAX_EVENT_REFS_PER_DELTA}"
+        )));
+    }
+    let expected_total = base_watermark
+        .checked_add(delta_count as u64)
+        .ok_or_else(|| KError::Codec("event history v2 total count overflow".into()))?;
+    if total_event_count != expected_total {
+        return Err(KError::Codec(format!(
+            "event history v2 total_event_count {total_event_count} != base_watermark {base_watermark} + delta {delta_count}"
+        )));
+    }
+    Ok(())
+}
+
 /// Encode an `EventHistoryDeltaV2` into its frozen canonical byte representation.
 pub fn encode_event_history_v2(delta: &EventHistoryDeltaV2) -> KResult<Vec<u8>> {
-    if delta.delta_refs.len() > MAX_EVENT_REFS_PER_DELTA {
-        return Err(KError::Codec(format!(
-            "event history v2 delta count {} exceeds max {}",
-            delta.delta_refs.len(),
-            MAX_EVENT_REFS_PER_DELTA
-        )));
-    }
-    let expected_total = delta
-        .base_watermark
-        .checked_add(delta.delta_refs.len() as u64)
-        .ok_or_else(|| KError::Codec("event history v2 total count overflow".into()))?;
-    if delta.total_event_count != expected_total {
-        return Err(KError::Codec(format!(
-            "event history v2 total_event_count {} != base_watermark {} + delta {}",
-            delta.total_event_count,
-            delta.base_watermark,
-            delta.delta_refs.len()
-        )));
-    }
+    validate_delta_header_invariants(
+        delta.base_watermark,
+        delta.total_event_count,
+        delta.delta_refs.len(),
+    )?;
 
     let mut out = Vec::with_capacity(
         EVENT_HISTORY_V2_HEADER_LEN + delta.delta_refs.len() * EVENT_REF_WIRE_LEN,
@@ -118,19 +126,7 @@ pub fn decode_event_history_v2(raw: &[u8]) -> KResult<EventHistoryDeltaV2> {
     let base_watermark = u64::from_be_bytes(raw[5..13].try_into().unwrap());
     let total_event_count = u64::from_be_bytes(raw[13..21].try_into().unwrap());
     let delta_count = u32::from_be_bytes(raw[21..25].try_into().unwrap()) as usize;
-    if delta_count > MAX_EVENT_REFS_PER_DELTA {
-        return Err(KError::Codec(format!(
-            "event history v2 delta count {delta_count} exceeds cap"
-        )));
-    }
-    let expected_total = base_watermark
-        .checked_add(delta_count as u64)
-        .ok_or_else(|| KError::Codec("event history v2 total count overflow".into()))?;
-    if total_event_count != expected_total {
-        return Err(KError::Codec(
-            "event history v2 watermark/total count mismatch".into(),
-        ));
-    }
+    validate_delta_header_invariants(base_watermark, total_event_count, delta_count)?;
     let body = &raw[EVENT_HISTORY_V2_HEADER_LEN..];
     let expected_body_len = delta_count
         .checked_mul(EVENT_REF_WIRE_LEN)
@@ -159,8 +155,9 @@ pub fn decode_event_history_v2(raw: &[u8]) -> KResult<EventHistoryDeltaV2> {
     })
 }
 
-/// Dual-reader reconstruction verifying canonical KOID, history generation, base watermark,
-/// and expected tail sequence before returning canonical V1 refs (P1-08 / T11).
+/// Dual-reader reconstruction verifying canonical KOID, history generation, delta header
+/// invariants (max count, overflow, `total_event_count == base_watermark + delta_refs.len()`),
+/// base watermark, and expected tail sequence before returning canonical V1 refs (P1-08 / R2-08).
 pub fn reconstruct_event_refs_bound(
     binding: &HistoryObjectBinding,
     base_refs: &[EventRef],
@@ -176,6 +173,11 @@ pub fn reconstruct_event_refs_bound(
             "event history v2 generation binding mismatch".into(),
         ));
     }
+    validate_delta_header_invariants(
+        delta.base_watermark,
+        delta.total_event_count,
+        delta.delta_refs.len(),
+    )?;
     if base_refs.len() as u64 != delta.base_watermark {
         return Err(KError::Codec(format!(
             "event history v2 base watermark {} != provided base len {}",
@@ -189,7 +191,11 @@ pub fn reconstruct_event_refs_bound(
             "event history v2 tail sequence mismatch".into(),
         ));
     }
-    let mut out = Vec::with_capacity(base_refs.len() + delta.delta_refs.len());
+    let total_len = base_refs
+        .len()
+        .checked_add(delta.delta_refs.len())
+        .ok_or_else(|| KError::Codec("event history v2 reconstructed length overflow".into()))?;
+    let mut out = Vec::with_capacity(total_len);
     out.extend_from_slice(base_refs);
     out.extend_from_slice(&delta.delta_refs);
     Ok(out)
@@ -322,5 +328,58 @@ mod tests {
         assert!(decode_event_history_v2(&trailing).is_err());
 
         assert!(decode_event_history_v2(&GOLDEN_EH2_ONE_REF[..10]).is_err());
+    }
+
+    #[test]
+    fn r2_08_reconstruct_rejects_invalid_total_excessive_delta_and_overflow() {
+        let k = KOID(1u128.to_be_bytes());
+        let base = vec![EventRef {
+            seq: 1,
+            kind: EventKind::Created,
+            commit_ts: 100,
+        }];
+        let binding = HistoryObjectBinding {
+            expected_koid: k,
+            actual_koid: k,
+            expected_generation: 1,
+            actual_generation: 1,
+            expected_tail_seq: Some(1),
+        };
+        let one_ref = EventRef {
+            seq: 2,
+            kind: EventKind::Updated,
+            commit_ts: 200,
+        };
+
+        // 1. Inconsistent total_event_count on a publicly constructed delta.
+        let bad_total = EventHistoryDeltaV2 {
+            base_watermark: 1,
+            total_event_count: 99,
+            delta_refs: vec![one_ref.clone()],
+        };
+        let err = reconstruct_event_refs_bound(&binding, &base, &bad_total)
+            .expect_err("inconsistent total_event_count must be rejected");
+        assert!(matches!(err, KError::Codec(ref m) if m.contains("total_event_count")));
+
+        // 2. Arithmetic overflow: base_watermark = u64::MAX with 1 delta ref.
+        let overflow = EventHistoryDeltaV2 {
+            base_watermark: u64::MAX,
+            total_event_count: 0,
+            delta_refs: vec![one_ref.clone()],
+        };
+        let err = reconstruct_event_refs_bound(&binding, &base, &overflow)
+            .expect_err("overflow in base_watermark + delta_count must be rejected");
+        assert!(matches!(err, KError::Codec(ref m) if m.contains("overflow")));
+        assert!(encode_event_history_v2(&overflow).is_err());
+
+        // 3. Excessive delta length (> MAX_EVENT_REFS_PER_DELTA).
+        let huge = EventHistoryDeltaV2 {
+            base_watermark: 1,
+            total_event_count: 1 + (MAX_EVENT_REFS_PER_DELTA as u64) + 1,
+            delta_refs: vec![one_ref; MAX_EVENT_REFS_PER_DELTA + 1],
+        };
+        let err = reconstruct_event_refs_bound(&binding, &base, &huge)
+            .expect_err("excessive delta length must be rejected");
+        assert!(matches!(err, KError::Codec(ref m) if m.contains("exceeds max")));
     }
 }
