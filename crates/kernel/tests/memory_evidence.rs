@@ -1160,3 +1160,89 @@ fn alternating_subjects_keep_independent_index_cache_hits() {
     assert_eq!(a2.sources[0].source_id, "alice-s");
     assert_eq!(b2.sources[0].source_id, "bob-s");
 }
+
+/// R2-03: Exercise concurrent appends, overlapping idempotent replay, conflicting replay,
+/// and real hard erasure (`ForgetMode::Erase`) directly through the production `Arc<Kernel>`
+/// runtime without any external test-only mutex.
+#[test]
+fn r2_03_kernel_runtime_concurrent_appends_conflict_and_erasure() {
+    let kernel = Arc::new(
+        Kernel::open(
+            Arc::new(MemoryEngine::new()),
+            Arc::new(ManualClock::new(50_000)),
+            9,
+        )
+        .unwrap(),
+    );
+    let alice = Subject::new("alice");
+
+    // 1. 8 concurrent threads append distinct events + 1 shared overlapping event via real Kernel.
+    let shared_ev = evidence_record("src-shared", "shared fact alpha", Some("ev-shared"), 100);
+    let barrier = Arc::new(std::sync::Barrier::new(8));
+    let handles: Vec<_> = (0..8u32)
+        .map(|t| {
+            let k = Arc::clone(&kernel);
+            let s = alice.clone();
+            let bar = Arc::clone(&barrier);
+            let shared = shared_ev.clone();
+            std::thread::spawn(move || {
+                bar.wait();
+                let own = evidence_record(
+                    "src-conc",
+                    &format!("concurrent fact unique-{t}"),
+                    Some(&format!("ev-{t}")),
+                    200 + t as u64,
+                );
+                k.append_memory_evidence(s, &format!("batch-{t}"), vec![shared, own])
+            })
+        })
+        .collect();
+
+    let mut total_inserted = 0usize;
+    let mut total_dedup = 0usize;
+    for h in handles {
+        let res = h.join().unwrap().expect("concurrent append must succeed");
+        total_inserted += res.inserted;
+        total_dedup += res.deduplicated;
+    }
+    // Across 8 threads: 8 unique events + exactly 1 copy of shared event = 9 inserted, 7 deduped.
+    assert_eq!(total_inserted, 9);
+    assert_eq!(total_dedup, 7);
+
+    // 2. Conflicting replay (same event_id, different content) MUST be rejected loudly.
+    let conflicting = evidence_record("src-shared", "TAMPERED fact beta", Some("ev-shared"), 100);
+    assert!(
+        kernel
+            .append_memory_evidence(alice.clone(), "batch-conflict", vec![conflicting])
+            .is_err(),
+        "conflicting replay must fail under kernel transaction serialization"
+    );
+
+    // 3. Hard erasure (`ForgetMode::Erase`) removes the target and subsequent search excludes it.
+    let hits = kernel
+        .search_memory_evidence(
+            alice.clone(),
+            &MemoryEvidenceQuery {
+                text: "unique-3".into(),
+                limit: 10,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    let victim_koid = hits[0].passages[0].koid;
+    kernel
+        .forget(alice.clone(), &victim_koid, ForgetMode::Erase, None, None)
+        .unwrap();
+    let after = kernel
+        .search_memory_evidence(
+            alice,
+            &MemoryEvidenceQuery {
+                text: "unique-3".into(),
+                limit: 10,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(after.is_empty(), "erased record must not be served");
+}

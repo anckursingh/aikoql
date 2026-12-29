@@ -987,3 +987,9 @@ file = "crates/kernel/src/transaction/kernel/memory_evidence/postings_ops.rs"
 line = 513
 text = "/// bounded by `candidate_budget`. Applies time bounds, `exclude_koids`, `exclude_source`, and"
 evidence = "t10_cross_source_filter_runs_before_limiting"
+
+[[claim]]
+file = "crates/kernel/src/transaction/kernel/memory_evidence/identity_ops.rs"
+line = 224
+text = "/// Loads each capacity key at most once, accumulates every insert/delete/replay in"
+evidence = "t01_thousand_inserts_in_one_batch_accumulate_exact_capacity"
