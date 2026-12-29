@@ -201,6 +201,131 @@ pub fn reconstruct_event_refs_bound(
     Ok(out)
 }
 
+pub const P_EH2_META: &[u8] = b"hm/";
+pub const P_EH2_DELTA: &[u8] = b"hd/";
+const EH2_META_WIRE_LEN: usize = 1 + 16 + 8 + 1 + 8; // version(1) + koid(16) + gen(8) + has_tail(1) + tail(8)
+
+pub fn encode_eh2_meta_key(koid: &KOID) -> Vec<u8> {
+    let mut out = Vec::with_capacity(P_EH2_META.len() + 16);
+    out.extend_from_slice(P_EH2_META);
+    out.extend_from_slice(&koid.0);
+    out
+}
+
+pub fn encode_eh2_delta_key(koid: &KOID, generation: u64) -> Vec<u8> {
+    let mut out = Vec::with_capacity(P_EH2_DELTA.len() + 16 + 8);
+    out.extend_from_slice(P_EH2_DELTA);
+    out.extend_from_slice(&koid.0);
+    out.extend_from_slice(&generation.to_be_bytes());
+    out
+}
+
+fn encode_eh2_meta(koid: &KOID, generation: u64, tail_seq: Option<u64>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(EH2_META_WIRE_LEN);
+    out.push(EVENT_HISTORY_V2_FORMAT);
+    out.extend_from_slice(&koid.0);
+    out.extend_from_slice(&generation.to_be_bytes());
+    match tail_seq {
+        Some(seq) => {
+            out.push(1);
+            out.extend_from_slice(&seq.to_be_bytes());
+        }
+        None => {
+            out.push(0);
+            out.extend_from_slice(&0u64.to_be_bytes());
+        }
+    }
+    out
+}
+
+fn decode_eh2_meta(raw: &[u8]) -> KResult<(KOID, u64, Option<u64>)> {
+    if raw.len() != EH2_META_WIRE_LEN {
+        return Err(KError::Codec("invalid eh2 metadata length".into()));
+    }
+    if raw[0] != EVENT_HISTORY_V2_FORMAT {
+        return Err(KError::Codec("unsupported eh2 metadata version".into()));
+    }
+    let mut k_bytes = [0u8; 16];
+    k_bytes.copy_from_slice(&raw[1..17]);
+    let generation = u64::from_be_bytes(raw[17..25].try_into().unwrap());
+    let tail_seq = match raw[25] {
+        0 => None,
+        1 => Some(u64::from_be_bytes(raw[26..34].try_into().unwrap())),
+        other => {
+            return Err(KError::Codec(format!(
+                "invalid eh2 metadata tail tag {other}"
+            )))
+        }
+    };
+    Ok((KOID(k_bytes), generation, tail_seq))
+}
+
+/// Atomically stage authoritative V2 history metadata and delta envelope into `batch` (R2-08).
+pub fn stage_eh2_delta(
+    batch: &mut crate::storage::store::WriteBatch,
+    koid: &KOID,
+    generation: u64,
+    base_refs: &[EventRef],
+    delta_refs: Vec<EventRef>,
+) -> KResult<()> {
+    let base_watermark = base_refs.len() as u64;
+    let total_event_count = base_watermark
+        .checked_add(delta_refs.len() as u64)
+        .ok_or_else(|| KError::Codec("event history v2 total count overflow".into()))?;
+    let delta = EventHistoryDeltaV2 {
+        base_watermark,
+        total_event_count,
+        delta_refs,
+    };
+    let encoded_delta = encode_event_history_v2(&delta)?;
+    let encoded_meta = encode_eh2_meta(koid, generation, base_refs.last().map(|r| r.seq));
+    batch.puts.push((encode_eh2_meta_key(koid), encoded_meta));
+    batch
+        .puts
+        .push((encode_eh2_delta_key(koid, generation), encoded_delta));
+    Ok(())
+}
+
+/// Stage rollback to canonical V1 representation by removing V2 metadata and delta keys.
+pub fn stage_eh2_rollback_to_v1(
+    batch: &mut crate::storage::store::WriteBatch,
+    koid: &KOID,
+    generation: u64,
+) {
+    batch.dels.push(encode_eh2_meta_key(koid));
+    batch.dels.push(encode_eh2_delta_key(koid, generation));
+}
+
+/// Authoritative mixed-format V1/V2 dual-reader (R2-08):
+/// - If no persisted `hm/` metadata exists for `koid`, returns canonical V1 `base_refs`.
+/// - Otherwise derives `HistoryObjectBinding` directly from persisted `hm/` and `hd/` storage
+///   records, validates KOID, generation, tail sequence, and delta invariants, and reconstructs.
+pub fn reconstruct_event_refs_dual_reader(
+    engine: &dyn crate::storage::store::StorageEngine,
+    koid: &KOID,
+    base_refs: &[EventRef],
+    expected_generation: u64,
+) -> KResult<Vec<EventRef>> {
+    let Some(raw_meta) = engine.get(&encode_eh2_meta_key(koid))? else {
+        return Ok(base_refs.to_vec());
+    };
+    let (actual_koid, actual_generation, expected_tail_seq) = decode_eh2_meta(&raw_meta)?;
+    let raw_delta = engine
+        .get(&encode_eh2_delta_key(koid, actual_generation))?
+        .ok_or_else(|| {
+            KError::Codec("event history v2 metadata present without delta payload".into())
+        })?;
+    let delta = decode_event_history_v2(&raw_delta)?;
+    let binding = HistoryObjectBinding {
+        expected_koid: *koid,
+        actual_koid,
+        expected_generation,
+        actual_generation,
+        expected_tail_seq,
+    };
+    reconstruct_event_refs_bound(&binding, base_refs, &delta)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -381,5 +506,76 @@ mod tests {
         let err = reconstruct_event_refs_bound(&binding, &base, &huge)
             .expect_err("excessive delta length must be rejected");
         assert!(matches!(err, KError::Codec(ref m) if m.contains("exceeds max")));
+    }
+
+    #[test]
+    fn r2_08_dual_reader_derives_binding_from_storage_and_supports_v1_rollback() {
+        use crate::storage::store::{MemoryEngine, StorageEngine, WriteBatch};
+
+        let engine = MemoryEngine::new();
+        let k_a = KOID(10u128.to_be_bytes());
+        let k_b = KOID(20u128.to_be_bytes());
+        let base = vec![
+            EventRef {
+                seq: 1,
+                kind: EventKind::Created,
+                commit_ts: 100,
+            },
+            EventRef {
+                seq: 2,
+                kind: EventKind::Updated,
+                commit_ts: 200,
+            },
+        ];
+        let delta_refs = vec![EventRef {
+            seq: 3,
+            kind: EventKind::ClaimAsserted,
+            commit_ts: 300,
+        }];
+
+        // 1. V1-only object (no hm/ metadata): dual-reader returns canonical V1 base refs.
+        assert_eq!(
+            reconstruct_event_refs_dual_reader(&engine, &k_a, &base, 5).unwrap(),
+            base
+        );
+
+        // 2. Stage authoritative hm/ metadata + hd/ V2 delta atomically in one WriteBatch.
+        let mut b = WriteBatch::default();
+        stage_eh2_delta(&mut b, &k_a, 5, &base, delta_refs.clone()).unwrap();
+        engine.write_batch(&b).unwrap();
+
+        let reconstructed = reconstruct_event_refs_dual_reader(&engine, &k_a, &base, 5).unwrap();
+        assert_eq!(reconstructed.len(), 3);
+        assert_eq!(&reconstructed[..2], base.as_slice());
+        assert_eq!(&reconstructed[2..], delta_refs.as_slice());
+
+        // 3. Wrong expected generation -> rejected from persisted binding.
+        assert!(reconstruct_event_refs_dual_reader(&engine, &k_a, &base, 6).is_err());
+
+        // 4. Tampered hm/ metadata pointing at another KOID -> rejected.
+        let mut tamper = WriteBatch::default();
+        tamper
+            .puts
+            .push((encode_eh2_meta_key(&k_a), encode_eh2_meta(&k_b, 5, Some(2))));
+        engine.write_batch(&tamper).unwrap();
+        assert!(reconstruct_event_refs_dual_reader(&engine, &k_a, &base, 5).is_err());
+
+        // 5. Restore valid hm/ metadata, delete hd/ payload -> rejected loudly (no silent drop).
+        let mut restore = WriteBatch::default();
+        restore
+            .puts
+            .push((encode_eh2_meta_key(&k_a), encode_eh2_meta(&k_a, 5, Some(2))));
+        restore.dels.push(encode_eh2_delta_key(&k_a, 5));
+        engine.write_batch(&restore).unwrap();
+        assert!(reconstruct_event_refs_dual_reader(&engine, &k_a, &base, 5).is_err());
+
+        // 6. Clean rollback to V1 removes hm/ and hd/; dual-reader returns canonical V1 base refs.
+        let mut rb = WriteBatch::default();
+        stage_eh2_rollback_to_v1(&mut rb, &k_a, 5);
+        engine.write_batch(&rb).unwrap();
+        assert_eq!(
+            reconstruct_event_refs_dual_reader(&engine, &k_a, &base, 5).unwrap(),
+            base
+        );
     }
 }
