@@ -439,9 +439,75 @@ impl TransactionalReconcileStore {
         Ok(run)
     }
 
-    /// Validate authoritative fence, immutable run identity/epoch, AND completion proof scope
-    /// before committing updates (R3-05, R4-05).
-    pub fn update_fenced<F>(
+    /// Typed state-transition command: seal a completed `Collect` phase (R6-06).
+    pub fn seal_fenced(
+        &self,
+        tenant: Option<&str>,
+        source: &str,
+        run_id: &str,
+        caller_epoch: u64,
+        summary: &super::reconcile::CollectSummary,
+    ) -> Result<ReconcileRun, String> {
+        self.update_fenced(tenant, source, run_id, caller_epoch, |run| {
+            run.seal(caller_epoch, summary)
+        })
+    }
+
+    /// Typed state-transition command: advance `Sealed` → `Reconcile` (R6-06).
+    pub fn start_reconcile_fenced(
+        &self,
+        tenant: Option<&str>,
+        source: &str,
+        run_id: &str,
+        caller_epoch: u64,
+    ) -> Result<ReconcileRun, String> {
+        self.update_fenced(tenant, source, run_id, caller_epoch, |run| {
+            run.start_reconcile(caller_epoch)
+        })
+    }
+
+    /// Typed state-transition command: pause an active run (R6-06).
+    pub fn pause_fenced(
+        &self,
+        tenant: Option<&str>,
+        source: &str,
+        run_id: &str,
+        caller_epoch: u64,
+    ) -> Result<ReconcileRun, String> {
+        self.update_fenced(tenant, source, run_id, caller_epoch, |run| {
+            run.pause(caller_epoch)
+        })
+    }
+
+    /// Typed state-transition command: complete an active run (R6-06).
+    pub fn finish_fenced(
+        &self,
+        tenant: Option<&str>,
+        source: &str,
+        run_id: &str,
+        caller_epoch: u64,
+    ) -> Result<ReconcileRun, String> {
+        self.update_fenced(tenant, source, run_id, caller_epoch, |run| {
+            run.finish(caller_epoch)
+        })
+    }
+
+    /// Typed state-transition command: abort an unsealed run (R6-06).
+    pub fn abort_fenced(
+        &self,
+        tenant: Option<&str>,
+        source: &str,
+        run_id: &str,
+        caller_epoch: u64,
+    ) -> Result<ReconcileRun, String> {
+        self.update_fenced(tenant, source, run_id, caller_epoch, |run| {
+            run.abort(caller_epoch)
+        })
+    }
+
+    /// Private generic transition engine — callers outside this module must use the typed
+    /// commands above so direct phase/proof/counter mutation is impossible (R6-06).
+    fn update_fenced<F>(
         &self,
         tenant: Option<&str>,
         source: &str,
@@ -1318,6 +1384,38 @@ mod tests {
             store.load("new-run").unwrap().unwrap().fencing_epoch,
             r2.fencing_epoch
         );
+
+        // R6-06: Typed commands seal -> start_reconcile -> finish cannot reopen a Done run.
+        store
+            .seal_fenced(
+                Some("acme"),
+                "northwind",
+                "new-run",
+                r2.fencing_epoch,
+                &clean_summary(),
+            )
+            .unwrap();
+        store
+            .start_reconcile_fenced(Some("acme"), "northwind", "new-run", r2.fencing_epoch)
+            .unwrap();
+        store
+            .finish_fenced(Some("acme"), "northwind", "new-run", r2.fencing_epoch)
+            .unwrap();
+        assert!(store
+            .start_reconcile_fenced(Some("acme"), "northwind", "new-run", r2.fencing_epoch)
+            .is_err());
+        assert!(store
+            .seal_fenced(
+                Some("acme"),
+                "northwind",
+                "new-run",
+                r2.fencing_epoch,
+                &clean_summary(),
+            )
+            .is_err());
+        assert!(store
+            .pause_fenced(Some("acme"), "northwind", "new-run", r2.fencing_epoch)
+            .is_err());
     }
 
     /// Child helper invoked by `r2_10_abrupt_sigkill_preserves_committed_state` via subprocess.
