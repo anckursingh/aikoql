@@ -640,7 +640,9 @@ jobs:
       - name: Suite (conformance + embedded + fault + native + fuzz pins)
         run: |
           set -euo pipefail
-          AIKOQL_MCP_BIN="$PWD/target/debug/aikoql" cargo test -p aikoql-sdk
+          # Keep glibc to one arena so short-lived Tantivy writer threads do not
+          # retain freed buffers and mask the real RSS leak check in embedded_indexes.
+          MALLOC_ARENA_MAX=1 AIKOQL_MCP_BIN="$PWD/target/debug/aikoql" cargo test -p aikoql-sdk
       - name: rig-aikoql adapter (tests + clippy)
         run: |
           set -euo pipefail
