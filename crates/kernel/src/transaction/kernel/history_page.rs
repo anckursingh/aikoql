@@ -199,10 +199,16 @@ impl Kernel {
         let auth = self.auth.read().unwrap();
         let mut masker = auth.masker(&ctx.subject);
 
+        enum HistoryScanOutcome {
+            Exhausted,
+            VisibleContinuation,
+            StorageBudgetExceeded,
+        }
+
         let mut page = Vec::with_capacity(limit);
         let mut response_bytes: usize = 0;
         let mut raw_bytes_read: usize = 0;
-        let mut has_more = false;
+        let mut outcome = HistoryScanOutcome::Exhausted;
         let mut last_ts: Option<u64> = None;
 
         'outer: loop {
@@ -247,8 +253,8 @@ impl Kernel {
                     continue;
                 }
                 if page.len() == limit {
-                    // Lookahead found another visible revision; leave it unconsumed.
-                    has_more = true;
+                    // Lookahead confirmed another visible revision; leave it unconsumed.
+                    outcome = HistoryScanOutcome::VisibleContinuation;
                     break 'outer;
                 }
                 if let Some(ref fc) = self.field_crypto {
@@ -264,17 +270,17 @@ impl Kernel {
                 }
                 let next_bytes = response_bytes.saturating_add(encoded_len);
                 if !page.is_empty() && next_bytes > DEFAULT_HISTORY_PAGE_BYTES {
-                    // Hard byte budget reached; leave this revision unconsumed for the next page.
-                    has_more = true;
+                    // Hard byte budget reached with a confirmed visible revision left unconsumed.
+                    outcome = HistoryScanOutcome::VisibleContinuation;
                     break 'outer;
                 }
                 response_bytes = next_bytes;
                 last_ts = Some(ts);
                 page.push((ts, ko));
 
+                // Never claim a visible continuation solely because the raw storage budget ran out (115-R3-01).
                 if raw_bytes_read >= MAX_HISTORY_RAW_BYTES_READ && page.len() < limit {
-                    // Stop scanning once storage-read work budget is spent after delivering progress.
-                    has_more = true;
+                    outcome = HistoryScanOutcome::StorageBudgetExceeded;
                     break 'outer;
                 }
             }
@@ -283,14 +289,8 @@ impl Kernel {
                 break;
             }
             if raw_bytes_read >= MAX_HISTORY_RAW_BYTES_READ {
-                if !page.is_empty() {
-                    has_more = true;
-                    break;
-                }
-                return Err(KError::InvalidQuery(
-                    "history scan exceeded storage-read byte budget before finding a visible revision"
-                        .into(),
-                ));
+                outcome = HistoryScanOutcome::StorageBudgetExceeded;
+                break;
             }
         }
         drop(auth);
@@ -302,19 +302,28 @@ impl Kernel {
             ));
         }
 
-        let next_cursor = match (has_more, last_ts) {
-            (true, Some(ts)) => Some(self.history_cursors.lock().unwrap().insert(
-                CursorState {
-                    subject: ctx.subject,
-                    koid: req.koid,
-                    snap,
-                    last_ts: ts,
-                    auth_generation,
-                    created_at_ms,
-                    expires_at_ms,
-                },
-                now_ms,
-            )),
+        if matches!(outcome, HistoryScanOutcome::StorageBudgetExceeded) {
+            return Err(KError::InvalidQuery(
+                "history scan exceeded storage-read byte budget before confirming continuation"
+                    .into(),
+            ));
+        }
+
+        let next_cursor = match (outcome, last_ts) {
+            (HistoryScanOutcome::VisibleContinuation, Some(ts)) => {
+                Some(self.history_cursors.lock().unwrap().insert(
+                    CursorState {
+                        subject: ctx.subject,
+                        koid: req.koid,
+                        snap,
+                        last_ts: ts,
+                        auth_generation,
+                        created_at_ms,
+                        expires_at_ms,
+                    },
+                    now_ms,
+                ))
+            }
             _ => None,
         };
 
