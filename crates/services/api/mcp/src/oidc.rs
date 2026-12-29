@@ -472,13 +472,15 @@ fn verify_id_token(
         }
         .verify(&RSA_PKCS1_2048_8192_SHA256, signed.as_bytes(), &signature)
         .is_ok(),
-        ("ES256", JwkKey::EcP256 { point, .. }) => signature.len() == 64
-            && ring::signature::UnparsedPublicKey::new(
-                &ring::signature::ECDSA_P256_SHA256_FIXED,
-                point.as_slice(),
-            )
-            .verify(signed.as_bytes(), &signature)
-            .is_ok(),
+        ("ES256", JwkKey::EcP256 { point, .. }) => {
+            signature.len() == 64
+                && ring::signature::UnparsedPublicKey::new(
+                    &ring::signature::ECDSA_P256_SHA256_FIXED,
+                    point.as_slice(),
+                )
+                .verify(signed.as_bytes(), &signature)
+                .is_ok()
+        }
         _ => false,
     }) {
         return Err(OidcError::Signature);
