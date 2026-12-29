@@ -14,13 +14,50 @@ pub const P_MEM_TIME: &[u8] = b"mt/";
 pub const P_MEM_ENTITY: &[u8] = b"mx/";
 pub const P_MEM_POSTING_REV: &[u8] = b"mp/";
 
-/// Existing entity normalization rule: trim, minimum 3 chars, lowercase, deduplicate.
+/// Opaque persisted owner scope shared with PR #116 (`identity.rs`).
+/// Never stores raw tenant or owner identifiers in storage keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PersistedOwnerScope {
+    pub key_version: u32,
+    pub owner_token: [u8; 32],
+}
+
+/// Domain-separated fixed-size source token derived from `(PersistedOwnerScope, source_id)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SourceToken(pub [u8; 32]);
+
+/// Domain-separated fixed-size entity token derived from `(PersistedOwnerScope, normalized_entity)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct EntityToken(pub [u8; 32]);
+
+/// Strongly typed chronological posting key (`mt/`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TemporalPostingKey {
+    pub generation: u64,
+    pub scope: PersistedOwnerScope,
+    pub source_token: SourceToken,
+    pub observed_ms: u64,
+    pub koid: KOID,
+}
+
+/// Strongly typed entity-bridge posting key (`mx/`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntityPostingKey {
+    pub generation: u64,
+    pub scope: PersistedOwnerScope,
+    pub entity_token: EntityToken,
+    pub observed_ms: u64,
+    pub koid: KOID,
+}
+
+/// Existing entity normalization rule (matching `context.rs`):
+/// trim, check minimum 3 Unicode scalar values BEFORE lowercasing, then lowercase and deduplicate.
 pub fn normalize_entity_labels<'a>(raw: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     let mut out = Vec::new();
     for s in raw {
-        let norm = s.trim().to_lowercase();
-        if norm.chars().count() >= 3 {
-            out.push(norm);
+        let trimmed = s.trim();
+        if trimmed.chars().count() >= 3 {
+            out.push(trimmed.to_lowercase());
         }
     }
     out.sort();
@@ -28,27 +65,51 @@ pub fn normalize_entity_labels<'a>(raw: impl IntoIterator<Item = &'a str>) -> Ve
     out
 }
 
+fn push_scope(out: &mut Vec<u8>, scope: &PersistedOwnerScope) {
+    out.extend_from_slice(&scope.key_version.to_be_bytes());
+    out.extend_from_slice(&scope.owner_token);
+}
+
+fn read_scope(buf: &mut &[u8]) -> KResult<PersistedOwnerScope> {
+    if buf.len() < 4 + 32 {
+        return Err(KError::Codec("truncated persisted owner scope".into()));
+    }
+    let key_version = u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]);
+    let mut owner_token = [0u8; 32];
+    owner_token.copy_from_slice(&buf[4..36]);
+    *buf = &buf[36..];
+    Ok(PersistedOwnerScope {
+        key_version,
+        owner_token,
+    })
+}
+
+fn read_token(buf: &mut &[u8]) -> KResult<[u8; 32]> {
+    if buf.len() < 32 {
+        return Err(KError::Codec("truncated 32-byte posting token".into()));
+    }
+    let mut tok = [0u8; 32];
+    tok.copy_from_slice(&buf[..32]);
+    *buf = &buf[32..];
+    Ok(tok)
+}
+
 /// Encode an `mt/` chronological posting key:
-/// `mt/ | fmt | gen BE64 | source_token len+bytes | observed_ms BE64 | KOID(16)`.
-pub fn encode_time_posting_key(
-    generation: u64,
-    source_token: &[u8],
-    observed_ms: u64,
-    koid: &KOID,
-) -> Vec<u8> {
-    let mut out = Vec::with_capacity(P_MEM_TIME.len() + 1 + 8 + 4 + source_token.len() + 8 + 16);
+/// `mt/ | fmt | gen BE64 | key_ver BE32 | owner_token(32) | source_token(32) | observed_ms BE64 | KOID(16)`.
+pub fn encode_time_posting_key(key: &TemporalPostingKey) -> Vec<u8> {
+    let mut out = Vec::with_capacity(P_MEM_TIME.len() + 1 + 8 + 4 + 32 + 32 + 8 + 16);
     out.extend_from_slice(P_MEM_TIME);
     out.push(POSTINGS_FORMAT_V1);
-    out.extend_from_slice(&generation.to_be_bytes());
-    out.extend_from_slice(&(source_token.len() as u32).to_be_bytes());
-    out.extend_from_slice(source_token);
-    out.extend_from_slice(&observed_ms.to_be_bytes());
-    out.extend_from_slice(koid.as_bytes());
+    out.extend_from_slice(&key.generation.to_be_bytes());
+    push_scope(&mut out, &key.scope);
+    out.extend_from_slice(&key.source_token.0);
+    out.extend_from_slice(&key.observed_ms.to_be_bytes());
+    out.extend_from_slice(key.koid.as_bytes());
     out
 }
 
 /// Strictly decode an `mt/` chronological posting key.
-pub fn decode_time_posting_key(raw: &[u8]) -> KResult<(u64, Vec<u8>, u64, KOID)> {
+pub fn decode_time_posting_key(raw: &[u8]) -> KResult<TemporalPostingKey> {
     let mut buf = raw
         .strip_prefix(P_MEM_TIME)
         .ok_or_else(|| KError::Codec("time posting prefix mismatch".into()))?;
@@ -62,61 +123,113 @@ pub fn decode_time_posting_key(raw: &[u8]) -> KResult<(u64, Vec<u8>, u64, KOID)>
             "unsupported time posting format version {fmt}"
         )));
     }
-    if buf.len() < 12 {
-        return Err(KError::Codec("truncated time posting header".into()));
-    }
-    let mut g = [0u8; 8];
-    g.copy_from_slice(&buf[..8]);
-    let generation = u64::from_be_bytes(g);
-    let tok_len = u32::from_be_bytes([buf[8], buf[9], buf[10], buf[11]]) as usize;
-    buf = &buf[12..];
-    if buf.len() != tok_len + 8 + 16 {
+    if buf.len() != 8 + 4 + 32 + 32 + 8 + 16 {
         return Err(KError::Codec(
             "invalid length or trailing bytes in time posting key".into(),
         ));
     }
-    let source_token = buf[..tok_len].to_vec();
-    buf = &buf[tok_len..];
+    let mut g = [0u8; 8];
+    g.copy_from_slice(&buf[..8]);
+    let generation = u64::from_be_bytes(g);
+    buf = &buf[8..];
+    let scope = read_scope(&mut buf)?;
+    let source_token = SourceToken(read_token(&mut buf)?);
     let mut ts = [0u8; 8];
     ts.copy_from_slice(&buf[..8]);
     let observed_ms = u64::from_be_bytes(ts);
     buf = &buf[8..];
     let mut k = [0u8; 16];
     k.copy_from_slice(&buf[..16]);
-    Ok((generation, source_token, observed_ms, KOID(k)))
+    Ok(TemporalPostingKey {
+        generation,
+        scope,
+        source_token,
+        observed_ms,
+        koid: KOID(k),
+    })
 }
 
 /// Encode an `mx/` entity-bridge posting key:
-/// `mx/ | fmt | gen BE64 | entity_token len+bytes | observed_ms BE64 | KOID(16)`.
-pub fn encode_entity_posting_key(
-    generation: u64,
-    entity_token: &[u8],
-    observed_ms: u64,
-    koid: &KOID,
-) -> Vec<u8> {
-    let mut out = Vec::with_capacity(P_MEM_ENTITY.len() + 1 + 8 + 4 + entity_token.len() + 8 + 16);
+/// `mx/ | fmt | gen BE64 | key_ver BE32 | owner_token(32) | entity_token(32) | observed_ms BE64 | KOID(16)`.
+pub fn encode_entity_posting_key(key: &EntityPostingKey) -> Vec<u8> {
+    let mut out = Vec::with_capacity(P_MEM_ENTITY.len() + 1 + 8 + 4 + 32 + 32 + 8 + 16);
     out.extend_from_slice(P_MEM_ENTITY);
     out.push(POSTINGS_FORMAT_V1);
-    out.extend_from_slice(&generation.to_be_bytes());
-    out.extend_from_slice(&(entity_token.len() as u32).to_be_bytes());
-    out.extend_from_slice(entity_token);
-    out.extend_from_slice(&observed_ms.to_be_bytes());
-    out.extend_from_slice(koid.as_bytes());
+    out.extend_from_slice(&key.generation.to_be_bytes());
+    push_scope(&mut out, &key.scope);
+    out.extend_from_slice(&key.entity_token.0);
+    out.extend_from_slice(&key.observed_ms.to_be_bytes());
+    out.extend_from_slice(key.koid.as_bytes());
     out
 }
 
+/// Strictly decode an `mx/` entity-bridge posting key.
+pub fn decode_entity_posting_key(raw: &[u8]) -> KResult<EntityPostingKey> {
+    let mut buf = raw
+        .strip_prefix(P_MEM_ENTITY)
+        .ok_or_else(|| KError::Codec("entity posting prefix mismatch".into()))?;
+    if buf.is_empty() {
+        return Err(KError::Codec("truncated entity posting format byte".into()));
+    }
+    let fmt = buf[0];
+    buf = &buf[1..];
+    if fmt != POSTINGS_FORMAT_V1 {
+        return Err(KError::Codec(format!(
+            "unsupported entity posting format version {fmt}"
+        )));
+    }
+    if buf.len() != 8 + 4 + 32 + 32 + 8 + 16 {
+        return Err(KError::Codec(
+            "invalid length or trailing bytes in entity posting key".into(),
+        ));
+    }
+    let mut g = [0u8; 8];
+    g.copy_from_slice(&buf[..8]);
+    let generation = u64::from_be_bytes(g);
+    buf = &buf[8..];
+    let scope = read_scope(&mut buf)?;
+    let entity_token = EntityToken(read_token(&mut buf)?);
+    let mut ts = [0u8; 8];
+    ts.copy_from_slice(&buf[..8]);
+    let observed_ms = u64::from_be_bytes(ts);
+    buf = &buf[8..];
+    let mut k = [0u8; 16];
+    k.copy_from_slice(&buf[..16]);
+    Ok(EntityPostingKey {
+        generation,
+        scope,
+        entity_token,
+        observed_ms,
+        koid: KOID(k),
+    })
+}
+
 /// Encode an `mp/` reverse posting locator key for erasure cleanup.
-pub fn encode_posting_reverse_key(generation: u64, koid: &KOID) -> Vec<u8> {
-    let mut out = Vec::with_capacity(P_MEM_POSTING_REV.len() + 1 + 8 + 16);
+pub fn encode_posting_reverse_key(
+    generation: u64,
+    scope: &PersistedOwnerScope,
+    koid: &KOID,
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(P_MEM_POSTING_REV.len() + 1 + 8 + 4 + 32 + 16);
     out.extend_from_slice(P_MEM_POSTING_REV);
     out.push(POSTINGS_FORMAT_V1);
     out.extend_from_slice(&generation.to_be_bytes());
+    push_scope(&mut out, scope);
     out.extend_from_slice(koid.as_bytes());
     out
 }
 
 /// Reader interface decoupling temporal BFS traversal (`context.rs`) from
 /// whether neighbors come from the full-graph oracle or persistent postings.
+///
+/// Behavioral invariants (must match `TemporalGraph` under differential testing):
+/// - `anchor`: returns the authorized and masked anchor object at the query snapshot, or `None`.
+/// - `adjacent`: returns `(prev, next)` chronological neighbors within the same owner scope,
+///   same source, and query observation-time bounds, after authorization checks.
+/// - `shared`: returns up to `limit` entity-bridge neighbors `(koid, shared_entity_count)`.
+///   Implementations MUST apply authorization, masking, observation-time bounds, visited-node
+///   exclusion, source diversity rules, and entity bridge budgets **before** truncating to `limit`,
+///   and break ties deterministically by `(|Δt|, KOID)` matching `TemporalGraph`.
 pub(super) trait NeighborReader {
     fn anchor(&mut self, koid: &KOID) -> KResult<Option<KnowledgeObject>>;
     fn adjacent(&mut self, node: &KOID) -> KResult<(Option<KOID>, Option<KOID>)>;
@@ -127,18 +240,38 @@ pub(super) trait NeighborReader {
 mod tests {
     use super::*;
 
+    fn test_scope(tag: u8) -> PersistedOwnerScope {
+        PersistedOwnerScope {
+            key_version: 1,
+            owner_token: [tag; 32],
+        }
+    }
+
     #[test]
     fn time_posting_orders_chronologically_and_rejects_trailing_bytes() {
-        let src = b"src_tok_a";
+        let scope = test_scope(0x11);
+        let src = SourceToken([0x22; 32]);
         let k1 = KOID(1u128.to_be_bytes());
         let k2 = KOID(2u128.to_be_bytes());
-        let early = encode_time_posting_key(1, src, 100, &k2);
-        let late = encode_time_posting_key(1, src, 200, &k1);
+        let early_key = TemporalPostingKey {
+            generation: 1,
+            scope,
+            source_token: src,
+            observed_ms: 100,
+            koid: k2,
+        };
+        let late_key = TemporalPostingKey {
+            generation: 1,
+            scope,
+            source_token: src,
+            observed_ms: 200,
+            koid: k1,
+        };
+        let early = encode_time_posting_key(&early_key);
+        let late = encode_time_posting_key(&late_key);
         assert!(early < late, "BE64 timestamp must order lexicographically");
-        assert_eq!(
-            decode_time_posting_key(&early).unwrap(),
-            (1, src.to_vec(), 100, k2)
-        );
+        assert_eq!(decode_time_posting_key(&early).unwrap(), early_key);
+
         let mut bad = early.clone();
         bad.push(0);
         assert!(decode_time_posting_key(&bad).is_err());
@@ -149,8 +282,39 @@ mod tests {
     }
 
     #[test]
-    fn entity_normalization_trims_lowercases_dedups_and_drops_short() {
-        let got = normalize_entity_labels(["  Alice ", "ALICE", "ab", "  bob  ", ""]);
+    fn entity_posting_roundtrips_with_owner_scope_separation() {
+        let s1 = test_scope(0xAA);
+        let s2 = test_scope(0xBB);
+        let ent = EntityToken([0x33; 32]);
+        let k = KOID(9u128.to_be_bytes());
+        let key1 = EntityPostingKey {
+            generation: 2,
+            scope: s1,
+            entity_token: ent,
+            observed_ms: 500,
+            koid: k,
+        };
+        let key2 = EntityPostingKey {
+            generation: 2,
+            scope: s2,
+            entity_token: ent,
+            observed_ms: 500,
+            koid: k,
+        };
+        let enc1 = encode_entity_posting_key(&key1);
+        let enc2 = encode_entity_posting_key(&key2);
+        assert_ne!(
+            enc1, enc2,
+            "distinct owner scopes must never share a posting key"
+        );
+        assert_eq!(decode_entity_posting_key(&enc1).unwrap(), key1);
+    }
+
+    #[test]
+    fn entity_normalization_matches_context_pre_lowercase_unicode_length_rule() {
+        // U+0130 ('İ') + 'a' has 2 Unicode chars before lowercasing, but 3 after ('i' + U+0307 + 'a').
+        // context.rs checks `label.trim().chars().count() >= 3` before lowercasing, so it must be dropped.
+        let got = normalize_entity_labels(["  Alice ", "ALICE", "ab", "  bob  ", "", "\u{0130}a"]);
         assert_eq!(got, vec!["alice".to_string(), "bob".to_string()]);
     }
 }
