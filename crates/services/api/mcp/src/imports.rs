@@ -174,6 +174,221 @@ impl<'k> ImportSink<'k> {
         }
     }
 
+    /// Commit a batch of imported KOs using bounded atomic WAL batches (one fsync
+    /// per chunk instead of one per row). Returns `(wrote, same_or_held)`.
+    ///
+    /// Enforces both row (`256`) and encoded-byte (`2 MiB`) limits, preserves per-row
+    /// `idempotency_key` records in the same atomic batch, and never replays on
+    /// storage/WAL errors (`KError::Store` propagates immediately).
+    pub(crate) fn put_batch(
+        &self,
+        items: Vec<KnowledgeObject>,
+        source: &str,
+        note: &str,
+    ) -> KResult<(u64, u64)> {
+        const IMPORT_BATCH_MAX_ROWS: usize = 256;
+        const IMPORT_BATCH_MAX_BYTES: usize = 2 * 1024 * 1024;
+        let is_deterministic_err = |e: &KError| {
+            matches!(
+                e,
+                KError::InvalidObject(_)
+                    | KError::InvalidSchema(_)
+                    | KError::IdempotencyConflict(_)
+                    | KError::VersionConflict { .. }
+                    | KError::StaleVersion { .. }
+                    | KError::InvalidState { .. }
+                    | KError::NotFound(_)
+                    | KError::AccessDenied { .. }
+                    | KError::PropertyDenied { .. }
+            )
+        };
+        fn value_bytes(v: &aikoql_kernel::Value) -> usize {
+            match v {
+                aikoql_kernel::Value::Text(s) => s.len(),
+                aikoql_kernel::Value::Bytes(b) => b.len(),
+                aikoql_kernel::Value::List(xs) => xs.iter().map(value_bytes).sum::<usize>() + 8,
+                aikoql_kernel::Value::Map(m) => {
+                    m.iter()
+                        .map(|(k, v)| k.len() + value_bytes(v))
+                        .sum::<usize>()
+                        + 8
+                }
+                _ => 16,
+            }
+        }
+        let estimate_bytes = |ko: &KnowledgeObject| -> usize {
+            ko.metadata.type_name.len()
+                + ko.properties
+                    .iter()
+                    .map(|(k, v)| k.len() + value_bytes(v) + 16)
+                    .sum::<usize>()
+                + ko.relationships.len() * 64
+                + 128
+        };
+
+        let Some(grant) = &self.grant else {
+            let (mut wrote, mut same) = (0u64, 0u64);
+            for ko in items {
+                if self.put(ko, source, note)? {
+                    wrote += 1;
+                } else {
+                    same += 1;
+                }
+            }
+            return Ok((wrote, same));
+        };
+
+        let (mut wrote, mut same) = (0u64, 0u64);
+        let mut pending_kos: Vec<KnowledgeObject> = Vec::with_capacity(IMPORT_BATCH_MAX_ROWS);
+        let mut pending_reqs: Vec<RememberRequest> = Vec::with_capacity(IMPORT_BATCH_MAX_ROWS);
+        let mut seen_koids: HashSet<KOID> = HashSet::with_capacity(IMPORT_BATCH_MAX_ROWS);
+        let mut pending_bytes: usize = 0;
+
+        let flush = |pending_kos: &mut Vec<KnowledgeObject>,
+                     pending_reqs: &mut Vec<RememberRequest>,
+                     seen_koids: &mut HashSet<KOID>,
+                     pending_bytes: &mut usize,
+                     wrote: &mut u64,
+                     same: &mut u64|
+         -> KResult<()> {
+            if pending_reqs.is_empty() {
+                return Ok(());
+            }
+            let batch_reqs = std::mem::take(pending_reqs);
+            let batch_kos = std::mem::take(pending_kos);
+            seen_koids.clear();
+            *pending_bytes = 0;
+            let count = batch_reqs.len() as u64;
+            match self.kernel.remember_imported_batch(batch_reqs, grant) {
+                Ok(_) => {
+                    *wrote += count;
+                    Ok(())
+                }
+                Err(e) if is_deterministic_err(&e) => {
+                    tracing::warn!(error = %e, chunk = count, "deterministic error in import batch; isolating row-by-row");
+                    // Only deterministic validation/conflict errors isolate row-by-row;
+                    // storage/WAL failures propagate immediately above.
+                    for ko in batch_kos {
+                        if self.put(ko, source, note)? {
+                            *wrote += 1;
+                        } else {
+                            *same += 1;
+                        }
+                    }
+                    Ok(())
+                }
+                Err(e) => Err(e),
+            }
+        };
+
+        for ko in items {
+            let ctx = KnowledgeContext::from(self.subject.clone());
+            let head = self.kernel.get(ctx, &ko.koid).ok();
+            let provenance = ko
+                .metadata
+                .tags
+                .iter()
+                .any(|t| aikoql_kernel::knowledge::system_columns::is_provenance_tag(t));
+            if !provenance {
+                flush(
+                    &mut pending_kos,
+                    &mut pending_reqs,
+                    &mut seen_koids,
+                    &mut pending_bytes,
+                    &mut wrote,
+                    &mut same,
+                )?;
+                if self.put(ko, source, note)? {
+                    wrote += 1;
+                } else {
+                    same += 1;
+                }
+                continue;
+            }
+            if head
+                .as_ref()
+                .is_some_and(|h| !h.metadata.tags.iter().any(|t| t == "imported"))
+            {
+                eprintln!(
+                    "  Warning: row {} not imported: {}",
+                    ko.koid,
+                    aikoql_kernel::knowledge::system_columns::IMPORT_TARGET_REFUSED
+                );
+                self.held.lock().unwrap().push(ko.koid);
+                same += 1;
+                continue;
+            }
+            if let Some(h) = &head {
+                if h.properties == ko.properties
+                    && h.relationships == ko.relationships
+                    && h.security.acl == ko.security.acl
+                    && h.security.classification == ko.security.classification
+                {
+                    same += 1;
+                    continue;
+                }
+            }
+            let row_bytes = estimate_bytes(&ko);
+            if (!pending_reqs.is_empty() && pending_bytes + row_bytes > IMPORT_BATCH_MAX_BYTES)
+                || !seen_koids.insert(ko.koid)
+            {
+                flush(
+                    &mut pending_kos,
+                    &mut pending_reqs,
+                    &mut seen_koids,
+                    &mut pending_bytes,
+                    &mut wrote,
+                    &mut same,
+                )?;
+                seen_koids.insert(ko.koid);
+            }
+            let expected_version = Some(head.map(|h| h.version).unwrap_or(0));
+            let idem = format!(
+                "{source}-{}-{}-{}",
+                self.run_id,
+                ko.metadata.type_name,
+                ko.koid.to_hex()
+            );
+            let req = RememberRequest {
+                context: self.subject.clone().into(),
+                koid: Some(ko.koid),
+                expected_version,
+                idempotency_key: Some(idem),
+                metadata: ko.metadata.clone(),
+                properties: ko.properties.clone(),
+                semantic: None,
+                relationships: ko.relationships.clone(),
+                security: Some(ko.security.clone()),
+                extensions: ko.extensions.clone(),
+                origin: Origin::Human,
+                note: Some(note.into()),
+                referential_policy: ReferentialPolicy::Permissive,
+            };
+            pending_bytes += row_bytes;
+            pending_kos.push(ko);
+            pending_reqs.push(req);
+            if pending_reqs.len() >= IMPORT_BATCH_MAX_ROWS {
+                flush(
+                    &mut pending_kos,
+                    &mut pending_reqs,
+                    &mut seen_koids,
+                    &mut pending_bytes,
+                    &mut wrote,
+                    &mut same,
+                )?;
+            }
+        }
+        flush(
+            &mut pending_kos,
+            &mut pending_reqs,
+            &mut seen_koids,
+            &mut pending_bytes,
+            &mut wrote,
+            &mut same,
+        )?;
+        Ok((wrote, same))
+    }
+
     /// The rows this sink refused because their id holds an object it did not import.
     pub(crate) fn held(&self) -> Vec<KOID> {
         self.held.lock().unwrap().clone()

@@ -830,8 +830,8 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
     }
     let store = |objects: Vec<KnowledgeObject>, c: &str, prune: bool| -> Result<_, StoreErr> {
         let present: HashSet<KOID> = objects.iter().map(|o| o.koid).collect();
-        let (mut wrote, mut same) = (0u64, 0u64);
         let held_before = sink.held().len();
+        let mut prepared = Vec::with_capacity(objects.len());
         for mut ko in objects {
             ko.metadata.tags.push(tag.clone());
             // P1-5: allow least-privilege reads (reader/viewer) within the object's tenant;
@@ -852,22 +852,21 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
                 ko.security.classification = Some(cl.clone());
             }
             sort_edges(&mut ko);
-            match sink.put(ko, importer, "imported by source discovery") {
-                Ok(true) => wrote += 1,
-                Ok(false) => same += 1,
-                Err(e) => {
-                    let e = scrub(&e.to_string(), &conn);
-                    let held = (sink.held().len() - held_before) as u64;
-                    let reason = format!("failed after {} rows: {e}", wrote + same);
-                    return Err(StoreErr {
-                        reason,
-                        wrote,
-                        same: same.saturating_sub(held),
-                        held,
-                    });
-                }
-            }
+            prepared.push(ko);
         }
+        let (wrote, same) = sink
+            .put_batch(prepared, importer, "imported by source discovery")
+            .map_err(|e| {
+                let e = scrub(&e.to_string(), &conn);
+                let held = (sink.held().len() - held_before) as u64;
+                let reason = format!("failed during import: {e}");
+                StoreErr {
+                    reason,
+                    wrote: 0,
+                    same: 0,
+                    held,
+                }
+            })?;
         // a complete import of a keyed container is the whole picture of the source:
         // what is no longer there is retired (this also retires the content-keyed
         // twins an earlier import left behind)
