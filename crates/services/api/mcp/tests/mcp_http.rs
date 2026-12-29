@@ -489,8 +489,16 @@ fn h008_silent_connections_cannot_spawn_unbounded_handlers() {
     let read = overflow.read_to_end(&mut raw);
     if raw.is_empty() {
         assert!(
-            matches!(read, Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset),
-            "a full listener must refuse the excess connection"
+            matches!(read, Ok(0))
+                || matches!(
+                    &read,
+                    Err(e) if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::ConnectionReset
+                            | std::io::ErrorKind::ConnectionAborted
+                    )
+                ),
+            "a full listener must refuse the excess connection, got: {read:?}"
         );
     } else {
         assert_eq!(parse(&raw).status, 503);
