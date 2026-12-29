@@ -520,6 +520,35 @@ pub(crate) fn execute_pipeline(
     let mut join_execution = None;
     let mut aggregate_execution = None;
     let mut joined_pairs: Option<Vec<(KnowledgeObject, Option<KnowledgeObject>)>> = None;
+    let mut agg_left_mult: Option<Vec<usize>> = None;
+
+    const MAX_FEDERATED_JOIN_OUTPUT_ROWS: usize = 100_000;
+    const MAX_FEDERATED_JOIN_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
+    fn estimate_join_val_bytes(v: &aikoql_kernel::Value) -> usize {
+        match v {
+            aikoql_kernel::Value::Text(s) => s.len(),
+            aikoql_kernel::Value::Bytes(b) => b.len(),
+            aikoql_kernel::Value::List(xs) => {
+                xs.iter().map(estimate_join_val_bytes).sum::<usize>() + 8
+            }
+            aikoql_kernel::Value::Map(m) => {
+                m.iter()
+                    .map(|(k, v)| k.len() + estimate_join_val_bytes(v))
+                    .sum::<usize>()
+                    + 8
+            }
+            _ => 16,
+        }
+    }
+    fn estimate_join_ko_bytes(ko: &KnowledgeObject) -> usize {
+        ko.metadata.type_name.len()
+            + ko.properties
+                .iter()
+                .map(|(k, v)| k.len() + estimate_join_val_bytes(v) + 16)
+                .sum::<usize>()
+            + ko.relationships.len() * 64
+            + 128
+    }
 
     if let Some(IrOp::Join {
         right_type,
@@ -586,40 +615,118 @@ pub(crate) fn execute_pipeline(
             indexed.push(map);
         }
 
-        let mut pairs = Vec::new();
+        // Pre-flight exact join output cardinality with checked arithmetic BEFORE
+        // cloning any KnowledgeObject so skewed joins fail explicitly without OOM.
+        let is_left = matches!(kind, aikoql_kernel::ir::JoinKind::Left);
+        let mut total_pairs: usize = 0;
+        let mut mults: Vec<usize> = if agg_op.is_some() {
+            Vec::with_capacity(base_objects.len())
+        } else {
+            Vec::new()
+        };
         for l in &base_objects {
-            let mut matched = false;
+            let mut count: usize = 0;
             if let Some(key) = l.properties.get(on_left).and_then(join_value_key) {
-                for (side_idx, (_, rrows)) in sides.iter().enumerate() {
-                    if let Some(hits) = indexed[side_idx].get(&key) {
-                        for &ridx in hits {
-                            pairs.push((l.clone(), Some(rrows[ridx].clone())));
-                            matched = true;
-                        }
+                for map in &indexed {
+                    if let Some(hits) = map.get(&key) {
+                        count = count.checked_add(hits.len()).ok_or_else(|| {
+                            format!(
+                                "federated join refused: output cardinality overflowed (cap {MAX_FEDERATED_JOIN_OUTPUT_ROWS})"
+                            )
+                        })?;
                     }
                 }
             }
-            if !matched && matches!(kind, aikoql_kernel::ir::JoinKind::Left) {
-                pairs.push((l.clone(), None));
+            if count == 0 && is_left {
+                count = 1;
+            }
+            total_pairs = total_pairs.checked_add(count).ok_or_else(|| {
+                format!(
+                    "federated join refused: output cardinality overflowed (cap {MAX_FEDERATED_JOIN_OUTPUT_ROWS})"
+                )
+            })?;
+            if total_pairs > MAX_FEDERATED_JOIN_OUTPUT_ROWS {
+                return Err(format!(
+                    "federated join refused: output cardinality {total_pairs} exceeds cap {MAX_FEDERATED_JOIN_OUTPUT_ROWS} (skewed join fan-out)"
+                ));
+            }
+            if agg_op.is_some() {
+                mults.push(count);
             }
         }
-        joined_pairs = Some(pairs);
-        base_objects = Vec::new();
+
+        if agg_op.is_some() {
+            // Aggregation only reads left-side properties: avoid cloning any left or right KO.
+            agg_left_mult = Some(mults);
+        } else {
+            let mut pairs = Vec::with_capacity(total_pairs);
+            let mut output_bytes: usize = 0;
+            for l in &base_objects {
+                let lbytes = estimate_join_ko_bytes(l);
+                let mut matched = false;
+                if let Some(key) = l.properties.get(on_left).and_then(join_value_key) {
+                    for (side_idx, (_, rrows)) in sides.iter().enumerate() {
+                        if let Some(hits) = indexed[side_idx].get(&key) {
+                            for &ridx in hits {
+                                let pair_bytes =
+                                    lbytes.saturating_add(estimate_join_ko_bytes(&rrows[ridx]));
+                                output_bytes =
+                                    output_bytes.checked_add(pair_bytes).ok_or_else(|| {
+                                        format!(
+                                            "federated join refused: output bytes overflowed (cap {MAX_FEDERATED_JOIN_OUTPUT_BYTES})"
+                                        )
+                                    })?;
+                                if output_bytes > MAX_FEDERATED_JOIN_OUTPUT_BYTES {
+                                    return Err(format!(
+                                        "federated join refused: estimated output size {output_bytes} bytes exceeds cap {MAX_FEDERATED_JOIN_OUTPUT_BYTES}"
+                                    ));
+                                }
+                                pairs.push((l.clone(), Some(rrows[ridx].clone())));
+                                matched = true;
+                            }
+                        }
+                    }
+                }
+                if !matched && is_left {
+                    output_bytes = output_bytes.checked_add(lbytes).ok_or_else(|| {
+                        format!(
+                            "federated join refused: output bytes overflowed (cap {MAX_FEDERATED_JOIN_OUTPUT_BYTES})"
+                        )
+                    })?;
+                    if output_bytes > MAX_FEDERATED_JOIN_OUTPUT_BYTES {
+                        return Err(format!(
+                            "federated join refused: estimated output size {output_bytes} bytes exceeds cap {MAX_FEDERATED_JOIN_OUTPUT_BYTES}"
+                        ));
+                    }
+                    pairs.push((l.clone(), None));
+                }
+            }
+            joined_pairs = Some(pairs);
+            base_objects = Vec::new();
+        }
     }
 
     if let Some((keys, aggs)) = agg_op {
         aggregate_execution = Some("federated_exact");
-        let left_only: Vec<KnowledgeObject> = match joined_pairs.take() {
-            Some(pairs) => pairs.into_iter().map(|(l, _)| l).collect(),
-            None => base_objects,
+        let left_refs: Vec<&KnowledgeObject> = match agg_left_mult.take() {
+            Some(mults) => {
+                let mut refs = Vec::new();
+                for (ko, mult) in base_objects.iter().zip(mults) {
+                    for _ in 0..mult {
+                        refs.push(ko);
+                    }
+                }
+                refs
+            }
+            None => base_objects.iter().collect(),
         };
         let mut groups: Vec<(Vec<aikoql_kernel::Value>, Vec<&KnowledgeObject>)> = Vec::new();
         if keys.is_empty() {
-            groups.push((Vec::new(), left_only.iter().collect()));
+            groups.push((Vec::new(), left_refs));
         } else {
             let mut idx: std::collections::HashMap<String, usize> =
                 std::collections::HashMap::new();
-            for ko in &left_only {
+            for ko in left_refs {
                 let key: Vec<aikoql_kernel::Value> = keys
                     .iter()
                     .map(|col| {
@@ -1219,5 +1326,94 @@ mod tests {
             },
         );
         let _ = std::fs::remove_file(&db_custs);
+    }
+
+    #[test]
+    fn red_team_federated_skewed_join_is_refused_before_cloning() {
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        let pid = std::process::id();
+        let db_skew = std::env::temp_dir().join(format!("p01-fed-skew-{pid}.sqlite"));
+        let _ = std::fs::remove_file(&db_skew);
+        {
+            let c = rusqlite::Connection::open(&db_skew).unwrap();
+            c.execute_batch("CREATE TABLE r (id INTEGER PRIMARY KEY, dept TEXT);")
+                .unwrap();
+            let mut stmt = c
+                .prepare("INSERT INTO r (id, dept) VALUES (?1, 'SAME')")
+                .unwrap();
+            for i in 1..=500i64 {
+                stmt.execute([i]).unwrap();
+            }
+        }
+        let s_skew = sqlite_source("skewsrc", None);
+        with_test_sources(
+            vec![s_skew],
+            vec![("skewsrc".into(), conn(&db_skew))],
+            || {
+                crate::tools::tool_save_ontology(
+                    &k,
+                    &json!({
+                        "subject": "admin",
+                        "roles": ["admin"],
+                        "definition": {
+                            "namespace": "p01skew",
+                            "version": "1",
+                            "classes": [
+                                {"name": "SkewLeft", "properties": ["dept"]},
+                                {"name": "SkewRight", "properties": ["id", "dept"]}
+                            ],
+                            "property_defs": [
+                                {"name": "id", "type": "Int"},
+                                {"name": "dept", "type": "Text"}
+                            ],
+                            "mappings": [
+                                {
+                                    "source": "kernel",
+                                    "physical_type": "skew_left",
+                                    "class": "SkewLeft",
+                                    "property_map": {"dept": "dept"}
+                                },
+                                {
+                                    "source": "skewsrc",
+                                    "physical_type": "skewsrc:r",
+                                    "class": "SkewRight",
+                                    "identity": ["id"],
+                                    "storage": "federated",
+                                    "property_map": {"id": "id", "dept": "dept"}
+                                }
+                            ]
+                        }
+                    }),
+                )
+                .unwrap();
+                for _ in 0..500 {
+                    crate::tools::tool_remember(
+                        &k,
+                        &json!({
+                            "subject": "admin",
+                            "roles": ["admin"],
+                            "type_name": "skew_left",
+                            "properties": {"dept": "SAME"}
+                        }),
+                    )
+                    .unwrap();
+                }
+                let err = crate::tools::query::tool_aikoql(
+                    &k,
+                    &json!({
+                        "query": "MATCH SkewLeft JOIN SkewRight ON dept == dept RETURN *",
+                        "subject": "admin",
+                        "roles": ["admin"]
+                    }),
+                )
+                .expect_err("500x500 skewed join (250,000 pairs) must be refused");
+                assert!(
+                    err.contains("exceeds cap 100000 (skewed join fan-out)"),
+                    "unexpected error: {err}"
+                );
+            },
+        );
+        let _ = std::fs::remove_file(&db_skew);
     }
 }
