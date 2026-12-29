@@ -127,6 +127,9 @@ jobs:
           # CI-14: incremental debug artifacts roughly triple target/; a
           # cold CI build gains nothing from them.
           CARGO_INCREMENTAL: 0
+          # Keep glibc to one arena so short-lived Tantivy writer threads do not
+          # retain freed buffers and mask the real RSS leak check in embedded_indexes.
+          MALLOC_ARENA_MAX: 1
         # Fast regression net. Only pure measurement is skipped (SE-06
         # classification — the same skip list as the Windows check job's
         # table, so the regression net is identical on both OSes); every
