@@ -963,3 +963,9 @@ file = "crates/kernel/src/transaction/kernel/history_page.rs"
 line = 138
 text = "/// and every returned revision, decrypts, and masks each entry. Uses bounded"
 evidence = "history_page_matches_full_history_and_enforces_snapshot_isolation"
+
+[[claim]]
+file = "crates/kernel/src/transaction/kernel/memory_evidence/identity_ops.rs"
+line = 224
+text = "/// Loads each capacity key at most once, accumulates every insert/delete/replay in"
+evidence = "t01_thousand_inserts_in_one_batch_accumulate_exact_capacity"
