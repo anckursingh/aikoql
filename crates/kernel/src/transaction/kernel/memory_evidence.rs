@@ -10,12 +10,16 @@ mod identity;
 mod identity_ops;
 mod postings;
 mod scope;
+mod shadow;
 pub use assessment::{
     MemoryAssessmentPolicy, MemoryAssessmentQuery, MemoryAssessmentReference,
     MemoryAssessmentResult, MemoryCalibration, MemoryScoredEvidence, MemoryVerdict,
 };
 pub use backfill::{MemoryLexicalBackfill, MemoryLexicalBackfillQuery};
 pub use identity::{IndexPhase, MemoryRecordClass, OwnerCapacity, OwnerScope, ParityReport};
+pub use shadow::{
+    canonical_contribution_for_ko, IdentityLookupResult, ShadowIndexMeta, ShadowParityOutcome,
+};
 mod index;
 pub use context::{
     MemoryContextNode, MemoryContextQuery, MemoryContextRelation, MemoryContextResult,
