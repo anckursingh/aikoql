@@ -951,3 +951,9 @@ file = "crates/kernel/src/transaction/kernel.rs"
 line = 1244
 text = "    /// Pin the journal state for a bounded read that uses the standby's"
 evidence = "standby_bounded_read_waits_for_replicated_property_policy"
+
+[[claim]]
+file = "crates/kernel/src/transaction/kernel/history_page.rs"
+line = 4
+text = "//! random token from the platform CSPRNG stored in a bounded, process-local"
+evidence = "history_page_matches_full_history_and_enforces_snapshot_isolation"
