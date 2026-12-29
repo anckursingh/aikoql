@@ -1093,3 +1093,70 @@ fn native_memory_context_does_not_infer_order_between_equal_timestamps() {
     assert_eq!(result.nodes.len(), 2);
     assert_eq!(result.nodes[1].relation, MemoryContextRelation::SameTime);
 }
+
+#[test]
+fn alternating_subjects_keep_independent_index_cache_hits() {
+    let kernel = Kernel::open(
+        Arc::new(MemoryEngine::new()),
+        Arc::new(ManualClock::new(10_000)),
+        53,
+    )
+    .unwrap();
+    let alice = Subject::new("alice");
+    let bob = Subject::new("bob");
+    kernel
+        .append_memory_evidence(
+            alice.clone(),
+            "alice-batch",
+            vec![evidence_record(
+                "alice-s",
+                "quarterly budget forecast for alpha",
+                Some("ev-a1"),
+                100,
+            )],
+        )
+        .unwrap();
+    kernel
+        .append_memory_evidence(
+            bob.clone(),
+            "bob-batch",
+            vec![evidence_record(
+                "bob-s",
+                "quarterly budget forecast for beta",
+                Some("ev-b1"),
+                101,
+            )],
+        )
+        .unwrap();
+    let q = MemoryEvidenceQuery {
+        text: "quarterly budget forecast".into(),
+        limit: 5,
+        ..Default::default()
+    };
+
+    // First query for each subject builds its own cache entry (miss, miss).
+    let a1 = kernel
+        .search_memory_evidence_with_diagnostics(alice.clone(), &q)
+        .unwrap();
+    let b1 = kernel
+        .search_memory_evidence_with_diagnostics(bob.clone(), &q)
+        .unwrap();
+    assert!(!a1.diagnostics.cache_hit);
+    assert!(!b1.diagnostics.cache_hit);
+    assert_eq!(a1.sources.len(), 1);
+    assert_eq!(a1.sources[0].source_id, "alice-s");
+    assert_eq!(b1.sources.len(), 1);
+    assert_eq!(b1.sources[0].source_id, "bob-s");
+
+    // Alternating back (A, B, A, B) must HIT the multi-subject LRU cache every time.
+    let a2 = kernel
+        .search_memory_evidence_with_diagnostics(alice.clone(), &q)
+        .unwrap();
+    let b2 = kernel
+        .search_memory_evidence_with_diagnostics(bob.clone(), &q)
+        .unwrap();
+    assert!(a2.diagnostics.cache_hit, "alice must not be evicted by bob");
+    assert!(b2.diagnostics.cache_hit, "bob must not be evicted by alice");
+    assert_eq!(a2.sources[0].source_id, "alice-s");
+    assert_eq!(b2.sources[0].source_id, "bob-s");
+}
