@@ -297,6 +297,19 @@ pub struct WritePathStats {
     pub compact_state_lock_hold_ns: u64,
     pub compact_io_ns: u64,
     pub compact_publish_ns: u64,
+    /// P2-12 (LLD §7) — compaction rewrite accounting: input bytes captured
+    /// from manifest metadata by level, committed live/archive output bytes,
+    /// discarded staged bytes, and outcome partition counters.
+    pub compact_input_l0_bytes: u64,
+    pub compact_input_l1_bytes: u64,
+    pub compact_live_bytes: u64,
+    pub compact_archive_bytes: u64,
+    pub compact_discard_bytes: u64,
+    pub compact_attempts: u64,
+    pub compact_outputs_committed: u64,
+    pub compact_outputs_stale: u64,
+    pub compact_outputs_failed: u64,
+    pub compact_outputs_noop: u64,
 }
 
 /// The live write-path counters.
@@ -331,6 +344,17 @@ pub(crate) struct WriteStats {
     pub(crate) compact_state_lock_hold_ns: AtomicU64,
     pub(crate) compact_io_ns: AtomicU64,
     pub(crate) compact_publish_ns: AtomicU64,
+    /// P2-12 (LLD §7) — compaction rewrite accounting counters.
+    pub(crate) compact_input_l0_bytes: AtomicU64,
+    pub(crate) compact_input_l1_bytes: AtomicU64,
+    pub(crate) compact_live_bytes: AtomicU64,
+    pub(crate) compact_archive_bytes: AtomicU64,
+    pub(crate) compact_discard_bytes: AtomicU64,
+    pub(crate) compact_attempts: AtomicU64,
+    pub(crate) compact_outputs_committed: AtomicU64,
+    pub(crate) compact_outputs_stale: AtomicU64,
+    pub(crate) compact_outputs_failed: AtomicU64,
+    pub(crate) compact_outputs_noop: AtomicU64,
     /// P3-M8 — the failed background merge's error text (None = none yet).
     /// Not in the Copy snapshot — the admin reads it via `Db::last_compaction_error`.
     pub(crate) compaction_error: std::sync::Mutex<Option<String>>,
@@ -369,6 +393,16 @@ impl WriteStats {
             compact_state_lock_hold_ns: self.compact_state_lock_hold_ns.load(Ordering::Relaxed),
             compact_io_ns: self.compact_io_ns.load(Ordering::Relaxed),
             compact_publish_ns: self.compact_publish_ns.load(Ordering::Relaxed),
+            compact_input_l0_bytes: self.compact_input_l0_bytes.load(Ordering::Relaxed),
+            compact_input_l1_bytes: self.compact_input_l1_bytes.load(Ordering::Relaxed),
+            compact_live_bytes: self.compact_live_bytes.load(Ordering::Relaxed),
+            compact_archive_bytes: self.compact_archive_bytes.load(Ordering::Relaxed),
+            compact_discard_bytes: self.compact_discard_bytes.load(Ordering::Relaxed),
+            compact_attempts: self.compact_attempts.load(Ordering::Relaxed),
+            compact_outputs_committed: self.compact_outputs_committed.load(Ordering::Relaxed),
+            compact_outputs_stale: self.compact_outputs_stale.load(Ordering::Relaxed),
+            compact_outputs_failed: self.compact_outputs_failed.load(Ordering::Relaxed),
+            compact_outputs_noop: self.compact_outputs_noop.load(Ordering::Relaxed),
         }
     }
 }

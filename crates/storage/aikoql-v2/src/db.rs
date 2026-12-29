@@ -2974,12 +2974,91 @@ fn compact_impl(
 ) -> Result<CompactStats, FormatError> {
     let compact_t = Instant::now();
 
+    enum CompactOutcome {
+        Failed,
+        Noop,
+        Stale,
+        Committed,
+    }
+    struct CompactAttemptGuard<'a> {
+        wstats: &'a WriteStats,
+        input_l0_bytes: u64,
+        input_l1_bytes: u64,
+        live_bytes: u64,
+        archive_bytes: u64,
+        outcome: CompactOutcome,
+    }
+    impl Drop for CompactAttemptGuard<'_> {
+        fn drop(&mut self) {
+            self.wstats.compact_attempts.fetch_add(1, Ordering::Relaxed);
+            self.wstats
+                .compact_input_l0_bytes
+                .fetch_add(self.input_l0_bytes, Ordering::Relaxed);
+            self.wstats
+                .compact_input_l1_bytes
+                .fetch_add(self.input_l1_bytes, Ordering::Relaxed);
+            match self.outcome {
+                CompactOutcome::Committed => {
+                    self.wstats
+                        .compact_outputs_committed
+                        .fetch_add(1, Ordering::Relaxed);
+                    self.wstats
+                        .compact_live_bytes
+                        .fetch_add(self.live_bytes, Ordering::Relaxed);
+                    self.wstats
+                        .compact_archive_bytes
+                        .fetch_add(self.archive_bytes, Ordering::Relaxed);
+                }
+                CompactOutcome::Stale => {
+                    self.wstats
+                        .compact_outputs_stale
+                        .fetch_add(1, Ordering::Relaxed);
+                    self.wstats.compact_discard_bytes.fetch_add(
+                        self.live_bytes.saturating_add(self.archive_bytes),
+                        Ordering::Relaxed,
+                    );
+                }
+                CompactOutcome::Failed => {
+                    self.wstats
+                        .compact_outputs_failed
+                        .fetch_add(1, Ordering::Relaxed);
+                    self.wstats.compact_discard_bytes.fetch_add(
+                        self.live_bytes.saturating_add(self.archive_bytes),
+                        Ordering::Relaxed,
+                    );
+                }
+                CompactOutcome::Noop => {
+                    self.wstats
+                        .compact_outputs_noop
+                        .fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+    let mut attempt = CompactAttemptGuard {
+        wstats,
+        input_l0_bytes: 0,
+        input_l1_bytes: 0,
+        live_bytes: 0,
+        archive_bytes: 0,
+        outcome: CompactOutcome::Failed,
+    };
+
     // ---- phase A — the short capture lock -------------------------------
     let a_t = Instant::now();
     let (inputs, generation, staging, next_id) = {
         let st = state.read().unwrap();
         if st.segments.is_empty() {
+            attempt.outcome = CompactOutcome::Noop;
             return Ok(CompactStats::default());
+        }
+        // P2-12 (LLD §7): accumulate input bytes from in-memory manifest records (no file I/O).
+        for rec in &st.segment_records {
+            if rec.level == 0 {
+                attempt.input_l0_bytes = attempt.input_l0_bytes.saturating_add(rec.file_size);
+            } else {
+                attempt.input_l1_bytes = attempt.input_l1_bytes.saturating_add(rec.file_size);
+            }
         }
         let staging = staging_dir(&config.dir);
         std::fs::create_dir_all(&staging).map_err(|e| {
@@ -3021,6 +3100,21 @@ fn compact_impl(
         policy,
         &attach,
     )?;
+    // P2-12 (LLD §7): finalized live file sizes come straight from merge() (no extra I/O);
+    // archive staging sizes come from metadata when any archive chunk was emitted.
+    for chunk in &chunks {
+        attempt.live_bytes = attempt.live_bytes.saturating_add((chunk.1).1);
+    }
+    let staged_archive_dir = staging.join("archive");
+    if staged_archive_dir.is_dir() {
+        if let Ok(rd) = std::fs::read_dir(&staged_archive_dir) {
+            for ent in rd.flatten() {
+                if let Ok(meta) = ent.metadata() {
+                    attempt.archive_bytes = attempt.archive_bytes.saturating_add(meta.len());
+                }
+            }
+        }
+    }
     crash_park("AIKOQL_V2_COMPACT_PARK", &config.dir, "after_segment");
     let io = b_t.elapsed().as_nanos() as u64;
 
@@ -3040,6 +3134,7 @@ fn compact_impl(
             .compact_total_ns
             .fetch_add(compact_t.elapsed().as_nanos() as u64, Ordering::Relaxed);
         wstats.compact_io_ns.fetch_add(io, Ordering::Relaxed);
+        attempt.outcome = CompactOutcome::Stale;
         let mut stats = stats;
         stats.stale = true;
         return Ok(stats);
@@ -3256,6 +3351,7 @@ fn compact_impl(
         &config.dir.join("CURRENT"),
         &Current::new(FORMAT_VERSION, st.generation),
     )?;
+    attempt.outcome = CompactOutcome::Committed;
     crash_park("AIKOQL_V2_PLACE_PARK", &config.dir, "FAIL_AFTER_PUBLISH");
     crash_park("AIKOQL_V2_COMPACT_PARK", &config.dir, "after_current");
 
