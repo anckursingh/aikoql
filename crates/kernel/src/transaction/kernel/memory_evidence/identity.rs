@@ -90,13 +90,7 @@ impl OwnerScope {
     }
 }
 
-/// Opaque persisted owner scope (116-01): carries only a key version and a
-/// domain-separated 32-byte token — never raw tenant or owner names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct PersistedOwnerScope {
-    pub key_version: u32,
-    pub owner_token: [u8; 32],
-}
+pub use super::scope::PersistedOwnerScope;
 
 /// Incrementally maintained per-owner, per-class capacity value (`mc/`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

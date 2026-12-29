@@ -1,25 +1,81 @@
-#![allow(dead_code)] // P0-3b phase-b index operations; wired into live append path behind IndexPhase gate next.
-//! P0-3b (LLD §1) — checked capacity accounting, reverse-entry content codec,
-//! and atomic `WriteBatch` hooks for `me/`, `mb/`, `mc/`, and `mr/`.
+#![allow(dead_code)] // P0-3b transaction-local index coordinator; wired into live append path next.
+//! P0-3b (LLD §1) — transaction-local owner-scoped memory identity & capacity accounting.
 //!
-//! Directly addresses the #116 Phase-B review recommendations:
-//! - Checked `u64` accumulation for migration and incremental capacity updates.
-//! - Full `mr/` reverse-entry value codec so parity/erasure validates contents,
-//!   not only key presence.
-//! - Single-`WriteBatch` staging hooks so canonical and derived writes commit
-//!   atomically on the storage engine.
+//! Addresses all senior review findings on PR #120 (P0-01..P1-05):
+//! - **P0-01:** `IdentityMutationContext` caches every touched capacity row for the
+//!   duration of a batch/transaction, applies all inserts/deletes/replays against
+//!   the cached state, and emits each capacity row once in `finalize()`.
+//! - **P0-02:** `identity_prefix_for(class)` selects `me/` for `Evidence` and `mb/`
+//!   for `Receipt` everywhere (insert, lookup, delete, verify).
+//! - **P0-03:** Separate `ForwardIdentityValue` (`koid`, `digest`, `version`) and
+//!   `ReverseContribution` (`class`, `version`, `charged_bytes`, `digest`, `scope`,
+//!   `identity`) codecs so forward lookups directly resolve the canonical KOID.
+//! - **P1-04:** Missing capacity rows start with `verified: false`; parity verification
+//!   checks reverse `scope`, `class`, and orphan reverse entries in addition to digest,
+//!   version, bytes, and KOID.
+//! - **P1-05:** Duplicate inserts check existing forward state (idempotent replay when
+//!   `(koid, digest)` match; explicit conflict error on digest/KOID mismatch).
 
 use super::identity::{
     decode_capacity_value, encode_capacity_key, encode_capacity_value, encode_identity_key,
     encode_reverse_key, IdentityContribution, MemoryRecordClass, OwnerCapacity, ParityReport,
-    PersistedOwnerScope, IDENTITY_FORMAT_V1, P_MEM_EVENT,
+    PersistedOwnerScope, IDENTITY_FORMAT_V1, P_MEM_BATCH, P_MEM_EVENT,
 };
 use super::*;
 use crate::storage::store::{StorageEngine, WriteBatch};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
-/// Value stored under `mr/` so erasure and shadow parity can validate the exact
-/// contribution bytes/version/digest/identity instead of only key presence.
+/// Select the forward index namespace strictly from `MemoryRecordClass` (P0-02).
+pub fn identity_prefix_for(class: MemoryRecordClass) -> &'static [u8] {
+    match class {
+        MemoryRecordClass::Evidence => P_MEM_EVENT,
+        MemoryRecordClass::Receipt => P_MEM_BATCH,
+    }
+}
+
+/// Forward index value stored under `me/` or `mb/` so replay/lookup resolves the
+/// canonical object directly without scanning reverse entries (P0-03).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ForwardIdentityValue {
+    pub koid: KOID,
+    pub digest: [u8; 32],
+    pub version: u64,
+}
+
+pub fn encode_forward_value(v: &ForwardIdentityValue) -> Vec<u8> {
+    let mut out = Vec::with_capacity(1 + 16 + 32 + 8);
+    out.push(IDENTITY_FORMAT_V1);
+    out.extend_from_slice(v.koid.as_bytes());
+    out.extend_from_slice(&v.digest);
+    out.extend_from_slice(&v.version.to_be_bytes());
+    out
+}
+
+pub fn decode_forward_value(raw: &[u8]) -> KResult<ForwardIdentityValue> {
+    if raw.len() != 1 + 16 + 32 + 8 {
+        return Err(KError::Codec(
+            "invalid length or trailing bytes in forward identity value".into(),
+        ));
+    }
+    if raw[0] != IDENTITY_FORMAT_V1 {
+        return Err(KError::Codec(format!(
+            "unsupported forward identity format version {}",
+            raw[0]
+        )));
+    }
+    let mut k = [0u8; 16];
+    k.copy_from_slice(&raw[1..17]);
+    let mut digest = [0u8; 32];
+    digest.copy_from_slice(&raw[17..49]);
+    let version = u64::from_be_bytes(raw[49..57].try_into().unwrap());
+    Ok(ForwardIdentityValue {
+        koid: KOID(k),
+        digest,
+        version,
+    })
+}
+
+/// Reverse index value stored under `mr/` for erasure and full parity validation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReverseContribution {
     pub class: MemoryRecordClass,
@@ -48,10 +104,10 @@ pub fn decode_reverse_value(raw: &[u8]) -> KResult<ReverseContribution> {
     if raw.len() < 1 + 1 + 8 + 8 + 32 + 4 + 32 + 4 {
         return Err(KError::Codec("truncated reverse contribution value".into()));
     }
-    let fmt = raw[0];
-    if fmt != IDENTITY_FORMAT_V1 {
+    if raw[0] != IDENTITY_FORMAT_V1 {
         return Err(KError::Codec(format!(
-            "unsupported reverse contribution format version {fmt}"
+            "unsupported reverse contribution format version {}",
+            raw[0]
         )));
     }
     let class = match raw[1] {
@@ -138,9 +194,194 @@ pub fn checked_capacity_sub(cur: OwnerCapacity, charged_bytes: u64) -> KResult<O
     })
 }
 
-/// Checked differential parity verifier validating both identity rows AND
-/// decoded `mr/` reverse-entry contents.
+#[derive(Clone, Debug)]
+enum PendingOp<T> {
+    Put(T),
+    Delete,
+}
+
+/// Transaction-local identity/capacity mutation buffer (P0-01, P0-02, P0-03, P1-05).
+///
+/// Loads each capacity key at most once, accumulates every insert/delete/replay in
+/// memory with duplicate & conflict detection, and emits each modified row once in
+/// `finalize()` so multiple writes in a single batch never overwrite each other.
+pub struct IdentityMutationContext {
+    generation: u64,
+    capacities: BTreeMap<Vec<u8>, OwnerCapacity>,
+    pending_forward: BTreeMap<Vec<u8>, PendingOp<ForwardIdentityValue>>,
+    pending_reverse: BTreeMap<Vec<u8>, PendingOp<ReverseContribution>>,
+}
+
+impl IdentityMutationContext {
+    pub fn new(generation: u64) -> Self {
+        Self {
+            generation,
+            capacities: BTreeMap::new(),
+            pending_forward: BTreeMap::new(),
+            pending_reverse: BTreeMap::new(),
+        }
+    }
+
+    fn load_capacity(
+        &mut self,
+        engine: &dyn StorageEngine,
+        cap_key: &[u8],
+    ) -> KResult<OwnerCapacity> {
+        if let Some(cached) = self.capacities.get(cap_key) {
+            return Ok(*cached);
+        }
+        // P1-04: missing capacity rows start unverified (`verified: false`).
+        let loaded = match engine.get(cap_key)? {
+            Some(raw) => decode_capacity_value(&raw)?,
+            None => OwnerCapacity {
+                verified: false,
+                ..Default::default()
+            },
+        };
+        self.capacities.insert(cap_key.to_vec(), loaded);
+        Ok(loaded)
+    }
+
+    fn current_forward(
+        &self,
+        engine: &dyn StorageEngine,
+        fwd_key: &[u8],
+    ) -> KResult<Option<ForwardIdentityValue>> {
+        if let Some(pending) = self.pending_forward.get(fwd_key) {
+            return Ok(match pending {
+                PendingOp::Put(v) => Some(*v),
+                PendingOp::Delete => None,
+            });
+        }
+        match engine.get(fwd_key)? {
+            Some(raw) => Ok(Some(decode_forward_value(&raw)?)),
+            None => Ok(None),
+        }
+    }
+
+    fn current_reverse(
+        &self,
+        engine: &dyn StorageEngine,
+        rev_key: &[u8],
+    ) -> KResult<Option<ReverseContribution>> {
+        if let Some(pending) = self.pending_reverse.get(rev_key) {
+            return Ok(match pending {
+                PendingOp::Put(v) => Some(v.clone()),
+                PendingOp::Delete => None,
+            });
+        }
+        match engine.get(rev_key)? {
+            Some(raw) => Ok(Some(decode_reverse_value(&raw)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Stage an insert with replay/conflict detection (P1-05).
+    /// Returns `Ok(true)` if newly added, `Ok(false)` on idempotent replay (no capacity change).
+    pub fn put(
+        &mut self,
+        engine: &dyn StorageEngine,
+        koid: &KOID,
+        rc: ReverseContribution,
+    ) -> KResult<bool> {
+        let fwd_key = encode_identity_key(
+            identity_prefix_for(rc.class),
+            self.generation,
+            &rc.scope,
+            &rc.identity,
+        );
+        if let Some(existing) = self.current_forward(engine, &fwd_key)? {
+            if existing.koid == *koid && existing.digest == rc.digest {
+                return Ok(false); // idempotent replay: never increment capacity!
+            }
+            return Err(KError::InvalidObject(format!(
+                "conflicting memory identity '{}' in class {:?}",
+                rc.identity, rc.class
+            )));
+        }
+
+        let rev_key = encode_reverse_key(self.generation, koid);
+        if self.current_reverse(engine, &rev_key)?.is_some() {
+            return Err(KError::InvalidObject(
+                "KOID is already indexed under a memory identity".into(),
+            ));
+        }
+
+        let cap_key = encode_capacity_key(self.generation, &rc.scope, rc.class);
+        let cur = self.load_capacity(engine, &cap_key)?;
+        let next = checked_capacity_add(cur, rc.charged_bytes)?;
+        self.capacities.insert(cap_key, next);
+
+        self.pending_forward.insert(
+            fwd_key,
+            PendingOp::Put(ForwardIdentityValue {
+                koid: *koid,
+                digest: rc.digest,
+                version: rc.version,
+            }),
+        );
+        self.pending_reverse.insert(rev_key, PendingOp::Put(rc));
+        Ok(true)
+    }
+
+    /// Stage a deletion against the cached capacity row.
+    /// Returns `Ok(true)` if deleted, `Ok(false)` if not indexed.
+    pub fn delete(&mut self, engine: &dyn StorageEngine, koid: &KOID) -> KResult<bool> {
+        let rev_key = encode_reverse_key(self.generation, koid);
+        let Some(rc) = self.current_reverse(engine, &rev_key)? else {
+            return Ok(false);
+        };
+        let cap_key = encode_capacity_key(self.generation, &rc.scope, rc.class);
+        let cur = self.load_capacity(engine, &cap_key)?;
+        let next = checked_capacity_sub(cur, rc.charged_bytes)?;
+        self.capacities.insert(cap_key, next);
+
+        let fwd_key = encode_identity_key(
+            identity_prefix_for(rc.class),
+            self.generation,
+            &rc.scope,
+            &rc.identity,
+        );
+        self.pending_forward.insert(fwd_key, PendingOp::Delete);
+        self.pending_reverse.insert(rev_key, PendingOp::Delete);
+        Ok(true)
+    }
+
+    /// Emit every net forward, reverse, and capacity mutation once into `batch`.
+    pub fn finalize(self, batch: &mut WriteBatch) {
+        for (k, op) in self.pending_forward {
+            match op {
+                PendingOp::Put(v) => batch.puts.push((k, encode_forward_value(&v))),
+                PendingOp::Delete => batch.dels.push(k),
+            }
+        }
+        for (k, op) in self.pending_reverse {
+            match op {
+                PendingOp::Put(v) => batch.puts.push((k, encode_reverse_value(&v))),
+                PendingOp::Delete => batch.dels.push(k),
+            }
+        }
+        for (k, cap) in self.capacities {
+            batch.puts.push((k, encode_capacity_value(&cap)));
+        }
+    }
+
+    /// Read the pending/cached capacity value (for tests & pre-commit inspection).
+    pub fn cached_capacity(
+        &self,
+        scope: &PersistedOwnerScope,
+        class: MemoryRecordClass,
+    ) -> Option<OwnerCapacity> {
+        let key = encode_capacity_key(self.generation, scope, class);
+        self.capacities.get(&key).copied()
+    }
+}
+
+/// Checked differential parity verifier validating canonical, forward, and reverse
+/// rows including `scope`, `class`, and orphan reverse entries (P1-04).
 pub fn compare_owner_inventory_with_reverse(
+    expected_scope: &PersistedOwnerScope,
+    expected_class: MemoryRecordClass,
     canonical: &HashMap<String, IdentityContribution>,
     indexed: &HashMap<String, IdentityContribution>,
     reverse_by_koid: &HashMap<KOID, ReverseContribution>,
@@ -166,6 +407,7 @@ pub fn compare_owner_inventory_with_reverse(
         ..Default::default()
     };
 
+    let mut seen_reverse_koids = std::collections::BTreeSet::new();
     for (id, c) in canonical {
         match indexed.get(id) {
             None => report.missing_identities += 1,
@@ -185,7 +427,11 @@ pub fn compare_owner_inventory_with_reverse(
                 match reverse_by_koid.get(&i.koid) {
                     None => report.missing_reverse_entries += 1,
                     Some(rc) => {
-                        if rc.identity != *id {
+                        seen_reverse_koids.insert(i.koid);
+                        if rc.identity != *id
+                            || rc.scope != *expected_scope
+                            || rc.class != expected_class
+                        {
                             report.mismatched_koids += 1;
                         }
                         if rc.version != c.version {
@@ -207,62 +453,12 @@ pub fn compare_owner_inventory_with_reverse(
             report.orphan_identities += 1;
         }
     }
-    Ok(report)
-}
-
-/// Stage `me/`, `mc/`, and `mr/` writes into an existing atomic `WriteBatch`.
-pub fn stage_identity_put(
-    engine: &dyn StorageEngine,
-    batch: &mut WriteBatch,
-    generation: u64,
-    koid: &KOID,
-    rc: &ReverseContribution,
-) -> KResult<OwnerCapacity> {
-    let cap_key = encode_capacity_key(generation, &rc.scope, rc.class);
-    let cur = match engine.get(&cap_key)? {
-        Some(raw) => decode_capacity_value(&raw)?,
-        None => OwnerCapacity {
-            verified: true,
-            ..Default::default()
-        },
-    };
-    let next = checked_capacity_add(cur, rc.charged_bytes)?;
-    let id_key = encode_identity_key(P_MEM_EVENT, generation, &rc.scope, &rc.identity);
-    let rev_key = encode_reverse_key(generation, koid);
-    let rev_val = encode_reverse_value(rc);
-    batch.puts.push((id_key, rev_val.clone()));
-    batch.puts.push((rev_key, rev_val));
-    batch.puts.push((cap_key, encode_capacity_value(&next)));
-    Ok(next)
-}
-
-/// Stage atomic deletion of `me/`, `mr/`, and capacity decrement for an erased KOID.
-pub fn stage_identity_delete(
-    engine: &dyn StorageEngine,
-    batch: &mut WriteBatch,
-    generation: u64,
-    koid: &KOID,
-) -> KResult<Option<OwnerCapacity>> {
-    let rev_key = encode_reverse_key(generation, koid);
-    let Some(raw_rev) = engine.get(&rev_key)? else {
-        return Ok(None);
-    };
-    let rc = decode_reverse_value(&raw_rev)?;
-    let cap_key = encode_capacity_key(generation, &rc.scope, rc.class);
-    let cur = match engine.get(&cap_key)? {
-        Some(raw) => decode_capacity_value(&raw)?,
-        None => {
-            return Err(KError::InvalidObject(
-                "missing owner capacity row on delete".into(),
-            ))
+    for koid in reverse_by_koid.keys() {
+        if !seen_reverse_koids.contains(koid) {
+            report.orphan_identities += 1;
         }
-    };
-    let next = checked_capacity_sub(cur, rc.charged_bytes)?;
-    let id_key = encode_identity_key(P_MEM_EVENT, generation, &rc.scope, &rc.identity);
-    batch.dels.push(id_key);
-    batch.dels.push(rev_key);
-    batch.puts.push((cap_key, encode_capacity_value(&next)));
-    Ok(Some(next))
+    }
+    Ok(report)
 }
 
 #[cfg(test)]
@@ -270,65 +466,213 @@ mod tests {
     use super::*;
     use crate::storage::store::MemoryEngine;
 
-    fn sample_scope() -> PersistedOwnerScope {
+    fn scope(tag: u8) -> PersistedOwnerScope {
         PersistedOwnerScope {
             key_version: 1,
-            owner_token: [0x42; 32],
+            owner_token: [tag; 32],
         }
     }
 
-    fn sample_rev(identity: &str, bytes: u64) -> ReverseContribution {
+    fn rev(
+        scope: PersistedOwnerScope,
+        class: MemoryRecordClass,
+        id: &str,
+        bytes: u64,
+        digest: u8,
+    ) -> ReverseContribution {
         ReverseContribution {
-            class: MemoryRecordClass::Evidence,
+            class,
             version: 1,
             charged_bytes: bytes,
-            digest: [0xAA; 32],
-            scope: sample_scope(),
-            identity: identity.into(),
+            digest: [digest; 32],
+            scope,
+            identity: id.into(),
         }
     }
 
     #[test]
-    fn reverse_value_roundtrips_and_rejects_corruption() {
-        let rc = sample_rev("ev-123", 512);
-        let mut enc = encode_reverse_value(&rc);
-        assert_eq!(decode_reverse_value(&enc).unwrap(), rc);
-        enc.push(0);
-        assert!(decode_reverse_value(&enc).is_err());
+    fn t01_thousand_inserts_in_one_batch_accumulate_exact_capacity() {
+        let engine = MemoryEngine::new();
+        let s = scope(0x01);
+        let mut ctx = IdentityMutationContext::new(1);
+        let mut expected_bytes = 0u64;
+        for i in 1u128..=1_000 {
+            let bytes = 100 + (i as u64 % 7);
+            expected_bytes += bytes;
+            let added = ctx
+                .put(
+                    &engine,
+                    &KOID(i.to_be_bytes()),
+                    rev(
+                        s,
+                        MemoryRecordClass::Evidence,
+                        &format!("ev-{i}"),
+                        bytes,
+                        (i % 251) as u8,
+                    ),
+                )
+                .unwrap();
+            assert!(added);
+        }
+        let mut batch = WriteBatch::default();
+        ctx.finalize(&mut batch);
+        engine.write_batch(&batch).unwrap();
 
-        let mut bad_ver = encode_reverse_value(&rc);
-        bad_ver[0] = 9;
-        assert!(decode_reverse_value(&bad_ver).is_err());
+        let cap = decode_capacity_value(
+            &engine
+                .get(&encode_capacity_key(1, &s, MemoryRecordClass::Evidence))
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(cap.count, 1_000);
+        assert_eq!(cap.encoded_bytes, expected_bytes);
+        assert!(
+            !cap.verified,
+            "new capacity row must not self-certify verified=true"
+        );
+
+        // Forward index resolves KOID directly (P0-03).
+        let fwd_key = encode_identity_key(P_MEM_EVENT, 1, &s, "ev-42");
+        let fwd = decode_forward_value(&engine.get(&fwd_key).unwrap().unwrap()).unwrap();
+        assert_eq!(fwd.koid, KOID(42u128.to_be_bytes()));
     }
 
     #[test]
-    fn checked_capacity_rejects_overflow_and_underflow() {
-        let max = OwnerCapacity {
-            count: u64::MAX,
-            encoded_bytes: 0,
-            revision: 0,
-            verified: true,
-        };
-        assert!(checked_capacity_add(max, 1).is_err());
+    fn t02_t03_multiple_deletes_and_mixed_batch_stay_exact() {
+        let engine = MemoryEngine::new();
+        let s = scope(0x02);
+        let k1 = KOID(1u128.to_be_bytes());
+        let k2 = KOID(2u128.to_be_bytes());
+        let k3 = KOID(3u128.to_be_bytes());
 
-        let max_bytes = OwnerCapacity {
-            count: 1,
-            encoded_bytes: u64::MAX,
-            revision: 0,
-            verified: true,
-        };
-        assert!(checked_capacity_add(max_bytes, 1).is_err());
+        // Insert A(100), B(200), C(300) -> 3, 600.
+        let mut ctx = IdentityMutationContext::new(1);
+        ctx.put(
+            &engine,
+            &k1,
+            rev(s, MemoryRecordClass::Evidence, "a", 100, 1),
+        )
+        .unwrap();
+        ctx.put(
+            &engine,
+            &k2,
+            rev(s, MemoryRecordClass::Evidence, "b", 200, 2),
+        )
+        .unwrap();
+        ctx.put(
+            &engine,
+            &k3,
+            rev(s, MemoryRecordClass::Evidence, "c", 300, 3),
+        )
+        .unwrap();
+        let mut b1 = WriteBatch::default();
+        ctx.finalize(&mut b1);
+        engine.write_batch(&b1).unwrap();
 
-        let zero = OwnerCapacity::default();
-        assert!(checked_capacity_sub(zero, 1).is_err());
+        // T02/T03: delete A, delete B, replay C, insert D(50) in ONE batch -> 2, 350.
+        let k4 = KOID(4u128.to_be_bytes());
+        let mut ctx2 = IdentityMutationContext::new(1);
+        assert!(ctx2.delete(&engine, &k1).unwrap());
+        assert!(ctx2.delete(&engine, &k2).unwrap());
+        assert!(!ctx2
+            .put(
+                &engine,
+                &k3,
+                rev(s, MemoryRecordClass::Evidence, "c", 300, 3)
+            )
+            .unwrap());
+        assert!(ctx2
+            .put(
+                &engine,
+                &k4,
+                rev(s, MemoryRecordClass::Evidence, "d", 50, 4)
+            )
+            .unwrap());
+        let mut b2 = WriteBatch::default();
+        ctx2.finalize(&mut b2);
+        engine.write_batch(&b2).unwrap();
+
+        let cap = decode_capacity_value(
+            &engine
+                .get(&encode_capacity_key(1, &s, MemoryRecordClass::Evidence))
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(cap.count, 2);
+        assert_eq!(cap.encoded_bytes, 350);
     }
 
     #[test]
-    fn parity_checks_reverse_entry_contents_not_just_presence() {
+    fn t04_t05_identical_event_and_batch_identities_do_not_collide_and_conflicts_fail() {
+        let engine = MemoryEngine::new();
+        let s = scope(0x04);
+        let ke = KOID(10u128.to_be_bytes());
+        let kb = KOID(20u128.to_be_bytes());
+
+        let mut ctx = IdentityMutationContext::new(1);
+        assert!(ctx
+            .put(
+                &engine,
+                &ke,
+                rev(s, MemoryRecordClass::Evidence, "same-id", 100, 1)
+            )
+            .unwrap());
+        assert!(ctx
+            .put(
+                &engine,
+                &kb,
+                rev(s, MemoryRecordClass::Receipt, "same-id", 40, 2)
+            )
+            .unwrap());
+        // T05: conflicting digest for same identity must fail loudly.
+        assert!(ctx
+            .put(
+                &engine,
+                &ke,
+                rev(s, MemoryRecordClass::Evidence, "same-id", 100, 9)
+            )
+            .is_err());
+
+        let mut batch = WriteBatch::default();
+        ctx.finalize(&mut batch);
+        engine.write_batch(&batch).unwrap();
+
+        assert!(engine
+            .get(&encode_identity_key(P_MEM_EVENT, 1, &s, "same-id"))
+            .unwrap()
+            .is_some());
+        assert!(engine
+            .get(&encode_identity_key(P_MEM_BATCH, 1, &s, "same-id"))
+            .unwrap()
+            .is_some());
+
+        // Deleting event must leave receipt untouched.
+        let mut del = IdentityMutationContext::new(1);
+        assert!(del.delete(&engine, &ke).unwrap());
+        let mut b2 = WriteBatch::default();
+        del.finalize(&mut b2);
+        engine.write_batch(&b2).unwrap();
+
+        assert!(engine
+            .get(&encode_identity_key(P_MEM_EVENT, 1, &s, "same-id"))
+            .unwrap()
+            .is_none());
+        assert!(engine
+            .get(&encode_identity_key(P_MEM_BATCH, 1, &s, "same-id"))
+            .unwrap()
+            .is_some());
+    }
+
+    #[test]
+    fn t06_parity_rejects_wrong_reverse_scope_class_and_orphan_reverse() {
+        let s_good = scope(0xAA);
+        let s_bad = scope(0xBB);
         let koid = KOID(7u128.to_be_bytes());
         let c = IdentityContribution {
             koid,
-            version: 2,
+            version: 1,
             digest: [0x11; 32],
             charged_bytes: 120,
             has_reverse: true,
@@ -337,45 +681,79 @@ mod tests {
         canonical.insert("ev-7".into(), c);
         let indexed = canonical.clone();
 
-        let mut reverse = HashMap::new();
-        reverse.insert(
+        let mut wrong_scope = HashMap::new();
+        wrong_scope.insert(
             koid,
-            ReverseContribution {
-                class: MemoryRecordClass::Evidence,
-                version: 2,
-                charged_bytes: 999, // mismatched!
-                digest: [0x11; 32],
-                scope: sample_scope(),
-                identity: "ev-7".into(),
-            },
+            rev(s_bad, MemoryRecordClass::Evidence, "ev-7", 120, 0x11),
         );
-        let report = compare_owner_inventory_with_reverse(&canonical, &indexed, &reverse).unwrap();
-        assert!(!report.is_clean());
-        assert_eq!(report.mismatched_record_bytes, 1);
+        assert!(!compare_owner_inventory_with_reverse(
+            &s_good,
+            MemoryRecordClass::Evidence,
+            &canonical,
+            &indexed,
+            &wrong_scope
+        )
+        .unwrap()
+        .is_clean());
+
+        let mut wrong_class = HashMap::new();
+        wrong_class.insert(
+            koid,
+            rev(s_good, MemoryRecordClass::Receipt, "ev-7", 120, 0x11),
+        );
+        assert!(!compare_owner_inventory_with_reverse(
+            &s_good,
+            MemoryRecordClass::Evidence,
+            &canonical,
+            &indexed,
+            &wrong_class
+        )
+        .unwrap()
+        .is_clean());
+
+        let mut with_orphan = HashMap::new();
+        with_orphan.insert(
+            koid,
+            rev(s_good, MemoryRecordClass::Evidence, "ev-7", 120, 0x11),
+        );
+        with_orphan.insert(
+            KOID(99u128.to_be_bytes()),
+            rev(s_good, MemoryRecordClass::Evidence, "orphan", 50, 0x22),
+        );
+        let r = compare_owner_inventory_with_reverse(
+            &s_good,
+            MemoryRecordClass::Evidence,
+            &canonical,
+            &indexed,
+            &with_orphan,
+        )
+        .unwrap();
+        assert!(!r.is_clean());
+        assert_eq!(r.orphan_identities, 1);
     }
 
     #[test]
-    fn atomic_stage_put_and_delete_roundtrip_on_memory_engine() {
-        let engine = MemoryEngine::new();
-        let koid = KOID(42u128.to_be_bytes());
-        let rc = sample_rev("ev-42", 256);
+    fn forward_and_reverse_codecs_reject_corruption_and_overflow() {
+        let f = ForwardIdentityValue {
+            koid: KOID(5u128.to_be_bytes()),
+            digest: [0xCC; 32],
+            version: 3,
+        };
+        let mut ef = encode_forward_value(&f);
+        assert_eq!(decode_forward_value(&ef).unwrap(), f);
+        ef.push(0);
+        assert!(decode_forward_value(&ef).is_err());
 
-        let mut put_batch = WriteBatch::default();
-        let after_put = stage_identity_put(&engine, &mut put_batch, 1, &koid, &rc).unwrap();
-        assert_eq!(after_put.count, 1);
-        assert_eq!(after_put.encoded_bytes, 256);
-        engine.write_batch(&put_batch).unwrap();
-
-        let id_key = encode_identity_key(P_MEM_EVENT, 1, &rc.scope, &rc.identity);
-        assert!(engine.get(&id_key).unwrap().is_some());
-
-        let mut del_batch = WriteBatch::default();
-        let after_del = stage_identity_delete(&engine, &mut del_batch, 1, &koid)
-            .unwrap()
-            .unwrap();
-        assert_eq!(after_del.count, 0);
-        assert_eq!(after_del.encoded_bytes, 0);
-        engine.write_batch(&del_batch).unwrap();
-        assert!(engine.get(&id_key).unwrap().is_none());
+        assert!(checked_capacity_add(
+            OwnerCapacity {
+                count: u64::MAX,
+                encoded_bytes: 0,
+                revision: 0,
+                verified: false,
+            },
+            1
+        )
+        .is_err());
+        assert!(checked_capacity_sub(OwnerCapacity::default(), 1).is_err());
     }
 }

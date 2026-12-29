@@ -8,6 +8,8 @@ mod backfill;
 mod context;
 mod identity;
 mod identity_ops;
+mod postings;
+mod scope;
 pub use assessment::{
     MemoryAssessmentPolicy, MemoryAssessmentQuery, MemoryAssessmentReference,
     MemoryAssessmentResult, MemoryCalibration, MemoryScoredEvidence, MemoryVerdict,
