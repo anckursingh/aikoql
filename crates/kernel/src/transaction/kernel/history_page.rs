@@ -17,7 +17,9 @@ pub const MAX_HISTORY_PAGE_LIMIT: usize = 100;
 const MAX_CURSORS_GLOBAL: usize = 1_024;
 const MAX_CURSORS_PER_PRINCIPAL: usize = 64;
 const CURSOR_TTL_MS: u64 = 5 * 60 * 1_000;
-const DEFAULT_HISTORY_PAGE_BYTES: usize = 8 * 1024 * 1024;
+pub const DEFAULT_HISTORY_PAGE_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_HISTORY_RAW_BYTES_READ: usize = 16 * 1024 * 1024;
+const STORAGE_PAGE_BATCH_CAP: usize = 32;
 const INVALID_CURSOR_MSG: &str = "invalid or expired history cursor";
 
 /// Additive request for `Kernel::history_page`.
@@ -133,11 +135,13 @@ impl HistoryCursorStore {
 impl Kernel {
     /// P1-7A: paginated general object history with opaque, snapshot-bound,
     /// principal-scoped continuation cursors. Re-authorizes the **current** head
-    /// and every returned revision, decrypts, and masks each entry. Uses
-    /// `scan_from` starting strictly past `last_ts` so prior pages are skipped,
-    /// enforces a per-page byte budget, preserves the original absolute TTL
-    /// across continuation chains, and only emits `next_cursor` after confirming
-    /// at least one more visible revision exists.
+    /// and every returned revision, decrypts, and masks each entry. Uses bounded
+    /// `engine().scan_page()` batches starting strictly past `last_ts`, separates
+    /// storage-read byte budget (`MAX_HISTORY_RAW_BYTES_READ`) from post-mask
+    /// response byte budget (`DEFAULT_HISTORY_PAGE_BYTES`), rejects oversized
+    /// single revisions explicitly, preserves the original absolute TTL across
+    /// continuation chains, and only emits `next_cursor` after confirming at
+    /// least one more visible revision exists.
     pub fn history_page(
         &self,
         ctx: impl Into<KnowledgeContext>,
@@ -188,70 +192,106 @@ impl Kernel {
             .unwrap()
             .authorize(&ctx.subject, &current_head, Action::Read)?;
 
-        // Seek from strictly past after_ts instead of decoding the entire prefix from ts=0 (115-01).
         let prefix = crate::storage::repository::obj_prefix(&req.koid);
-        let start = match after_ts {
-            Some(prev) => match prev.checked_add(1) {
-                Some(next_ts) => crate::storage::repository::obj_key(&req.koid, next_ts),
-                None => {
-                    return Ok(HistoryPage {
-                        versions: Vec::new(),
-                        next_cursor: None,
-                    });
-                }
-            },
-            None => prefix.clone(),
-        };
-        let raw_rows = self.repo.engine().scan_from(&prefix, &start)?;
+        let mut after_key =
+            after_ts.map(|prev| crate::storage::repository::obj_key(&req.koid, prev));
 
         let auth = self.auth.read().unwrap();
         let mut masker = auth.masker(&ctx.subject);
 
         let mut page = Vec::with_capacity(limit);
-        let mut page_bytes: usize = 0;
+        let mut response_bytes: usize = 0;
+        let mut raw_bytes_read: usize = 0;
         let mut has_more = false;
         let mut last_ts: Option<u64> = None;
 
-        for (k, v) in raw_rows {
-            if k.len() < 8 {
-                continue;
-            }
-            let mut ts_buf = [0u8; 8];
-            ts_buf.copy_from_slice(&k[k.len() - 8..]);
-            let ts = u64::from_be_bytes(ts_buf);
-            if ts > snap {
+        'outer: loop {
+            // Bounded storage read via scan_page (never unbounded scan_from/merge_from).
+            let remaining_needed = limit.saturating_sub(page.len());
+            let batch_limit = remaining_needed
+                .clamp(1, STORAGE_PAGE_BATCH_CAP)
+                .saturating_add(1);
+            let raw_rows =
+                self.repo
+                    .engine()
+                    .scan_page(&prefix, after_key.as_deref(), batch_limit)?;
+            if raw_rows.is_empty() {
                 break;
             }
-            if after_ts.is_some_and(|prev| ts <= prev) {
-                continue;
+            let exhausted_prefix = raw_rows.len() < batch_limit;
+
+            for (k, v) in raw_rows {
+                raw_bytes_read = raw_bytes_read
+                    .saturating_add(k.len())
+                    .saturating_add(v.len());
+                after_key = Some(k.clone());
+                if k.len() < 8 {
+                    continue;
+                }
+                let mut ts_buf = [0u8; 8];
+                ts_buf.copy_from_slice(&k[k.len() - 8..]);
+                let ts = u64::from_be_bytes(ts_buf);
+                if ts > snap {
+                    break 'outer;
+                }
+                if after_ts.is_some_and(|prev| ts <= prev) {
+                    continue;
+                }
+                let mut ko = crate::knowledge::codec::decode_ko_wire(&v)?;
+                if ko.metadata.tenant != current_head.metadata.tenant
+                    || ko.lifecycle.state == LifecycleState::Deleted
+                {
+                    continue;
+                }
+                if auth.authorize(&ctx.subject, &ko, Action::Read).is_err() {
+                    continue;
+                }
+                if page.len() == limit {
+                    // Lookahead found another visible revision; leave it unconsumed.
+                    has_more = true;
+                    break 'outer;
+                }
+                if let Some(ref fc) = self.field_crypto {
+                    self.decrypt_read(fc, ctx.tenant.as_deref(), &mut ko)?;
+                }
+                masker.apply(&mut ko);
+                // Measure post-decrypt, post-mask encoded size for the hard response budget (115-R2-02).
+                let encoded_len = crate::knowledge::codec::encode_ko_wire(&ko).len();
+                if encoded_len > DEFAULT_HISTORY_PAGE_BYTES {
+                    return Err(KError::InvalidQuery(
+                        "history revision exceeds page response byte budget".into(),
+                    ));
+                }
+                let next_bytes = response_bytes.saturating_add(encoded_len);
+                if !page.is_empty() && next_bytes > DEFAULT_HISTORY_PAGE_BYTES {
+                    // Hard byte budget reached; leave this revision unconsumed for the next page.
+                    has_more = true;
+                    break 'outer;
+                }
+                response_bytes = next_bytes;
+                last_ts = Some(ts);
+                page.push((ts, ko));
+
+                if raw_bytes_read >= MAX_HISTORY_RAW_BYTES_READ && page.len() < limit {
+                    // Stop scanning once storage-read work budget is spent after delivering progress.
+                    has_more = true;
+                    break 'outer;
+                }
             }
-            let mut ko = crate::knowledge::codec::decode_ko_wire(&v)?;
-            if ko.metadata.tenant != current_head.metadata.tenant
-                || ko.lifecycle.state == LifecycleState::Deleted
-            {
-                continue;
-            }
-            if auth.authorize(&ctx.subject, &ko, Action::Read).is_err() {
-                continue;
-            }
-            if page.len() == limit {
-                // Lookahead found another visible revision; leave it unconsumed.
-                has_more = true;
+
+            if exhausted_prefix {
                 break;
             }
-            let next_bytes = page_bytes.saturating_add(v.len());
-            if !page.is_empty() && next_bytes > DEFAULT_HISTORY_PAGE_BYTES {
-                // Byte budget reached after at least one visible revision; leave this one unconsumed.
-                has_more = true;
-                break;
+            if raw_bytes_read >= MAX_HISTORY_RAW_BYTES_READ {
+                if !page.is_empty() {
+                    has_more = true;
+                    break;
+                }
+                return Err(KError::InvalidQuery(
+                    "history scan exceeded storage-read byte budget before finding a visible revision"
+                        .into(),
+                ));
             }
-            if let Some(ref fc) = self.field_crypto {
-                self.decrypt_read(fc, ctx.tenant.as_deref(), &mut ko)?;
-            }
-            masker.apply(&mut ko);
-            page_bytes = next_bytes;
-            last_ts = Some(ts);
-            page.push((ts, ko));
         }
         drop(auth);
 
