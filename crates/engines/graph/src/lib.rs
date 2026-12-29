@@ -177,6 +177,7 @@ impl GraphEngine {
         let mut hits = Vec::new();
         let mut visited: HashSet<KOID> = HashSet::new();
         let mut queue: VecDeque<(KOID, u32)> = VecDeque::new();
+        let mut denied: HashSet<KOID> = HashSet::new();
         visited.insert(q.start);
         queue.push_back((q.start, 0));
 
@@ -243,8 +244,12 @@ impl GraphEngine {
                 }
             }
             for (rel_type, target, edge_dir) in edges {
+                if visited.contains(&target) || denied.contains(&target) {
+                    continue;
+                }
                 let next_depth = depth + 1;
                 if kernel.verify(ctx.clone(), &target, Action::Read).is_err() {
+                    denied.insert(target);
                     continue;
                 }
                 if visited.insert(target) {
