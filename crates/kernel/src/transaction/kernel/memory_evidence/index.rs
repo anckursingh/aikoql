@@ -430,45 +430,67 @@ impl MemoryIndex {
         let (fused, passage_ranks) =
             fuse_memory_channels(&lexical, &passage_scores, &selected.offsets, dense);
         let filter_only = memory_filter_only(query);
+        let cmp_passage = |(a, sa): (usize, f32), (b, sb): (usize, f32)| {
+            sb.total_cmp(&sa)
+                .then_with(|| {
+                    if filter_only {
+                        self.passages[b].observed.cmp(&self.passages[a].observed)
+                    } else {
+                        std::cmp::Ordering::Equal
+                    }
+                })
+                .then(self.passages[a].id.cmp(&self.passages[b].id))
+        };
         let mut ranked = Vec::new();
         for (i, &source) in selected.source_ids.iter().enumerate() {
             let score = if filter_only { 1.0 } else { fused[i] };
             if score <= 0.0 {
                 continue;
             }
-            let mut records: Vec<_> = selected.records
-                [selected.offsets[i]..selected.offsets[i + 1]]
+            // Fixed top-3 selection: avoids allocating and sorting every passage per source.
+            let mut top3: Vec<(usize, f32)> = Vec::with_capacity(3);
+            for (&record, &pscore) in selected.records[selected.offsets[i]..selected.offsets[i + 1]]
                 .iter()
-                .copied()
                 .zip(&passage_ranks[i])
-                .collect();
-            records.sort_by(|(a, sa), (b, sb)| {
-                sb.total_cmp(sa)
-                    .then_with(|| {
-                        if filter_only {
-                            self.passages[*b].observed.cmp(&self.passages[*a].observed)
-                        } else {
-                            std::cmp::Ordering::Equal
-                        }
-                    })
-                    .then(self.passages[*a].id.cmp(&self.passages[*b].id))
-            });
+            {
+                let cand = (record, pscore);
+                if top3.len() < 3 {
+                    let pos = top3
+                        .iter()
+                        .position(|&existing| cmp_passage(cand, existing).is_lt())
+                        .unwrap_or(top3.len());
+                    top3.insert(pos, cand);
+                } else if cmp_passage(cand, top3[2]).is_lt() {
+                    let pos = top3
+                        .iter()
+                        .position(|&existing| cmp_passage(cand, existing).is_lt())
+                        .unwrap_or(2);
+                    top3.pop();
+                    top3.insert(pos, cand);
+                }
+            }
             ranked.push(RankedSource {
                 source,
                 score,
-                passages: records
-                    .into_iter()
-                    .take(3)
-                    .map(|(record, _)| record)
-                    .collect(),
+                passages: top3.into_iter().map(|(record, _)| record).collect(),
             });
         }
-        ranked.sort_by(|a, b| {
+        let cmp_source = |a: &RankedSource, b: &RankedSource| {
             b.score
                 .total_cmp(&a.score)
                 .then(self.sources[a.source].id.cmp(&self.sources[b.source].id))
-        });
-        ranked.truncate(query.limit);
+        };
+        if query.limit == 0 {
+            ranked.clear();
+        } else if ranked.len() > query.limit.saturating_mul(2) {
+            let k = query.limit;
+            ranked.select_nth_unstable_by(k - 1, cmp_source);
+            ranked.truncate(k);
+            ranked.sort_by(cmp_source);
+        } else {
+            ranked.sort_by(cmp_source);
+            ranked.truncate(query.limit);
+        }
         ranked
     }
 }
