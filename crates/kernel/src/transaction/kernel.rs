@@ -58,7 +58,11 @@ use std::sync::{mpsc, Arc, Mutex, RwLock};
 // kernel.rs's private fields (pipe/auth/clock) without widening their scope.
 mod ops;
 pub use ops::*;
+mod history_page;
 mod memory_evidence;
+pub use history_page::{
+    HistoryPage, HistoryPageRequest, DEFAULT_HISTORY_PAGE_LIMIT, MAX_HISTORY_PAGE_LIMIT,
+};
 use memory_evidence::reserved_memory_type;
 pub use memory_evidence::*;
 
@@ -822,6 +826,7 @@ pub struct Kernel {
     auth: Arc<RwLock<AuthManager>>,
     memory_auth_generation: Arc<AtomicU64>,
     memory_index_cache: Arc<Mutex<memory_evidence::MemoryIndexCache>>,
+    history_cursors: Arc<Mutex<history_page::HistoryCursorStore>>,
     indexes: Arc<RwLock<Option<Arc<IndexCoordinator>>>>,
     /// P5-M8 — the live property-index registry: declarations load from the
     /// catalog at open; contents replay through the async maintainer and are
@@ -1136,6 +1141,7 @@ impl Kernel {
             auth: Arc::new(RwLock::new(auth)),
             memory_auth_generation: Arc::new(AtomicU64::new(0)),
             memory_index_cache: Arc::new(Mutex::new(memory_evidence::MemoryIndexCache::default())),
+            history_cursors: Arc::new(Mutex::new(history_page::HistoryCursorStore::default())),
             indexes: Arc::new(RwLock::new(Some(IndexCoordinator::new()))),
             property_indexes: Arc::new(RwLock::new(Vec::new())),
             schemas,
@@ -1917,6 +1923,7 @@ impl Kernel {
             auth: self.auth.clone(),
             memory_auth_generation: self.memory_auth_generation.clone(),
             memory_index_cache: self.memory_index_cache.clone(),
+            history_cursors: self.history_cursors.clone(),
             indexes: self.indexes.clone(),
             property_indexes: self.property_indexes.clone(),
             schemas: self.schemas.clone(),

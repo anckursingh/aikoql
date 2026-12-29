@@ -73,7 +73,7 @@ const BACKFILL_PAGE: usize = 256;
 /// AK-7: the journal seq of the newest legal erase. Replicated with the erase, so a standby knows to purge too.
 const K_ERASE_SEQ: &[u8] = b"meta/erase_seq";
 
-fn obj_key(k: &KOID, commit_ts: u64) -> Vec<u8> {
+pub(crate) fn obj_key(k: &KOID, commit_ts: u64) -> Vec<u8> {
     let mut v = Vec::with_capacity(3 + KOID_LEN + 8);
     v.extend_from_slice(P_OBJ);
     v.extend_from_slice(k.as_bytes());
@@ -81,7 +81,7 @@ fn obj_key(k: &KOID, commit_ts: u64) -> Vec<u8> {
     v
 }
 
-fn obj_prefix(k: &KOID) -> Vec<u8> {
+pub(crate) fn obj_prefix(k: &KOID) -> Vec<u8> {
     let mut v = Vec::with_capacity(3 + KOID_LEN);
     v.extend_from_slice(P_OBJ);
     v.extend_from_slice(k.as_bytes());
