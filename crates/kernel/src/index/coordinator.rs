@@ -56,14 +56,26 @@ impl IndexCoordinator {
     /// maintainer is attached — scores come from the async indexes and
     /// `index_lag_ms` surfaces how far they lag (P4-M7, TDD-INDEX-001).
     pub fn search(&self, kernel: &Kernel, q: SimilarityQuery) -> KResult<Vec<ScoredKO>> {
-        self.search_inner(kernel, q, true)
+        self.search_inner(kernel, q, true, None)
     }
 
     /// P4-M7 (TDD-INDEX-001): the UNAMBIGUOUS exact choice — committed state
     /// only, zero lag, no index reads even when a maintainer is attached.
     /// Use when staleness is unacceptable; `search` is the eventual path.
     pub fn search_exact(&self, kernel: &Kernel, q: SimilarityQuery) -> KResult<Vec<ScoredKO>> {
-        self.search_inner(kernel, q, false)
+        self.search_inner(kernel, q, false, None)
+    }
+
+    /// Search with temporal validity (`ko.valid_at(valid_at)`) enforced BEFORE
+    /// counting survivors toward `q.k`, so expired/future records never steal
+    /// top-k slots from eligible records.
+    pub(crate) fn search_valid_at(
+        &self,
+        kernel: &Kernel,
+        q: SimilarityQuery,
+        valid_at: u64,
+    ) -> KResult<Vec<ScoredKO>> {
+        self.search_inner(kernel, q, true, Some(valid_at))
     }
 
     fn search_inner(
@@ -71,6 +83,7 @@ impl IndexCoordinator {
         kernel: &Kernel,
         q: SimilarityQuery,
         use_indexes: bool,
+        valid_at: Option<u64>,
     ) -> KResult<Vec<ScoredKO>> {
         if q.k == 0 {
             return Err(KError::InvalidQuery("k must be >= 1".into()));
@@ -344,6 +357,9 @@ impl IndexCoordinator {
                 {
                     continue;
                 }
+                if valid_at.is_some_and(|ts| !ko.valid_at(ts)) {
+                    continue;
+                }
                 if let Some(f) = &q.filter {
                     if let Some(tn) = &f.type_name {
                         if ko.metadata.type_name != *tn {
@@ -439,6 +455,9 @@ impl IndexCoordinator {
                     continue; // ACL-filtered, silently (no existence leak)
                 }
                 if *state == LifecycleState::Deleted {
+                    continue;
+                }
+                if valid_at.is_some_and(|ts| !ko.valid_at(ts)) {
                     continue;
                 }
                 masker.apply(&mut ko);
