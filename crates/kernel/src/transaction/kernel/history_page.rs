@@ -1,0 +1,236 @@
+//! P1-7A (LLD §4A) — opaque, snapshot-bound, principal-scoped general history pagination.
+//!
+//! Keeps `Kernel::history` unchanged. Each continuation handle is a 256-bit
+//! random token from the platform CSPRNG stored in a bounded, process-local
+//! map with a 5-minute absolute TTL. Handles never carry raw timestamps or
+//! storage counts; unknown, expired, substituted, or unauthorized handles all
+//! return the same generic error.
+
+use super::*;
+use rand::RngCore;
+use std::collections::HashMap;
+use std::sync::atomic::Ordering;
+
+pub const DEFAULT_HISTORY_PAGE_LIMIT: usize = 20;
+pub const MAX_HISTORY_PAGE_LIMIT: usize = 100;
+const MAX_CURSORS_GLOBAL: usize = 1_024;
+const MAX_CURSORS_PER_PRINCIPAL: usize = 64;
+const CURSOR_TTL_MS: u64 = 5 * 60 * 1_000;
+const INVALID_CURSOR_MSG: &str = "invalid or expired history cursor";
+
+/// Additive request for `Kernel::history_page`.
+#[derive(Clone, Debug)]
+pub struct HistoryPageRequest {
+    pub koid: KOID,
+    /// Defaults to `DEFAULT_HISTORY_PAGE_LIMIT` (20); must be in `1..=100`.
+    pub limit: Option<usize>,
+    /// Opaque handle returned by a prior `history_page` call.
+    pub cursor: Option<String>,
+}
+
+/// Additive response for `Kernel::history_page`.
+#[derive(Clone, Debug)]
+pub struct HistoryPage {
+    pub versions: Vec<(u64, KnowledgeObject)>,
+    /// Present only when at least one additional visible revision exists past
+    /// the returned page under the pinned snapshot and policy generation.
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Clone)]
+struct CursorState {
+    subject: Subject,
+    koid: KOID,
+    snap: u64,
+    last_ts: u64,
+    auth_generation: u64,
+    expires_at_ms: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct HistoryCursorStore {
+    entries: HashMap<String, CursorState>,
+}
+
+impl HistoryCursorStore {
+    fn evict_expired(&mut self, now_ms: u64) {
+        self.entries.retain(|_, state| now_ms < state.expires_at_ms);
+    }
+
+    fn resolve(
+        &mut self,
+        handle: &str,
+        subject: &Subject,
+        koid: &KOID,
+        auth_generation: u64,
+        now_ms: u64,
+    ) -> KResult<CursorState> {
+        self.evict_expired(now_ms);
+        let Some(state) = self.entries.get(handle) else {
+            return Err(KError::InvalidQuery(INVALID_CURSOR_MSG.into()));
+        };
+        if state.subject != *subject
+            || state.koid != *koid
+            || state.auth_generation != auth_generation
+            || now_ms >= state.expires_at_ms
+        {
+            return Err(KError::InvalidQuery(INVALID_CURSOR_MSG.into()));
+        }
+        Ok(state.clone())
+    }
+
+    fn insert(&mut self, state: CursorState, now_ms: u64) -> String {
+        self.evict_expired(now_ms);
+        // Enforce per-principal cap by dropping that principal's earliest-expiring handle.
+        let principal_count = self
+            .entries
+            .values()
+            .filter(|s| {
+                s.subject.name == state.subject.name && s.subject.tenant == state.subject.tenant
+            })
+            .count();
+        if principal_count >= MAX_CURSORS_PER_PRINCIPAL {
+            if let Some(oldest_key) = self
+                .entries
+                .iter()
+                .filter(|(_, s)| {
+                    s.subject.name == state.subject.name && s.subject.tenant == state.subject.tenant
+                })
+                .min_by_key(|(_, s)| s.expires_at_ms)
+                .map(|(k, _)| k.clone())
+            {
+                self.entries.remove(&oldest_key);
+            }
+        }
+        // Enforce global cap by dropping the earliest-expiring handle.
+        while self.entries.len() >= MAX_CURSORS_GLOBAL {
+            if let Some(oldest_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, s)| s.expires_at_ms)
+                .map(|(k, _)| k.clone())
+            {
+                self.entries.remove(&oldest_key);
+            } else {
+                break;
+            }
+        }
+        let mut raw = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut raw);
+        let mut handle = String::with_capacity(64);
+        for b in raw {
+            use std::fmt::Write;
+            let _ = write!(handle, "{b:02x}");
+        }
+        self.entries.insert(handle.clone(), state);
+        handle
+    }
+}
+
+impl Kernel {
+    /// P1-7A: paginated general object history with opaque, snapshot-bound,
+    /// principal-scoped continuation cursors. Re-authorizes the current head
+    /// and every returned revision, decrypts, and masks each entry. Only emits
+    /// `next_cursor` after confirming at least one more visible revision exists.
+    pub fn history_page(
+        &self,
+        ctx: impl Into<KnowledgeContext>,
+        req: HistoryPageRequest,
+    ) -> KResult<HistoryPage> {
+        let ctx = ctx.into();
+        let limit = req.limit.unwrap_or(DEFAULT_HISTORY_PAGE_LIMIT);
+        if limit == 0 || limit > MAX_HISTORY_PAGE_LIMIT {
+            return Err(KError::InvalidQuery(format!(
+                "history page limit must be between 1 and {MAX_HISTORY_PAGE_LIMIT}"
+            )));
+        }
+        let now_ms = self.clock.millis();
+        let auth_generation = self.memory_auth_generation.load(Ordering::Acquire);
+        let (snap, after_ts) = match req.cursor.as_deref() {
+            Some(handle) => {
+                let state = self.history_cursors.lock().unwrap().resolve(
+                    handle,
+                    &ctx.subject,
+                    &req.koid,
+                    auth_generation,
+                    now_ms,
+                )?;
+                (state.snap, Some(state.last_ts))
+            }
+            None => (self.snapshot_now(), None),
+        };
+
+        // Always re-authorize the current head, even on cursor replay.
+        let head = self
+            .object_at(&req.koid, snap)?
+            .ok_or(KError::NotFound(req.koid))?;
+        self.auth
+            .read()
+            .unwrap()
+            .authorize(&ctx.subject, &head, Action::Read)?;
+
+        let versions = self.objects.scan_versions(&req.koid)?;
+        let auth = self.auth.read().unwrap();
+        let mut masker = auth.masker(&ctx.subject);
+
+        let mut page = Vec::with_capacity(limit);
+        let mut has_more = false;
+        let mut last_ts: Option<u64> = None;
+
+        for (ts, mut ko) in versions {
+            if ts > snap {
+                break;
+            }
+            if after_ts.is_some_and(|prev| ts <= prev) {
+                continue;
+            }
+            if ko.metadata.tenant != head.metadata.tenant
+                || ko.lifecycle.state == LifecycleState::Deleted
+            {
+                continue;
+            }
+            if auth.authorize(&ctx.subject, &ko, Action::Read).is_err() {
+                continue;
+            }
+            if page.len() == limit {
+                // Lookahead found another visible revision; leave it unconsumed.
+                has_more = true;
+                break;
+            }
+            if let Some(ref fc) = self.field_crypto {
+                self.decrypt_read(fc, ctx.tenant.as_deref(), &mut ko)?;
+            }
+            masker.apply(&mut ko);
+            last_ts = Some(ts);
+            page.push((ts, ko));
+        }
+        drop(auth);
+
+        // Recheck auth generation before releasing the page or minting a cursor.
+        if self.memory_auth_generation.load(Ordering::Acquire) != auth_generation {
+            return Err(KError::Retryable(
+                "authorization policy changed during history page read".into(),
+            ));
+        }
+
+        let next_cursor = match (has_more, last_ts) {
+            (true, Some(ts)) => Some(self.history_cursors.lock().unwrap().insert(
+                CursorState {
+                    subject: ctx.subject,
+                    koid: req.koid,
+                    snap,
+                    last_ts: ts,
+                    auth_generation,
+                    expires_at_ms: now_ms.saturating_add(CURSOR_TTL_MS),
+                },
+                now_ms,
+            )),
+            _ => None,
+        };
+
+        Ok(HistoryPage {
+            versions: page,
+            next_cursor,
+        })
+    }
+}
