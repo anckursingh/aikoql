@@ -816,12 +816,16 @@ fn sqlite_meta(
         })
         .unwrap_or_default();
     if let Some(a) = profile {
+        let mut probe_stats = ProbeStats::default();
         verify_source(
             &containers,
             &mut profiles,
             a,
             same,
-            &mut SqliteProbe(&mut c),
+            &mut TrackedSqliteProbe {
+                c: &mut c,
+                stats: &mut probe_stats,
+            },
         );
     }
     Ok(((containers, references, truncated, None), profiles))
@@ -976,17 +980,13 @@ impl ProbeStats {
     }
 }
 
-/// Asks SQLite itself whether a parent's key holds the child's values.
-struct SqliteProbe<'a>(&'a mut aikoql_sqlite::SqliteConnector);
-
-/// Same SQLite probe, recording P1-10a outcome counters into `stats`.
-#[cfg(test)]
+/// Asks SQLite itself whether a parent's key holds the child's values,
+/// recording P1-10a outcome counters into `stats`.
 struct TrackedSqliteProbe<'a> {
     c: &'a mut aikoql_sqlite::SqliteConnector,
     stats: &'a mut ProbeStats,
 }
 
-#[cfg(test)]
 impl aikoql_ingestion::KeyProbe for TrackedSqliteProbe<'_> {
     fn unique_key(&mut self, parent: &str, column: &str, ms: u64) -> Option<bool> {
         let t = std::time::Instant::now();
@@ -1050,44 +1050,6 @@ impl aikoql_ingestion::KeyProbe for TrackedSqliteProbe<'_> {
                 self.stats.provider_error += 1;
                 Probed::Unsupported
             }
-        }
-    }
-}
-
-impl aikoql_ingestion::KeyProbe for SqliteProbe<'_> {
-    fn unique_key(&mut self, parent: &str, column: &str, ms: u64) -> Option<bool> {
-        self.0.column_is_unique(parent, column, ms).ok().flatten()
-    }
-    fn full_relationship(
-        &mut self,
-        candidate: &aikoql_ingestion::LinkCandidate,
-        ms: u64,
-    ) -> Option<(u64, u64)> {
-        let ([child], [parent]) = (
-            candidate.child_cols.as_slice(),
-            candidate.parent_cols.as_slice(),
-        ) else {
-            return None;
-        };
-        self.0
-            .relationship_counts(&candidate.child, child, &candidate.parent, parent, ms)
-            .ok()
-            .flatten()
-    }
-
-    fn probe(
-        &mut self,
-        parent: &str,
-        key: &[String],
-        tuples: &[Vec<String>],
-        ms: u64,
-    ) -> aikoql_ingestion::Probed {
-        use aikoql_ingestion::Probed;
-        let key: Vec<&str> = key.iter().map(String::as_str).collect();
-        match self.0.count_present(parent, &key, tuples, ms) {
-            Ok(aikoql_sqlite::Probe { found: Some(n), .. }) => Probed::Found(n),
-            Ok(_) => Probed::Budget,
-            Err(_) => Probed::Unsupported,
         }
     }
 }
