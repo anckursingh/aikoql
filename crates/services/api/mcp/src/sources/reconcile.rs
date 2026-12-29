@@ -48,6 +48,19 @@ pub(crate) struct CompletionProof {
     pub dest_start_watermark: u64,
 }
 
+/// Complete context supplied when resuming a `Paused` reconciliation run (119-R2-01).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ResumeContext {
+    pub authoritative_epoch: u64,
+    pub source: String,
+    pub tenant: Option<String>,
+    pub container: String,
+    pub snapshot_token: String,
+    pub mapping_rev: String,
+    pub config_rev: String,
+    pub dest_start_watermark: u64,
+}
+
 /// Summary of the completed source scan evaluated before sealing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct CollectSummary {
@@ -183,17 +196,12 @@ impl ReconcileRun {
         Ok(())
     }
 
-    /// Resume a `Paused` run into `Reconcile` under a strictly newer fencing epoch.
+    /// Typed resume context validated against the sealed `CompletionProof`.
     ///
-    /// Rejects stale/equal epochs and any snapshot or mapping-revision drift relative
-    /// to the sealed `CompletionProof`.
-    pub fn resume(
-        &mut self,
-        new_epoch: u64,
-        expected_snapshot: &str,
-        expected_mapping_rev: &str,
-    ) -> Result<(), String> {
-        if new_epoch <= self.fencing_epoch {
+    /// Prevents a resumed worker from proceeding if source, tenant, container,
+    /// snapshot, mapping revision, config revision, or destination watermark drifted.
+    pub fn resume(&mut self, ctx: &ResumeContext) -> Result<(), String> {
+        if ctx.authoritative_epoch <= self.fencing_epoch {
             return Err("stale reconciliation fence on resume".into());
         }
         if self.phase != ReconcilePhase::Paused {
@@ -203,10 +211,17 @@ impl ReconcileRun {
             .proof
             .as_ref()
             .ok_or_else(|| "cannot resume without sealed completion proof".to_string())?;
-        if proof.snapshot_token != expected_snapshot || proof.mapping_rev != expected_mapping_rev {
+        if proof.source != ctx.source
+            || proof.tenant != ctx.tenant
+            || proof.container != ctx.container
+            || proof.snapshot_token != ctx.snapshot_token
+            || proof.mapping_rev != ctx.mapping_rev
+            || proof.config_rev != ctx.config_rev
+            || proof.dest_start_watermark != ctx.dest_start_watermark
+        {
             return Err("completion proof mismatch on resume".into());
         }
-        self.fencing_epoch = new_epoch;
+        self.fencing_epoch = ctx.authoritative_epoch;
         self.phase = ReconcilePhase::Reconcile;
         Ok(())
     }
@@ -339,17 +354,68 @@ mod tests {
         run.seal(5, &clean_summary()).unwrap();
         run.pause(5).unwrap();
 
+        let base = ResumeContext {
+            authoritative_epoch: 6,
+            source: "northwind".into(),
+            tenant: Some("acme".into()),
+            container: "orders".into(),
+            snapshot_token: "snap-100".into(),
+            mapping_rev: "map-v2".into(),
+            config_rev: "cfg-7".into(),
+            dest_start_watermark: 42,
+        };
+
         // Same or older epoch must fail.
-        assert!(run.resume(5, "snap-100", "map-v2").is_err());
-        assert!(run.resume(4, "snap-100", "map-v2").is_err());
-        // Mismatched snapshot or mapping revision must fail.
-        assert!(run.resume(6, "snap-999", "map-v2").is_err());
-        assert!(run.resume(6, "snap-100", "map-v3").is_err());
+        assert!(run
+            .resume(&ResumeContext {
+                authoritative_epoch: 5,
+                ..base.clone()
+            })
+            .is_err());
+        assert!(run
+            .resume(&ResumeContext {
+                authoritative_epoch: 4,
+                ..base.clone()
+            })
+            .is_err());
+        // Drift in ANY proof field must fail (119-R2-01).
+        for bad in [
+            ResumeContext {
+                source: "other".into(),
+                ..base.clone()
+            },
+            ResumeContext {
+                tenant: Some("other-tenant".into()),
+                ..base.clone()
+            },
+            ResumeContext {
+                container: "other-table".into(),
+                ..base.clone()
+            },
+            ResumeContext {
+                snapshot_token: "snap-999".into(),
+                ..base.clone()
+            },
+            ResumeContext {
+                mapping_rev: "map-v3".into(),
+                ..base.clone()
+            },
+            ResumeContext {
+                config_rev: "cfg-8".into(),
+                ..base.clone()
+            },
+            ResumeContext {
+                dest_start_watermark: 99,
+                ..base.clone()
+            },
+        ] {
+            assert!(run.resume(&bad).is_err(), "expected mismatch for {bad:?}");
+        }
         assert_eq!(run.phase, ReconcilePhase::Paused);
         assert_eq!(run.fencing_epoch, 5);
 
-        // Strictly newer epoch + matching proof transitions to Reconcile.
-        run.resume(6, "snap-100", "map-v2").unwrap();
+        // Strictly newer epoch + exact matching proof transitions to Reconcile.
+        run.resume(&base).unwrap();
         assert_eq!(run.phase, ReconcilePhase::Reconcile);
         assert_eq!(run.fencing_epoch, 6);
         // Old epoch can no longer finish.
