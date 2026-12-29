@@ -38,6 +38,7 @@ pub mod knowledge {
     pub mod decimal;
     pub mod definitions;
     pub mod diagnostics;
+    pub mod event_history_v2;
     pub mod evidence;
     pub mod evolution;
     pub mod governance;
