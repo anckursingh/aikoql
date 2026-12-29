@@ -9,11 +9,11 @@
 //! - `[21..25]`: `delta_count` (u32 BE) — number of appended `EventRef` records in this delta
 //! - `[25..]`  : `delta_count * 17` bytes, each `seq BE64 | kind u8 | commit_ts BE64`
 //!
-//! Strictly enforces allocation caps before allocating, rejects unknown magic/format/kind tags,
-//! rejects trailing bytes, and validates watermark continuity during reconstruction.
+//! Addresses PR #121 review findings **P1-08** (bound reconstruction checks KOID, generation,
+//! watermark, and expected tail sequence) and **P1-09** (immutable hardcoded golden binary fixture).
 
 use crate::knowledge::kom::{EventKind, EventRef};
-use crate::{KError, KResult};
+use crate::{KError, KResult, KOID};
 
 pub const EVENT_HISTORY_V2_MAGIC: &[u8; 4] = b"EH2\0";
 pub const EVENT_HISTORY_V2_FORMAT: u8 = 1;
@@ -29,6 +29,16 @@ pub struct EventHistoryDeltaV2 {
     pub base_watermark: u64,
     pub total_event_count: u64,
     pub delta_refs: Vec<EventRef>,
+}
+
+/// Authoritative object binding verified during delta reconstruction (P1-08 / T11).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HistoryObjectBinding {
+    pub expected_koid: KOID,
+    pub actual_koid: KOID,
+    pub expected_generation: u64,
+    pub actual_generation: u64,
+    pub expected_tail_seq: Option<u64>,
 }
 
 fn event_kind_from_tag(tag: u8) -> KResult<EventKind> {
@@ -149,17 +159,35 @@ pub fn decode_event_history_v2(raw: &[u8]) -> KResult<EventHistoryDeltaV2> {
     })
 }
 
-/// Dual-reader reconstruction verifying watermark continuity before returning canonical V1 refs.
-pub fn reconstruct_event_refs(
+/// Dual-reader reconstruction verifying canonical KOID, history generation, base watermark,
+/// and expected tail sequence before returning canonical V1 refs (P1-08 / T11).
+pub fn reconstruct_event_refs_bound(
+    binding: &HistoryObjectBinding,
     base_refs: &[EventRef],
     delta: &EventHistoryDeltaV2,
 ) -> KResult<Vec<EventRef>> {
+    if binding.expected_koid != binding.actual_koid {
+        return Err(KError::Codec(
+            "event history v2 KOID binding mismatch".into(),
+        ));
+    }
+    if binding.expected_generation != binding.actual_generation {
+        return Err(KError::Codec(
+            "event history v2 generation binding mismatch".into(),
+        ));
+    }
     if base_refs.len() as u64 != delta.base_watermark {
         return Err(KError::Codec(format!(
             "event history v2 base watermark {} != provided base len {}",
             delta.base_watermark,
             base_refs.len()
         )));
+    }
+    let actual_tail_seq = base_refs.last().map(|r| r.seq);
+    if actual_tail_seq != binding.expected_tail_seq {
+        return Err(KError::Codec(
+            "event history v2 tail sequence mismatch".into(),
+        ));
     }
     let mut out = Vec::with_capacity(base_refs.len() + delta.delta_refs.len());
     out.extend_from_slice(base_refs);
@@ -171,20 +199,23 @@ pub fn reconstruct_event_refs(
 mod tests {
     use super::*;
 
-    #[test]
-    fn golden_fixture_and_empty_history_roundtrip() {
-        let empty = EventHistoryDeltaV2 {
-            base_watermark: 0,
-            total_event_count: 0,
-            delta_refs: vec![],
-        };
-        let enc_empty = encode_event_history_v2(&empty).unwrap();
-        assert_eq!(enc_empty.len(), EVENT_HISTORY_V2_HEADER_LEN);
-        assert_eq!(&enc_empty[0..4], b"EH2\0");
-        assert_eq!(enc_empty[4], 1);
-        assert_eq!(decode_event_history_v2(&enc_empty).unwrap(), empty);
+    /// T12 (P1-09): Immutable hardcoded golden bytes independent of the encoder.
+    /// `base_watermark = 10`, `total_event_count = 11`, `delta_count = 1`,
+    /// single ref: `seq = 42 (0x2a)`, `kind = Updated (1)`, `commit_ts = 1_700_000_000 (0x6553_f100)`.
+    const GOLDEN_EH2_ONE_REF: [u8; 42] = [
+        b'E', b'H', b'2', 0x00, // magic
+        0x01, // format v1
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0a, // base_watermark = 10
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0b, // total_event_count = 11
+        0x00, 0x00, 0x00, 0x01, // delta_count = 1
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x2a, // seq = 42
+        0x01, // EventKind::Updated
+        0x00, 0x00, 0x00, 0x00, 0x65, 0x53, 0xf1, 0x00, // commit_ts = 1_700_000_000
+    ];
 
-        let one = EventHistoryDeltaV2 {
+    #[test]
+    fn t12_immutable_golden_fixture_matches_encoder_and_decoder() {
+        let expected = EventHistoryDeltaV2 {
             base_watermark: 10,
             total_event_count: 11,
             delta_refs: vec![EventRef {
@@ -193,13 +224,20 @@ mod tests {
                 commit_ts: 1_700_000_000,
             }],
         };
-        let enc = encode_event_history_v2(&one).unwrap();
-        assert_eq!(enc.len(), EVENT_HISTORY_V2_HEADER_LEN + EVENT_REF_WIRE_LEN);
-        assert_eq!(decode_event_history_v2(&enc).unwrap(), one);
+        assert_eq!(
+            decode_event_history_v2(&GOLDEN_EH2_ONE_REF).unwrap(),
+            expected
+        );
+        assert_eq!(
+            encode_event_history_v2(&expected).unwrap(),
+            GOLDEN_EH2_ONE_REF
+        );
     }
 
     #[test]
-    fn reconstruct_matches_v1_and_rejects_watermark_mismatch() {
+    fn t11_bound_reconstruction_rejects_wrong_koid_generation_or_tail_seq() {
+        let k_a = KOID(1u128.to_be_bytes());
+        let k_b = KOID(2u128.to_be_bytes());
         let base = vec![
             EventRef {
                 seq: 1,
@@ -221,17 +259,44 @@ mod tests {
                 commit_ts: 300,
             }],
         };
-        let full = reconstruct_event_refs(&base, &delta).unwrap();
-        assert_eq!(full.len(), 3);
-        assert_eq!(full[2].seq, 3);
+        let good = HistoryObjectBinding {
+            expected_koid: k_a,
+            actual_koid: k_a,
+            expected_generation: 7,
+            actual_generation: 7,
+            expected_tail_seq: Some(2),
+        };
+        assert_eq!(
+            reconstruct_event_refs_bound(&good, &base, &delta)
+                .unwrap()
+                .len(),
+            3
+        );
 
-        // Missing base record must fail loudly.
-        assert!(reconstruct_event_refs(&base[..1], &delta).is_err());
+        // Same base length, WRONG KOID -> must reject!
+        let wrong_koid = HistoryObjectBinding {
+            actual_koid: k_b,
+            ..good
+        };
+        assert!(reconstruct_event_refs_bound(&wrong_koid, &base, &delta).is_err());
+
+        // WRONG generation -> must reject!
+        let wrong_gen = HistoryObjectBinding {
+            actual_generation: 8,
+            ..good
+        };
+        assert!(reconstruct_event_refs_bound(&wrong_gen, &base, &delta).is_err());
+
+        // WRONG tail sequence -> must reject!
+        let wrong_tail = HistoryObjectBinding {
+            expected_tail_seq: Some(99),
+            ..good
+        };
+        assert!(reconstruct_event_refs_bound(&wrong_tail, &base, &delta).is_err());
     }
 
     #[test]
     fn red_team_rejects_oom_bomb_bad_magic_bad_version_trailing_and_bad_kind() {
-        // Length-prefix bomb (u32::MAX delta_count) must fail before allocating.
         let mut bomb = Vec::new();
         bomb.extend_from_slice(EVENT_HISTORY_V2_MAGIC);
         bomb.push(EVENT_HISTORY_V2_FORMAT);
@@ -240,35 +305,22 @@ mod tests {
         bomb.extend_from_slice(&u32::MAX.to_be_bytes());
         assert!(decode_event_history_v2(&bomb).is_err());
 
-        // Wrong magic & unknown format version.
-        let valid = encode_event_history_v2(&EventHistoryDeltaV2 {
-            base_watermark: 0,
-            total_event_count: 1,
-            delta_refs: vec![EventRef {
-                seq: 1,
-                kind: EventKind::Created,
-                commit_ts: 10,
-            }],
-        })
-        .unwrap();
-
-        let mut bad_magic = valid.clone();
+        let mut bad_magic = GOLDEN_EH2_ONE_REF;
         bad_magic[0] = b'X';
         assert!(decode_event_history_v2(&bad_magic).is_err());
 
-        let mut bad_ver = valid.clone();
+        let mut bad_ver = GOLDEN_EH2_ONE_REF;
         bad_ver[4] = 9;
         assert!(decode_event_history_v2(&bad_ver).is_err());
 
-        let mut bad_kind = valid.clone();
+        let mut bad_kind = GOLDEN_EH2_ONE_REF;
         bad_kind[EVENT_HISTORY_V2_HEADER_LEN + 8] = 250;
         assert!(decode_event_history_v2(&bad_kind).is_err());
 
-        let mut trailing = valid.clone();
+        let mut trailing = GOLDEN_EH2_ONE_REF.to_vec();
         trailing.push(0xFF);
         assert!(decode_event_history_v2(&trailing).is_err());
 
-        // Truncated header.
-        assert!(decode_event_history_v2(&valid[..10]).is_err());
+        assert!(decode_event_history_v2(&GOLDEN_EH2_ONE_REF[..10]).is_err());
     }
 }

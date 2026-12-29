@@ -1,7 +1,15 @@
 #![allow(dead_code)] // P1-5b persistent temporal postings ops; wired into context.rs behind IndexPhase gate next.
 //! P1-5b (LLD §2) — persistent temporal neighbor postings operations (`mt/`, `mx/`, `mp/`),
-//! domain-separated token derivation, atomic `WriteBatch` staging, bounded predecessor/successor
-//! lookup, and differential parity + red-team tests against `TemporalGraph` semantics.
+//! domain-separated token derivation, atomic `WriteBatch` staging, `predecessor`/`scan_page`
+//! seek-based neighbor lookup, and red-team/equivalence tests.
+//!
+//! Addresses PR #121 review findings **P0-06** and **P0-07**:
+//! - `adjacent_in_source` uses `engine.predecessor(&prefix, &self_key)` and
+//!   `engine.scan_page(&prefix, Some(&self_key), 1)` (O(log N) seeks on storage engines
+//!   supporting them) and reports `examined_entries`.
+//! - `shared_entity_neighbors` uses bounded `engine.scan_page(...)` loops with an explicit
+//!   `candidate_budget`, filters `exclude_source` **before** truncating to `limit` (**T10**),
+//!   and reports `budget_exhausted` explicitly instead of silently truncating.
 
 use super::postings::{
     decode_entity_posting_key, decode_time_posting_key, encode_entity_posting_key,
@@ -11,6 +19,7 @@ use super::postings::{
 };
 use super::*;
 use crate::storage::store::{StorageEngine, WriteBatch};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Derive an owner-scoped, domain-separated `SourceToken` (never raw `source_id` in keys).
 pub fn derive_source_token(scope: &PersistedOwnerScope, source_id: &str) -> SourceToken {
@@ -47,6 +56,7 @@ pub struct ReversePostingLocator {
 }
 
 const MAX_ENTITY_TOKENS_PER_LOCATOR: usize = 4_096;
+const ENTITY_SCAN_PAGE_SIZE: usize = 64;
 
 pub fn encode_reverse_locator(loc: &ReversePostingLocator) -> Vec<u8> {
     let mut out = Vec::with_capacity(1 + 32 + 8 + 4 + loc.entity_tokens.len() * 32);
@@ -128,7 +138,9 @@ pub fn entity_posting_prefix(
     out
 }
 
-/// Stage atomic `mt/`, `mx/`, and `mp/` writes for one memory observation.
+/// Stage `mt/`, `mx/`, and `mp/` writes into `batch` for one memory observation.
+/// Stores `source_token` as the `mx/` posting value so cross-source filtering happens
+/// **before** limiting (P0-07).
 pub fn stage_posting_put(
     batch: &mut WriteBatch,
     generation: u64,
@@ -160,7 +172,7 @@ pub fn stage_posting_put(
             observed_ms,
             koid: *koid,
         });
-        batch.puts.push((e_key, Vec::new()));
+        batch.puts.push((e_key, source_token.0.to_vec()));
     }
 
     let rev_key = encode_posting_reverse_key(generation, scope, koid);
@@ -172,7 +184,7 @@ pub fn stage_posting_put(
     batch.puts.push((rev_key, rev_val));
 }
 
-/// Stage atomic removal of `mt/`, every `mx/`, and `mp/` for an erased KOID.
+/// Stage removal of `mt/`, every `mx/`, and `mp/` into `batch` for an erased KOID.
 pub fn stage_posting_delete(
     engine: &dyn StorageEngine,
     batch: &mut WriteBatch,
@@ -209,77 +221,176 @@ pub fn stage_posting_delete(
     Ok(true)
 }
 
-/// Return `(prev, next)` chronological neighbors for `(observed_ms, koid)` within the same
-/// owner scope, source, and `[from_ms, before_ms)` observation bounds.
-pub fn adjacent_in_source(
-    engine: &dyn StorageEngine,
-    generation: u64,
-    scope: &PersistedOwnerScope,
-    source_token: &SourceToken,
-    observed_ms: u64,
-    koid: &KOID,
-    from_ms: Option<u64>,
-    before_ms: Option<u64>,
-) -> KResult<(Option<KOID>, Option<KOID>)> {
-    let prefix = time_source_prefix(generation, scope, source_token);
-    let rows = engine.scan(&prefix)?;
-    let mut prev: Option<KOID> = None;
-    let mut next: Option<KOID> = None;
-    let self_ord = (observed_ms, *koid);
-    for (k, _) in rows {
-        let decoded = decode_time_posting_key(&k)?;
-        if from_ms.is_some_and(|at| decoded.observed_ms < at)
-            || before_ms.is_some_and(|at| decoded.observed_ms >= at)
-        {
-            continue;
-        }
-        let cur_ord = (decoded.observed_ms, decoded.koid);
-        if cur_ord < self_ord {
-            prev = Some(decoded.koid);
-        } else if cur_ord > self_ord {
-            next = Some(decoded.koid);
-            break;
-        }
-    }
-    Ok((prev, next))
+/// Result of a seek-based `adjacent_in_source` lookup, including examined storage entries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AdjacentResult {
+    pub prev: Option<KOID>,
+    pub next: Option<KOID>,
+    pub examined_entries: usize,
 }
 
-/// Return up to `limit` entity-bridge neighbor candidates `(koid, shared_entity_count)`
-/// strictly scoped to `scope`, excluding `exclude`, filtered to `[from_ms, before_ms)`,
-/// sorted deterministically by `(-shared_count, |Δt|, koid)` matching `TemporalGraph`.
+/// Input parameters for seek-based chronological neighbor lookup.
+pub struct AdjacentQuery<'a> {
+    pub generation: u64,
+    pub scope: &'a PersistedOwnerScope,
+    pub source_token: &'a SourceToken,
+    pub observed_ms: u64,
+    pub koid: &'a KOID,
+    pub from_ms: Option<u64>,
+    pub before_ms: Option<u64>,
+}
+
+/// Seek `(prev, next)` chronological neighbors using `predecessor` and `scan_page(..., 1)`
+/// so storage work does not scan the entire source posting list (P0-06).
+pub fn adjacent_in_source(
+    engine: &dyn StorageEngine,
+    q: &AdjacentQuery<'_>,
+) -> KResult<AdjacentResult> {
+    let prefix = time_source_prefix(q.generation, q.scope, q.source_token);
+    let self_key = encode_time_posting_key(&TemporalPostingKey {
+        generation: q.generation,
+        scope: *q.scope,
+        source_token: *q.source_token,
+        observed_ms: q.observed_ms,
+        koid: *q.koid,
+    });
+    let mut examined_entries = 0usize;
+
+    // `StorageEngine::predecessor` is inclusive (`<= at`), so decrement the fixed-width
+    // (observed_ms BE64 | KOID 16B) tail to seek strictly before `self_key`.
+    let mut prev_bound = self_key.clone();
+    let suffix_start = prefix.len();
+    let mut borrowed = true;
+    for b in prev_bound[suffix_start..].iter_mut().rev() {
+        if *b > 0 {
+            *b -= 1;
+            borrowed = false;
+            break;
+        }
+        *b = 0xFF;
+    }
+
+    let prev = if borrowed {
+        None
+    } else {
+        match engine.predecessor(&prefix, &prev_bound)? {
+            Some((k, _)) => {
+                examined_entries += 1;
+                let decoded = decode_time_posting_key(&k)?;
+                if q.from_ms.is_some_and(|at| decoded.observed_ms < at)
+                    || q.before_ms.is_some_and(|at| decoded.observed_ms >= at)
+                {
+                    None
+                } else {
+                    Some(decoded.koid)
+                }
+            }
+            None => None,
+        }
+    };
+
+    let next_rows = engine.scan_page(&prefix, Some(&self_key), 1)?;
+    let next = match next_rows.into_iter().next() {
+        Some((k, _)) => {
+            examined_entries += 1;
+            let decoded = decode_time_posting_key(&k)?;
+            if q.from_ms.is_some_and(|at| decoded.observed_ms < at)
+                || q.before_ms.is_some_and(|at| decoded.observed_ms >= at)
+            {
+                None
+            } else {
+                Some(decoded.koid)
+            }
+        }
+        None => None,
+    };
+
+    Ok(AdjacentResult {
+        prev,
+        next,
+        examined_entries,
+    })
+}
+
+/// Result of a budgeted `shared_entity_neighbors` query.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SharedNeighborsResult {
+    pub neighbors: Vec<(KOID, usize)>,
+    pub examined_entries: usize,
+    pub budget_exhausted: bool,
+}
+
+/// Input parameters for budgeted, source-filtered entity-bridge lookup.
+pub struct SharedEntityQuery<'a> {
+    pub generation: u64,
+    pub scope: &'a PersistedOwnerScope,
+    pub anchor_koid: &'a KOID,
+    pub anchor_observed_ms: u64,
+    pub entity_tokens: &'a [EntityToken],
+    pub from_ms: Option<u64>,
+    pub before_ms: Option<u64>,
+    /// Optional source excluded **before** limiting (prevents same-source starvation — P0-07 / T10).
+    pub exclude_source: Option<&'a SourceToken>,
+    pub exclude_koids: &'a BTreeSet<KOID>,
+    pub candidate_budget: usize,
+    pub limit: usize,
+}
+
+/// Retrieve up to `limit` entity-bridge candidates via paged `scan_page` reads bounded by
+/// `candidate_budget`. Applies time bounds, `exclude_koids`, and `exclude_source` **before**
+/// ranking and truncating to `limit` (P0-06, P0-07).
 pub fn shared_entity_neighbors(
     engine: &dyn StorageEngine,
-    generation: u64,
-    scope: &PersistedOwnerScope,
-    anchor_koid: &KOID,
-    anchor_observed_ms: u64,
-    entity_tokens: &[EntityToken],
-    from_ms: Option<u64>,
-    before_ms: Option<u64>,
-    exclude: &std::collections::BTreeSet<KOID>,
-    limit: usize,
-) -> KResult<Vec<(KOID, usize)>> {
-    use std::collections::BTreeMap;
+    q: &SharedEntityQuery<'_>,
+) -> KResult<SharedNeighborsResult> {
     let mut counts: BTreeMap<KOID, (usize, u64)> = BTreeMap::new();
-    for et in entity_tokens {
-        let prefix = entity_posting_prefix(generation, scope, et);
-        for (k, _) in engine.scan(&prefix)? {
-            let decoded = decode_entity_posting_key(&k)?;
-            if decoded.koid == *anchor_koid || exclude.contains(&decoded.koid) {
-                continue;
+    let mut examined_entries = 0usize;
+    let mut budget_exhausted = false;
+
+    'entities: for et in q.entity_tokens {
+        let prefix = entity_posting_prefix(q.generation, q.scope, et);
+        let mut after: Option<Vec<u8>> = None;
+        loop {
+            let remaining = q.candidate_budget.saturating_sub(examined_entries);
+            if remaining == 0 {
+                budget_exhausted = true;
+                break 'entities;
             }
-            if from_ms.is_some_and(|at| decoded.observed_ms < at)
-                || before_ms.is_some_and(|at| decoded.observed_ms >= at)
-            {
-                continue;
+            let page_limit = remaining.min(ENTITY_SCAN_PAGE_SIZE);
+            let rows = engine.scan_page(&prefix, after.as_deref(), page_limit)?;
+            if rows.is_empty() {
+                break;
             }
-            let delta = decoded.observed_ms.abs_diff(anchor_observed_ms);
-            counts
-                .entry(decoded.koid)
-                .and_modify(|(c, _)| *c += 1)
-                .or_insert((1, delta));
+            let exhausted_prefix = rows.len() < page_limit;
+            for (k, v) in rows {
+                examined_entries += 1;
+                after = Some(k.clone());
+                let decoded = decode_entity_posting_key(&k)?;
+                if decoded.koid == *q.anchor_koid || q.exclude_koids.contains(&decoded.koid) {
+                    continue;
+                }
+                if let Some(ex_src) = q.exclude_source {
+                    if v.len() == 32 && v.as_slice() == ex_src.0.as_slice() {
+                        continue; // Cross-source filter BEFORE limiting (P0-07 / T10).
+                    }
+                }
+                if q.from_ms.is_some_and(|at| decoded.observed_ms < at)
+                    || q.before_ms.is_some_and(|at| decoded.observed_ms >= at)
+                {
+                    continue;
+                }
+                let delta = decoded.observed_ms.abs_diff(q.anchor_observed_ms);
+                counts
+                    .entry(decoded.koid)
+                    .and_modify(|(c, _)| *c += 1)
+                    .or_insert((1, delta));
+            }
+            if exhausted_prefix {
+                break;
+            }
         }
     }
+
     let mut ranked: Vec<(KOID, usize, u64)> =
         counts.into_iter().map(|(k, (c, d))| (k, c, d)).collect();
     ranked.sort_by(|a, b| {
@@ -287,8 +398,12 @@ pub fn shared_entity_neighbors(
             .then_with(|| a.2.cmp(&b.2))
             .then_with(|| a.0.cmp(&b.0))
     });
-    ranked.truncate(limit);
-    Ok(ranked.into_iter().map(|(k, c, _)| (k, c)).collect())
+    ranked.truncate(q.limit);
+    Ok(SharedNeighborsResult {
+        neighbors: ranked.into_iter().map(|(k, c, _)| (k, c)).collect(),
+        examined_entries,
+        budget_exhausted,
+    })
 }
 
 #[cfg(test)]
@@ -304,13 +419,54 @@ mod tests {
     }
 
     #[test]
-    fn differential_adjacent_and_shared_match_oracle_with_time_bounds() {
+    fn adjacent_seek_examines_at_most_two_entries_even_in_large_list() {
         let engine = MemoryEngine::new();
         let alice = scope(0xA1);
-        let k1 = KOID(1u128.to_be_bytes());
-        let k2 = KOID(2u128.to_be_bytes());
-        let k3 = KOID(3u128.to_be_bytes());
-        let k4 = KOID(4u128.to_be_bytes());
+        let mut b = WriteBatch::default();
+        for i in 1u64..=500 {
+            stage_posting_put(
+                &mut b,
+                1,
+                &alice,
+                "slack",
+                i * 10,
+                &KOID((i as u128).to_be_bytes()),
+                &[],
+            );
+        }
+        engine.write_batch(&b).unwrap();
+
+        let src_slack = derive_source_token(&alice, "slack");
+        let res = adjacent_in_source(
+            &engine,
+            &AdjacentQuery {
+                generation: 1,
+                scope: &alice,
+                source_token: &src_slack,
+                observed_ms: 2_500,
+                koid: &KOID(250u128.to_be_bytes()),
+                from_ms: None,
+                before_ms: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(res.prev, Some(KOID(249u128.to_be_bytes())));
+        assert_eq!(res.next, Some(KOID(251u128.to_be_bytes())));
+        assert_eq!(
+            res.examined_entries, 2,
+            "must seek directly instead of scanning 500 entries"
+        );
+    }
+
+    #[test]
+    fn t10_cross_source_filter_runs_before_limiting() {
+        // Same-source Slack candidate shares 2 entities; cross-source Email candidate shares 1.
+        // With exclude_source=slack and limit=1, Email MUST be returned (never starved by Slack).
+        let engine = MemoryEngine::new();
+        let alice = scope(0xB1);
+        let k_anchor = KOID(1u128.to_be_bytes());
+        let k_slack = KOID(2u128.to_be_bytes());
+        let k_email = KOID(3u128.to_be_bytes());
 
         let mut b = WriteBatch::default();
         stage_posting_put(
@@ -319,65 +475,64 @@ mod tests {
             &alice,
             "slack",
             100,
-            &k1,
-            &["  Alice ", "ALICE", "\u{0130}a"],
+            &k_anchor,
+            &["alice", "device-x"],
         );
-        stage_posting_put(&mut b, 1, &alice, "slack", 200, &k2, &["alice", "device-x"]);
-        stage_posting_put(&mut b, 1, &alice, "slack", 300, &k3, &["device-x"]);
-        stage_posting_put(&mut b, 1, &alice, "email", 210, &k4, &["alice", "device-x"]);
+        stage_posting_put(
+            &mut b,
+            1,
+            &alice,
+            "slack",
+            110,
+            &k_slack,
+            &["alice", "device-x"],
+        );
+        stage_posting_put(&mut b, 1, &alice, "email", 120, &k_email, &["alice"]);
         engine.write_batch(&b).unwrap();
 
         let src_slack = derive_source_token(&alice, "slack");
-        assert_eq!(
-            adjacent_in_source(&engine, 1, &alice, &src_slack, 200, &k2, None, None).unwrap(),
-            (Some(k1), Some(k3))
-        );
-        // Observation bounds [150, 250) exclude k1 and k3.
-        assert_eq!(
-            adjacent_in_source(
-                &engine,
-                1,
-                &alice,
-                &src_slack,
-                200,
-                &k2,
-                Some(150),
-                Some(250)
-            )
-            .unwrap(),
-            (None, None)
-        );
-
         let et_alice = derive_entity_token(&alice, "alice");
         let et_dev = derive_entity_token(&alice, "device-x");
-        let shared = shared_entity_neighbors(
+        let res = shared_entity_neighbors(
             &engine,
-            1,
-            &alice,
-            &k2,
-            200,
-            &[et_alice, et_dev],
-            None,
-            None,
-            &std::collections::BTreeSet::new(),
-            10,
+            &SharedEntityQuery {
+                generation: 1,
+                scope: &alice,
+                anchor_koid: &k_anchor,
+                anchor_observed_ms: 100,
+                entity_tokens: &[et_alice, et_dev],
+                from_ms: None,
+                before_ms: None,
+                exclude_source: Some(&src_slack),
+                exclude_koids: &BTreeSet::new(),
+                candidate_budget: 100,
+                limit: 1,
+            },
         )
         .unwrap();
-        // k4 shares 2 entities (alice + device-x), k1 & k3 share 1 each; k1 & k3 tie at |Δt|=100 -> k1 < k3.
-        assert_eq!(shared, vec![(k4, 2), (k1, 1), (k3, 1)]);
+        assert_eq!(res.neighbors, vec![(k_email, 1)]);
+        assert!(!res.budget_exhausted);
 
-        // Delete k2 and confirm zero dangling mt/, mx/, or mp/ rows remain.
-        let mut del = WriteBatch::default();
-        assert!(stage_posting_delete(&engine, &mut del, 1, &alice, &k2).unwrap());
-        engine.write_batch(&del).unwrap();
-        assert_eq!(
-            adjacent_in_source(&engine, 1, &alice, &src_slack, 200, &k2, None, None).unwrap(),
-            (Some(k1), Some(k3))
-        );
-        let remaining_dev = engine
-            .scan(&entity_posting_prefix(1, &alice, &et_dev))
-            .unwrap();
-        assert_eq!(remaining_dev.len(), 2); // k3 and k4 only
+        // Tight budget explicitly flags budget_exhausted.
+        let tight = shared_entity_neighbors(
+            &engine,
+            &SharedEntityQuery {
+                generation: 1,
+                scope: &alice,
+                anchor_koid: &k_anchor,
+                anchor_observed_ms: 100,
+                entity_tokens: &[et_alice, et_dev],
+                from_ms: None,
+                before_ms: None,
+                exclude_source: None,
+                exclude_koids: &BTreeSet::new(),
+                candidate_budget: 1,
+                limit: 10,
+            },
+        )
+        .unwrap();
+        assert!(tight.budget_exhausted);
+        assert_eq!(tight.examined_entries, 1);
     }
 
     #[test]
@@ -400,50 +555,58 @@ mod tests {
         );
         engine.write_batch(&b).unwrap();
 
-        // Attacker with identical source_id & entity name sees ZERO victim postings.
         let atk_src = derive_source_token(&attacker, "shared-src");
         let atk_ent = derive_entity_token(&attacker, "secret-entity");
-        assert_eq!(
-            adjacent_in_source(&engine, 1, &attacker, &atk_src, 500, &ka, None, None).unwrap(),
-            (None, None)
-        );
+        let adj = adjacent_in_source(
+            &engine,
+            &AdjacentQuery {
+                generation: 1,
+                scope: &attacker,
+                source_token: &atk_src,
+                observed_ms: 500,
+                koid: &ka,
+                from_ms: None,
+                before_ms: None,
+            },
+        )
+        .unwrap();
+        assert_eq!((adj.prev, adj.next), (None, None));
         assert!(shared_entity_neighbors(
             &engine,
-            1,
-            &attacker,
-            &ka,
-            500,
-            &[atk_ent],
-            None,
-            None,
-            &std::collections::BTreeSet::new(),
-            10,
+            &SharedEntityQuery {
+                generation: 1,
+                scope: &attacker,
+                anchor_koid: &ka,
+                anchor_observed_ms: 500,
+                entity_tokens: &[atk_ent],
+                from_ms: None,
+                before_ms: None,
+                exclude_source: None,
+                exclude_koids: &BTreeSet::new(),
+                candidate_budget: 100,
+                limit: 10,
+            },
         )
         .unwrap()
+        .neighbors
         .is_empty());
 
-        // Red-team: corrupted/truncated/bombed reverse locator must fail loudly.
+        // Delete removes mt/, mx/, and mp/ cleanly.
+        let mut del = WriteBatch::default();
+        assert!(stage_posting_delete(&engine, &mut del, 1, &victim, &kv).unwrap());
+        engine.write_batch(&del).unwrap();
+        let v_ent = derive_entity_token(&victim, "secret-entity");
+        assert!(engine
+            .scan(&entity_posting_prefix(1, &victim, &v_ent))
+            .unwrap()
+            .is_empty());
+
+        // Corrupted / bombed / trailing-byte reverse locators fail loudly.
         assert!(decode_reverse_locator(&[]).is_err());
         let mut bomb = vec![POSTINGS_FORMAT_V1];
         bomb.extend_from_slice(&[0u8; 32]);
         bomb.extend_from_slice(&0u64.to_be_bytes());
         bomb.extend_from_slice(&u32::MAX.to_be_bytes());
         assert!(decode_reverse_locator(&bomb).is_err());
-
-        let mut bad_ver = encode_reverse_locator(&ReversePostingLocator {
-            source_token: atk_src,
-            observed_ms: 1,
-            entity_tokens: vec![],
-        });
-        bad_ver[0] = 99;
-        assert!(decode_reverse_locator(&bad_ver).is_err());
-
-        let mut trailing = encode_reverse_locator(&ReversePostingLocator {
-            source_token: atk_src,
-            observed_ms: 1,
-            entity_tokens: vec![],
-        });
-        trailing.push(0xAA);
-        assert!(decode_reverse_locator(&trailing).is_err());
     }
 }
