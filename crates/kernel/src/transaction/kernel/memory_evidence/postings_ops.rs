@@ -347,9 +347,20 @@ pub fn shared_entity_neighbors(
     let mut examined_entries = 0usize;
     let mut budget_exhausted = false;
 
-    'entities: for et in q.entity_tokens {
-        let prefix = entity_posting_prefix(q.generation, q.scope, et);
-        let mut after: Option<Vec<u8>> = None;
+    // R2-07: deduplicate entity tokens deterministically before scanning postings.
+    let unique_tokens: BTreeSet<EntityToken> = q.entity_tokens.iter().copied().collect();
+
+    'entities: for et in unique_tokens {
+        let prefix = entity_posting_prefix(q.generation, q.scope, &et);
+        // R2-07: seek directly to `from_ms` when provided so older postings are never consumed.
+        let mut after: Option<Vec<u8>> = q.from_ms.and_then(|from| {
+            let prev_ms = from.checked_sub(1)?;
+            let mut seek = Vec::with_capacity(prefix.len() + 8 + 16);
+            seek.extend_from_slice(&prefix);
+            seek.extend_from_slice(&prev_ms.to_be_bytes());
+            seek.extend_from_slice(&[0xFF; 16]);
+            Some(seek)
+        });
         loop {
             let remaining = q.candidate_budget.saturating_sub(examined_entries);
             if remaining == 0 {
@@ -362,21 +373,32 @@ pub fn shared_entity_neighbors(
                 break;
             }
             let exhausted_prefix = rows.len() < page_limit;
+            let mut done_entity = false;
             for (k, v) in rows {
                 examined_entries += 1;
                 after = Some(k.clone());
                 let decoded = decode_entity_posting_key(&k)?;
+                if q.before_ms.is_some_and(|at| decoded.observed_ms >= at) {
+                    // Keys are ordered by observed_ms BE64 within this entity prefix.
+                    done_entity = true;
+                    break;
+                }
+                // R2-05: validate source token length strictly on every posting row.
+                if v.len() != 32 {
+                    return Err(KError::Codec(format!(
+                        "malformed entity posting source token length {} (expected 32)",
+                        v.len()
+                    )));
+                }
                 if decoded.koid == *q.anchor_koid || q.exclude_koids.contains(&decoded.koid) {
                     continue;
                 }
                 if let Some(ex_src) = q.exclude_source {
-                    if v.len() == 32 && v.as_slice() == ex_src.0.as_slice() {
+                    if v.as_slice() == ex_src.0.as_slice() {
                         continue; // Cross-source filter BEFORE limiting (P0-07 / T10).
                     }
                 }
-                if q.from_ms.is_some_and(|at| decoded.observed_ms < at)
-                    || q.before_ms.is_some_and(|at| decoded.observed_ms >= at)
-                {
+                if q.from_ms.is_some_and(|at| decoded.observed_ms < at) {
                     continue;
                 }
                 let delta = decoded.observed_ms.abs_diff(q.anchor_observed_ms);
@@ -385,7 +407,7 @@ pub fn shared_entity_neighbors(
                     .and_modify(|(c, _)| *c += 1)
                     .or_insert((1, delta));
             }
-            if exhausted_prefix {
+            if exhausted_prefix || done_entity {
                 break;
             }
         }
@@ -608,5 +630,164 @@ mod tests {
         bomb.extend_from_slice(&0u64.to_be_bytes());
         bomb.extend_from_slice(&u32::MAX.to_be_bytes());
         assert!(decode_reverse_locator(&bomb).is_err());
+    }
+
+    /// R2-04: storage-level wrapper measuring actual calls and yielded rows below the query helper.
+    struct CountingEngine {
+        inner: MemoryEngine,
+        scan_calls: std::sync::atomic::AtomicUsize,
+        scan_page_calls: std::sync::atomic::AtomicUsize,
+        predecessor_calls: std::sync::atomic::AtomicUsize,
+        rows_yielded: std::sync::atomic::AtomicUsize,
+    }
+
+    impl CountingEngine {
+        fn new(inner: MemoryEngine) -> Self {
+            Self {
+                inner,
+                scan_calls: std::sync::atomic::AtomicUsize::new(0),
+                scan_page_calls: std::sync::atomic::AtomicUsize::new(0),
+                predecessor_calls: std::sync::atomic::AtomicUsize::new(0),
+                rows_yielded: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl StorageEngine for CountingEngine {
+        fn get(&self, key: &[u8]) -> KResult<Option<Vec<u8>>> {
+            self.inner.get(key)
+        }
+        fn scan(&self, prefix: &[u8]) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
+            self.scan_calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let rows = self.inner.scan(prefix)?;
+            self.rows_yielded
+                .fetch_add(rows.len(), std::sync::atomic::Ordering::Relaxed);
+            Ok(rows)
+        }
+        fn predecessor(&self, prefix: &[u8], at: &[u8]) -> KResult<Option<(Vec<u8>, Vec<u8>)>> {
+            self.predecessor_calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let row = self.inner.predecessor(prefix, at)?;
+            if row.is_some() {
+                self.rows_yielded
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            Ok(row)
+        }
+        fn scan_page(
+            &self,
+            prefix: &[u8],
+            after: Option<&[u8]>,
+            limit: usize,
+        ) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
+            self.scan_page_calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let rows = self.inner.scan_page(prefix, after, limit)?;
+            self.rows_yielded
+                .fetch_add(rows.len(), std::sync::atomic::Ordering::Relaxed);
+            Ok(rows)
+        }
+        fn write_batch(&self, batch: &WriteBatch) -> KResult<()> {
+            self.inner.write_batch(batch)
+        }
+    }
+
+    #[test]
+    fn r2_04_r2_05_r2_07_storage_counters_seek_window_dedup_and_malformed_token() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let inner = MemoryEngine::new();
+        let alice = scope(0xC1);
+        let mut b = WriteBatch::default();
+        for i in 1u64..=1_000 {
+            stage_posting_put(
+                &mut b,
+                1,
+                &alice,
+                "slack",
+                i * 10,
+                &KOID((i as u128).to_be_bytes()),
+                &["common"],
+            );
+        }
+        inner.write_batch(&b).unwrap();
+        let counted = CountingEngine::new(inner);
+
+        // R2-04: adjacent_in_source on 1,000-entry list -> 0 scans, 1 predecessor, 1 scan_page, 2 rows.
+        let src_slack = derive_source_token(&alice, "slack");
+        let adj = adjacent_in_source(
+            &counted,
+            &AdjacentQuery {
+                generation: 1,
+                scope: &alice,
+                source_token: &src_slack,
+                observed_ms: 5_000,
+                koid: &KOID(500u128.to_be_bytes()),
+                from_ms: None,
+                before_ms: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(adj.prev, Some(KOID(499u128.to_be_bytes())));
+        assert_eq!(adj.next, Some(KOID(501u128.to_be_bytes())));
+        assert_eq!(counted.scan_calls.load(Relaxed), 0);
+        assert_eq!(counted.predecessor_calls.load(Relaxed), 1);
+        assert_eq!(counted.scan_page_calls.load(Relaxed), 1);
+        assert_eq!(counted.rows_yielded.load(Relaxed), 2);
+
+        // R2-07: duplicate entity tokens + from_ms seek skip all 899 earlier postings!
+        let et_common = derive_entity_token(&alice, "common");
+        let shared = shared_entity_neighbors(
+            &counted,
+            &SharedEntityQuery {
+                generation: 1,
+                scope: &alice,
+                anchor_koid: &KOID(905u128.to_be_bytes()),
+                anchor_observed_ms: 9_050,
+                entity_tokens: &[et_common, et_common, et_common], // duplicated intentionally
+                from_ms: Some(9_000),
+                before_ms: Some(9_030),
+                exclude_source: None,
+                exclude_koids: &BTreeSet::new(),
+                candidate_budget: 100,
+                limit: 10,
+            },
+        )
+        .unwrap();
+        // Should see ONLY 9000, 9010, 9020 (stopped at 9030) — never rows 1..899!
+        assert_eq!(shared.neighbors.len(), 3);
+        assert_eq!(shared.examined_entries, 4);
+
+        // R2-05: malformed mx/ source token length fails loudly.
+        let mut bad_batch = WriteBatch::default();
+        bad_batch.puts.push((
+            encode_entity_posting_key(&EntityPostingKey {
+                generation: 1,
+                scope: alice,
+                entity_token: et_common,
+                observed_ms: 9_005,
+                koid: KOID(9999u128.to_be_bytes()),
+            }),
+            vec![1, 2, 3], // invalid length != 32
+        ));
+        counted.write_batch(&bad_batch).unwrap();
+        let err = shared_entity_neighbors(
+            &counted,
+            &SharedEntityQuery {
+                generation: 1,
+                scope: &alice,
+                anchor_koid: &KOID(905u128.to_be_bytes()),
+                anchor_observed_ms: 9_050,
+                entity_tokens: &[et_common],
+                from_ms: Some(9_000),
+                before_ms: Some(9_030),
+                exclude_source: None,
+                exclude_koids: &BTreeSet::new(),
+                candidate_budget: 100,
+                limit: 10,
+            },
+        )
+        .expect_err("malformed source token length must fail loudly");
+        assert!(matches!(err, KError::Codec(ref m) if m.contains("source token length")));
     }
 }

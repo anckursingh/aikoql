@@ -1,16 +1,21 @@
-#![allow(dead_code)] // P1-7b durable file-backed reconciliation store; wired into imports.rs when pruning enables.
-//! P1-7B integration (LLD §4B) — durable, crash-safe, **source-scoped** fenced reconciliation store.
+#![allow(dead_code)] // P1-7b durable per-run/per-fence reconciliation store; live imports.rs wiring pending.
+//! P1-7B integration (LLD §4B) — durable, crash-safe, **source-scoped** fenced reconciliation store
+//! with **per-run and per-fence files** (no whole-store rewrite amplification — **R2-12**).
 //!
-//! Addresses PR #121 review findings **P0-10** and **P0-11**:
-//! - **P0-10:** Persists state to disk via write-temp + `sync_all()` + atomic rename
-//!   (`FileReconcileStore`), surviving process restart and reopening (`T13`).
-//! - **P0-11:** Maintains an authoritative **source-scoped** fencing epoch keyed by
-//!   `(tenant, source)`, so two distinct `run_id`s targeting the same source cannot
-//!   both mutate/prune it (**T14**, **T15**).
+//! Addresses PR #121 review findings **P0-10**, **P0-11**, **R2-10**, and **R2-12**:
+//! - **P0-10 / R2-10:** Persists via temp-file + `sync_all()` + atomic rename + abandoned `.tmp`
+//!   ignored on load; corrupt files fail loudly (**T13**).
+//! - **P0-11:** Maintains an authoritative `(tenant, source)` fencing lease shared across distinct
+//!   `run_id`s (**T14**, **T15**).
+//! - **R2-12:** Stores each run under `runs/<sha256(run_id)>.json` and each source fence under
+//!   `fences/<sha256(scope)>.json`, so updating one run never reads or rewrites other runs.
+//!
+//! **Honest scope note (R2-09 / R2-11):** Full cross-process kernel-transaction fencing inside
+//! `Kernel::forget` / `imports.rs` conditional tombstones remains OPEN for the next integration PR.
 
 use super::reconcile::{ReconcileRun, ResumeContext};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -24,54 +29,64 @@ pub fn source_scope_key(tenant: Option<&str>, source: &str) -> String {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-struct PersistedState {
-    /// Authoritative monotonic epoch per `(tenant, source)` scope (P0-11).
-    source_epochs: BTreeMap<String, u64>,
-    /// Active run ID currently holding each `(tenant, source)` lease.
-    source_owners: BTreeMap<String, String>,
-    /// Persisted reconciliation runs keyed by `run_id`.
-    runs: BTreeMap<String, ReconcileRun>,
+fn hash_name(input: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(input.as_bytes());
+    let digest = h.finalize();
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(out, "{b:02x}");
+    }
+    out
 }
 
-/// Durable, crash-safe file-backed store using temp-write + `sync_all()` + atomic rename.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct SourceFenceRecord {
+    epoch: u64,
+    owner_run_id: String,
+}
+
+/// Durable per-run / per-fence file store (zero whole-store rewrite amplification — R2-12).
 pub(crate) struct FileReconcileStore {
-    path: PathBuf,
+    root: PathBuf,
     lock: Mutex<()>,
 }
 
 impl FileReconcileStore {
-    pub fn open(path: impl Into<PathBuf>) -> Result<Self, String> {
-        let path = path.into();
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent)
-                    .map_err(|e| format!("create reconcile store dir failed: {e}"))?;
-            }
-        }
+    pub fn open(root: impl Into<PathBuf>) -> Result<Self, String> {
+        let root = root.into();
+        fs::create_dir_all(root.join("runs"))
+            .map_err(|e| format!("create reconcile runs dir failed: {e}"))?;
+        fs::create_dir_all(root.join("fences"))
+            .map_err(|e| format!("create reconcile fences dir failed: {e}"))?;
         Ok(Self {
-            path,
+            root,
             lock: Mutex::new(()),
         })
     }
 
-    pub fn path(&self) -> &Path {
-        &self.path
+    pub fn root(&self) -> &Path {
+        &self.root
     }
 
-    fn load_state(&self) -> Result<PersistedState, String> {
-        if !self.path.exists() {
-            return Ok(PersistedState::default());
-        }
-        let raw = fs::read(&self.path)
-            .map_err(|e| format!("read reconcile store '{}' failed: {e}", self.path.display()))?;
-        serde_json::from_slice(&raw).map_err(|e| format!("corrupt persisted reconcile store: {e}"))
+    fn run_path(&self, run_id: &str) -> PathBuf {
+        self.root
+            .join("runs")
+            .join(format!("{}.json", hash_name(run_id)))
     }
 
-    fn save_state(&self, state: &PersistedState) -> Result<(), String> {
-        let bytes = serde_json::to_vec(state)
-            .map_err(|e| format!("serialize reconcile store failed: {e}"))?;
-        let tmp = self.path.with_extension("tmp");
+    fn fence_path(&self, tenant: Option<&str>, source: &str) -> PathBuf {
+        let scope = source_scope_key(tenant, source);
+        self.root
+            .join("fences")
+            .join(format!("{}.json", hash_name(&scope)))
+    }
+
+    fn write_atomic<T: Serialize>(path: &Path, val: &T) -> Result<(), String> {
+        let bytes = serde_json::to_vec(val)
+            .map_err(|e| format!("serialize reconcile record failed: {e}"))?;
+        let tmp = path.with_extension("json.tmp");
         let mut f =
             File::create(&tmp).map_err(|e| format!("create reconcile temp file failed: {e}"))?;
         f.write_all(&bytes)
@@ -79,12 +94,27 @@ impl FileReconcileStore {
         f.sync_all()
             .map_err(|e| format!("sync reconcile temp file failed: {e}"))?;
         drop(f);
-        fs::rename(&tmp, &self.path)
-            .map_err(|e| format!("atomic rename reconcile store failed: {e}"))?;
+        fs::rename(&tmp, path)
+            .map_err(|e| format!("atomic rename reconcile record failed: {e}"))?;
         Ok(())
     }
 
-    /// Acquire a strictly newer authoritative epoch for `(tenant, source)` and register `run`.
+    fn read_opt<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>, String> {
+        if !path.exists() {
+            return Ok(None);
+        }
+        let raw = fs::read(path)
+            .map_err(|e| format!("read reconcile record '{}' failed: {e}", path.display()))?;
+        serde_json::from_slice(&raw).map(Some).map_err(|e| {
+            format!(
+                "corrupt persisted reconcile record '{}': {e}",
+                path.display()
+            )
+        })
+    }
+
+    /// Acquire a strictly newer authoritative epoch for `(tenant, source)` and persist only
+    /// that source's fence record plus the new run record (R2-12).
     pub fn begin_run(
         &self,
         tenant: Option<&str>,
@@ -92,29 +122,29 @@ impl FileReconcileStore {
         run_id: impl Into<String>,
     ) -> Result<ReconcileRun, String> {
         let _g = self.lock.lock().unwrap();
-        let mut state = self.load_state()?;
         let run_id = run_id.into();
-        if state.runs.contains_key(&run_id) {
+        let r_path = self.run_path(&run_id);
+        if r_path.exists() {
             return Err(format!("reconcile run '{run_id}' already exists"));
         }
-        let scope = source_scope_key(tenant, source);
-        let next_epoch = state
-            .source_epochs
-            .get(&scope)
-            .copied()
-            .unwrap_or(0)
+        let f_path = self.fence_path(tenant, source);
+        let cur_fence: SourceFenceRecord = Self::read_opt(&f_path)?.unwrap_or_default();
+        let next_epoch = cur_fence
+            .epoch
             .checked_add(1)
             .ok_or_else(|| "reconciliation epoch overflow".to_string())?;
-        state.source_epochs.insert(scope.clone(), next_epoch);
-        state.source_owners.insert(scope, run_id.clone());
         let run = ReconcileRun::new(run_id.clone(), next_epoch);
-        state.runs.insert(run_id, run.clone());
-        self.save_state(&state)?;
+        let next_fence = SourceFenceRecord {
+            epoch: next_epoch,
+            owner_run_id: run_id,
+        };
+        Self::write_atomic(&r_path, &run)?;
+        Self::write_atomic(&f_path, &next_fence)?;
         Ok(run)
     }
 
-    /// Validate `(tenant, source)` authoritative epoch AND run ownership atomically before
-    /// applying a transition or destructive mutation guard (P0-11 / T14 / T15).
+    /// Validate `(tenant, source)` authoritative epoch AND owner run atomically before updating
+    /// only this single run file (zero reads/writes to unrelated runs — R2-12).
     pub fn update_fenced<F>(
         &self,
         tenant: Option<&str>,
@@ -127,49 +157,45 @@ impl FileReconcileStore {
         F: FnOnce(&mut ReconcileRun) -> Result<(), String>,
     {
         let _g = self.lock.lock().unwrap();
-        let mut state = self.load_state()?;
-        let scope = source_scope_key(tenant, source);
-        let auth_epoch = state.source_epochs.get(&scope).copied().unwrap_or(0);
-        let auth_owner = state.source_owners.get(&scope).map(String::as_str);
-        if auth_epoch != caller_epoch || auth_owner != Some(run_id) {
+        let f_path = self.fence_path(tenant, source);
+        let Some(fence) = Self::read_opt::<SourceFenceRecord>(&f_path)? else {
+            return Err("missing authoritative source reconciliation fence".into());
+        };
+        if fence.epoch != caller_epoch || fence.owner_run_id != run_id {
             return Err("stale authoritative source reconciliation fence".into());
         }
-        let run = state
-            .runs
-            .get_mut(run_id)
+        let r_path = self.run_path(run_id);
+        let mut run = Self::read_opt::<ReconcileRun>(&r_path)?
             .ok_or_else(|| format!("reconcile run '{run_id}' not found"))?;
-        f(run)?;
-        let out = run.clone();
-        self.save_state(&state)?;
-        Ok(out)
+        f(&mut run)?;
+        Self::write_atomic(&r_path, &run)?;
+        Ok(run)
     }
 
     /// Resume a paused run with a strictly newer authoritative source epoch and full proof match.
     pub fn resume_fenced(&self, run_id: &str, ctx: &ResumeContext) -> Result<ReconcileRun, String> {
         let _g = self.lock.lock().unwrap();
-        let mut state = self.load_state()?;
-        let scope = source_scope_key(ctx.tenant.as_deref(), &ctx.source);
-        let cur_epoch = state.source_epochs.get(&scope).copied().unwrap_or(0);
-        if ctx.authoritative_epoch <= cur_epoch {
+        let f_path = self.fence_path(ctx.tenant.as_deref(), &ctx.source);
+        let cur_fence: SourceFenceRecord = Self::read_opt(&f_path)?.unwrap_or_default();
+        if ctx.authoritative_epoch <= cur_fence.epoch {
             return Err("stale authoritative source epoch on resume".into());
         }
-        let run = state
-            .runs
-            .get_mut(run_id)
+        let r_path = self.run_path(run_id);
+        let mut run = Self::read_opt::<ReconcileRun>(&r_path)?
             .ok_or_else(|| format!("reconcile run '{run_id}' not found"))?;
         run.resume(ctx)?;
-        let out = run.clone();
-        state
-            .source_epochs
-            .insert(scope.clone(), ctx.authoritative_epoch);
-        state.source_owners.insert(scope, run_id.to_string());
-        self.save_state(&state)?;
-        Ok(out)
+        let next_fence = SourceFenceRecord {
+            epoch: ctx.authoritative_epoch,
+            owner_run_id: run_id.to_string(),
+        };
+        Self::write_atomic(&r_path, &run)?;
+        Self::write_atomic(&f_path, &next_fence)?;
+        Ok(run)
     }
 
     pub fn load(&self, run_id: &str) -> Result<Option<ReconcileRun>, String> {
         let _g = self.lock.lock().unwrap();
-        Ok(self.load_state()?.runs.get(run_id).cloned())
+        Self::read_opt(&self.run_path(run_id))
     }
 }
 
@@ -197,21 +223,19 @@ mod tests {
         }
     }
 
-    fn temp_store_path(name: &str) -> PathBuf {
+    fn temp_store_dir(name: &str) -> PathBuf {
         let mut p = std::env::temp_dir();
-        p.push(format!(
-            "aikoql-reconcile-{name}-{}.json",
-            std::process::id()
-        ));
-        let _ = fs::remove_file(&p);
+        p.push(format!("aikoql-reconcile-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&p);
         p
     }
 
     #[test]
-    fn t13_state_survives_drop_and_reopen_from_disk() {
-        let path = temp_store_path("restart");
+    fn t13_state_survives_drop_reopen_and_ignores_abandoned_tmp_file() {
+        let dir = temp_store_dir("restart");
+        let run_tmp_path;
         {
-            let store = FileReconcileStore::open(&path).unwrap();
+            let store = FileReconcileStore::open(&dir).unwrap();
             let r1 = store.begin_run(Some("acme"), "northwind", "run-1").unwrap();
             assert_eq!(r1.fencing_epoch, 1);
             store
@@ -219,19 +243,22 @@ mod tests {
                     r.seal(1, &clean_summary())
                 })
                 .unwrap();
+            // Simulate a crash leaving behind an abandoned .json.tmp file.
+            run_tmp_path = store.run_path("run-1").with_extension("json.tmp");
+            fs::write(&run_tmp_path, b"{truncated-crash-bytes").unwrap();
         }
-        // Reopen a brand-new store instance from disk (simulating process restart).
-        let reopened = FileReconcileStore::open(&path).unwrap();
+        let reopened = FileReconcileStore::open(&dir).unwrap();
         let loaded = reopened.load("run-1").unwrap().unwrap();
         assert_eq!(loaded.phase, ReconcilePhase::Sealed);
         assert_eq!(loaded.fencing_epoch, 1);
-        let _ = fs::remove_file(&path);
+        assert!(run_tmp_path.exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn t14_t15_two_distinct_runs_share_source_fence_and_stale_worker_is_rejected() {
-        let path = temp_store_path("two-runs");
-        let store = FileReconcileStore::open(&path).unwrap();
+    fn t14_t15_r2_12_per_run_files_share_source_fence_and_reject_stale_worker() {
+        let dir = temp_store_dir("two-runs");
+        let store = FileReconcileStore::open(&dir).unwrap();
         let r1 = store.begin_run(Some("acme"), "northwind", "run-A").unwrap();
         assert_eq!(r1.fencing_epoch, 1);
         store
@@ -240,7 +267,10 @@ mod tests {
             })
             .unwrap();
 
-        // A second distinct run_id for the SAME (tenant, source) supersedes run-A.
+        // Corrupt an UNRELATED historical run file; run-B must NOT read or fail on it (R2-12).
+        let other = store.run_path("unrelated-old-run");
+        fs::write(&other, b"{corrupt-unrelated").unwrap();
+
         let r2 = store.begin_run(Some("acme"), "northwind", "run-B").unwrap();
         assert_eq!(r2.fencing_epoch, 2);
 
@@ -251,23 +281,16 @@ mod tests {
             })
             .is_err());
 
-        // run-B holds the authoritative fence and succeeds.
+        // run-B succeeds cleanly despite the corrupt unrelated run file.
         let r2_sealed = store
             .update_fenced(Some("acme"), "northwind", "run-B", 2, |r| {
                 r.seal(2, &clean_summary())
             })
             .unwrap();
         assert_eq!(r2_sealed.phase, ReconcilePhase::Sealed);
-        let _ = fs::remove_file(&path);
-    }
 
-    #[test]
-    fn red_team_corrupt_file_fails_loudly() {
-        let path = temp_store_path("corrupt");
-        fs::write(&path, b"{not-valid-json").unwrap();
-        let store = FileReconcileStore::open(&path).unwrap();
-        assert!(store.load("x").is_err());
-        assert!(store.begin_run(Some("acme"), "northwind", "x").is_err());
-        let _ = fs::remove_file(&path);
+        // Loading the corrupt unrelated file itself still fails loudly.
+        assert!(store.load("unrelated-old-run").is_err());
+        let _ = fs::remove_dir_all(&dir);
     }
 }
