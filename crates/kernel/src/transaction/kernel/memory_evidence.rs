@@ -6,11 +6,13 @@ use sha2::{Digest, Sha256};
 mod assessment;
 mod backfill;
 mod context;
+mod identity;
 pub use assessment::{
     MemoryAssessmentPolicy, MemoryAssessmentQuery, MemoryAssessmentReference,
     MemoryAssessmentResult, MemoryCalibration, MemoryScoredEvidence, MemoryVerdict,
 };
 pub use backfill::{MemoryLexicalBackfill, MemoryLexicalBackfillQuery};
+pub use identity::{IndexPhase, MemoryRecordClass, OwnerCapacity, OwnerScope, ParityReport};
 mod index;
 pub use context::{
     MemoryContextNode, MemoryContextQuery, MemoryContextRelation, MemoryContextResult,
