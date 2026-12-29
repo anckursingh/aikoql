@@ -261,12 +261,35 @@ impl FileReconcileStore {
     }
 }
 
-/// Authoritative, single-`WriteBatch` transactional reconciliation store (R2-09, R2-11, R2-12, R3-04).
-///
-/// Commits run records (`rr/<sha256(run_id)>`) and source fence records (`rf/<sha256(scope)>`)
-/// atomically inside **one** `WriteBatch` under a shared commit lock, eliminating the split-write
-/// window present in the file-backed prototype and preventing stale workers from deleting live
-/// objects inside `conditional_delete_fenced`.
+/// Immutable scope bound to a reconciliation run at creation (R4-05).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RunScope {
+    pub tenant: Option<String>,
+    pub source: String,
+    pub container: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct BoundRunRecord {
+    scope: RunScope,
+    run: ReconcileRun,
+}
+
+/// Typed reconciliation tombstone command validating KOID, expected canonical version,
+/// run ID, immutable scope, and authoritative epoch in one commit boundary (R4-06).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ReconcileTombstoneCmd {
+    pub run_id: String,
+    pub tenant: Option<String>,
+    pub source: String,
+    pub container: String,
+    pub epoch: u64,
+    pub target_koid: aikoql_kernel::KOID,
+    pub expected_version: u64,
+}
+
+/// Authoritative, single-`WriteBatch` transactional reconciliation store
+/// (R2-09, R2-11, R2-12, R3-04, R4-04, R4-05, R4-06).
 pub(crate) struct TransactionalReconcileStore {
     engine: std::sync::Arc<dyn aikoql_kernel::StorageEngine>,
     commit_lock: std::sync::Arc<Mutex<()>>,
@@ -304,11 +327,72 @@ impl TransactionalReconcileStore {
             .map_err(|e| format!("corrupt transactional reconcile record: {e}"))
     }
 
-    /// Atomically acquire a strictly newer epoch and commit BOTH run + fence in one `WriteBatch`.
-    pub fn begin_run(
+    fn verify_proof_matches_scope(run: &ReconcileRun, scope: &RunScope) -> Result<(), String> {
+        if let Some(ref proof) = run.proof {
+            if proof.tenant != scope.tenant
+                || proof.source != scope.source
+                || proof.container != scope.container
+            {
+                return Err(
+                    "completion proof scope does not match immutable run scope (R4-05)".into(),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn verify_active_reconcile_gate(
         &self,
         tenant: Option<&str>,
         source: &str,
+        container: &str,
+        run_id: &str,
+        caller_epoch: u64,
+    ) -> Result<(Vec<u8>, BoundRunRecord), String> {
+        let f_key = Self::fence_key(tenant, source);
+        let Some(fence) = self.read_json::<SourceFenceRecord>(&f_key)? else {
+            return Err("missing authoritative source reconciliation fence".into());
+        };
+        if fence.epoch != caller_epoch || fence.owner_run_id != run_id {
+            return Err("stale worker blocked from conditional deletion (R2-11)".into());
+        }
+        let r_key = Self::run_key(run_id);
+        let rec = self
+            .read_json::<BoundRunRecord>(&r_key)?
+            .ok_or_else(|| format!("reconcile run '{run_id}' not found"))?;
+        if rec.scope.tenant.as_deref() != tenant
+            || rec.scope.source != source
+            || rec.scope.container != container
+        {
+            return Err(
+                "reconciliation delete scope mismatches immutable run scope (R4-05)".into(),
+            );
+        }
+        if rec.run.run_id != run_id || rec.run.fencing_epoch != caller_epoch {
+            return Err("loaded reconcile run identity or epoch mismatches fence (R3-05)".into());
+        }
+        if rec.run.phase != super::reconcile::ReconcilePhase::Reconcile {
+            return Err(format!(
+                "destructive pruning rejected in phase {:?} (R4-04: requires Reconcile)",
+                rec.run.phase
+            ));
+        }
+        if rec.run.proof.is_none() || rec.run.prune_skipped.is_some() {
+            return Err(
+                "destructive pruning rejected without valid sealed completion proof (R4-04)".into(),
+            );
+        }
+        Self::verify_proof_matches_scope(&rec.run, &rec.scope)?;
+        Ok((r_key, rec))
+    }
+
+    /// Atomically acquire a strictly newer epoch and commit bound `(scope, run)` + fence in one
+    /// `WriteBatch` (R3-04, R4-05).
+    pub fn begin_run_scoped(
+        &self,
+        tenant: Option<&str>,
+        source: &str,
+        container: &str,
         run_id: impl Into<String>,
     ) -> Result<ReconcileRun, String> {
         let _g = self.commit_lock.lock().unwrap();
@@ -329,6 +413,14 @@ impl TransactionalReconcileStore {
             .checked_add(1)
             .ok_or_else(|| "reconciliation epoch overflow".to_string())?;
         let run = ReconcileRun::new(run_id.clone(), next_epoch);
+        let rec = BoundRunRecord {
+            scope: RunScope {
+                tenant: tenant.map(str::to_string),
+                source: source.to_string(),
+                container: container.to_string(),
+            },
+            run: run.clone(),
+        };
         let next_fence = SourceFenceRecord {
             epoch: next_epoch,
             owner_run_id: run_id,
@@ -336,7 +428,7 @@ impl TransactionalReconcileStore {
         let mut batch = aikoql_kernel::WriteBatch::default();
         batch
             .puts
-            .push((r_key, serde_json::to_vec(&run).map_err(|e| e.to_string())?));
+            .push((r_key, serde_json::to_vec(&rec).map_err(|e| e.to_string())?));
         batch.puts.push((
             f_key,
             serde_json::to_vec(&next_fence).map_err(|e| e.to_string())?,
@@ -347,7 +439,17 @@ impl TransactionalReconcileStore {
         Ok(run)
     }
 
-    /// Validate authoritative fence and immutable run identity/epoch before invoking `f`.
+    pub fn begin_run(
+        &self,
+        tenant: Option<&str>,
+        source: &str,
+        run_id: impl Into<String>,
+    ) -> Result<ReconcileRun, String> {
+        self.begin_run_scoped(tenant, source, "orders", run_id)
+    }
+
+    /// Validate authoritative fence, immutable run identity/epoch, AND completion proof scope
+    /// before committing updates (R3-05, R4-05).
     pub fn update_fenced<F>(
         &self,
         tenant: Option<&str>,
@@ -368,47 +470,64 @@ impl TransactionalReconcileStore {
             return Err("stale authoritative source reconciliation fence".into());
         }
         let r_key = Self::run_key(run_id);
-        let mut run = self
-            .read_json::<ReconcileRun>(&r_key)?
+        let mut rec = self
+            .read_json::<BoundRunRecord>(&r_key)?
             .ok_or_else(|| format!("reconcile run '{run_id}' not found"))?;
-        if run.run_id != run_id || run.fencing_epoch != caller_epoch {
+        if rec.scope.tenant.as_deref() != tenant || rec.scope.source != source {
+            return Err("reconcile update scope mismatches immutable run scope (R4-05)".into());
+        }
+        if rec.run.run_id != run_id || rec.run.fencing_epoch != caller_epoch {
             return Err("loaded reconcile run identity or epoch mismatches fence (R3-05)".into());
         }
-        let orig_run_id = run.run_id.clone();
-        let orig_epoch = run.fencing_epoch;
-        f(&mut run)?;
-        if run.run_id != orig_run_id || run.fencing_epoch != orig_epoch {
+        let orig_run_id = rec.run.run_id.clone();
+        let orig_epoch = rec.run.fencing_epoch;
+        let orig_proof = rec.run.proof.clone();
+        f(&mut rec.run)?;
+        if rec.run.run_id != orig_run_id || rec.run.fencing_epoch != orig_epoch {
             return Err(
                 "mutation callback attempted to alter immutable run_id or fencing_epoch (R3-05)"
                     .into(),
             );
         }
+        if orig_proof.is_some() && rec.run.proof != orig_proof {
+            return Err(
+                "mutation callback attempted to alter sealed completion proof (R4-05)".into(),
+            );
+        }
+        Self::verify_proof_matches_scope(&rec.run, &rec.scope)?;
         let mut batch = aikoql_kernel::WriteBatch::default();
         batch
             .puts
-            .push((r_key, serde_json::to_vec(&run).map_err(|e| e.to_string())?));
+            .push((r_key, serde_json::to_vec(&rec).map_err(|e| e.to_string())?));
         self.engine
             .write_batch(&batch)
             .map_err(|e| format!("atomic update_fenced WriteBatch failed: {e}"))?;
-        Ok(run)
+        Ok(rec.run)
     }
 
-    /// Atomically resume a paused run and advance the source fence in one `WriteBatch` (R3-04).
+    /// Atomically resume a paused run and advance the source fence in one `WriteBatch`,
+    /// deriving authority from the persisted immutable `RunScope` (R3-04, R4-05).
     pub fn resume_fenced(&self, run_id: &str, ctx: &ResumeContext) -> Result<ReconcileRun, String> {
         let _g = self.commit_lock.lock().unwrap();
-        let f_key = Self::fence_key(ctx.tenant.as_deref(), &ctx.source);
+        let r_key = Self::run_key(run_id);
+        let mut rec = self
+            .read_json::<BoundRunRecord>(&r_key)?
+            .ok_or_else(|| format!("reconcile run '{run_id}' not found"))?;
+        if rec.run.run_id != run_id {
+            return Err("loaded reconcile run_id mismatch on resume (R3-05)".into());
+        }
+        if ctx.tenant != rec.scope.tenant
+            || ctx.source != rec.scope.source
+            || ctx.container != rec.scope.container
+        {
+            return Err("resume context scope mismatches immutable run scope (R4-05)".into());
+        }
+        let f_key = Self::fence_key(rec.scope.tenant.as_deref(), &rec.scope.source);
         let cur_fence: SourceFenceRecord = self.read_json(&f_key)?.unwrap_or_default();
         if ctx.authoritative_epoch <= cur_fence.epoch {
             return Err("stale authoritative source epoch on resume".into());
         }
-        let r_key = Self::run_key(run_id);
-        let mut run = self
-            .read_json::<ReconcileRun>(&r_key)?
-            .ok_or_else(|| format!("reconcile run '{run_id}' not found"))?;
-        if run.run_id != run_id {
-            return Err("loaded reconcile run_id mismatch on resume (R3-05)".into());
-        }
-        run.resume(ctx)?;
+        rec.run.resume(ctx)?;
         let next_fence = SourceFenceRecord {
             epoch: ctx.authoritative_epoch,
             owner_run_id: run_id.to_string(),
@@ -416,7 +535,7 @@ impl TransactionalReconcileStore {
         let mut batch = aikoql_kernel::WriteBatch::default();
         batch
             .puts
-            .push((r_key, serde_json::to_vec(&run).map_err(|e| e.to_string())?));
+            .push((r_key, serde_json::to_vec(&rec).map_err(|e| e.to_string())?));
         batch.puts.push((
             f_key,
             serde_json::to_vec(&next_fence).map_err(|e| e.to_string())?,
@@ -424,12 +543,60 @@ impl TransactionalReconcileStore {
         self.engine
             .write_batch(&batch)
             .map_err(|e| format!("atomic resume_fenced WriteBatch failed: {e}"))?;
-        Ok(run)
+        Ok(rec.run)
     }
 
-    /// R2-11: Delete `target_key` inside the exact same commit critical section that validates
-    /// the authoritative `(tenant, source)` fence epoch and owner run. A stale worker cannot
-    /// delete a live object even after a newer worker takes ownership.
+    /// Typed reconciliation tombstone command validating authoritative fence, immutable scope,
+    /// `Reconcile` phase, sealed proof, AND expected canonical version, then staging updated
+    /// `pruned_count` and tombstone in **one single atomic `WriteBatch`** (R4-04, R4-05, R4-06).
+    pub fn reconcile_tombstone_fenced(
+        &self,
+        cmd: &ReconcileTombstoneCmd,
+        object_key: &[u8],
+    ) -> Result<ReconcileRun, String> {
+        let _g = self.commit_lock.lock().unwrap();
+        let (r_key, mut rec) = self.verify_active_reconcile_gate(
+            cmd.tenant.as_deref(),
+            &cmd.source,
+            &cmd.container,
+            &cmd.run_id,
+            cmd.epoch,
+        )?;
+        let Some(raw_obj) = self
+            .engine
+            .get(object_key)
+            .map_err(|e| format!("read target object failed: {e}"))?
+        else {
+            return Err("reconciliation tombstone target object not found".into());
+        };
+        if raw_obj.len() < 8 {
+            return Err("invalid canonical object version header".into());
+        }
+        let stored_version = u64::from_be_bytes(raw_obj[0..8].try_into().unwrap());
+        if stored_version != cmd.expected_version {
+            return Err(format!(
+                "canonical object {} modified after scan (stored v{stored_version}, expected v{})",
+                cmd.target_koid.to_hex(),
+                cmd.expected_version
+            ));
+        }
+        rec.run.pruned_count = rec
+            .run
+            .pruned_count
+            .checked_add(1)
+            .ok_or_else(|| "pruned_count overflow".to_string())?;
+        let mut batch = aikoql_kernel::WriteBatch::default();
+        batch.dels.push(object_key.to_vec());
+        batch
+            .puts
+            .push((r_key, serde_json::to_vec(&rec).map_err(|e| e.to_string())?));
+        self.engine
+            .write_batch(&batch)
+            .map_err(|e| format!("atomic reconcile tombstone WriteBatch failed: {e}"))?;
+        Ok(rec.run)
+    }
+
+    #[cfg(test)]
     pub fn conditional_delete_fenced(
         &self,
         tenant: Option<&str>,
@@ -439,13 +606,8 @@ impl TransactionalReconcileStore {
         target_key: &[u8],
     ) -> Result<(), String> {
         let _g = self.commit_lock.lock().unwrap();
-        let f_key = Self::fence_key(tenant, source);
-        let Some(fence) = self.read_json::<SourceFenceRecord>(&f_key)? else {
-            return Err("missing authoritative source reconciliation fence".into());
-        };
-        if fence.epoch != caller_epoch || fence.owner_run_id != run_id {
-            return Err("stale worker blocked from conditional deletion (R2-11)".into());
-        }
+        let _ =
+            self.verify_active_reconcile_gate(tenant, source, "orders", run_id, caller_epoch)?;
         let mut batch = aikoql_kernel::WriteBatch::default();
         batch.dels.push(target_key.to_vec());
         self.engine
@@ -456,7 +618,9 @@ impl TransactionalReconcileStore {
 
     pub fn load(&self, run_id: &str) -> Result<Option<ReconcileRun>, String> {
         let _g = self.commit_lock.lock().unwrap();
-        self.read_json(&Self::run_key(run_id))
+        Ok(self
+            .read_json::<BoundRunRecord>(&Self::run_key(run_id))?
+            .map(|r| r.run))
     }
 }
 
@@ -675,11 +839,13 @@ mod tests {
         let b2 = Arc::clone(&barrier);
         let t1 = std::thread::spawn(move || {
             b1.wait();
-            ha.begin_run(Some("acme"), "northwind", "race-1").unwrap()
+            ha.begin_run_scoped(Some("acme"), "northwind", "orders", "race-1")
+                .unwrap()
         });
         let t2 = std::thread::spawn(move || {
             b2.wait();
-            hb.begin_run(Some("acme"), "northwind", "race-2").unwrap()
+            hb.begin_run_scoped(Some("acme"), "northwind", "orders", "race-2")
+                .unwrap()
         });
         let mut epochs = vec![
             t1.join().unwrap().fencing_epoch,
@@ -692,49 +858,89 @@ mod tests {
             "concurrent handles must acquire distinct monotonic epochs"
         );
 
-        // R3-04 + R2-11: sequential takeover, stale conditional delete MUST be blocked inside commit boundary.
+        // R4-05 negative regression: run begun with "orders-src" MUST reject sealing/resuming with "northwind".
+        let r_mismatch = handle_a
+            .begin_run_scoped(Some("acme"), "orders-src", "orders", "run-mismatch")
+            .unwrap();
+        assert!(handle_a
+            .update_fenced(
+                Some("acme"),
+                "orders-src",
+                "run-mismatch",
+                r_mismatch.fencing_epoch,
+                |run| run.seal(r_mismatch.fencing_epoch, &clean_summary())
+            )
+            .is_err());
+
+        // Valid takeover on matching scope ("acme", "northwind", "orders").
         let r_a = handle_a
-            .begin_run(Some("acme"), "orders-src", "run-A")
+            .begin_run_scoped(Some("acme"), "northwind", "orders", "run-A")
             .unwrap();
-        assert_eq!(r_a.fencing_epoch, 1);
         let r_b = handle_b
-            .begin_run(Some("acme"), "orders-src", "run-B")
+            .begin_run_scoped(Some("acme"), "northwind", "orders", "run-B")
             .unwrap();
-        assert_eq!(r_b.fencing_epoch, 2);
+        assert!(r_b.fencing_epoch > r_a.fencing_epoch);
+
+        // Seal AND start_reconcile before any destructive delete (R4-04).
+        handle_b
+            .update_fenced(
+                Some("acme"),
+                "northwind",
+                "run-B",
+                r_b.fencing_epoch,
+                |run| {
+                    run.seal(r_b.fencing_epoch, &clean_summary())?;
+                    run.start_reconcile(r_b.fencing_epoch)
+                },
+            )
+            .unwrap();
 
         let target = b"obj/order-42";
         let mut setup = WriteBatch::default();
         setup.puts.push((target.to_vec(), b"live-payload".to_vec()));
         engine.write_batch(&setup).unwrap();
 
-        // Stale worker run-A (epoch 1) tries to delete live object -> BLOCKED!
+        // Stale worker run-A tries to delete live object -> BLOCKED!
         let err = handle_a
-            .conditional_delete_fenced(Some("acme"), "orders-src", "run-A", 1, target)
+            .conditional_delete_fenced(
+                Some("acme"),
+                "northwind",
+                "run-A",
+                r_a.fencing_epoch,
+                target,
+            )
             .expect_err("stale worker must be blocked from deleting live object");
         assert!(err.contains("R2-11"));
-        assert!(
-            engine.get(target).unwrap().is_some(),
-            "live object must survive stale worker delete attempt"
-        );
+        assert!(engine.get(target).unwrap().is_some());
 
-        // Active owner run-B (epoch 2) deletes cleanly inside the same commit boundary.
+        // Active owner run-B in Reconcile phase with valid sealed proof deletes cleanly.
         handle_b
-            .conditional_delete_fenced(Some("acme"), "orders-src", "run-B", 2, target)
+            .conditional_delete_fenced(
+                Some("acme"),
+                "northwind",
+                "run-B",
+                r_b.fencing_epoch,
+                target,
+            )
             .unwrap();
         assert!(engine.get(target).unwrap().is_none());
 
-        // Atomic resume_fenced advances run + fence together in one WriteBatch.
+        // Atomic pause + resume advances run + fence together in one WriteBatch.
         handle_b
-            .update_fenced(Some("acme"), "orders-src", "run-B", 2, |run| {
-                run.seal(2, &clean_summary())?;
-                run.pause(2)
-            })
+            .update_fenced(
+                Some("acme"),
+                "northwind",
+                "run-B",
+                r_b.fencing_epoch,
+                |run| run.pause(r_b.fencing_epoch),
+            )
             .unwrap();
+        let next_epoch = r_b.fencing_epoch + 1;
         let resumed = handle_b
             .resume_fenced(
                 "run-B",
                 &ResumeContext {
-                    authoritative_epoch: 3,
+                    authoritative_epoch: next_epoch,
                     source: "northwind".into(),
                     tenant: Some("acme".into()),
                     container: "orders".into(),
@@ -745,9 +951,243 @@ mod tests {
                 },
             )
             .unwrap();
-        assert_eq!(resumed.fencing_epoch, 3);
+        assert_eq!(resumed.fencing_epoch, next_epoch);
         assert_eq!(resumed.phase, ReconcilePhase::Reconcile);
-        assert_eq!(handle_a.load("run-B").unwrap().unwrap().fencing_epoch, 3);
+        assert_eq!(
+            handle_a.load("run-B").unwrap().unwrap().fencing_epoch,
+            next_epoch
+        );
+    }
+
+    #[test]
+    fn r4_04_r4_05_r4_06_mandatory_negative_tests() {
+        use aikoql_kernel::{MemoryEngine, StorageEngine, WriteBatch, KOID};
+        use std::sync::Arc;
+
+        let engine: Arc<dyn StorageEngine> = Arc::new(MemoryEngine::new());
+        let lock = Arc::new(Mutex::new(()));
+        let store = TransactionalReconcileStore::new(Arc::clone(&engine), Arc::clone(&lock));
+
+        let obj_key = b"ko/1";
+        let mut init = WriteBatch::default();
+        let mut val = Vec::new();
+        val.extend_from_slice(&5u64.to_be_bytes()); // version = 5
+        val.extend_from_slice(b"payload");
+        init.puts.push((obj_key.to_vec(), val));
+        engine.write_batch(&init).unwrap();
+
+        let make_cmd = |run_id: &str,
+                        tenant: Option<&str>,
+                        source: &str,
+                        container: &str,
+                        epoch: u64,
+                        ver: u64| {
+            ReconcileTombstoneCmd {
+                run_id: run_id.into(),
+                tenant: tenant.map(str::to_string),
+                source: source.into(),
+                container: container.into(),
+                epoch,
+                target_koid: KOID(1u128.to_be_bytes()),
+                expected_version: ver,
+            }
+        };
+
+        // 1. Deletion during Collect -> REJECTED.
+        let r = store
+            .begin_run_scoped(Some("acme"), "northwind", "orders", "neg-1")
+            .unwrap();
+        assert!(store
+            .reconcile_tombstone_fenced(
+                &make_cmd(
+                    "neg-1",
+                    Some("acme"),
+                    "northwind",
+                    "orders",
+                    r.fencing_epoch,
+                    5
+                ),
+                obj_key
+            )
+            .is_err());
+
+        // 2. Cross-source completion proof -> REJECTED.
+        let mut bad_src = clean_summary();
+        bad_src.proof.source = "other-source".into();
+        assert!(store
+            .update_fenced(Some("acme"), "northwind", "neg-1", r.fencing_epoch, |run| {
+                run.seal(r.fencing_epoch, &bad_src)
+            })
+            .is_err());
+
+        // 3. Cross-tenant completion proof -> REJECTED.
+        let mut bad_tenant = clean_summary();
+        bad_tenant.proof.tenant = Some("evil-tenant".into());
+        assert!(store
+            .update_fenced(Some("acme"), "northwind", "neg-1", r.fencing_epoch, |run| {
+                run.seal(r.fencing_epoch, &bad_tenant)
+            })
+            .is_err());
+
+        // 4. Incomplete source collection -> Done (no proof) -> deletion REJECTED.
+        let r_inc = store
+            .begin_run_scoped(Some("acme"), "northwind", "orders", "neg-incomplete")
+            .unwrap();
+        let mut truncated = clean_summary();
+        truncated.truncated = true;
+        store
+            .update_fenced(
+                Some("acme"),
+                "northwind",
+                "neg-incomplete",
+                r_inc.fencing_epoch,
+                |run| run.seal(r_inc.fencing_epoch, &truncated),
+            )
+            .unwrap();
+        assert!(store
+            .reconcile_tombstone_fenced(
+                &make_cmd(
+                    "neg-incomplete",
+                    Some("acme"),
+                    "northwind",
+                    "orders",
+                    r_inc.fencing_epoch,
+                    5
+                ),
+                obj_key
+            )
+            .is_err());
+
+        // 5. Deletion before start_reconcile (Sealed) -> REJECTED.
+        let r_ok = store
+            .begin_run_scoped(Some("acme"), "northwind", "orders", "pos-1")
+            .unwrap();
+        store
+            .update_fenced(
+                Some("acme"),
+                "northwind",
+                "pos-1",
+                r_ok.fencing_epoch,
+                |run| run.seal(r_ok.fencing_epoch, &clean_summary()),
+            )
+            .unwrap();
+        assert!(store
+            .reconcile_tombstone_fenced(
+                &make_cmd(
+                    "pos-1",
+                    Some("acme"),
+                    "northwind",
+                    "orders",
+                    r_ok.fencing_epoch,
+                    5
+                ),
+                obj_key
+            )
+            .is_err());
+
+        // 6. Immutable proof mutation -> REJECTED.
+        assert!(store
+            .update_fenced(
+                Some("acme"),
+                "northwind",
+                "pos-1",
+                r_ok.fencing_epoch,
+                |run| {
+                    run.proof.as_mut().unwrap().snapshot_token = "forged".into();
+                    Ok(())
+                }
+            )
+            .is_err());
+
+        // 7. Deletion after pause -> REJECTED; cross-container resume -> REJECTED.
+        store
+            .update_fenced(
+                Some("acme"),
+                "northwind",
+                "pos-1",
+                r_ok.fencing_epoch,
+                |run| {
+                    run.start_reconcile(r_ok.fencing_epoch)?;
+                    run.pause(r_ok.fencing_epoch)
+                },
+            )
+            .unwrap();
+        assert!(store
+            .reconcile_tombstone_fenced(
+                &make_cmd(
+                    "pos-1",
+                    Some("acme"),
+                    "northwind",
+                    "orders",
+                    r_ok.fencing_epoch,
+                    5
+                ),
+                obj_key
+            )
+            .is_err());
+        assert!(store
+            .resume_fenced(
+                "pos-1",
+                &ResumeContext {
+                    authoritative_epoch: r_ok.fencing_epoch + 1,
+                    source: "northwind".into(),
+                    tenant: Some("acme".into()),
+                    container: "OTHER-CONTAINER".into(),
+                    snapshot_token: "snap-1".into(),
+                    mapping_rev: "map-1".into(),
+                    config_rev: "cfg-1".into(),
+                    dest_start_watermark: 10,
+                },
+            )
+            .is_err());
+
+        // Resume validly, then:
+        let ep = r_ok.fencing_epoch + 1;
+        store
+            .resume_fenced(
+                "pos-1",
+                &ResumeContext {
+                    authoritative_epoch: ep,
+                    source: "northwind".into(),
+                    tenant: Some("acme".into()),
+                    container: "orders".into(),
+                    snapshot_token: "snap-1".into(),
+                    mapping_rev: "map-1".into(),
+                    config_rev: "cfg-1".into(),
+                    dest_start_watermark: 10,
+                },
+            )
+            .unwrap();
+
+        // 8. Canonical object modified after scan (expected_version 4 != stored 5) -> REJECTED!
+        assert!(store
+            .reconcile_tombstone_fenced(
+                &make_cmd("pos-1", Some("acme"), "northwind", "orders", ep, 4),
+                obj_key
+            )
+            .is_err());
+        assert!(engine.get(obj_key).unwrap().is_some());
+
+        // 9. Matching version succeeds and atomically increments pruned_count to 1!
+        let updated = store
+            .reconcile_tombstone_fenced(
+                &make_cmd("pos-1", Some("acme"), "northwind", "orders", ep, 5),
+                obj_key,
+            )
+            .unwrap();
+        assert_eq!(updated.pruned_count, 1);
+        assert!(engine.get(obj_key).unwrap().is_none());
+
+        // 10. Deletion after completion (Done) -> REJECTED.
+        store
+            .update_fenced(Some("acme"), "northwind", "pos-1", ep, |run| run.finish(ep))
+            .unwrap();
+        assert!(store
+            .reconcile_tombstone_fenced(
+                &make_cmd("pos-1", Some("acme"), "northwind", "orders", ep, 5),
+                obj_key
+            )
+            .is_err());
     }
 
     /// Child helper invoked by `r2_10_abrupt_sigkill_preserves_committed_state` via subprocess.

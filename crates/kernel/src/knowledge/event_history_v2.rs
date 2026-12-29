@@ -260,7 +260,12 @@ fn decode_eh2_meta(raw: &[u8]) -> KResult<(KOID, u64, Option<u64>)> {
     Ok((KOID(k_bytes), generation, tail_seq))
 }
 
-/// Atomically stage authoritative V2 history metadata and delta envelope into `batch` (R2-08).
+/// Atomically stage authoritative V2 history metadata and a **cumulative** delta envelope into
+/// `batch` (R2-08 / R4-03).
+///
+/// **Contract:** `delta_refs` is the **complete cumulative delta** for `(koid, generation)`.
+/// To append newly emitted events without overwriting previously committed delta events, call
+/// [`append_eh2_delta`].
 pub fn stage_eh2_delta(
     batch: &mut crate::storage::store::WriteBatch,
     koid: &KOID,
@@ -286,7 +291,128 @@ pub fn stage_eh2_delta(
     Ok(())
 }
 
-/// Stage rollback to canonical V1 representation by removing V2 metadata and delta keys.
+/// Safely append `new_refs` onto any existing committed delta for `(koid, generation)` (R4-03),
+/// guaranteeing repeated calls never silently discard previously committed events.
+pub fn append_eh2_delta(
+    engine: &dyn crate::storage::store::StorageEngine,
+    batch: &mut crate::storage::store::WriteBatch,
+    koid: &KOID,
+    generation: u64,
+    base_refs: &[EventRef],
+    mut new_refs: Vec<EventRef>,
+) -> KResult<usize> {
+    let mut cumulative = match engine.get(&encode_eh2_meta_key(koid))? {
+        None => Vec::new(),
+        Some(raw_meta) => {
+            let (actual_koid, actual_gen, expected_tail) = decode_eh2_meta(&raw_meta)?;
+            if actual_koid != *koid || actual_gen != generation {
+                return Err(KError::Codec(
+                    "event history v2 append binding/generation mismatch".into(),
+                ));
+            }
+            if base_refs.last().map(|r| r.seq) != expected_tail {
+                return Err(KError::Codec(
+                    "event history v2 append base tail sequence mismatch".into(),
+                ));
+            }
+            let raw_delta = engine
+                .get(&encode_eh2_delta_key(koid, generation))?
+                .ok_or_else(|| {
+                    KError::Codec("event history v2 metadata present without delta payload".into())
+                })?;
+            let existing = decode_event_history_v2(&raw_delta)?;
+            if existing.base_watermark != base_refs.len() as u64 {
+                return Err(KError::Codec(
+                    "event history v2 append base watermark mismatch".into(),
+                ));
+            }
+            existing.delta_refs
+        }
+    };
+    cumulative.append(&mut new_refs);
+    let total_delta_len = cumulative.len();
+    stage_eh2_delta(batch, koid, generation, base_refs, cumulative)?;
+    Ok(total_delta_len)
+}
+
+pub const P_EH2_FULL_V1: &[u8] = b"hv/";
+
+pub fn encode_eh2_full_v1_key(koid: &KOID) -> Vec<u8> {
+    let mut out = Vec::with_capacity(P_EH2_FULL_V1.len() + 16);
+    out.extend_from_slice(P_EH2_FULL_V1);
+    out.extend_from_slice(&koid.0);
+    out
+}
+
+pub fn decode_v1_event_refs(raw: &[u8]) -> KResult<Vec<EventRef>> {
+    if raw.len() < 4 {
+        return Err(KError::Codec("truncated v1 event refs".into()));
+    }
+    let count = u32::from_be_bytes(raw[0..4].try_into().unwrap()) as usize;
+    if count > MAX_EVENT_REFS_PER_DELTA {
+        return Err(KError::Codec("v1 event refs count exceeds cap".into()));
+    }
+    let body = &raw[4..];
+    if body.len() != count * EVENT_REF_WIRE_LEN {
+        return Err(KError::Codec("invalid v1 event refs body length".into()));
+    }
+    let mut out = Vec::with_capacity(count);
+    for chunk in body.as_chunks::<EVENT_REF_WIRE_LEN>().0 {
+        let seq = u64::from_be_bytes(chunk[0..8].try_into().unwrap());
+        let kind = event_kind_from_tag(chunk[8])?;
+        let commit_ts = u64::from_be_bytes(chunk[9..17].try_into().unwrap());
+        out.push(EventRef {
+            seq,
+            kind,
+            commit_ts,
+        });
+    }
+    Ok(out)
+}
+
+fn encode_v1_event_refs(refs: &[EventRef]) -> KResult<Vec<u8>> {
+    if refs.len() > MAX_EVENT_REFS_PER_DELTA {
+        return Err(KError::Codec("v1 event refs count exceeds cap".into()));
+    }
+    let mut out = Vec::with_capacity(4 + refs.len() * EVENT_REF_WIRE_LEN);
+    out.extend_from_slice(&(refs.len() as u32).to_be_bytes());
+    for r in refs {
+        out.extend_from_slice(&r.seq.to_be_bytes());
+        out.push(r.kind.tag());
+        out.extend_from_slice(&r.commit_ts.to_be_bytes());
+    }
+    Ok(out)
+}
+
+/// Lossless atomic rollback from V2 delta back to canonical V1 representation (R4-02):
+/// 1. Reconstructs the **complete** event history (`base_refs + delta_refs`), rejecting stale
+///    generation or corrupted metadata/delta before touching `batch`.
+/// 2. Stages the full reconstructed V1 refs (`hv/<koid>`) AND deletes `hm/` + `hd/` in the
+///    **same** `WriteBatch` so zero events can ever be lost on rollback.
+pub fn stage_eh2_rollback_lossless(
+    engine: &dyn crate::storage::store::StorageEngine,
+    batch: &mut crate::storage::store::WriteBatch,
+    koid: &KOID,
+    expected_generation: u64,
+    base_refs: &[EventRef],
+) -> KResult<Vec<EventRef>> {
+    if engine.get(&encode_eh2_meta_key(koid))?.is_none() {
+        return Err(KError::Codec(
+            "cannot rollback event history v2: missing metadata for koid".into(),
+        ));
+    }
+    let full = reconstruct_event_refs_dual_reader(engine, koid, base_refs, expected_generation)?;
+    let encoded_v1 = encode_v1_event_refs(&full)?;
+    batch.puts.push((encode_eh2_full_v1_key(koid), encoded_v1));
+    batch.dels.push(encode_eh2_meta_key(koid));
+    batch
+        .dels
+        .push(encode_eh2_delta_key(koid, expected_generation));
+    Ok(full)
+}
+
+/// Low-level key cleanup helper for tests; production rollback MUST use
+/// [`stage_eh2_rollback_lossless`] so full event history is preserved atomically.
 pub fn stage_eh2_rollback_to_v1(
     batch: &mut crate::storage::store::WriteBatch,
     koid: &KOID,
@@ -577,5 +703,73 @@ mod tests {
             reconstruct_event_refs_dual_reader(&engine, &k_a, &base, 5).unwrap(),
             base
         );
+    }
+
+    /// R4-02 & R4-03: Repeated `append_eh2_delta` never drops previously committed events;
+    /// stale/incorrect generation rollback is rejected; lossless rollback writes the complete
+    /// logical history to `hv/` and removes `hm/`+`hd/` atomically in one `WriteBatch`.
+    #[test]
+    fn r4_02_r4_03_lossless_rollback_and_cumulative_repeated_appends() {
+        use crate::storage::store::{MemoryEngine, StorageEngine, WriteBatch};
+
+        let engine = MemoryEngine::new();
+        let k = KOID(77u128.to_be_bytes());
+        let base = vec![EventRef {
+            seq: 1,
+            kind: EventKind::Created,
+            commit_ts: 100,
+        }];
+        let ev2 = EventRef {
+            seq: 2,
+            kind: EventKind::Updated,
+            commit_ts: 200,
+        };
+        let ev3 = EventRef {
+            seq: 3,
+            kind: EventKind::ClaimAsserted,
+            commit_ts: 300,
+        };
+
+        // Repeated append #1 (ev2) and #2 (ev3) -> cumulative delta has BOTH [ev2, ev3].
+        let mut b1 = WriteBatch::default();
+        assert_eq!(
+            append_eh2_delta(&engine, &mut b1, &k, 9, &base, vec![ev2.clone()]).unwrap(),
+            1
+        );
+        engine.write_batch(&b1).unwrap();
+
+        let mut b2 = WriteBatch::default();
+        assert_eq!(
+            append_eh2_delta(&engine, &mut b2, &k, 9, &base, vec![ev3.clone()]).unwrap(),
+            2
+        );
+        engine.write_batch(&b2).unwrap();
+
+        let before = reconstruct_event_refs_dual_reader(&engine, &k, &base, 9).unwrap();
+        assert_eq!(before, vec![base[0].clone(), ev2.clone(), ev3.clone()]);
+
+        // Multiple-generation guard: appending with wrong generation MUST fail loudly.
+        let mut bad_gen_b = WriteBatch::default();
+        assert!(
+            append_eh2_delta(&engine, &mut bad_gen_b, &k, 10, &base, vec![ev3.clone()]).is_err()
+        );
+
+        // Incorrect rollback generation MUST fail loudly without touching storage.
+        let mut bad_rb = WriteBatch::default();
+        assert!(stage_eh2_rollback_lossless(&engine, &mut bad_rb, &k, 8, &base).is_err());
+        assert!(engine.get(&encode_eh2_meta_key(&k)).unwrap().is_some());
+        assert!(engine.get(&encode_eh2_full_v1_key(&k)).unwrap().is_none());
+
+        // Lossless rollback writes complete [base[0], ev2, ev3] into hv/ and clears hm/+hd/.
+        let mut rb = WriteBatch::default();
+        let rolled = stage_eh2_rollback_lossless(&engine, &mut rb, &k, 9, &base).unwrap();
+        assert_eq!(rolled, before);
+        engine.write_batch(&rb).unwrap();
+
+        assert!(engine.get(&encode_eh2_meta_key(&k)).unwrap().is_none());
+        assert!(engine.get(&encode_eh2_delta_key(&k, 9)).unwrap().is_none());
+        let raw_v1 = engine.get(&encode_eh2_full_v1_key(&k)).unwrap().unwrap();
+        let after = decode_v1_event_refs(&raw_v1).unwrap();
+        assert_eq!(after, before, "lossless rollback must preserve every event");
     }
 }

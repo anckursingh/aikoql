@@ -552,10 +552,18 @@ pub fn shared_entity_neighbors(
         })
         .collect();
 
-    // Fair round-robin across active entity cursors prevents one hot posting list from
-    // starving rare entity lists before `candidate_budget` is reached (R2-07).
-    let quantum = ENTITY_FAIR_QUANTUM.min(ENTITY_SCAN_PAGE_SIZE);
+    // Fair round-robin with adaptive quantum (R2-07, R4-01): under tight budgets, scale quantum
+    // down to `remaining / active` (min 1) so every active entity list gets a turn before a single
+    // hot posting list can consume the entire budget.
+    let max_quantum = ENTITY_FAIR_QUANTUM.min(ENTITY_SCAN_PAGE_SIZE);
     while cursors.iter().any(|c| !c.done) {
+        let active = cursors.iter().filter(|c| !c.done).count().max(1);
+        let round_remaining = q.candidate_budget.saturating_sub(evaluated_rows);
+        if round_remaining == 0 {
+            budget_exhausted = true;
+            break;
+        }
+        let quantum = (round_remaining / active).clamp(1, max_quantum);
         let mut made_progress = false;
         for c in &mut cursors {
             if c.done {
@@ -1300,5 +1308,148 @@ mod tests {
         assert_eq!(res.eligible_rows, 1);
         assert_eq!(res.evaluated_rows, 20);
         assert!(res.fetched_rows >= res.evaluated_rows);
+    }
+
+    /// R4-01: Adaptive quantum under tight budget (`candidate_budget = 2`, 2 entities) visits
+    /// BOTH entities instead of letting entity 0 burn the entire budget. Also runs deterministic
+    /// generated equivalence cases against the real `TemporalGraph::entity_links` oracle.
+    #[test]
+    fn r4_01_adaptive_quantum_and_generated_temporal_graph_oracle() {
+        // 1. Tight-budget fairness: hot entity (10 rows, same source) + rare entity (1 row, cross source).
+        let engine = MemoryEngine::new();
+        let alice = scope(0xF9);
+        let mut tx = PostingMutationContext::new(1, alice);
+        for i in 1u64..=10 {
+            tx.put(
+                &engine,
+                &KOID((i as u128).to_be_bytes()),
+                "slack",
+                i * 10,
+                &["hot-ent"],
+            )
+            .unwrap();
+        }
+        let k_rare = KOID(777u128.to_be_bytes());
+        tx.put(&engine, &k_rare, "email", 50, &["rare-ent"])
+            .unwrap();
+        let mut b = WriteBatch::default();
+        tx.finalize(&mut b);
+        engine.write_batch(&b).unwrap();
+
+        let res = shared_entity_neighbors(
+            &engine,
+            &SharedEntityQuery {
+                generation: 1,
+                scope: &alice,
+                anchor_koid: &KOID(9999u128.to_be_bytes()),
+                anchor_observed_ms: 50,
+                entity_tokens: &[
+                    derive_entity_token(&alice, "hot-ent"),
+                    derive_entity_token(&alice, "rare-ent"),
+                ],
+                from_ms: None,
+                before_ms: None,
+                exclude_source: Some(&derive_source_token(&alice, "slack")),
+                exclude_koids: &BTreeSet::new(),
+                distinct_sources: true,
+                candidate_budget: 2, // ONLY 2 rows total across 2 entities -> quantum MUST be 1!
+                limit: 5,
+            },
+        )
+        .unwrap();
+        assert_eq!(res.neighbors, vec![(k_rare, 1)]);
+        assert_eq!(res.evaluated_rows, 2);
+
+        // 2. Seeded deterministic generated differential cases vs real TemporalGraph oracle.
+        let mut seed: u64 = 0x5EED_CAFE_2026_0401;
+        let mut next = || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) as usize
+        };
+        let srcs = ["slack", "email", "notes", "jira"];
+        let ents = ["ent-a", "ent-b", "ent-c", "ent-d"];
+        for case in 0..10u128 {
+            let eng = MemoryEngine::new();
+            let owner = scope(0x30 + case as u8);
+            let mut mctx = PostingMutationContext::new(1, owner);
+            let mut objects = Vec::new();
+            let anchor_id = case * 100 + 1;
+            let anchor_ents = vec!["ent-a", "ent-b", "ent-c"];
+            mctx.put(
+                &eng,
+                &KOID(anchor_id.to_be_bytes()),
+                "slack",
+                500,
+                &anchor_ents,
+            )
+            .unwrap();
+            objects.push(make_mem_ko(anchor_id, "slack", 500, &anchor_ents));
+
+            for j in 2..=18u128 {
+                let id = case * 100 + j;
+                let src = srcs[next() % srcs.len()];
+                let ts = 100 + (next() % 900) as u64;
+                let mut picked = Vec::new();
+                for e in ents {
+                    if next().is_multiple_of(2) {
+                        picked.push(e);
+                    }
+                }
+                if picked.is_empty() {
+                    picked.push(ents[next() % ents.len()]);
+                }
+                mctx.put(&eng, &KOID(id.to_be_bytes()), src, ts, &picked)
+                    .unwrap();
+                objects.push(make_mem_ko(id, src, ts, &picked));
+            }
+            let mut batch = WriteBatch::default();
+            mctx.finalize(&mut batch);
+            eng.write_batch(&batch).unwrap();
+
+            let q = super::super::context::MemoryContextQuery {
+                anchor_koid: KOID(anchor_id.to_be_bytes()).to_hex(),
+                max_hops: 1,
+                max_nodes: 10,
+                entity_branches: 3,
+                observed_from_ms: Some(100),
+                observed_before_ms: Some(1_000),
+            };
+            let oracle = super::super::context::oracle_entity_links_for_test(
+                objects,
+                &q,
+                KOID(anchor_id.to_be_bytes()),
+                3,
+            )
+            .unwrap();
+            let got: Vec<KOID> = shared_entity_neighbors(
+                &eng,
+                &SharedEntityQuery {
+                    generation: 1,
+                    scope: &owner,
+                    anchor_koid: &KOID(anchor_id.to_be_bytes()),
+                    anchor_observed_ms: 500,
+                    entity_tokens: &[
+                        derive_entity_token(&owner, "ent-a"),
+                        derive_entity_token(&owner, "ent-b"),
+                        derive_entity_token(&owner, "ent-c"),
+                    ],
+                    from_ms: Some(100),
+                    before_ms: Some(1_000),
+                    exclude_source: Some(&derive_source_token(&owner, "slack")),
+                    exclude_koids: &BTreeSet::new(),
+                    distinct_sources: true,
+                    candidate_budget: 1_000,
+                    limit: 3,
+                },
+            )
+            .unwrap()
+            .neighbors
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
+            assert_eq!(got, oracle, "generated oracle mismatch in case {case}");
+        }
     }
 }
