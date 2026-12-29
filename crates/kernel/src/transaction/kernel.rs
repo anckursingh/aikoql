@@ -7335,6 +7335,12 @@ impl Kernel {
 
     pub fn find_similar(&self, q: SimilarityQuery) -> KResult<Vec<ScoredKO>> {
         let mut masker = self.masker(&q.context.subject);
+        // v0.3 K2 sibling of the QL Scan filter: similarity recall (vector +
+        // BM25 text) also answers with current truth — expired facts stay out
+        // of default-time results, and are filtered BEFORE top-k truncation so
+        // they cannot steal slots from valid records. Temporal (AS_OF) plans
+        // are scan-based and handle time themselves.
+        let now = self.clock_now();
         let results = self
             .indexes
             .read()
@@ -7343,15 +7349,9 @@ impl Kernel {
             // justified: Kernel::open seeds Some(IndexCoordinator) (see open());
             // attach_indexes only swaps Some→Some
             .expect("kernel always has a coordinator")
-            .search(self, q)?;
-        // v0.3 K2 sibling of the QL Scan filter: similarity recall (vector +
-        // BM25 text) also answers with current truth — expired facts stay out
-        // of default-time results. Temporal (AS_OF) plans are scan-based and
-        // handle time themselves.
-        let now = self.clock_now();
+            .search_valid_at(self, q, now)?;
         Ok(results
             .into_iter()
-            .filter(|s| s.ko.valid_at(now))
             .map(|mut s| {
                 masker.apply(&mut s.ko);
                 s
