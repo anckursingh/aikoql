@@ -50,9 +50,56 @@ pub(super) fn valid_memory_lexical(bytes: &[u8], version: u64) -> bool {
         && serde_json::from_slice::<PersistedLexical>(bytes).is_ok_and(|row| row.version == version)
 }
 
+const MAX_CACHE_ENTRIES: usize = 64;
+
 #[derive(Default)]
 pub(crate) struct MemoryIndexCache {
-    entry: Option<Arc<MemoryIndex>>,
+    entries: Vec<Arc<MemoryIndex>>,
+    total_bytes: usize,
+}
+
+impl MemoryIndexCache {
+    fn get_hit(
+        &mut self,
+        subject: &Subject,
+        head: (u64, [u8; 32]),
+        auth_generation: u64,
+    ) -> Option<Arc<MemoryIndex>> {
+        let pos = self.entries.iter().position(|entry| {
+            entry.subject == *subject
+                && entry.head == head
+                && entry.auth_generation == auth_generation
+        })?;
+        // Move hit to the back (most recently used).
+        let entry = self.entries.remove(pos);
+        let cloned = entry.clone();
+        self.entries.push(entry);
+        Some(cloned)
+    }
+
+    fn remove_subject(&mut self, subject: &Subject) {
+        if let Some(pos) = self.entries.iter().position(|e| e.subject == *subject) {
+            let old = self.entries.remove(pos);
+            self.total_bytes = self.total_bytes.saturating_sub(old.bytes);
+        }
+    }
+
+    fn insert(&mut self, index: Arc<MemoryIndex>) {
+        // Never retain a single index larger than the shared cache budget.
+        if index.bytes > MAX_INDEX_BYTES {
+            return;
+        }
+        self.remove_subject(&index.subject);
+        while !self.entries.is_empty()
+            && (self.total_bytes.saturating_add(index.bytes) > MAX_INDEX_BYTES
+                || self.entries.len() >= MAX_CACHE_ENTRIES)
+        {
+            let evicted = self.entries.remove(0);
+            self.total_bytes = self.total_bytes.saturating_sub(evicted.bytes);
+        }
+        self.total_bytes = self.total_bytes.saturating_add(index.bytes);
+        self.entries.push(index);
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
@@ -517,26 +564,32 @@ impl Kernel {
             if self.pipe.lock().unwrap().seq != head.0 {
                 return Ok(None);
             }
-            let (index, cache_hit) = {
+            let hit = {
                 let mut cache = self.memory_index_cache.lock().unwrap();
-                if let Some(entry) = cache.entry.as_ref().filter(|entry| {
-                    entry.subject == *subject
-                        && entry.head == head
-                        && entry.auth_generation == generation
-                }) {
-                    (entry.clone(), true)
-                } else {
-                    cache.entry = None;
-                    let Some(index) = self.build_memory_index(subject, head, generation)? else {
-                        return Ok(None);
-                    };
-                    if !self.memory_index_matches(&index, subject)? {
-                        continue;
-                    }
-                    let index = Arc::new(index);
-                    cache.entry = Some(index.clone());
-                    (index, false)
+                cache.get_hit(subject, head, generation)
+            };
+            let (index, cache_hit) = if let Some(entry) = hit {
+                (entry, true)
+            } else {
+                // Build outside the cache mutex so one user's miss never blocks another's hit.
+                let Some(index) = self.build_memory_index(subject, head, generation)? else {
+                    return Ok(None);
+                };
+                if !self.memory_index_matches(&index, subject)? {
+                    continue;
                 }
+                let index = Arc::new(index);
+                let mut cache = self.memory_index_cache.lock().unwrap();
+                // Do not let a slower older build overwrite a newer head/generation for this subject.
+                let stale = cache.entries.iter().any(|existing| {
+                    existing.subject == *subject
+                        && (existing.head.0 > index.head.0
+                            || existing.auth_generation > index.auth_generation)
+                });
+                if !stale {
+                    cache.insert(index.clone());
+                }
+                (index, false)
             };
             let now = self.clock.millis();
             let mut diagnostics = MemorySearchDiagnostics {
@@ -596,7 +649,10 @@ impl Kernel {
                     diagnostics,
                 }));
             }
-            self.memory_index_cache.lock().unwrap().entry = None;
+            self.memory_index_cache
+                .lock()
+                .unwrap()
+                .remove_subject(subject);
         }
         Err(KError::Retryable(
             "memory index changed during lookup".into(),
