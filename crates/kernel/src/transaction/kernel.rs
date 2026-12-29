@@ -10800,10 +10800,7 @@ mod tests {
         // (idem_fingerprint binds actor, tenants, type_name, tags, target koid, and importer flag;
         // properties are intentionally omitted per remember_locked_as contract).
         let err = k
-            .remember_imported_batch(
-                vec![test_import_req(&k, k2, "alpha", "run1-k1", 0)],
-                &grant,
-            )
+            .remember_imported_batch(vec![test_import_req(&k, k2, "alpha", "run1-k1", 0)], &grant)
             .expect_err("target koid mismatch must conflict");
         assert!(matches!(err, KError::IdempotencyConflict(_)), "{err:?}");
 
