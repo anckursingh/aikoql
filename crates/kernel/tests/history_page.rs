@@ -312,3 +312,200 @@ fn history_page_reauthorizes_current_head_after_acl_revocation() {
         .expect_err("revoked reader must not continue history page");
     assert!(matches!(err, KError::AccessDenied { .. }), "{err:?}");
 }
+
+#[test]
+fn history_page_rejects_single_revision_exceeding_response_byte_budget() {
+    let clock = Arc::new(ManualClock::new(20_000));
+    let k = Kernel::open(Arc::new(MemoryEngine::new()), clock, 0x7A04).unwrap();
+    let alice = Subject::new("alice");
+    let big_payload = "x".repeat(8 * 1024 * 1024 + 4096);
+    let mut req = RememberRequest::create(KnowledgeContext::new(alice.clone()), meta());
+    req.properties
+        .insert("blob".into(), Value::Text(big_payload));
+    let id = k.remember(req).unwrap().koid;
+
+    let err = k
+        .history_page(
+            alice,
+            HistoryPageRequest {
+                koid: id,
+                limit: Some(10),
+                cursor: None,
+            },
+        )
+        .expect_err("single revision exceeding response byte budget must fail");
+    assert!(
+        matches!(err, KError::InvalidQuery(ref m) if m.contains("response byte budget")),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn history_page_never_mints_cursor_when_storage_budget_exceeded_by_denied_tail() {
+    let clock = Arc::new(ManualClock::new(30_000));
+    let k = Kernel::open(Arc::new(MemoryEngine::new()), clock.clone(), 0x7A05).unwrap();
+    let alice = Subject::new("alice");
+    let bob = Subject::new("bob");
+
+    let allow_bob = SecurityDescriptor {
+        owner: "alice".into(),
+        acl: vec![AclEntry {
+            principal: "bob".into(),
+            action: Action::Read,
+            effect: Effect::Allow,
+        }],
+        classification: None,
+    };
+    let deny_bob = SecurityDescriptor {
+        owner: "alice".into(),
+        acl: vec![AclEntry {
+            principal: "bob".into(),
+            action: Action::Read,
+            effect: Effect::Deny,
+        }],
+        classification: None,
+    };
+
+    // rev 1: visible to Bob.
+    let mut r1 = RememberRequest::create(KnowledgeContext::new(alice.clone()), meta());
+    r1.security = Some(allow_bob.clone());
+    r1.properties.insert("rev".into(), Value::Int(1));
+    let id = k.remember(r1).unwrap().koid;
+
+    // revs 2..=4: denied to Bob, ~6 MiB each -> ~18 MiB > MAX_HISTORY_RAW_BYTES_READ (16 MiB).
+    let chunk = "d".repeat(6 * 1024 * 1024);
+    for v in 2..=4 {
+        clock.set(30_000 + v as u64 * 10);
+        let mut r = RememberRequest::create(KnowledgeContext::new(alice.clone()), meta());
+        r.koid = Some(id);
+        r.expected_version = Some((v - 1) as u64);
+        r.security = Some(deny_bob.clone());
+        r.properties
+            .insert("blob".into(), Value::Text(chunk.clone()));
+        k.remember(r).unwrap();
+    }
+
+    // rev 5: tiny visible head so current_head authorization succeeds for Bob.
+    clock.set(30_100);
+    let mut r5 = RememberRequest::create(KnowledgeContext::new(alice), meta());
+    r5.koid = Some(id);
+    r5.expected_version = Some(4);
+    r5.security = Some(allow_bob);
+    r5.properties.insert("rev".into(), Value::Int(5));
+    k.remember(r5).unwrap();
+
+    // Must return explicit storage-read budget error, NEVER Ok with an unverified cursor.
+    let err = k
+        .history_page(
+            bob,
+            HistoryPageRequest {
+                koid: id,
+                limit: Some(5),
+                cursor: None,
+            },
+        )
+        .expect_err("exceeding storage budget must error instead of minting unverified cursor");
+    assert!(
+        matches!(err, KError::InvalidQuery(ref m) if m.contains("storage-read byte budget")),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn history_page_skips_denied_middle_and_returns_no_cursor_at_end() {
+    let clock = Arc::new(ManualClock::new(40_000));
+    let k = Kernel::open(Arc::new(MemoryEngine::new()), clock.clone(), 0x7A06).unwrap();
+    let alice = Subject::new("alice");
+    let bob = Subject::new("bob");
+    let allow_bob = SecurityDescriptor {
+        owner: "alice".into(),
+        acl: vec![AclEntry {
+            principal: "bob".into(),
+            action: Action::Read,
+            effect: Effect::Allow,
+        }],
+        classification: None,
+    };
+    let deny_bob = SecurityDescriptor {
+        owner: "alice".into(),
+        acl: vec![AclEntry {
+            principal: "bob".into(),
+            action: Action::Read,
+            effect: Effect::Deny,
+        }],
+        classification: None,
+    };
+
+    // rev 1 denied, rev 2 allowed (current head). Bob sees exactly [rev 2] and next_cursor = None.
+    let mut r1 = RememberRequest::create(KnowledgeContext::new(alice.clone()), meta());
+    r1.security = Some(deny_bob);
+    r1.properties.insert("rev".into(), Value::Int(1));
+    let id = k.remember(r1).unwrap().koid;
+
+    clock.set(40_010);
+    let mut r2 = RememberRequest::create(KnowledgeContext::new(alice), meta());
+    r2.koid = Some(id);
+    r2.expected_version = Some(1);
+    r2.security = Some(allow_bob);
+    r2.properties.insert("rev".into(), Value::Int(2));
+    k.remember(r2).unwrap();
+
+    let p = k
+        .history_page(
+            bob,
+            HistoryPageRequest {
+                koid: id,
+                limit: Some(5),
+                cursor: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(p.versions.len(), 1);
+    assert_eq!(p.versions[0].1.version, 2);
+    assert!(p.next_cursor.is_none());
+}
+
+#[test]
+fn history_page_paginates_large_history_without_gaps_or_duplicates() {
+    let clock = Arc::new(ManualClock::new(50_000));
+    let k = Kernel::open(Arc::new(MemoryEngine::new()), clock.clone(), 0x7A07).unwrap();
+    let alice = Subject::new("alice");
+
+    let id = write_ver(&k, &alice, None, 0, 1);
+    for v in 2..=80 {
+        clock.set(50_000 + v as u64);
+        write_ver(&k, &alice, Some(id), (v - 1) as u64, v);
+    }
+    let expected: Vec<(u64, u64)> = k
+        .history(alice.clone(), &id)
+        .unwrap()
+        .into_iter()
+        .map(|(ts, ko)| (ts, ko.version))
+        .collect();
+    assert_eq!(expected.len(), 80);
+
+    let mut collected = Vec::new();
+    let mut cursor = None;
+    let mut pages = 0;
+    loop {
+        let p = k
+            .history_page(
+                alice.clone(),
+                HistoryPageRequest {
+                    koid: id,
+                    limit: Some(7),
+                    cursor,
+                },
+            )
+            .unwrap();
+        pages += 1;
+        collected.extend(p.versions.into_iter().map(|(ts, ko)| (ts, ko.version)));
+        match p.next_cursor {
+            Some(c) => cursor = Some(c),
+            None => break,
+        }
+        assert!(pages <= 20, "pagination loop failed to terminate");
+    }
+    assert_eq!(pages, 12); // ceil(80 / 7) = 12
+    assert_eq!(collected, expected);
+}
