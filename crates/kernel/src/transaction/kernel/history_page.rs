@@ -2,9 +2,10 @@
 //!
 //! Keeps `Kernel::history` unchanged. Each continuation handle is a 256-bit
 //! random token from the platform CSPRNG stored in a bounded, process-local
-//! map with a 5-minute absolute TTL. Handles never carry raw timestamps or
-//! storage counts; unknown, expired, substituted, or unauthorized handles all
-//! return the same generic error.
+//! map with a 5-minute absolute TTL carried unchanged across the entire
+//! continuation chain. Handles never carry raw timestamps or storage counts;
+//! unknown, expired, substituted, or unauthorized handles all return the same
+//! generic error.
 
 use super::*;
 use rand::RngCore;
@@ -16,6 +17,7 @@ pub const MAX_HISTORY_PAGE_LIMIT: usize = 100;
 const MAX_CURSORS_GLOBAL: usize = 1_024;
 const MAX_CURSORS_PER_PRINCIPAL: usize = 64;
 const CURSOR_TTL_MS: u64 = 5 * 60 * 1_000;
+const DEFAULT_HISTORY_PAGE_BYTES: usize = 8 * 1024 * 1024;
 const INVALID_CURSOR_MSG: &str = "invalid or expired history cursor";
 
 /// Additive request for `Kernel::history_page`.
@@ -44,6 +46,7 @@ struct CursorState {
     snap: u64,
     last_ts: u64,
     auth_generation: u64,
+    created_at_ms: u64,
     expires_at_ms: u64,
 }
 
@@ -129,9 +132,12 @@ impl HistoryCursorStore {
 
 impl Kernel {
     /// P1-7A: paginated general object history with opaque, snapshot-bound,
-    /// principal-scoped continuation cursors. Re-authorizes the current head
-    /// and every returned revision, decrypts, and masks each entry. Only emits
-    /// `next_cursor` after confirming at least one more visible revision exists.
+    /// principal-scoped continuation cursors. Re-authorizes the **current** head
+    /// and every returned revision, decrypts, and masks each entry. Uses
+    /// `scan_from` starting strictly past `last_ts` so prior pages are skipped,
+    /// enforces a per-page byte budget, preserves the original absolute TTL
+    /// across continuation chains, and only emits `next_cursor` after confirming
+    /// at least one more visible revision exists.
     pub fn history_page(
         &self,
         ctx: impl Into<KnowledgeContext>,
@@ -146,7 +152,7 @@ impl Kernel {
         }
         let now_ms = self.clock.millis();
         let auth_generation = self.memory_auth_generation.load(Ordering::Acquire);
-        let (snap, after_ts) = match req.cursor.as_deref() {
+        let (snap, after_ts, created_at_ms, expires_at_ms) = match req.cursor.as_deref() {
             Some(handle) => {
                 let state = self.history_cursors.lock().unwrap().resolve(
                     handle,
@@ -155,36 +161,72 @@ impl Kernel {
                     auth_generation,
                     now_ms,
                 )?;
-                (state.snap, Some(state.last_ts))
+                // Preserve the original absolute deadline across the entire continuation chain.
+                (
+                    state.snap,
+                    Some(state.last_ts),
+                    state.created_at_ms,
+                    state.expires_at_ms,
+                )
             }
-            None => (self.snapshot_now(), None),
+            None => (
+                self.snapshot_now(),
+                None,
+                now_ms,
+                now_ms.saturating_add(CURSOR_TTL_MS),
+            ),
         };
 
-        // Always re-authorize the current head, even on cursor replay.
-        let head = self
-            .object_at(&req.koid, snap)?
+        // Re-authorize the CURRENT live head even on cursor replay so ACL revocations,
+        // ownership changes, and erasures take effect immediately (115-03).
+        let current_snap = self.snapshot_now();
+        let current_head = self
+            .object_at(&req.koid, current_snap)?
             .ok_or(KError::NotFound(req.koid))?;
         self.auth
             .read()
             .unwrap()
-            .authorize(&ctx.subject, &head, Action::Read)?;
+            .authorize(&ctx.subject, &current_head, Action::Read)?;
 
-        let versions = self.objects.scan_versions(&req.koid)?;
+        // Seek from strictly past after_ts instead of decoding the entire prefix from ts=0 (115-01).
+        let prefix = crate::storage::repository::obj_prefix(&req.koid);
+        let start = match after_ts {
+            Some(prev) => match prev.checked_add(1) {
+                Some(next_ts) => crate::storage::repository::obj_key(&req.koid, next_ts),
+                None => {
+                    return Ok(HistoryPage {
+                        versions: Vec::new(),
+                        next_cursor: None,
+                    });
+                }
+            },
+            None => prefix.clone(),
+        };
+        let raw_rows = self.repo.engine().scan_from(&prefix, &start)?;
+
         let auth = self.auth.read().unwrap();
         let mut masker = auth.masker(&ctx.subject);
 
         let mut page = Vec::with_capacity(limit);
+        let mut page_bytes: usize = 0;
         let mut has_more = false;
         let mut last_ts: Option<u64> = None;
 
-        for (ts, mut ko) in versions {
+        for (k, v) in raw_rows {
+            if k.len() < 8 {
+                continue;
+            }
+            let mut ts_buf = [0u8; 8];
+            ts_buf.copy_from_slice(&k[k.len() - 8..]);
+            let ts = u64::from_be_bytes(ts_buf);
             if ts > snap {
                 break;
             }
             if after_ts.is_some_and(|prev| ts <= prev) {
                 continue;
             }
-            if ko.metadata.tenant != head.metadata.tenant
+            let mut ko = crate::knowledge::codec::decode_ko_wire(&v)?;
+            if ko.metadata.tenant != current_head.metadata.tenant
                 || ko.lifecycle.state == LifecycleState::Deleted
             {
                 continue;
@@ -197,10 +239,17 @@ impl Kernel {
                 has_more = true;
                 break;
             }
+            let next_bytes = page_bytes.saturating_add(v.len());
+            if !page.is_empty() && next_bytes > DEFAULT_HISTORY_PAGE_BYTES {
+                // Byte budget reached after at least one visible revision; leave this one unconsumed.
+                has_more = true;
+                break;
+            }
             if let Some(ref fc) = self.field_crypto {
                 self.decrypt_read(fc, ctx.tenant.as_deref(), &mut ko)?;
             }
             masker.apply(&mut ko);
+            page_bytes = next_bytes;
             last_ts = Some(ts);
             page.push((ts, ko));
         }
@@ -221,7 +270,8 @@ impl Kernel {
                     snap,
                     last_ts: ts,
                     auth_generation,
-                    expires_at_ms: now_ms.saturating_add(CURSOR_TTL_MS),
+                    created_at_ms,
+                    expires_at_ms,
                 },
                 now_ms,
             )),

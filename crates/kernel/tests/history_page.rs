@@ -184,3 +184,131 @@ fn history_page_matches_full_history_and_enforces_snapshot_isolation() {
         )
         .is_err());
 }
+
+#[test]
+fn history_page_ttl_is_absolute_and_never_renewed_by_intermediate_pages() {
+    let clock = Arc::new(ManualClock::new(10_000));
+    let k = Kernel::open(Arc::new(MemoryEngine::new()), clock.clone(), 0x7A02).unwrap();
+    let alice = Subject::new("alice");
+    let id = write_ver(&k, &alice, None, 0, 1);
+    for v in 2..=6 {
+        clock.set(10_000 + v as u64);
+        write_ver(&k, &alice, Some(id), (v - 1) as u64, v);
+    }
+
+    clock.set(20_000); // original expiry = 20_000 + 300_000 = 320_000
+    let p1 = k
+        .history_page(
+            alice.clone(),
+            HistoryPageRequest {
+                koid: id,
+                limit: Some(2),
+                cursor: None,
+            },
+        )
+        .unwrap();
+    let c1 = p1.next_cursor.unwrap();
+
+    // Advance 4 minutes (still valid) and request page 2; must NOT extend TTL to 560_000.
+    clock.set(260_000);
+    let p2 = k
+        .history_page(
+            alice.clone(),
+            HistoryPageRequest {
+                koid: id,
+                limit: Some(2),
+                cursor: Some(c1),
+            },
+        )
+        .unwrap();
+    let c2 = p2.next_cursor.unwrap();
+
+    // Advance past ORIGINAL deadline (320_001) — only 1 minute after page 2.
+    clock.set(320_001);
+    let err = k
+        .history_page(
+            alice,
+            HistoryPageRequest {
+                koid: id,
+                limit: Some(2),
+                cursor: Some(c2),
+            },
+        )
+        .expect_err("cursor chain must expire at original TTL");
+    assert!(matches!(err, KError::InvalidQuery(ref m) if m == "invalid or expired history cursor"));
+}
+
+#[test]
+fn history_page_reauthorizes_current_head_after_acl_revocation() {
+    let clock = Arc::new(ManualClock::new(10_000));
+    let k = Kernel::open(Arc::new(MemoryEngine::new()), clock.clone(), 0x7A03).unwrap();
+    let alice = Subject::new("alice");
+    let bob = Subject::new("bob");
+
+    let mut req = RememberRequest::create(KnowledgeContext::new(alice.clone()), meta());
+    req.security = Some(SecurityDescriptor {
+        owner: "alice".into(),
+        acl: vec![AclEntry {
+            principal: "bob".into(),
+            action: Action::Read,
+            effect: Effect::Allow,
+        }],
+        classification: None,
+    });
+    let id = k.remember(req).unwrap().koid;
+    clock.set(10_010);
+    let mut u2 = RememberRequest::create(KnowledgeContext::new(alice.clone()), meta());
+    u2.koid = Some(id);
+    u2.expected_version = Some(1);
+    u2.security = Some(SecurityDescriptor {
+        owner: "alice".into(),
+        acl: vec![AclEntry {
+            principal: "bob".into(),
+            action: Action::Read,
+            effect: Effect::Allow,
+        }],
+        classification: None,
+    });
+    k.remember(u2).unwrap();
+
+    // Bob starts pagination while granted Read.
+    let p1 = k
+        .history_page(
+            bob.clone(),
+            HistoryPageRequest {
+                koid: id,
+                limit: Some(1),
+                cursor: None,
+            },
+        )
+        .unwrap();
+    let c1 = p1.next_cursor.unwrap();
+
+    // Alice revokes Bob's Read ACL on the CURRENT head.
+    clock.set(10_020);
+    let mut revoke = RememberRequest::create(KnowledgeContext::new(alice), meta());
+    revoke.koid = Some(id);
+    revoke.expected_version = Some(2);
+    revoke.security = Some(SecurityDescriptor {
+        owner: "alice".into(),
+        acl: vec![AclEntry {
+            principal: "bob".into(),
+            action: Action::Read,
+            effect: Effect::Deny,
+        }],
+        classification: None,
+    });
+    k.remember(revoke).unwrap();
+
+    let err = k
+        .history_page(
+            bob,
+            HistoryPageRequest {
+                koid: id,
+                limit: Some(1),
+                cursor: Some(c1),
+            },
+        )
+        .expect_err("revoked reader must not continue history page");
+    assert!(matches!(err, KError::AccessDenied { .. }), "{err:?}");
+}
