@@ -313,10 +313,16 @@ impl IndexCoordinator {
                     let pool: std::collections::BTreeSet<&KOID> =
                         vmap.keys().chain(&fresh).collect();
                     for koid in pool {
-                        let deleted = match kernel.head_object(koid)? {
-                            Some(head) => head.lifecycle.state == LifecycleState::Deleted,
-                            None => true, // head erased — not a live candidate
+                        let (deleted, valid) = match kernel.head_object(koid)? {
+                            Some(head) => (
+                                head.lifecycle.state == LifecycleState::Deleted,
+                                valid_at.is_none_or(|ts| head.valid_at(ts)),
+                            ),
+                            None => (true, false), // head erased — not a live candidate
                         };
+                        if !valid {
+                            continue;
+                        }
                         if let Some(score) = consider(koid, deleted)? {
                             ranked.push((*koid, score));
                         }
