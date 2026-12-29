@@ -439,15 +439,6 @@ impl TransactionalReconcileStore {
         Ok(run)
     }
 
-    pub fn begin_run(
-        &self,
-        tenant: Option<&str>,
-        source: &str,
-        run_id: impl Into<String>,
-    ) -> Result<ReconcileRun, String> {
-        self.begin_run_scoped(tenant, source, "orders", run_id)
-    }
-
     /// Validate authoritative fence, immutable run identity/epoch, AND completion proof scope
     /// before committing updates (R3-05, R4-05).
     pub fn update_fenced<F>(
@@ -505,8 +496,11 @@ impl TransactionalReconcileStore {
         Ok(rec.run)
     }
 
-    /// Atomically resume a paused run and advance the source fence in one `WriteBatch`,
-    /// deriving authority from the persisted immutable `RunScope` (R3-04, R4-05).
+    /// Ordinary resume for the **current persisted fence owner only** (R5-07):
+    /// - Rejects any paused run that has been superseded by a newer owner (even if caller supplies
+    ///   a higher epoch).
+    /// - Allocates the next authoritative epoch strictly inside the transaction instead of
+    ///   trusting a caller-supplied epoch.
     pub fn resume_fenced(&self, run_id: &str, ctx: &ResumeContext) -> Result<ReconcileRun, String> {
         let _g = self.commit_lock.lock().unwrap();
         let r_key = Self::run_key(run_id);
@@ -523,13 +517,21 @@ impl TransactionalReconcileStore {
             return Err("resume context scope mismatches immutable run scope (R4-05)".into());
         }
         let f_key = Self::fence_key(rec.scope.tenant.as_deref(), &rec.scope.source);
-        let cur_fence: SourceFenceRecord = self.read_json(&f_key)?.unwrap_or_default();
-        if ctx.authoritative_epoch <= cur_fence.epoch {
-            return Err("stale authoritative source epoch on resume".into());
+        let Some(cur_fence) = self.read_json::<SourceFenceRecord>(&f_key)? else {
+            return Err("missing authoritative source reconciliation fence on resume".into());
+        };
+        if cur_fence.owner_run_id != run_id || cur_fence.epoch != rec.run.fencing_epoch {
+            return Err("paused run has been superseded; ordinary resume refused (R5-07)".into());
         }
-        rec.run.resume(ctx)?;
+        let next_epoch = cur_fence
+            .epoch
+            .checked_add(1)
+            .ok_or_else(|| "reconciliation epoch overflow".to_string())?;
+        let mut internal_ctx = ctx.clone();
+        internal_ctx.authoritative_epoch = next_epoch;
+        rec.run.resume(&internal_ctx)?;
         let next_fence = SourceFenceRecord {
-            epoch: ctx.authoritative_epoch,
+            epoch: next_epoch,
             owner_run_id: run_id.to_string(),
         };
         let mut batch = aikoql_kernel::WriteBatch::default();
@@ -546,13 +548,25 @@ impl TransactionalReconcileStore {
         Ok(rec.run)
     }
 
-    /// Typed reconciliation tombstone command validating authoritative fence, immutable scope,
-    /// `Reconcile` phase, sealed proof, AND expected canonical version, then staging updated
-    /// `pruned_count` and tombstone in **one single atomic `WriteBatch`** (R4-04, R4-05, R4-06).
+    /// Canonical storage key derived **exclusively** from `KOID` (never caller-supplied — R5-04).
+    #[cfg(test)]
+    pub(crate) fn canonical_test_obj_key(koid: &aikoql_kernel::KOID) -> Vec<u8> {
+        let mut out = Vec::with_capacity(4 + 16);
+        out.extend_from_slice(b"obj/");
+        out.extend_from_slice(&koid.0);
+        out
+    }
+
+    /// **Test-only storage prototype** verifying authoritative fence, immutable scope, `Reconcile`
+    /// phase, sealed proof, canonical `encode_ko_wire`/`decode_ko_wire` identity + expected
+    /// version, and atomic `pruned_count` + deletion inside one `WriteBatch` (R5-04, R5-05, R5-06).
+    ///
+    /// Production canonical tombstones MUST flow through `Kernel::forget` (with lifecycle, auth,
+    /// audit, journal, usage, and index maintenance) inside a single held commit pipeline.
+    #[cfg(test)]
     pub fn reconcile_tombstone_fenced(
         &self,
         cmd: &ReconcileTombstoneCmd,
-        object_key: &[u8],
     ) -> Result<ReconcileRun, String> {
         let _g = self.commit_lock.lock().unwrap();
         let (r_key, mut rec) = self.verify_active_reconcile_gate(
@@ -562,21 +576,30 @@ impl TransactionalReconcileStore {
             &cmd.run_id,
             cmd.epoch,
         )?;
+        // R5-04: derive target key exclusively from cmd.target_koid (no caller-supplied object_key).
+        let object_key = Self::canonical_test_obj_key(&cmd.target_koid);
         let Some(raw_obj) = self
             .engine
-            .get(object_key)
+            .get(&object_key)
             .map_err(|e| format!("read target object failed: {e}"))?
         else {
             return Err("reconciliation tombstone target object not found".into());
         };
-        if raw_obj.len() < 8 {
-            return Err("invalid canonical object version header".into());
-        }
-        let stored_version = u64::from_be_bytes(raw_obj[0..8].try_into().unwrap());
-        if stored_version != cmd.expected_version {
+        // R5-05: decode real canonical KnowledgeObject via codec::decode_ko_wire (never raw [0..8]).
+        let ko = aikoql_kernel::knowledge::codec::decode_ko_wire(&raw_obj)
+            .map_err(|e| format!("canonical object decode failed: {e}"))?;
+        if ko.koid != cmd.target_koid {
             return Err(format!(
-                "canonical object {} modified after scan (stored v{stored_version}, expected v{})",
+                "canonical target KOID mismatch (stored {}, cmd {}) (R5-04)",
+                ko.koid.to_hex(),
+                cmd.target_koid.to_hex()
+            ));
+        }
+        if ko.version != cmd.expected_version {
+            return Err(format!(
+                "canonical object {} modified after scan (stored v{}, expected v{})",
                 cmd.target_koid.to_hex(),
+                ko.version,
                 cmd.expected_version
             ));
         }
@@ -586,7 +609,7 @@ impl TransactionalReconcileStore {
             .checked_add(1)
             .ok_or_else(|| "pruned_count overflow".to_string())?;
         let mut batch = aikoql_kernel::WriteBatch::default();
-        batch.dels.push(object_key.to_vec());
+        batch.dels.push(object_key);
         batch
             .puts
             .push((r_key, serde_json::to_vec(&rec).map_err(|e| e.to_string())?));
@@ -961,6 +984,8 @@ mod tests {
 
     #[test]
     fn r4_04_r4_05_r4_06_mandatory_negative_tests() {
+        use aikoql_kernel::knowledge::codec::encode_ko_wire;
+        use aikoql_kernel::knowledge::kom::{KnowledgeObject, Metadata, SecurityDescriptor};
         use aikoql_kernel::{MemoryEngine, StorageEngine, WriteBatch, KOID};
         use std::sync::Arc;
 
@@ -968,12 +993,25 @@ mod tests {
         let lock = Arc::new(Mutex::new(()));
         let store = TransactionalReconcileStore::new(Arc::clone(&engine), Arc::clone(&lock));
 
-        let obj_key = b"ko/1";
+        let k_target = KOID(1u128.to_be_bytes());
+        let mut ko = KnowledgeObject::new(
+            k_target,
+            Metadata {
+                type_name: "order".into(),
+                tenant: Some("acme".into()),
+                schema_version: 1,
+                tags: vec![],
+            },
+            SecurityDescriptor {
+                owner: "system".into(),
+                acl: vec![],
+                classification: None,
+            },
+        );
+        ko.version = 5;
+        let obj_key = TransactionalReconcileStore::canonical_test_obj_key(&k_target);
         let mut init = WriteBatch::default();
-        let mut val = Vec::new();
-        val.extend_from_slice(&5u64.to_be_bytes()); // version = 5
-        val.extend_from_slice(b"payload");
-        init.puts.push((obj_key.to_vec(), val));
+        init.puts.push((obj_key.clone(), encode_ko_wire(&ko)));
         engine.write_batch(&init).unwrap();
 
         let make_cmd = |run_id: &str,
@@ -981,16 +1019,15 @@ mod tests {
                         source: &str,
                         container: &str,
                         epoch: u64,
-                        ver: u64| {
-            ReconcileTombstoneCmd {
-                run_id: run_id.into(),
-                tenant: tenant.map(str::to_string),
-                source: source.into(),
-                container: container.into(),
-                epoch,
-                target_koid: KOID(1u128.to_be_bytes()),
-                expected_version: ver,
-            }
+                        koid: KOID,
+                        ver: u64| ReconcileTombstoneCmd {
+            run_id: run_id.into(),
+            tenant: tenant.map(str::to_string),
+            source: source.into(),
+            container: container.into(),
+            epoch,
+            target_koid: koid,
+            expected_version: ver,
         };
 
         // 1. Deletion during Collect -> REJECTED.
@@ -998,17 +1035,15 @@ mod tests {
             .begin_run_scoped(Some("acme"), "northwind", "orders", "neg-1")
             .unwrap();
         assert!(store
-            .reconcile_tombstone_fenced(
-                &make_cmd(
-                    "neg-1",
-                    Some("acme"),
-                    "northwind",
-                    "orders",
-                    r.fencing_epoch,
-                    5
-                ),
-                obj_key
-            )
+            .reconcile_tombstone_fenced(&make_cmd(
+                "neg-1",
+                Some("acme"),
+                "northwind",
+                "orders",
+                r.fencing_epoch,
+                k_target,
+                5
+            ))
             .is_err());
 
         // 2. Cross-source completion proof -> REJECTED.
@@ -1045,17 +1080,15 @@ mod tests {
             )
             .unwrap();
         assert!(store
-            .reconcile_tombstone_fenced(
-                &make_cmd(
-                    "neg-incomplete",
-                    Some("acme"),
-                    "northwind",
-                    "orders",
-                    r_inc.fencing_epoch,
-                    5
-                ),
-                obj_key
-            )
+            .reconcile_tombstone_fenced(&make_cmd(
+                "neg-incomplete",
+                Some("acme"),
+                "northwind",
+                "orders",
+                r_inc.fencing_epoch,
+                k_target,
+                5
+            ))
             .is_err());
 
         // 5. Deletion before start_reconcile (Sealed) -> REJECTED.
@@ -1072,17 +1105,15 @@ mod tests {
             )
             .unwrap();
         assert!(store
-            .reconcile_tombstone_fenced(
-                &make_cmd(
-                    "pos-1",
-                    Some("acme"),
-                    "northwind",
-                    "orders",
-                    r_ok.fencing_epoch,
-                    5
-                ),
-                obj_key
-            )
+            .reconcile_tombstone_fenced(&make_cmd(
+                "pos-1",
+                Some("acme"),
+                "northwind",
+                "orders",
+                r_ok.fencing_epoch,
+                k_target,
+                5
+            ))
             .is_err());
 
         // 6. Immutable proof mutation -> REJECTED.
@@ -1113,23 +1144,21 @@ mod tests {
             )
             .unwrap();
         assert!(store
-            .reconcile_tombstone_fenced(
-                &make_cmd(
-                    "pos-1",
-                    Some("acme"),
-                    "northwind",
-                    "orders",
-                    r_ok.fencing_epoch,
-                    5
-                ),
-                obj_key
-            )
+            .reconcile_tombstone_fenced(&make_cmd(
+                "pos-1",
+                Some("acme"),
+                "northwind",
+                "orders",
+                r_ok.fencing_epoch,
+                k_target,
+                5
+            ))
             .is_err());
         assert!(store
             .resume_fenced(
                 "pos-1",
                 &ResumeContext {
-                    authoritative_epoch: r_ok.fencing_epoch + 1,
+                    authoritative_epoch: r_ok.fencing_epoch + 99,
                     source: "northwind".into(),
                     tenant: Some("acme".into()),
                     container: "OTHER-CONTAINER".into(),
@@ -1141,13 +1170,12 @@ mod tests {
             )
             .is_err());
 
-        // Resume validly, then:
-        let ep = r_ok.fencing_epoch + 1;
-        store
+        // Resume validly (caller epoch ignored; allocated internally as r_ok.fencing_epoch + 1).
+        let resumed = store
             .resume_fenced(
                 "pos-1",
                 &ResumeContext {
-                    authoritative_epoch: ep,
+                    authoritative_epoch: 999,
                     source: "northwind".into(),
                     tenant: Some("acme".into()),
                     container: "orders".into(),
@@ -1158,36 +1186,138 @@ mod tests {
                 },
             )
             .unwrap();
+        let ep = r_ok.fencing_epoch + 1;
+        assert_eq!(
+            resumed.fencing_epoch, ep,
+            "epoch must be allocated internally"
+        );
 
-        // 8. Canonical object modified after scan (expected_version 4 != stored 5) -> REJECTED!
+        // 8. R5-04: Mismatched KOID stored at canonical key -> REJECTED!
+        let k_wrong = KOID(2u128.to_be_bytes());
+        let mut wrong_ko = ko.clone();
+        wrong_ko.koid = k_wrong;
+        let mut swap = WriteBatch::default();
+        swap.puts.push((obj_key.clone(), encode_ko_wire(&wrong_ko)));
+        engine.write_batch(&swap).unwrap();
+        let err = store
+            .reconcile_tombstone_fenced(&make_cmd(
+                "pos-1",
+                Some("acme"),
+                "northwind",
+                "orders",
+                ep,
+                k_target,
+                5,
+            ))
+            .expect_err("mismatched KOID must be rejected");
+        assert!(err.contains("KOID mismatch"));
+
+        // Restore real ko at obj_key.
+        let mut restore = WriteBatch::default();
+        restore.puts.push((obj_key.clone(), encode_ko_wire(&ko)));
+        engine.write_batch(&restore).unwrap();
+
+        // 9. Canonical object modified after scan (expected_version 4 != stored 5) -> REJECTED!
         assert!(store
-            .reconcile_tombstone_fenced(
-                &make_cmd("pos-1", Some("acme"), "northwind", "orders", ep, 4),
-                obj_key
-            )
+            .reconcile_tombstone_fenced(&make_cmd(
+                "pos-1",
+                Some("acme"),
+                "northwind",
+                "orders",
+                ep,
+                k_target,
+                4
+            ))
             .is_err());
-        assert!(engine.get(obj_key).unwrap().is_some());
+        assert!(engine.get(&obj_key).unwrap().is_some());
 
-        // 9. Matching version succeeds and atomically increments pruned_count to 1!
+        // 10. Matching canonical KnowledgeObject + version succeeds and increments pruned_count to 1!
         let updated = store
-            .reconcile_tombstone_fenced(
-                &make_cmd("pos-1", Some("acme"), "northwind", "orders", ep, 5),
-                obj_key,
-            )
+            .reconcile_tombstone_fenced(&make_cmd(
+                "pos-1",
+                Some("acme"),
+                "northwind",
+                "orders",
+                ep,
+                k_target,
+                5,
+            ))
             .unwrap();
         assert_eq!(updated.pruned_count, 1);
-        assert!(engine.get(obj_key).unwrap().is_none());
+        assert!(engine.get(&obj_key).unwrap().is_none());
 
-        // 10. Deletion after completion (Done) -> REJECTED.
+        // 11. Deletion after completion (Done) -> REJECTED.
         store
             .update_fenced(Some("acme"), "northwind", "pos-1", ep, |run| run.finish(ep))
             .unwrap();
         assert!(store
-            .reconcile_tombstone_fenced(
-                &make_cmd("pos-1", Some("acme"), "northwind", "orders", ep, 5),
-                obj_key
-            )
+            .reconcile_tombstone_fenced(&make_cmd(
+                "pos-1",
+                Some("acme"),
+                "northwind",
+                "orders",
+                ep,
+                k_target,
+                5
+            ))
             .is_err());
+    }
+
+    /// R5-07: An older paused run superseded by a newer owner MUST NOT reclaim ownership via
+    /// ordinary `resume_fenced`, even when supplying a higher epoch.
+    #[test]
+    fn r5_07_superseded_paused_run_cannot_resume_with_higher_caller_epoch() {
+        use aikoql_kernel::{MemoryEngine, StorageEngine};
+        use std::sync::Arc;
+
+        let engine: Arc<dyn StorageEngine> = Arc::new(MemoryEngine::new());
+        let lock = Arc::new(Mutex::new(()));
+        let store = TransactionalReconcileStore::new(engine, lock);
+
+        let r1 = store
+            .begin_run_scoped(Some("acme"), "northwind", "orders", "old-run")
+            .unwrap();
+        store
+            .update_fenced(
+                Some("acme"),
+                "northwind",
+                "old-run",
+                r1.fencing_epoch,
+                |run| {
+                    run.seal(r1.fencing_epoch, &clean_summary())?;
+                    run.start_reconcile(r1.fencing_epoch)?;
+                    run.pause(r1.fencing_epoch)
+                },
+            )
+            .unwrap();
+
+        // Newer run supersedes old-run.
+        let r2 = store
+            .begin_run_scoped(Some("acme"), "northwind", "orders", "new-run")
+            .unwrap();
+        assert!(r2.fencing_epoch > r1.fencing_epoch);
+
+        // Old paused run tries to hijack ownership with caller-supplied epoch 9999 -> REJECTED!
+        let err = store
+            .resume_fenced(
+                "old-run",
+                &ResumeContext {
+                    authoritative_epoch: 9_999,
+                    source: "northwind".into(),
+                    tenant: Some("acme".into()),
+                    container: "orders".into(),
+                    snapshot_token: "snap-1".into(),
+                    mapping_rev: "map-1".into(),
+                    config_rev: "cfg-1".into(),
+                    dest_start_watermark: 10,
+                },
+            )
+            .expect_err("superseded paused run must not reclaim ownership via ordinary resume");
+        assert!(err.contains("R5-07"));
+        assert_eq!(
+            store.load("new-run").unwrap().unwrap().fencing_epoch,
+            r2.fencing_epoch
+        );
     }
 
     /// Child helper invoked by `r2_10_abrupt_sigkill_preserves_committed_state` via subprocess.
