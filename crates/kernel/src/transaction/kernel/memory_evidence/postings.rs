@@ -1,3 +1,4 @@
+#![allow(dead_code)] // P1-5a phase-a foundation codec; wired into context.rs in P1-5b.
 //! P1-5a (LLD §2) — temporal neighbor postings codec & `NeighborReader` interface.
 //!
 //! Uses distinct, collision-checked key family prefixes (`mt/`, `mx/`, `mp/`),
