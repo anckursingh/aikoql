@@ -6234,7 +6234,7 @@ impl Kernel {
             let mut combined: Vec<(usize, Remembered)> =
                 Vec::with_capacity(replayed.len() + results.len());
             combined.extend(replayed);
-            for (r, res) in resolved.iter().zip(results.into_iter()) {
+            for (r, res) in resolved.iter().zip(results) {
                 combined.push((r.op_idx, res));
             }
             combined.sort_by_key(|(idx, _)| *idx);
