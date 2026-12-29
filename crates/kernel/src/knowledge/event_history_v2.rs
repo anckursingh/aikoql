@@ -70,6 +70,11 @@ fn validate_delta_header_invariants(
     let expected_total = base_watermark
         .checked_add(delta_count as u64)
         .ok_or_else(|| KError::Codec("event history v2 total count overflow".into()))?;
+    if expected_total > MAX_LOGICAL_HISTORY_EVENTS as u64 {
+        return Err(KError::Codec(format!(
+            "event history v2 logical length {expected_total} exceeds max {MAX_LOGICAL_HISTORY_EVENTS}"
+        )));
+    }
     if total_event_count != expected_total {
         return Err(KError::Codec(format!(
             "event history v2 total_event_count {total_event_count} != base_watermark {base_watermark} + delta {delta_count}"
@@ -265,12 +270,9 @@ fn decode_eh2_meta(raw: &[u8]) -> KResult<(KOID, u64, Option<u64>)> {
     Ok((KOID(k_bytes), generation, tail_seq))
 }
 
-/// Atomically stage authoritative V2 history metadata and a **cumulative** delta envelope into
-/// `batch` (R2-08 / R4-03).
-///
-/// **Contract:** `delta_refs` is the **complete cumulative delta** for `(koid, generation)`.
-/// To append newly emitted events without overwriting previously committed delta events, call
-/// [`append_eh2_delta`].
+/// Test-only cumulative delta staging helper (R7-03).
+/// Production callers MUST use [`HistoryMutationContext`].
+#[cfg(test)]
 pub fn stage_eh2_delta(
     batch: &mut crate::storage::store::WriteBatch,
     koid: &KOID,
@@ -407,12 +409,44 @@ fn encode_v1_event_refs(refs: &[EventRef]) -> KResult<Vec<u8>> {
     Ok(out)
 }
 
-/// Lossless atomic rollback from V2 delta back to canonical V1 representation (R4-02 / R5-01):
-/// 1. Reconstructs the **complete** event history (`base_refs + delta_refs`), rejecting stale
-///    generation or corrupted metadata/delta before touching `batch`.
-/// 2. Stages the full reconstructed V1 refs (`hv/<koid>`) — read by
-///    [`reconstruct_event_refs_dual_reader`] — AND deletes `hm/` + `hd/` in the **same**
-///    `WriteBatch` so zero events can ever be lost on rollback.
+/// Durable generation-scoped base checkpoint key `hb/<koid>/<generation BE64>` (R7-01).
+pub const P_EH2_BASE_CHECKPOINT: &[u8] = b"hb/";
+/// Independent persistent generation high-water mark key `hg/<koid>` (R7-02).
+pub const P_EH2_GEN_HIGH_WATER: &[u8] = b"hg/";
+
+pub fn encode_eh2_base_checkpoint_key(koid: &KOID, generation: u64) -> Vec<u8> {
+    let mut out = Vec::with_capacity(P_EH2_BASE_CHECKPOINT.len() + 16 + 8);
+    out.extend_from_slice(P_EH2_BASE_CHECKPOINT);
+    out.extend_from_slice(&koid.0);
+    out.extend_from_slice(&generation.to_be_bytes());
+    out
+}
+
+pub fn encode_eh2_high_water_key(koid: &KOID) -> Vec<u8> {
+    let mut out = Vec::with_capacity(P_EH2_GEN_HIGH_WATER.len() + 16);
+    out.extend_from_slice(P_EH2_GEN_HIGH_WATER);
+    out.extend_from_slice(&koid.0);
+    out
+}
+
+fn read_high_water(
+    engine: &dyn crate::storage::store::StorageEngine,
+    koid: &KOID,
+) -> KResult<Option<u64>> {
+    let Some(raw) = engine.get(&encode_eh2_high_water_key(koid))? else {
+        return Ok(None);
+    };
+    if raw.len() != 8 {
+        return Err(KError::Codec(
+            "invalid eh2 generation high-water mark length".into(),
+        ));
+    }
+    Ok(Some(u64::from_be_bytes(raw.try_into().unwrap())))
+}
+
+/// Test-only lossless rollback helper (R7-03). Production callers MUST use
+/// [`HistoryMutationContext::rollback_lossless`].
+#[cfg(test)]
 pub fn stage_eh2_rollback_lossless(
     engine: &dyn crate::storage::store::StorageEngine,
     batch: &mut crate::storage::store::WriteBatch,
@@ -482,11 +516,11 @@ pub fn stage_eh2_rollback_to_v1(
     batch.dels.push(encode_eh2_delta_key(koid, generation));
 }
 
-/// Authoritative mixed-format V1/V2 dual-reader (R2-08 / R5-01):
+/// Authoritative mixed-format V1/V2 dual-reader (R2-08 / R5-01 / R7-01):
 /// - If `hm/` metadata exists for `koid`, derives `HistoryObjectBinding` directly from persisted
-///   `hm/` and `hd/` storage records, validates invariants, and reconstructs `base + delta`.
-/// - If `hm/` is absent and a rolled-back full `hv/` V1 record exists, returns `hv/` so rolled-back
-///   histories are never truncated to the old pre-delta `base_refs`.
+///   `hm/` and `hd/` storage records. If a generation-scoped durable base checkpoint
+///   `hb/<koid>/<generation>` exists (R7-01), uses it instead of the caller's old pre-delta base.
+/// - If `hm/` is absent and a rolled-back full `hv/` V1 record exists, returns `hv/`.
 /// - Otherwise returns canonical V1 `base_refs`.
 pub fn reconstruct_event_refs_dual_reader(
     engine: &dyn crate::storage::store::StorageEngine,
@@ -507,6 +541,12 @@ pub fn reconstruct_event_refs_dual_reader(
             KError::Codec("event history v2 metadata present without delta payload".into())
         })?;
     let delta = decode_event_history_v2(&raw_delta)?;
+    let checkpoint_owned =
+        match engine.get(&encode_eh2_base_checkpoint_key(koid, actual_generation))? {
+            Some(raw_cp) => Some(decode_v1_event_refs(&raw_cp)?),
+            None => None,
+        };
+    let effective_base = checkpoint_owned.as_deref().unwrap_or(base_refs);
     let binding = HistoryObjectBinding {
         expected_koid: *koid,
         actual_koid,
@@ -514,7 +554,7 @@ pub fn reconstruct_event_refs_dual_reader(
         actual_generation,
         expected_tail_seq,
     };
-    reconstruct_event_refs_bound(&binding, base_refs, &delta)
+    reconstruct_event_refs_bound(&binding, effective_base, &delta)
 }
 
 enum PendingHistoryState {
@@ -523,6 +563,8 @@ enum PendingHistoryState {
         base_watermark: u64,
         base_tail_seq: Option<u64>,
         delta_refs: Vec<EventRef>,
+        /// Durable generation-scoped base checkpoint persisted to `hb/<koid>/<gen>` (R7-01).
+        checkpoint_base: Option<Vec<EventRef>>,
         /// True when activating a new V2 generation over a rolled-back `hv/` record so
         /// `finalize()` removes the obsolete `hv/` entry atomically (R6-02).
         clear_obsolete_hv: bool,
@@ -534,7 +576,7 @@ enum PendingHistoryState {
 }
 
 /// Supported transaction-local coordinator for event-history V2 appends and lossless rollbacks
-/// (R5-02, R6-02, R6-03, R6-04, R6-05).
+/// (R5-02, R6-02..05, R7-01..04).
 #[derive(Default)]
 pub struct HistoryMutationContext {
     entries: std::collections::BTreeMap<KOID, PendingHistoryState>,
@@ -557,7 +599,6 @@ impl HistoryMutationContext {
         let base_tail = base_refs.last().map(|r| r.seq);
 
         if let Some(existing_entry) = self.entries.get(koid) {
-            // Validate BEFORE mutating pending entry so failed validation leaves state intact.
             match existing_entry {
                 PendingHistoryState::Active {
                     generation: g,
@@ -583,30 +624,27 @@ impl HistoryMutationContext {
                             .ok_or_else(|| {
                                 KError::Codec("event history v2 delta length overflow".into())
                             })?;
-                    if new_delta_len > MAX_EVENT_REFS_PER_DELTA {
-                        return Err(KError::Codec(format!(
-                            "event history v2 delta count {new_delta_len} exceeds max {MAX_EVENT_REFS_PER_DELTA}"
-                        )));
-                    }
-                    let logical_len =
-                        base_refs.len().checked_add(new_delta_len).ok_or_else(|| {
-                            KError::Codec("event history v2 logical length overflow".into())
+                    let expected_total =
+                        base_wm.checked_add(new_delta_len as u64).ok_or_else(|| {
+                            KError::Codec("event history v2 total count overflow".into())
                         })?;
-                    if logical_len > MAX_LOGICAL_HISTORY_EVENTS {
-                        return Err(KError::Codec(format!(
-                            "event history v2 logical length {logical_len} exceeds max {MAX_LOGICAL_HISTORY_EVENTS}"
-                        )));
-                    }
+                    validate_delta_header_invariants(base_wm, expected_total, new_delta_len)?;
                 }
                 PendingHistoryState::RolledBackV1 {
                     full_refs,
                     generation: rolled_gen,
                 } => {
-                    // R6-02: Reactivating V2 after rollback in the same transaction requires a
-                    // strictly newer generation and full base_refs matching the rolled-back history.
+                    // R6-02 / R7-01 / R7-02: reactivating V2 after rollback in the same tx
+                    // checks overflow, enforces strictly newer generation, and persists a
+                    // durable base checkpoint to `hb/<koid>/<generation>`.
+                    if *rolled_gen == u64::MAX {
+                        return Err(KError::Codec(
+                            "event history v2 generation overflow (R7-02)".into(),
+                        ));
+                    }
                     if generation <= *rolled_gen {
                         return Err(KError::Codec(
-                            "event history v2 reactivation requires strictly newer generation (R6-02)"
+                            "event history v2 reactivation requires strictly newer generation (R6-02/R7-02)"
                                 .into(),
                         ));
                     }
@@ -616,21 +654,12 @@ impl HistoryMutationContext {
                                 .into(),
                         ));
                     }
-                    if new_refs.len() > MAX_EVENT_REFS_PER_DELTA {
-                        return Err(KError::Codec(format!(
-                            "event history v2 delta count {} exceeds max {MAX_EVENT_REFS_PER_DELTA}",
-                            new_refs.len()
-                        )));
-                    }
-                    let logical_len =
-                        base_refs.len().checked_add(new_refs.len()).ok_or_else(|| {
-                            KError::Codec("event history v2 logical length overflow".into())
+                    let expected_total =
+                        base_wm.checked_add(new_refs.len() as u64).ok_or_else(|| {
+                            KError::Codec("event history v2 total count overflow".into())
                         })?;
-                    if logical_len > MAX_LOGICAL_HISTORY_EVENTS {
-                        return Err(KError::Codec(format!(
-                            "event history v2 logical length {logical_len} exceeds max {MAX_LOGICAL_HISTORY_EVENTS}"
-                        )));
-                    }
+                    validate_delta_header_invariants(base_wm, expected_total, new_refs.len())?;
+                    let cp = full_refs.clone();
                     let new_len = new_refs.len();
                     self.entries.insert(
                         *koid,
@@ -639,6 +668,7 @@ impl HistoryMutationContext {
                             base_watermark: base_wm,
                             base_tail_seq: base_tail,
                             delta_refs: new_refs,
+                            checkpoint_base: Some(cp),
                             clear_obsolete_hv: true,
                         },
                     );
@@ -655,23 +685,37 @@ impl HistoryMutationContext {
 
         // R6-04: Load AND validate ALL invariants into local variables BEFORE inserting into
         // `self.entries`, so any failure leaves the coordinator completely empty/unchanged.
-        let (loaded_delta, clear_obsolete_hv) = match engine.get(&encode_eh2_meta_key(koid))? {
+        let (loaded_delta, checkpoint_base, clear_obsolete_hv) = match engine
+            .get(&encode_eh2_meta_key(koid))?
+        {
             None => {
-                let has_hv = match engine.get(&encode_eh2_full_v1_key(koid))? {
+                // R7-02: enforce persistent generation high-water monotonicity across tx/reopen.
+                if let Some(hw) = read_high_water(engine, koid)? {
+                    if hw == u64::MAX {
+                        return Err(KError::Codec(
+                            "event history v2 generation high-water overflow (R7-02)".into(),
+                        ));
+                    }
+                    if generation <= hw {
+                        return Err(KError::Codec(format!(
+                                "event history v2 generation {generation} must exceed persisted high-water mark {hw} (R7-02)"
+                            )));
+                    }
+                }
+                let (cp, has_hv) = match engine.get(&encode_eh2_full_v1_key(koid))? {
                     Some(raw_v1) => {
                         let existing_v1 = decode_v1_event_refs(&raw_v1)?;
-                        // R6-02: reject stale base history when reactivating over a rolled-back hv/.
                         if base_refs != existing_v1.as_slice() {
                             return Err(KError::Codec(
-                                "event history v2 stale base history on reactivation over hv/ (R6-02)"
-                                    .into(),
-                            ));
+                                    "event history v2 stale base history on reactivation over hv/ (R6-02)"
+                                        .into(),
+                                ));
                         }
-                        true
+                        (Some(existing_v1), true)
                     }
-                    None => false,
+                    None => (None, false),
                 };
-                (Vec::new(), has_hv)
+                (Vec::new(), cp, has_hv)
             }
             Some(raw_meta) => {
                 let (actual_koid, actual_gen, expected_tail) = decode_eh2_meta(&raw_meta)?;
@@ -698,7 +742,11 @@ impl HistoryMutationContext {
                         "event history v2 append base watermark mismatch".into(),
                     ));
                 }
-                (existing.delta_refs, false)
+                let cp = match engine.get(&encode_eh2_base_checkpoint_key(koid, generation))? {
+                    Some(raw_cp) => Some(decode_v1_event_refs(&raw_cp)?),
+                    None => None,
+                };
+                (existing.delta_refs, cp, false)
             }
         };
 
@@ -706,20 +754,10 @@ impl HistoryMutationContext {
             .len()
             .checked_add(new_refs.len())
             .ok_or_else(|| KError::Codec("event history v2 delta length overflow".into()))?;
-        if new_delta_len > MAX_EVENT_REFS_PER_DELTA {
-            return Err(KError::Codec(format!(
-                "event history v2 delta count {new_delta_len} exceeds max {MAX_EVENT_REFS_PER_DELTA}"
-            )));
-        }
-        let logical_len = base_refs
-            .len()
-            .checked_add(new_delta_len)
-            .ok_or_else(|| KError::Codec("event history v2 logical length overflow".into()))?;
-        if logical_len > MAX_LOGICAL_HISTORY_EVENTS {
-            return Err(KError::Codec(format!(
-                "event history v2 logical length {logical_len} exceeds max {MAX_LOGICAL_HISTORY_EVENTS}"
-            )));
-        }
+        let expected_total = base_wm
+            .checked_add(new_delta_len as u64)
+            .ok_or_else(|| KError::Codec("event history v2 total count overflow".into()))?;
+        validate_delta_header_invariants(base_wm, expected_total, new_delta_len)?;
 
         let mut delta_refs = loaded_delta;
         delta_refs.append(&mut new_refs);
@@ -731,6 +769,7 @@ impl HistoryMutationContext {
                 base_watermark: base_wm,
                 base_tail_seq: base_tail,
                 delta_refs,
+                checkpoint_base,
                 clear_obsolete_hv,
             },
         );
@@ -751,6 +790,7 @@ impl HistoryMutationContext {
                     base_watermark,
                     base_tail_seq,
                     delta_refs,
+                    checkpoint_base,
                     ..
                 } => {
                     if *generation != expected_generation {
@@ -758,31 +798,42 @@ impl HistoryMutationContext {
                             "event history v2 rollback generation mismatch in transaction".into(),
                         ));
                     }
-                    if *base_watermark != base_refs.len() as u64
-                        || *base_tail_seq != base_refs.last().map(|r| r.seq)
+                    let eff_base = checkpoint_base.as_deref().unwrap_or(base_refs);
+                    if *base_watermark != eff_base.len() as u64
+                        || *base_tail_seq != eff_base.last().map(|r| r.seq)
                     {
                         return Err(KError::Codec(
                             "event history v2 rollback watermark/tail mismatch".into(),
                         ));
                     }
                     let total_len =
-                        base_refs
+                        eff_base
                             .len()
                             .checked_add(delta_refs.len())
                             .ok_or_else(|| {
                                 KError::Codec("event history v2 logical length overflow".into())
                             })?;
-                    if total_len > MAX_LOGICAL_HISTORY_EVENTS {
-                        return Err(KError::Codec(
-                            "v1 event refs count exceeds logical history cap".into(),
-                        ));
-                    }
+                    validate_delta_header_invariants(
+                        *base_watermark,
+                        total_len as u64,
+                        delta_refs.len(),
+                    )?;
                     let mut all = Vec::with_capacity(total_len);
-                    all.extend_from_slice(base_refs);
+                    all.extend_from_slice(eff_base);
                     all.extend_from_slice(delta_refs);
                     all
                 }
-                PendingHistoryState::RolledBackV1 { full_refs, .. } => {
+                PendingHistoryState::RolledBackV1 {
+                    generation,
+                    full_refs,
+                } => {
+                    // R7-02: reject repeated rollback with conflicting expected_generation.
+                    if *generation != expected_generation {
+                        return Err(KError::Codec(
+                            "event history v2 conflicting rollback generation in transaction (R7-02)"
+                                .into(),
+                        ));
+                    }
                     return Ok(full_refs.clone());
                 }
             }
@@ -821,6 +872,7 @@ impl HistoryMutationContext {
                     base_watermark,
                     base_tail_seq,
                     delta_refs,
+                    checkpoint_base,
                     clear_obsolete_hv,
                 } => {
                     let total_event_count = base_watermark
@@ -828,11 +880,11 @@ impl HistoryMutationContext {
                         .ok_or_else(|| {
                             KError::Codec("event history v2 total count overflow".into())
                         })?;
-                    if total_event_count > MAX_LOGICAL_HISTORY_EVENTS as u64 {
-                        return Err(KError::Codec(
-                            "event history v2 total_event_count exceeds logical cap".into(),
-                        ));
-                    }
+                    validate_delta_header_invariants(
+                        base_watermark,
+                        total_event_count,
+                        delta_refs.len(),
+                    )?;
                     let encoded_delta = encode_event_history_v2(&EventHistoryDeltaV2 {
                         base_watermark,
                         total_event_count,
@@ -841,10 +893,19 @@ impl HistoryMutationContext {
                     let encoded_meta = encode_eh2_meta(&koid, generation, base_tail_seq);
                     let m_key = encode_eh2_meta_key(&koid);
                     let d_key = encode_eh2_delta_key(&koid, generation);
+                    let hg_key = encode_eh2_high_water_key(&koid);
                     put_keys.insert(m_key.clone());
                     put_keys.insert(d_key.clone());
+                    put_keys.insert(hg_key.clone());
                     puts.push((m_key, encoded_meta));
                     puts.push((d_key, encoded_delta));
+                    puts.push((hg_key, generation.to_be_bytes().to_vec()));
+                    if let Some(cp) = checkpoint_base {
+                        let cp_key = encode_eh2_base_checkpoint_key(&koid, generation);
+                        let encoded_cp = encode_v1_event_refs(&cp)?;
+                        put_keys.insert(cp_key.clone());
+                        puts.push((cp_key, encoded_cp));
+                    }
                     if clear_obsolete_hv {
                         dels.push(encode_eh2_full_v1_key(&koid));
                     }
@@ -854,16 +915,21 @@ impl HistoryMutationContext {
                     full_refs,
                 } => {
                     let v1_key = encode_eh2_full_v1_key(&koid);
+                    let hg_key = encode_eh2_high_water_key(&koid);
                     let encoded_v1 = encode_v1_event_refs(&full_refs)?;
                     put_keys.insert(v1_key.clone());
+                    put_keys.insert(hg_key.clone());
                     puts.push((v1_key, encoded_v1));
+                    puts.push((hg_key, generation.to_be_bytes().to_vec()));
                     dels.push(encode_eh2_meta_key(&koid));
                     dels.push(encode_eh2_delta_key(&koid, generation));
+                    dels.push(encode_eh2_base_checkpoint_key(&koid, generation));
                 }
             }
         }
 
-        // R6-03: reject conflicting history keys already staged in `batch` by another coordinator.
+        // R6-03 / R7-03: reject conflicting history keys already staged in `batch` BEFORE
+        // mutating `batch`, so a failed finalization leaves caller's WriteBatch unchanged.
         let mut staged_keys: std::collections::BTreeSet<&[u8]> = std::collections::BTreeSet::new();
         for (k, _) in &batch.puts {
             staged_keys.insert(k.as_slice());
@@ -874,14 +940,15 @@ impl HistoryMutationContext {
         for (k, _) in &puts {
             if staged_keys.contains(k.as_slice()) {
                 return Err(KError::Codec(
-                    "conflicting history key already staged in WriteBatch (R6-03)".into(),
+                    "conflicting history key already staged in WriteBatch (R6-03/R7-03)".into(),
                 ));
             }
         }
         for k in &dels {
             if staged_keys.contains(k.as_slice()) {
                 return Err(KError::Codec(
-                    "conflicting history delete key already staged in WriteBatch (R6-03)".into(),
+                    "conflicting history delete key already staged in WriteBatch (R6-03/R7-03)"
+                        .into(),
                 ));
             }
         }
@@ -1530,6 +1597,237 @@ mod tests {
                 vec![ev(2)],
             )
             .expect_err("combined base+delta exceeding logical cap must be rejected");
+        assert!(matches!(err, KError::Codec(ref m) if m.contains("logical length")));
+    }
+
+    /// R7-01: Full reactivation lifecycle without retaining ANY rolled-back history
+    /// vectors in memory across reopen.
+    #[test]
+    fn r7_01_durable_checkpoint_survives_discard_and_reopen_without_retained_vectors() {
+        use crate::storage::store::{MemoryEngine, StorageEngine, WriteBatch};
+
+        let engine = MemoryEngine::new();
+        let k = KOID(7101u128.to_be_bytes());
+        let ev = |seq| EventRef {
+            seq,
+            kind: EventKind::Updated,
+            commit_ts: seq * 100,
+        };
+        let canonical_base = vec![EventRef {
+            seq: 1,
+            kind: EventKind::Created,
+            commit_ts: 100,
+        }];
+
+        // Step 2: Activate gen 1 with [2, 3].
+        {
+            let mut ctx = HistoryMutationContext::new();
+            ctx.append(&engine, &k, 1, &canonical_base, vec![ev(2), ev(3)])
+                .unwrap();
+            let mut b = WriteBatch::default();
+            ctx.finalize(&mut b).unwrap();
+            engine.write_batch(&b).unwrap();
+        }
+        // Step 3: Roll back gen 1.
+        {
+            let mut ctx = HistoryMutationContext::new();
+            ctx.rollback_lossless(&engine, &k, 1, &canonical_base)
+                .unwrap();
+            let mut b = WriteBatch::default();
+            ctx.finalize(&mut b).unwrap();
+            engine.write_batch(&b).unwrap();
+        }
+        // Step 4: Reactivate gen 2 with [4] using persisted hv/.
+        {
+            let mut ctx = HistoryMutationContext::new();
+            let hv_base =
+                decode_v1_event_refs(&engine.get(&encode_eh2_full_v1_key(&k)).unwrap().unwrap())
+                    .unwrap();
+            ctx.append(&engine, &k, 2, &hv_base, vec![ev(4)]).unwrap();
+            let mut b = WriteBatch::default();
+            ctx.finalize(&mut b).unwrap();
+            engine.write_batch(&b).unwrap();
+        }
+        // Step 5-7: Discard all intermediate history vectors; reconstruct using ONLY original [1]!
+        assert!(
+            engine.get(&encode_eh2_full_v1_key(&k)).unwrap().is_none(),
+            "obsolete hv/ must be cleared on reactivation"
+        );
+        assert!(
+            engine
+                .get(&encode_eh2_base_checkpoint_key(&k, 2))
+                .unwrap()
+                .is_some(),
+            "durable generation-scoped hb/ checkpoint must be persisted"
+        );
+        // Step 8: Reconstruct [1, 2, 3, 4] from canonical_base [1] ONLY.
+        let rec = reconstruct_event_refs_dual_reader(&engine, &k, &canonical_base, 2).unwrap();
+        assert_eq!(
+            rec.iter().map(|r| r.seq).collect::<Vec<_>>(),
+            vec![1, 2, 3, 4]
+        );
+
+        // Step 9-10: Roll back gen 2 using ONLY canonical_base [1] and verify [1, 2, 3, 4].
+        {
+            let mut ctx = HistoryMutationContext::new();
+            ctx.rollback_lossless(&engine, &k, 2, &canonical_base)
+                .unwrap();
+            let mut b = WriteBatch::default();
+            ctx.finalize(&mut b).unwrap();
+            engine.write_batch(&b).unwrap();
+        }
+        let after_rb = reconstruct_event_refs_dual_reader(&engine, &k, &canonical_base, 2).unwrap();
+        assert_eq!(
+            after_rb.iter().map(|r| r.seq).collect::<Vec<_>>(),
+            vec![1, 2, 3, 4]
+        );
+
+        // Same-transaction rollback -> reactivate persists hb/ checkpoint too.
+        let k2 = KOID(7102u128.to_be_bytes());
+        {
+            let mut ctx = HistoryMutationContext::new();
+            ctx.append(&engine, &k2, 1, &canonical_base, vec![ev(2)])
+                .unwrap();
+            let full = ctx
+                .rollback_lossless(&engine, &k2, 1, &canonical_base)
+                .unwrap();
+            ctx.append(&engine, &k2, 2, &full, vec![ev(3)]).unwrap();
+            let mut b = WriteBatch::default();
+            ctx.finalize(&mut b).unwrap();
+            engine.write_batch(&b).unwrap();
+        }
+        let rec2 = reconstruct_event_refs_dual_reader(&engine, &k2, &canonical_base, 2).unwrap();
+        assert_eq!(
+            rec2.iter().map(|r| r.seq).collect::<Vec<_>>(),
+            vec![1, 2, 3]
+        );
+    }
+
+    /// R7-02: Persistent high-water generation monotonicity rejects reuse, stale gen, overflow,
+    /// and conflicting repeated rollback inside the same mutation context.
+    #[test]
+    fn r7_02_persistent_high_water_blocks_reuse_stale_overflow_and_conflicting_rollback() {
+        use crate::storage::store::{MemoryEngine, StorageEngine, WriteBatch};
+
+        let engine = MemoryEngine::new();
+        let k = KOID(7201u128.to_be_bytes());
+        let base = vec![EventRef {
+            seq: 1,
+            kind: EventKind::Created,
+            commit_ts: 100,
+        }];
+        let ev2 = EventRef {
+            seq: 2,
+            kind: EventKind::Updated,
+            commit_ts: 200,
+        };
+
+        let mut ctx = HistoryMutationContext::new();
+        ctx.append(&engine, &k, 5, &base, vec![ev2.clone()])
+            .unwrap();
+        ctx.rollback_lossless(&engine, &k, 5, &base).unwrap();
+        // Conflicting repeated rollback inside same context -> REJECTED!
+        assert!(ctx.rollback_lossless(&engine, &k, 6, &base).is_err());
+        let mut b = WriteBatch::default();
+        ctx.finalize(&mut b).unwrap();
+        engine.write_batch(&b).unwrap();
+
+        let hv_base =
+            decode_v1_event_refs(&engine.get(&encode_eh2_full_v1_key(&k)).unwrap().unwrap())
+                .unwrap();
+        // Reuse same gen (5) -> REJECTED.
+        let mut reuse = HistoryMutationContext::new();
+        assert!(reuse
+            .append(&engine, &k, 5, &hv_base, vec![ev2.clone()])
+            .is_err());
+        // Stale gen (4) -> REJECTED.
+        let mut stale = HistoryMutationContext::new();
+        assert!(stale
+            .append(&engine, &k, 4, &hv_base, vec![ev2.clone()])
+            .is_err());
+        // Newer gen (6) -> ACCEPTED.
+        let mut good = HistoryMutationContext::new();
+        assert!(good
+            .append(&engine, &k, 6, &hv_base, vec![ev2.clone()])
+            .is_ok());
+
+        // Overflow at u64::MAX -> REJECTED.
+        let k_ov = KOID(7202u128.to_be_bytes());
+        let mut ov = WriteBatch::default();
+        ov.puts.push((
+            encode_eh2_high_water_key(&k_ov),
+            u64::MAX.to_be_bytes().to_vec(),
+        ));
+        engine.write_batch(&ov).unwrap();
+        let mut ov_ctx = HistoryMutationContext::new();
+        assert!(ov_ctx
+            .append(&engine, &k_ov, u64::MAX, &base, vec![ev2])
+            .is_err());
+    }
+
+    /// R7-03: Failed finalize leaves caller's original WriteBatch completely unchanged.
+    #[test]
+    fn r7_03_failed_finalize_leaves_original_write_batch_unchanged() {
+        use crate::storage::store::{MemoryEngine, WriteBatch};
+
+        let engine = MemoryEngine::new();
+        let k = KOID(7301u128.to_be_bytes());
+        let base = vec![EventRef {
+            seq: 1,
+            kind: EventKind::Created,
+            commit_ts: 100,
+        }];
+        let mut ctx = HistoryMutationContext::new();
+        ctx.append(
+            &engine,
+            &k,
+            1,
+            &base,
+            vec![EventRef {
+                seq: 2,
+                kind: EventKind::Updated,
+                commit_ts: 200,
+            }],
+        )
+        .unwrap();
+
+        let mut batch = WriteBatch::default();
+        batch
+            .puts
+            .push((encode_eh2_meta_key(&k), b"pre-existing".to_vec()));
+        batch.dels.push(b"other/key".to_vec());
+        let before_puts = batch.puts.clone();
+        let before_dels = batch.dels.clone();
+
+        assert!(ctx.finalize(&mut batch).is_err());
+        assert_eq!(batch.puts, before_puts);
+        assert_eq!(batch.dels, before_dels);
+    }
+
+    /// R7-04: Shared `validate_delta_header_invariants` enforces `MAX_LOGICAL_HISTORY_EVENTS`
+    /// identically at max-1, max, max+1, overflow, and valid delta + excessive combined base.
+    #[test]
+    fn r7_04_shared_validator_boundaries_minus_one_exact_plus_one_overflow_and_combined() {
+        let max = MAX_LOGICAL_HISTORY_EVENTS as u64;
+        // max - 1 -> valid
+        assert!(validate_delta_header_invariants(max - 2, max - 1, 1).is_ok());
+        // exact max -> valid
+        assert!(validate_delta_header_invariants(max - 1, max, 1).is_ok());
+        // max + 1 -> rejected
+        assert!(validate_delta_header_invariants(max, max + 1, 1).is_err());
+        // arithmetic overflow -> rejected
+        assert!(validate_delta_header_invariants(u64::MAX, 0, 1).is_err());
+        // valid 1-ref delta with excessive combined base + delta -> rejected by encoder too!
+        let err = encode_event_history_v2(&EventHistoryDeltaV2 {
+            base_watermark: max,
+            total_event_count: max + 1,
+            delta_refs: vec![EventRef {
+                seq: 1,
+                kind: EventKind::Updated,
+                commit_ts: 1,
+            }],
+        })
+        .expect_err("encoder must reject combined base + delta exceeding logical cap");
         assert!(matches!(err, KError::Codec(ref m) if m.contains("logical length")));
     }
 }
