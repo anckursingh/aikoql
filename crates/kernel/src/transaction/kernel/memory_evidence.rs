@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 mod assessment;
 mod backfill;
 mod context;
+mod postings;
 pub use assessment::{
     MemoryAssessmentPolicy, MemoryAssessmentQuery, MemoryAssessmentReference,
     MemoryAssessmentResult, MemoryCalibration, MemoryScoredEvidence, MemoryVerdict,
