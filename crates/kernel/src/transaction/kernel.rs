@@ -493,6 +493,8 @@ enum Writer {
     SourceRegistry,
     /// The import path: per-container freshness records (AIKOQL P1-1).
     Freshness,
+    /// Batched connector imports holding an [`ImportGrant`].
+    Import,
     MemoryEvidence,
 }
 
@@ -2965,6 +2967,63 @@ impl Kernel {
         self.remember_locked_as(&mut pipe, &req, Some(grant), false)
     }
 
+    /// Commit multiple imported objects in one atomic `WriteBatch` (one WAL fsync
+    /// per batch instead of one per row). Preserves every guarantee of
+    /// [`Self::remember_imported`]:
+    /// - per-row idempotency check, conflict rejection, and `put_idem` in the
+    ///   same atomic `WriteBatch`;
+    /// - `IMPORT_TARGET_REFUSED` ownership check before `expected_version`;
+    /// - field-level encryption & wrapped DEK persistence (encrypted types route
+    ///   through the single-row path until batch encryption parity lands);
+    /// - managed-extension, hidden-property, ACL, provenance, and hash-chained
+    ///   audit enforcement.
+    pub fn remember_imported_batch(
+        &self,
+        reqs: Vec<RememberRequest>,
+        grant: &ImportGrant,
+    ) -> KResult<Vec<Remembered>> {
+        if reqs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut any_encrypted = false;
+        if self.field_crypto.is_some() {
+            let policies = self.encryption_policies.read().unwrap();
+            any_encrypted = reqs
+                .iter()
+                .any(|r| policies.contains_key(&r.metadata.type_name));
+        }
+        for req in &reqs {
+            Self::refuse_managed_extensions(req)?;
+            self.refuse_hidden_request(req)?;
+            if reserved_memory_type(&req.metadata.type_name) {
+                return Err(KError::InvalidObject(
+                    "memory evidence requires its dedicated writer".into(),
+                ));
+            }
+            if is_recorded_source_type(&req.metadata.type_name) {
+                return Err(KError::InvalidObject(
+                    "recorded source schemas require the connector writer".into(),
+                ));
+            }
+        }
+        if any_encrypted {
+            let mut pipe = self.pipe.lock().unwrap();
+            let mut out = Vec::with_capacity(reqs.len());
+            for req in reqs {
+                out.push(self.remember_locked_as(&mut pipe, &req, Some(grant), false)?);
+            }
+            return Ok(out);
+        }
+        let ops: Vec<TransactionOp> = reqs
+            .into_iter()
+            .map(|request| TransactionOp {
+                context: request.context.clone(),
+                request,
+            })
+            .collect();
+        Ok(self.transact_inner(ops, None, None, Writer::Import)?.0)
+    }
+
     /// Record a connector's source schema through the dedicated write path.
     pub fn remember_source_schema(
         &self,
@@ -5359,18 +5418,69 @@ impl Kernel {
 
         // Phase 1: resolve KOIDs and heads (snapshot before any write).
         struct Resolved {
+            op_idx: usize,
             koid: KOID,
             head: Option<KnowledgeObject>,
             cur_v: u64,
             creating: bool,
             op: TransactionOp,
+            idem: Option<(String, [u8; 32])>,
         }
         let mut resolved = Vec::with_capacity(ops.len());
-        for op in ops {
-            if op.request.idempotency_key.is_some() {
-                return Err(KError::UnsupportedOperation(
-                    "idempotency keys are not supported inside transactions".into(),
-                ));
+        let mut replayed: Vec<(usize, Remembered)> = Vec::new();
+        let mut seen_idem: HashSet<String> = HashSet::new();
+        for (op_idx, op) in ops.into_iter().enumerate() {
+            let mut idem_entry: Option<(String, [u8; 32])> = None;
+            if let Some(ref raw_key) = op.request.idempotency_key {
+                if writer != Writer::Import {
+                    return Err(KError::UnsupportedOperation(
+                        "idempotency keys are not supported inside transactions".into(),
+                    ));
+                }
+                let scoped = idem_scope(op.request.metadata.tenant.as_deref(), raw_key);
+                if !seen_idem.insert(scoped.clone()) {
+                    return Err(KError::IdempotencyConflict(format!(
+                        "batch reuses idempotency key '{raw_key}' within the same batch"
+                    )));
+                }
+                let fingerprint = idem_fingerprint(&op.request, true);
+                if let Some((rkoid, rversion, rcommit_ts, rkind, rreq, _tail)) =
+                    self.repo.get_idem_request(&scoped)?
+                {
+                    if rkind.is_some_and(|k| k != crate::storage::repository::IDEM_KIND_REMEMBER) {
+                        return Err(KError::IdempotencyConflict(format!(
+                            "remember reuses idempotency key '{raw_key}' already held by {}",
+                            crate::storage::repository::idem_kind_name(rkind)
+                        )));
+                    }
+                    let rhead = self.head_object(&rkoid)?;
+                    let may_write = rhead.as_ref().is_some_and(|h| {
+                        self.auth
+                            .read()
+                            .unwrap()
+                            .authorize(&op.context.subject, h, Action::Write)
+                            .is_ok()
+                    });
+                    if !may_write || rreq.is_some_and(|r| r != fingerprint) {
+                        return Err(KError::IdempotencyConflict(format!(
+                            "remember reuses idempotency key '{raw_key}' for a different request"
+                        )));
+                    }
+                    let journal_seq = rhead
+                        .and_then(|h| h.event_refs.get(rversion as usize - 1).map(|r| r.seq))
+                        .unwrap_or(pipe.seq);
+                    replayed.push((
+                        op_idx,
+                        Remembered {
+                            koid: rkoid,
+                            version: rversion,
+                            commit_ts: rcommit_ts,
+                            journal_seq,
+                        },
+                    ));
+                    continue;
+                }
+                idem_entry = Some((scoped, fingerprint));
             }
             let koid = match op.request.koid {
                 Some(k) => k,
@@ -5380,6 +5490,19 @@ impl Kernel {
             if head.is_none() && op.request.koid.is_some() && op.request.expected_version.is_none()
             {
                 return Err(KError::NotFound(koid));
+            }
+            // Mirror remember_locked_as: the importer learns that an id holds an object
+            // it may not write over BEFORE any version check.
+            if writer == Writer::Import {
+                if let Some(h) = &head {
+                    if !self.may_read(&op.context.subject, Some(h))
+                        || !h.metadata.tags.iter().any(|t| t == "imported")
+                    {
+                        return Err(KError::InvalidObject(
+                            crate::knowledge::system_columns::IMPORT_TARGET_REFUSED.into(),
+                        ));
+                    }
+                }
             }
             let cur_v = head.as_ref().map(|h| h.version).unwrap_or(0);
             let expected = op.request.expected_version.unwrap_or(cur_v);
@@ -5414,12 +5537,19 @@ impl Kernel {
                 ));
             }
             resolved.push(Resolved {
+                op_idx,
                 koid,
                 head,
                 cur_v,
                 creating: cur_v == 0,
                 op,
+                idem: idem_entry,
             });
+        }
+        if resolved.is_empty() && !replayed.is_empty() {
+            replayed.sort_by_key(|(idx, _)| *idx);
+            let out: Vec<Remembered> = replayed.into_iter().map(|(_, r)| r).collect();
+            return Ok((out, true));
         }
 
         // Detect duplicate KOIDs in the batch -> deterministic conflict.
@@ -5583,7 +5713,7 @@ impl Kernel {
             let tags = crate::knowledge::system_columns::provenance_checked(
                 &req.metadata.tags,
                 r.head.as_ref(),
-                false,
+                writer == Writer::Import,
                 self.may_read(&r.op.context.subject, r.head.as_ref()),
             )?;
             if req.referential_policy == ReferentialPolicy::Strict {
@@ -6025,6 +6155,18 @@ impl Kernel {
                     )?;
                 }
             }
+            if let Some((ref k, ref request)) = resolved[idx].idem {
+                self.repo.put_idem(
+                    &mut batch,
+                    k,
+                    &koid,
+                    ko.version,
+                    commit_ts,
+                    crate::storage::repository::IDEM_KIND_REMEMBER,
+                    Some(request),
+                    None,
+                );
+            }
             self.repo.put_event(&mut batch, seq, &ke);
             events.push(ke);
             prev_audit = audit;
@@ -6086,7 +6228,18 @@ impl Kernel {
         }) {
             self.refresh_auth_cache()?;
         }
-        Ok((results, false))
+        if replayed.is_empty() {
+            Ok((results, false))
+        } else {
+            let mut combined: Vec<(usize, Remembered)> =
+                Vec::with_capacity(replayed.len() + results.len());
+            combined.extend(replayed);
+            for (r, res) in resolved.iter().zip(results) {
+                combined.push((r.op_idx, res));
+            }
+            combined.sort_by_key(|(idx, _)| *idx);
+            Ok((combined.into_iter().map(|(_, r)| r).collect(), false))
+        }
     }
 
     // ---- evolve (MRFC-0011 §6.3) -------------------------------------------
@@ -10569,5 +10722,159 @@ mod tests {
             .publish_ontology(p)
             .expect_err("the policy changed under it");
         assert!(err.to_string().contains("ONT-GOV-011"), "{err}");
+    }
+
+    fn test_import_req(
+        k: &Kernel,
+        koid: KOID,
+        name: &str,
+        idem: &str,
+        expected_version: u64,
+    ) -> RememberRequest {
+        let subj = Subject::with_roles("importer", &["admin"]).internal();
+        let mut props = PropertyMap::new();
+        props.insert("name".into(), Value::Text(name.into()));
+        let _ = k;
+        RememberRequest {
+            context: KnowledgeContext::from(subj),
+            koid: Some(koid),
+            expected_version: Some(expected_version),
+            idempotency_key: Some(idem.into()),
+            metadata: Metadata {
+                type_name: "crm:item".into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec!["imported".into(), "source:sqlite".into(), "src:crm".into()],
+            },
+            properties: props,
+            semantic: None,
+            relationships: vec![],
+            security: None,
+            extensions: ExtensionMap::new(),
+            origin: Origin::Human,
+            note: Some("batch parity test".into()),
+            referential_policy: ReferentialPolicy::Permissive,
+        }
+    }
+
+    #[test]
+    fn remember_imported_batch_replays_same_key_and_rejects_payload_mismatch() {
+        let k = Kernel::open(
+            Arc::new(MemoryEngine::new()),
+            Arc::new(ManualClock::new(1_000)),
+            1,
+        )
+        .unwrap();
+        let grant = ImportGrant::for_importer();
+        let k1 = KOID(0x1001u128.to_be_bytes());
+        let k2 = KOID(0x1002u128.to_be_bytes());
+
+        let r1 = k
+            .remember_imported_batch(
+                vec![
+                    test_import_req(&k, k1, "alpha", "run1-k1", 0),
+                    test_import_req(&k, k2, "beta", "run1-k2", 0),
+                ],
+                &grant,
+            )
+            .expect("initial batch");
+        assert_eq!(r1.len(), 2);
+        assert_eq!(r1[0].koid, k1);
+        assert_eq!(r1[1].koid, k2);
+
+        // Exact same-key replay returns the original Remembered outcomes (no v2 created).
+        let r2 = k
+            .remember_imported_batch(
+                vec![
+                    test_import_req(&k, k1, "alpha", "run1-k1", 0),
+                    test_import_req(&k, k2, "beta", "run1-k2", 0),
+                ],
+                &grant,
+            )
+            .expect("replay batch");
+        assert_eq!(r2[0], r1[0]);
+        assert_eq!(r2[1], r1[1]);
+        assert_eq!(k.head_object(&k1).unwrap().unwrap().version, 1);
+
+        // Same key targeting a different object or type must be rejected with IdempotencyConflict
+        // (idem_fingerprint binds actor, tenants, type_name, tags, target koid, and importer flag;
+        // properties are intentionally omitted per remember_locked_as contract).
+        let err = k
+            .remember_imported_batch(vec![test_import_req(&k, k2, "alpha", "run1-k1", 0)], &grant)
+            .expect_err("target koid mismatch must conflict");
+        assert!(matches!(err, KError::IdempotencyConflict(_)), "{err:?}");
+
+        let mut wrong_type = test_import_req(&k, k1, "alpha", "run1-k1", 0);
+        wrong_type.metadata.type_name = "crm:other".into();
+        let err2 = k
+            .remember_imported_batch(vec![wrong_type], &grant)
+            .expect_err("type_name mismatch must conflict");
+        assert!(matches!(err2, KError::IdempotencyConflict(_)), "{err2:?}");
+
+        // Mixed replay + fresh write preserves exact caller order.
+        let k3 = KOID(0x1003u128.to_be_bytes());
+        let r3 = k
+            .remember_imported_batch(
+                vec![
+                    test_import_req(&k, k3, "gamma", "run2-k3", 0),
+                    test_import_req(&k, k1, "alpha", "run1-k1", 0),
+                ],
+                &grant,
+            )
+            .expect("mixed batch");
+        assert_eq!(r3.len(), 2);
+        assert_eq!(r3[0].koid, k3);
+        assert_eq!(r3[0].version, 1);
+        assert_eq!(r3[1], r1[0]);
+    }
+
+    #[test]
+    fn remember_imported_batch_refuses_non_imported_target_before_version_check() {
+        let k = Kernel::open(
+            Arc::new(MemoryEngine::new()),
+            Arc::new(ManualClock::new(2_000)),
+            1,
+        )
+        .unwrap();
+        let subj = Subject::with_roles("human", &["admin"]).internal();
+        let koid = KOID(0x2001u128.to_be_bytes());
+        k.remember(RememberRequest {
+            context: KnowledgeContext::from(subj),
+            koid: Some(koid),
+            expected_version: Some(0),
+            idempotency_key: None,
+            metadata: Metadata {
+                type_name: "crm:item".into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec![], // NOT imported
+            },
+            properties: PropertyMap::new(),
+            semantic: None,
+            relationships: vec![],
+            security: None,
+            extensions: ExtensionMap::new(),
+            origin: Origin::Human,
+            note: None,
+            referential_policy: ReferentialPolicy::Permissive,
+        })
+        .expect("seed human object");
+
+        // Deliberately pass wrong expected_version (99): ownership refusal must fire first.
+        let grant = ImportGrant::for_importer();
+        let err = k
+            .remember_imported_batch(
+                vec![test_import_req(&k, koid, "overwrite", "run-own-1", 99)],
+                &grant,
+            )
+            .expect_err("must refuse non-imported target");
+        assert!(
+            matches!(
+                err,
+                KError::InvalidObject(ref m)
+                    if m == crate::knowledge::system_columns::IMPORT_TARGET_REFUSED
+            ),
+            "expected IMPORT_TARGET_REFUSED before version check, got: {err:?}"
+        );
     }
 }
