@@ -1,3 +1,4 @@
+#![allow(dead_code)] // P0-3a phase-a foundation codec; wired into append/erasure hooks in P0-3b.
 //! P0-3a (LLD §1) — owner-scoped memory identity, receipt, capacity, and reverse
 //! contribution index codec & differential parity foundation.
 //!
