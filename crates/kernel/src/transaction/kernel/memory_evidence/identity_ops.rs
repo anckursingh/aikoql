@@ -276,8 +276,9 @@ impl IdentityMutationContext {
         }
     }
 
-    /// Stage an insert with replay/conflict detection (P1-05).
-    /// Returns `Ok(true)` if newly added, `Ok(false)` on idempotent replay (no capacity change).
+    /// Stage an insert with complete forward+reverse replay validation (P1-05 / R2-01).
+    /// Returns `Ok(true)` if newly added, `Ok(false)` on verified idempotent replay.
+    /// Returns `Err` if forward/reverse derived state is missing or inconsistent.
     pub fn put(
         &mut self,
         engine: &dyn StorageEngine,
@@ -290,17 +291,34 @@ impl IdentityMutationContext {
             &rc.scope,
             &rc.identity,
         );
+        let rev_key = encode_reverse_key(self.generation, koid);
         if let Some(existing) = self.current_forward(engine, &fwd_key)? {
-            if existing.koid == *koid && existing.digest == rc.digest {
-                return Ok(false); // idempotent replay: never increment capacity!
+            if existing.koid != *koid
+                || existing.digest != rc.digest
+                || existing.version != rc.version
+            {
+                return Err(KError::InvalidObject(format!(
+                    "conflicting memory identity '{}' in class {:?}",
+                    rc.identity, rc.class
+                )));
             }
-            return Err(KError::InvalidObject(format!(
-                "conflicting memory identity '{}' in class {:?}",
-                rc.identity, rc.class
-            )));
+            // R2-01: verify reverse entry exists and matches every contribution attribute
+            // before accepting this operation as an idempotent replay.
+            let Some(rev) = self.current_reverse(engine, &rev_key)? else {
+                return Err(KError::InvalidObject(format!(
+                    "inconsistent derived state on replay: missing reverse entry for identity '{}'",
+                    rc.identity
+                )));
+            };
+            if rev != rc {
+                return Err(KError::InvalidObject(format!(
+                    "inconsistent derived state on replay: reverse mismatch for identity '{}'",
+                    rc.identity
+                )));
+            }
+            return Ok(false);
         }
 
-        let rev_key = encode_reverse_key(self.generation, koid);
         if self.current_reverse(engine, &rev_key)?.is_some() {
             return Err(KError::InvalidObject(
                 "KOID is already indexed under a memory identity".into(),
@@ -324,24 +342,51 @@ impl IdentityMutationContext {
         Ok(true)
     }
 
-    /// Stage a deletion against the cached capacity row.
+    /// Stage a deletion after validating bidirectional forward+reverse ownership (R2-02).
     /// Returns `Ok(true)` if deleted, `Ok(false)` if not indexed.
+    /// On validation error, leaves `capacities`, `pending_forward`, and `pending_reverse` unchanged.
     pub fn delete(&mut self, engine: &dyn StorageEngine, koid: &KOID) -> KResult<bool> {
         let rev_key = encode_reverse_key(self.generation, koid);
         let Some(rc) = self.current_reverse(engine, &rev_key)? else {
             return Ok(false);
         };
-        let cap_key = encode_capacity_key(self.generation, &rc.scope, rc.class);
-        let cur = self.load_capacity(engine, &cap_key)?;
-        let next = checked_capacity_sub(cur, rc.charged_bytes)?;
-        self.capacities.insert(cap_key, next);
-
         let fwd_key = encode_identity_key(
             identity_prefix_for(rc.class),
             self.generation,
             &rc.scope,
             &rc.identity,
         );
+        // R2-02: ensure the forward entry exists and actually points back to this KOID/digest/version.
+        let Some(fwd) = self.current_forward(engine, &fwd_key)? else {
+            return Err(KError::InvalidObject(format!(
+                "inconsistent derived state on delete: missing forward entry for identity '{}'",
+                rc.identity
+            )));
+        };
+        if fwd.koid != *koid || fwd.digest != rc.digest || fwd.version != rc.version {
+            return Err(KError::InvalidObject(format!(
+                "inconsistent derived state on delete: forward ownership mismatch for identity '{}'",
+                rc.identity
+            )));
+        }
+
+        let cap_key = encode_capacity_key(self.generation, &rc.scope, rc.class);
+        // Read capacity without inserting into `self.capacities` until decrement succeeds.
+        let cur = match self.capacities.get(&cap_key).copied() {
+            Some(c) => c,
+            None => match engine.get(&cap_key)? {
+                Some(raw) => decode_capacity_value(&raw)?,
+                None => {
+                    return Err(KError::InvalidObject(
+                        "inconsistent derived state on delete: missing owner capacity row".into(),
+                    ))
+                }
+            },
+        };
+        let next = checked_capacity_sub(cur, rc.charged_bytes)?;
+
+        // All validation passed; now apply pending mutations together.
+        self.capacities.insert(cap_key, next);
         self.pending_forward.insert(fwd_key, PendingOp::Delete);
         self.pending_reverse.insert(rev_key, PendingOp::Delete);
         Ok(true)
@@ -755,5 +800,131 @@ mod tests {
         )
         .is_err());
         assert!(checked_capacity_sub(OwnerCapacity::default(), 1).is_err());
+    }
+
+    #[test]
+    fn r2_01_replay_rejects_missing_or_mismatched_reverse_entry() {
+        let engine = MemoryEngine::new();
+        let s = scope(0x51);
+        let koid = KOID(101u128.to_be_bytes());
+        let rc = rev(s, MemoryRecordClass::Evidence, "ev-replay", 200, 0x77);
+
+        let mut ctx = IdentityMutationContext::new(1);
+        assert!(ctx.put(&engine, &koid, rc.clone()).unwrap());
+        let mut b = WriteBatch::default();
+        ctx.finalize(&mut b);
+        engine.write_batch(&b).unwrap();
+
+        // Tamper: delete the reverse entry while leaving forward entry intact.
+        let mut tamper = WriteBatch::default();
+        tamper.dels.push(encode_reverse_key(1, &koid));
+        engine.write_batch(&tamper).unwrap();
+
+        let mut replay = IdentityMutationContext::new(1);
+        let err = replay
+            .put(&engine, &koid, rc.clone())
+            .expect_err("missing reverse entry on replay must fail loudly");
+        assert!(matches!(err, KError::InvalidObject(ref m) if m.contains("missing reverse")));
+
+        // Tamper: write a reverse entry with mismatched charged_bytes.
+        let mut bad_rev = rc.clone();
+        bad_rev.charged_bytes = 999;
+        let mut tamper2 = WriteBatch::default();
+        tamper2
+            .puts
+            .push((encode_reverse_key(1, &koid), encode_reverse_value(&bad_rev)));
+        engine.write_batch(&tamper2).unwrap();
+
+        let err2 = replay
+            .put(&engine, &koid, rc)
+            .expect_err("mismatched reverse entry on replay must fail loudly");
+        assert!(matches!(err2, KError::InvalidObject(ref m) if m.contains("reverse mismatch")));
+    }
+
+    #[test]
+    fn r2_02_corrupt_reverse_cannot_delete_another_object_or_mutate_pending_state() {
+        let engine = MemoryEngine::new();
+        let s = scope(0x61);
+        let k_victim = KOID(1u128.to_be_bytes());
+        let k_corrupt = KOID(2u128.to_be_bytes());
+
+        let mut setup = IdentityMutationContext::new(1);
+        setup
+            .put(
+                &engine,
+                &k_victim,
+                rev(s, MemoryRecordClass::Evidence, "victim-id", 100, 1),
+            )
+            .unwrap();
+        let mut b = WriteBatch::default();
+        setup.finalize(&mut b);
+        engine.write_batch(&b).unwrap();
+
+        // Inject a corrupted reverse row for k_corrupt pointing at victim-id.
+        let mut tamper = WriteBatch::default();
+        tamper.puts.push((
+            encode_reverse_key(1, &k_corrupt),
+            encode_reverse_value(&rev(s, MemoryRecordClass::Evidence, "victim-id", 100, 1)),
+        ));
+        engine.write_batch(&tamper).unwrap();
+
+        let mut ctx = IdentityMutationContext::new(1);
+        let err = ctx
+            .delete(&engine, &k_corrupt)
+            .expect_err("corrupted reverse must not delete victim forward entry");
+        assert!(matches!(err, KError::InvalidObject(ref m) if m.contains("ownership mismatch")));
+        // Pending state must remain completely untouched after failed validation.
+        assert!(ctx
+            .cached_capacity(&s, MemoryRecordClass::Evidence)
+            .is_none());
+        assert!(engine
+            .get(&encode_identity_key(P_MEM_EVENT, 1, &s, "victim-id"))
+            .unwrap()
+            .is_some());
+    }
+
+    #[test]
+    fn r2_03_concurrent_serialized_mutation_contexts_preserve_exact_capacity() {
+        let engine = Arc::new(MemoryEngine::new());
+        let commit_lock = Arc::new(std::sync::Mutex::new(()));
+        let s = scope(0x71);
+
+        let handles: Vec<_> = (0u128..8)
+            .map(|t| {
+                let engine = Arc::clone(&engine);
+                let commit_lock = Arc::clone(&commit_lock);
+                std::thread::spawn(move || {
+                    let _guard = commit_lock.lock().unwrap();
+                    let mut ctx = IdentityMutationContext::new(1);
+                    for i in 0u128..25 {
+                        let id = t * 100 + i + 1;
+                        let added = ctx
+                            .put(
+                                engine.as_ref(),
+                                &KOID(id.to_be_bytes()),
+                                rev(s, MemoryRecordClass::Evidence, &format!("ev-{id}"), 64, 1),
+                            )
+                            .unwrap();
+                        assert!(added);
+                    }
+                    let mut batch = WriteBatch::default();
+                    ctx.finalize(&mut batch);
+                    engine.write_batch(&batch).unwrap();
+                })
+            })
+            .collect();
+
+        for h in handles {
+            h.join().unwrap();
+        }
+        let cap = decode_capacity_value(
+            &engine
+                .get(&encode_capacity_key(1, &s, MemoryRecordClass::Evidence))
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(cap.count, 200);
+        assert_eq!(cap.encoded_bytes, 200 * 64);
     }
 }
