@@ -14,13 +14,7 @@ pub const P_MEM_TIME: &[u8] = b"mt/";
 pub const P_MEM_ENTITY: &[u8] = b"mx/";
 pub const P_MEM_POSTING_REV: &[u8] = b"mp/";
 
-/// Opaque persisted owner scope shared with PR #116 (`identity.rs`).
-/// Never stores raw tenant or owner identifiers in storage keys.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct PersistedOwnerScope {
-    pub key_version: u32,
-    pub owner_token: [u8; 32],
-}
+pub use super::scope::PersistedOwnerScope;
 
 /// Domain-separated fixed-size source token derived from `(PersistedOwnerScope, source_id)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
