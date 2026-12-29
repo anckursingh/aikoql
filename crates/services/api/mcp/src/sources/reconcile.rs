@@ -30,16 +30,33 @@ pub(crate) enum PruneSkippedReason {
     IncompleteKeyMapping,
     UnstableSnapshot,
     StaleFence,
+    ProofMismatch,
+}
+
+/// Immutable scope and version proof captured during `Collect` and pinned on `Seal`.
+///
+/// Prevents a resumed or retried worker from pruning a container under a different
+/// source, tenant, snapshot, mapping revision, config revision, or destination watermark.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct CompletionProof {
+    pub source: String,
+    pub tenant: Option<String>,
+    pub container: String,
+    pub snapshot_token: String,
+    pub mapping_rev: String,
+    pub config_rev: String,
+    pub dest_start_watermark: u64,
 }
 
 /// Summary of the completed source scan evaluated before sealing.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct CollectSummary {
     pub truncated: bool,
     pub partial_failures: usize,
     pub held_rows: usize,
     pub complete_key_mapping: bool,
     pub stable_snapshot: bool,
+    pub proof: CompletionProof,
 }
 
 impl CollectSummary {
@@ -61,17 +78,31 @@ impl CollectSummary {
         if !self.stable_snapshot {
             return Err(PruneSkippedReason::UnstableSnapshot);
         }
+        if self.proof.source.is_empty()
+            || self.proof.container.is_empty()
+            || self.proof.snapshot_token.is_empty()
+            || self.proof.mapping_rev.is_empty()
+            || self.proof.config_rev.is_empty()
+        {
+            return Err(PruneSkippedReason::ProofMismatch);
+        }
         Ok(())
     }
 }
 
 /// Fenced reconciliation run record.
+///
+/// **Fencing contract:** Comparing `epoch == self.fencing_epoch` on this struct enforces
+/// local state-machine consistency only; it does **not** provide distributed fencing on its own.
+/// Before wiring pruning into `imports.rs`, every live mutation must validate the authoritative
+/// persisted fencing epoch under the kernel commit lock (single atomic boundary).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ReconcileRun {
     pub run_id: String,
     pub fencing_epoch: u64,
     pub phase: ReconcilePhase,
     pub prune_skipped: Option<PruneSkippedReason>,
+    pub proof: Option<CompletionProof>,
     pub seen_count: u64,
     pub pruned_count: u64,
     pub conflict_count: u64,
@@ -84,6 +115,7 @@ impl ReconcileRun {
             fencing_epoch,
             phase: ReconcilePhase::Collect,
             prune_skipped: None,
+            proof: None,
             seen_count: 0,
             pruned_count: 0,
             conflict_count: 0,
@@ -101,6 +133,7 @@ impl ReconcileRun {
         }
         match summary.prune_eligibility() {
             Ok(()) => {
+                self.proof = Some(summary.proof.clone());
                 self.phase = ReconcilePhase::Sealed;
             }
             Err(reason) => {
@@ -150,6 +183,34 @@ impl ReconcileRun {
         Ok(())
     }
 
+    /// Resume a `Paused` run into `Reconcile` under a strictly newer fencing epoch.
+    ///
+    /// Rejects stale/equal epochs and any snapshot or mapping-revision drift relative
+    /// to the sealed `CompletionProof`.
+    pub fn resume(
+        &mut self,
+        new_epoch: u64,
+        expected_snapshot: &str,
+        expected_mapping_rev: &str,
+    ) -> Result<(), String> {
+        if new_epoch <= self.fencing_epoch {
+            return Err("stale reconciliation fence on resume".into());
+        }
+        if self.phase != ReconcilePhase::Paused {
+            return Err(format!("cannot resume from phase {:?}", self.phase));
+        }
+        let proof = self
+            .proof
+            .as_ref()
+            .ok_or_else(|| "cannot resume without sealed completion proof".to_string())?;
+        if proof.snapshot_token != expected_snapshot || proof.mapping_rev != expected_mapping_rev {
+            return Err("completion proof mismatch on resume".into());
+        }
+        self.fencing_epoch = new_epoch;
+        self.phase = ReconcilePhase::Reconcile;
+        Ok(())
+    }
+
     pub fn finish(&mut self, epoch: u64) -> Result<(), String> {
         if epoch != self.fencing_epoch {
             return Err("stale reconciliation fence".into());
@@ -166,6 +227,18 @@ impl ReconcileRun {
 mod tests {
     use super::*;
 
+    fn clean_proof() -> CompletionProof {
+        CompletionProof {
+            source: "northwind".into(),
+            tenant: Some("acme".into()),
+            container: "orders".into(),
+            snapshot_token: "snap-100".into(),
+            mapping_rev: "map-v2".into(),
+            config_rev: "cfg-7".into(),
+            dest_start_watermark: 42,
+        }
+    }
+
     fn clean_summary() -> CollectSummary {
         CollectSummary {
             truncated: false,
@@ -173,6 +246,7 @@ mod tests {
             held_rows: 0,
             complete_key_mapping: true,
             stable_snapshot: true,
+            proof: clean_proof(),
         }
     }
 
@@ -183,6 +257,7 @@ mod tests {
         run.seal(10, &clean_summary()).unwrap();
         assert_eq!(run.phase, ReconcilePhase::Sealed);
         assert_eq!(run.prune_skipped, None);
+        assert_eq!(run.proof, Some(clean_proof()));
         run.start_reconcile(10).unwrap();
         assert_eq!(run.phase, ReconcilePhase::Reconcile);
         run.finish(10).unwrap();
@@ -227,6 +302,16 @@ mod tests {
                 },
                 PruneSkippedReason::UnstableSnapshot,
             ),
+            (
+                CollectSummary {
+                    proof: CompletionProof {
+                        snapshot_token: String::new(),
+                        ..clean_proof()
+                    },
+                    ..clean_summary()
+                },
+                PruneSkippedReason::ProofMismatch,
+            ),
         ];
         for (summary, expected) in cases {
             let mut run = ReconcileRun::new("run-skip", 1);
@@ -246,5 +331,30 @@ mod tests {
         assert!(run.abort(5).is_err(), "cannot abort after sealing");
         run.pause(5).unwrap();
         assert_eq!(run.phase, ReconcilePhase::Paused);
+    }
+
+    #[test]
+    fn resume_requires_newer_epoch_and_matching_completion_proof() {
+        let mut run = ReconcileRun::new("run-resume", 5);
+        run.seal(5, &clean_summary()).unwrap();
+        run.pause(5).unwrap();
+
+        // Same or older epoch must fail.
+        assert!(run.resume(5, "snap-100", "map-v2").is_err());
+        assert!(run.resume(4, "snap-100", "map-v2").is_err());
+        // Mismatched snapshot or mapping revision must fail.
+        assert!(run.resume(6, "snap-999", "map-v2").is_err());
+        assert!(run.resume(6, "snap-100", "map-v3").is_err());
+        assert_eq!(run.phase, ReconcilePhase::Paused);
+        assert_eq!(run.fencing_epoch, 5);
+
+        // Strictly newer epoch + matching proof transitions to Reconcile.
+        run.resume(6, "snap-100", "map-v2").unwrap();
+        assert_eq!(run.phase, ReconcilePhase::Reconcile);
+        assert_eq!(run.fencing_epoch, 6);
+        // Old epoch can no longer finish.
+        assert!(run.finish(5).is_err());
+        run.finish(6).unwrap();
+        assert_eq!(run.phase, ReconcilePhase::Done);
     }
 }
