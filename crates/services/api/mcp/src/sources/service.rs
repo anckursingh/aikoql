@@ -33,6 +33,10 @@ pub(crate) fn tool_sources_list(k: &Kernel, args: &J) -> Result<J, String> {
         let version = (!in_file.contains(&s.name))
             .then(|| registered.get(&s.name).copied())
             .flatten();
+        let connection_meta = s
+            .url_file
+            .as_deref()
+            .and_then(super::direct_connect::load_meta_for_url_file);
         out.push(json!({
             "name": s.name,
             "kind": s.kind.as_str(),
@@ -42,6 +46,7 @@ pub(crate) fn tool_sources_list(k: &Kernel, args: &J) -> Result<J, String> {
             "version": version,
             // how the secret is referenced, never where or what it is
             "secret": if s.url_file.is_some() { "file" } else { "env" },
+            "connection_meta": connection_meta,
             "sample_limit": s.sample_limit,
             "max_containers": s.max_containers,
             "timeout_secs": s.timeout_secs,

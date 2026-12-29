@@ -1259,11 +1259,22 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
         }
     }
     let duration_ms = elapsed.as_millis() as u64;
+    let warnings: Vec<String> = truncated
+        .iter()
+        .map(|c| {
+            format!(
+                "container '{c}' hit import_max_rows={cap} and was truncated; raise import_max_rows on source '{}' to import all rows",
+                src.name
+            )
+        })
+        .collect();
     Ok(json!({
         "run_id": run_id, "imported": imported, "unchanged": unchanged,
         "deduplicated": deduplicated, "rejected": rejected,
         "pruned": pruned, "links": link_report, "relinked": relinked,
         "truncated": truncated, "skipped": skipped, "held": refused,
+        "import_max_rows": cap,
+        "warnings": warnings,
         "freshness_recorded": recorded,
         "partial_failures": partial_failures,
         "duration_ms": duration_ms,
@@ -2119,6 +2130,14 @@ mod tests {
             tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
             let r1 = import(&k, &["items"]).unwrap();
             assert_eq!(r1["truncated"], json!(["items"]), "{r1}");
+            assert_eq!(r1["import_max_rows"], json!(2), "{r1}");
+            assert!(
+                r1["warnings"]
+                    .as_array()
+                    .is_some_and(|w| w.len() == 1
+                        && w[0].as_str().unwrap_or("").contains("import_max_rows=2")),
+                "expected truncation warning, got: {r1}"
+            );
             let f1 = container_freshness(&k, &admin, "crm", "crm:items").unwrap();
             assert_eq!(f1["truncated"], json!(true), "{f1}");
         });
@@ -2130,6 +2149,7 @@ mod tests {
             let r2 = import(&k, &["items"]).unwrap();
             assert_eq!(r2["imported"]["items"], 0, "{r2}");
             assert_eq!(r2["truncated"], json!([]), "{r2}");
+            assert_eq!(r2["warnings"], json!([]), "{r2}");
             assert_eq!(r2["freshness_recorded"], json!(["crm:items"]), "{r2}");
             let f2 = container_freshness(&k, &admin, "crm", "crm:items").unwrap();
             assert_eq!(f2["truncated"], json!(false), "{f2}");

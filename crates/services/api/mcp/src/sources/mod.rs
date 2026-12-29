@@ -2,6 +2,7 @@
 //! knowledge, and the ontology drafted from it.
 
 pub(crate) mod checks;
+pub(crate) mod direct_connect;
 pub(crate) mod federated;
 pub(crate) mod import;
 pub(crate) mod introspect;
@@ -197,9 +198,14 @@ impl SourceConfig {
             return Ok(c.clone());
         }
         if let Some(path) = &self.url_file {
-            let allowed = self
-                .registered
-                .then(|| registry::file_dirs_for(&registration_policy(), self.tenant.as_deref()));
+            let allowed = if self.registered && !direct_connect::is_under_managed_root(path) {
+                Some(registry::file_dirs_for(
+                    &registration_policy(),
+                    self.tenant.as_deref(),
+                ))
+            } else {
+                None
+            };
             return read_secret_file(&self.name, path, allowed.as_deref());
         }
         // a registration's variable must still be inside the allow-list: a record restored from a

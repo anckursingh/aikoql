@@ -747,7 +747,178 @@ fn reply(cfg: &SourceConfig, version: u64, fp: &str) -> J {
 
 /// `source_register` / `POST /api/v1/sources/register`.
 pub(crate) fn tool_source_register(k: &Kernel, args: &J, db_path: &str) -> Result<J, String> {
+    if let Ok(o) = args_obj(args) {
+        let has_direct = o.contains_key("host") || o.contains_key("path") || o.contains_key("uri");
+        if has_direct && !o.contains_key("connection") {
+            return audited(db_path, args, "register", register_direct(k, args, db_path));
+        }
+    }
     audited(db_path, args, "register", register(k, args))
+}
+
+fn register_direct(k: &Kernel, args: &J, db_path: &str) -> Result<(J, String), String> {
+    let o = args_obj(args)?;
+    const DIRECT_KEYS: &[&str] = &[
+        "name",
+        "kind",
+        "database",
+        "sample_limit",
+        "max_containers",
+        "timeout_secs",
+        "import_max_rows",
+        "profile_max_bytes",
+        "exclude",
+        "reveal",
+        "admit_reserved",
+        "host",
+        "port",
+        "username",
+        "password",
+        "path",
+        "uri",
+        "ssl_mode",
+        "tls_sni",
+        "ca_cert_pem",
+        "client_cert_pem",
+        "client_key_pem",
+    ];
+    let known = |k: &str| DIRECT_KEYS.contains(&k) || IDENTITY_KEYS.contains(&k);
+    if o.keys().any(|k| !known(k)) {
+        return Err(format!(
+            "{INVALID}unknown argument for direct source registration"
+        ));
+    }
+    let tenant = tenant_arg(o)?;
+    let who = actor(args, tenant.as_deref())?;
+    let name = source_name(o)?;
+    let kind = kind_of(o.get("kind").unwrap_or(&J::Null))?;
+    if in_file(tenant.as_deref(), &name) {
+        return Err(precondition(format!(
+            "source {name} is configured in the server's file; change it there"
+        )));
+    }
+
+    let opt_str = |k: &str| -> Result<Option<String>, String> {
+        match o.get(k) {
+            None | Some(J::Null) => Ok(None),
+            Some(J::String(s)) => Ok(Some(s.clone())),
+            Some(_) => Err(format!("{INVALID}{k} must be a string")),
+        }
+    };
+    let port = match o.get("port") {
+        None | Some(J::Null) => None,
+        Some(v) => {
+            let p = v
+                .as_u64()
+                .ok_or_else(|| format!("{INVALID}port must be an integer between 1 and 65535"))?;
+            if p == 0 || p > 65535 {
+                return Err(format!("{INVALID}port must be between 1 and 65535"));
+            }
+            Some(p as u16)
+        }
+    };
+    let tls = super::direct_connect::TlsCertInputs {
+        ssl_mode: opt_str("ssl_mode")?,
+        tls_sni: opt_str("tls_sni")?,
+        ca_cert_pem: opt_str("ca_cert_pem")?,
+        client_cert_pem: opt_str("client_cert_pem")?,
+        client_key_pem: opt_str("client_key_pem")?,
+    };
+    let database = opt_str("database")?;
+    let built = if let Some(raw_uri) = opt_str("uri")? {
+        super::direct_connect::build_from_uri(kind, &raw_uri, database.as_deref(), tls)
+    } else {
+        super::direct_connect::build_from_fields(
+            kind,
+            opt_str("host")?.as_deref(),
+            port,
+            database.as_deref(),
+            opt_str("username")?.as_deref(),
+            opt_str("password")?.as_deref(),
+            opt_str("path")?.as_deref(),
+            tls,
+        )
+    }
+    .map_err(|e| format!("{INVALID}{e}"))?;
+
+    let expected = match head(k, tenant.as_deref(), &name)? {
+        Some(h)
+            if h.metadata.type_name != SOURCE_REGISTRATION_TYPE
+                || h.metadata.tenant.as_deref() != tenant.as_deref()
+                || text(&h, "name") != Some(name.as_str()) =>
+        {
+            0
+        }
+        Some(h)
+            if k.source_registration_trust_version(&h.koid)
+                .map_err(|e| e.to_string())?
+                .is_none() =>
+        {
+            h.version
+        }
+        Some(h) if text(&h, "state") == Some(REMOVED) => h.version,
+        Some(_) => {
+            return Err(precondition(format!(
+                "source {name} is already registered in this scope; remove it first to reconnect"
+            )));
+        }
+        None => 0,
+    };
+    registration_capacity(k, tenant.as_deref())?;
+
+    super::direct_connect::install_managed_root(db_path);
+    let (_dir, url_path) = super::direct_connect::persist_managed_secret(
+        db_path,
+        tenant.as_deref(),
+        &name,
+        kind,
+        &built,
+    )?;
+
+    let mut cfg = defaults(name.clone(), kind, tenant.clone());
+    cfg.url_env.clear();
+    cfg.url_file = Some(url_path.to_string_lossy().into_owned());
+    cfg.database = built.database.clone();
+    if let Some(v) = o.get("sample_limit").and_then(J::as_u64) {
+        cfg.sample_limit = v.clamp(1, 10_000) as u32;
+    }
+    if let Some(v) = o.get("max_containers").and_then(J::as_u64) {
+        cfg.max_containers = v.clamp(1, 100_000) as u32;
+    }
+    if let Some(v) = o.get("timeout_secs").and_then(J::as_u64) {
+        cfg.timeout_secs = v.clamp(1, 600);
+    }
+    cfg.registered = true;
+    if let Err(e) = cfg.validate() {
+        super::direct_connect::remove_managed_secret(db_path, tenant.as_deref(), &name);
+        return Err(format!("{INVALID}{e}"));
+    }
+    let containers = match test_connection(&cfg) {
+        Ok(n) => n,
+        Err(e) => {
+            super::direct_connect::remove_managed_secret(db_path, tenant.as_deref(), &name);
+            return Err(e);
+        }
+    };
+    let (version, fp) = match write(k, &who, &cfg, expected, ACTIVE, "register", &|| {
+        registration_capacity(k, tenant.as_deref())
+    }) {
+        Ok(v) => v,
+        Err(e) => {
+            super::direct_connect::remove_managed_secret(db_path, tenant.as_deref(), &name);
+            return Err(e);
+        }
+    };
+    let mut out = reply(&cfg, version, &fp);
+    out["tested"] = json!({"containers": containers});
+    out["connection_meta"] = serde_json::to_value(&built.display).unwrap_or(J::Null);
+    let detail = format!(
+        "kind={} mode={} tls={} v={version} fp={fp}",
+        cfg.kind.as_str(),
+        built.display.mode,
+        built.display.ssl_mode.as_deref().unwrap_or("default"),
+    );
+    Ok((out, detail))
 }
 
 fn register(k: &Kernel, args: &J) -> Result<(J, String), String> {
@@ -951,10 +1122,10 @@ fn mapped_by(k: &Kernel, src: &SourceConfig) -> Result<Vec<String>, String> {
 /// the source. The recorded schema, profiles and imported objects stay; registering the name
 /// again carries on from them.
 pub(crate) fn tool_source_remove(k: &Kernel, args: &J, db_path: &str) -> Result<J, String> {
-    audited(db_path, args, "remove", remove(k, args))
+    audited(db_path, args, "remove", remove(k, args, db_path))
 }
 
-fn remove(k: &Kernel, args: &J) -> Result<(J, String), String> {
+fn remove(k: &Kernel, args: &J, db_path: &str) -> Result<(J, String), String> {
     let o = args_obj(args)?;
     refuse_unknown(o, &[])?;
     refuse_literals(args)?;
@@ -982,6 +1153,13 @@ fn remove(k: &Kernel, args: &J) -> Result<(J, String), String> {
     super::park("source_remove:checked");
     // the answer that decides: under the commit lock, so no ontology commits between it and the write
     let (version, fp) = write(k, &who, &cfg, version, REMOVED, "remove", &unmapped)?;
+    if cfg
+        .url_file
+        .as_deref()
+        .is_some_and(super::direct_connect::is_under_managed_root)
+    {
+        super::direct_connect::remove_managed_secret(db_path, tenant.as_deref(), &cfg.name);
+    }
     let out = json!({"removed": cfg.name, "tenant": cfg.tenant, "version": version});
     Ok((out, format!("v={version} fp={fp}")))
 }
