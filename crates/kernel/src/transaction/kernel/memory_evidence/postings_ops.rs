@@ -86,10 +86,8 @@ pub fn decode_reverse_locator(raw: &[u8]) -> KResult<ReversePostingLocator> {
         ));
     }
     let mut entity_tokens = Vec::with_capacity(count);
-    for chunk in body.chunks_exact(32) {
-        let mut et = [0u8; 32];
-        et.copy_from_slice(chunk);
-        entity_tokens.push(EntityToken(et));
+    for chunk in body.as_chunks::<32>().0 {
+        entity_tokens.push(EntityToken(*chunk));
     }
     Ok(ReversePostingLocator {
         source_token: SourceToken(src),

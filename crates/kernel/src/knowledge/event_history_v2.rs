@@ -132,7 +132,7 @@ pub fn decode_event_history_v2(raw: &[u8]) -> KResult<EventHistoryDeltaV2> {
     }
 
     let mut delta_refs = Vec::with_capacity(delta_count);
-    for chunk in body.chunks_exact(EVENT_REF_WIRE_LEN) {
+    for chunk in body.as_chunks::<EVENT_REF_WIRE_LEN>().0 {
         let seq = u64::from_be_bytes(chunk[0..8].try_into().unwrap());
         let kind = event_kind_from_tag(chunk[8])?;
         let commit_ts = u64::from_be_bytes(chunk[9..17].try_into().unwrap());
