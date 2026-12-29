@@ -124,6 +124,16 @@ impl RawConn {
         RawConn { s }
     }
 
+    fn connect_server(srv: &mut NativeServer) -> Self {
+        let s = TcpStream::connect(&srv.addr)
+            .unwrap_or_else(|e| panic!("connect failed: {e}\n{}", srv.diagnostics()));
+        s.set_read_timeout(Some(Duration::from_secs(10)))
+            .expect("read timeout");
+        s.set_write_timeout(Some(Duration::from_secs(10)))
+            .expect("write timeout");
+        RawConn { s }
+    }
+
     fn send(&mut self, request_id: u64, msg_type: u16, payload: Value) {
         let bytes = frame_bytes(
             request_id,
@@ -233,6 +243,21 @@ impl NativeServer {
             let _ = c.wait();
         }
     }
+
+    fn diagnostics(&mut self) -> String {
+        let status = self
+            .child
+            .as_mut()
+            .and_then(|c| c.try_wait().ok().flatten())
+            .map(|s| format!("{s}"))
+            .unwrap_or_else(|| "still running".into());
+        let stdout = std::fs::read_to_string(self.dir.join("stdout.log")).unwrap_or_default();
+        let stderr = std::fs::read_to_string(self.dir.join("stderr.log")).unwrap_or_default();
+        format!(
+            "addr={} status={status}\n--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}",
+            self.addr
+        )
+    }
 }
 
 impl Drop for NativeServer {
@@ -277,6 +302,8 @@ fn spawn_native(bin: &str, token: &str) -> NativeServer {
     std::fs::create_dir_all(&dir).expect("temp dir");
     let db = dir.join("db.aikoql"); // does not exist → auto-create (aikoql-v2)
     let addr = format!("127.0.0.1:{port}");
+    let stdout_file = std::fs::File::create(dir.join("stdout.log")).expect("create stdout.log");
+    let stderr_file = std::fs::File::create(dir.join("stderr.log")).expect("create stderr.log");
     let child = Command::new(bin)
         .arg("serve")
         .arg(&db)
@@ -284,24 +311,29 @@ fn spawn_native(bin: &str, token: &str) -> NativeServer {
         .arg(&addr)
         .arg("--tcp-token")
         .arg(format!("{token}::admin"))
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stdout(Stdio::from(stdout_file))
+        .stderr(Stdio::from(stderr_file))
         .spawn()
         .expect("spawn aikoql with --native-port");
     // owned by the guard from the start: a server that never comes up is
     // killed and reaped by its Drop when the assert below panics
-    let srv = NativeServer {
+    let mut srv = NativeServer {
         child: Some(child),
         addr,
         dir,
     };
     let deadline = Instant::now() + Duration::from_secs(15);
     while TcpStream::connect(&srv.addr).is_err() {
-        assert!(
-            Instant::now() < deadline,
-            "server did not come up on {}",
-            srv.addr
-        );
+        if let Some(status) = srv.child.as_mut().and_then(|c| c.try_wait().ok().flatten()) {
+            panic!(
+                "server exited early with {status} before listening\n{}",
+                srv.diagnostics()
+            );
+        }
+        if Instant::now() >= deadline {
+            let diag = srv.diagnostics();
+            panic!("server did not come up on {}\n{diag}", srv.addr);
+        }
         std::thread::sleep(Duration::from_millis(50));
     }
     srv
@@ -823,8 +855,8 @@ fn native_conformance_runner_pin() {
 #[test]
 fn an_undeclared_tool_argument_is_invalid_argument() {
     let Some(bin) = mcp_bin() else { return };
-    let srv = spawn_native(&bin, "conformance");
-    let mut c = RawConn::connect(&srv.addr);
+    let mut srv = spawn_native(&bin, "conformance");
+    let mut c = RawConn::connect_server(&mut srv);
     c.hello_auth();
     c.send(
         1,

@@ -200,6 +200,25 @@ enum PendingOp<T> {
     Delete,
 }
 
+/// Typed deletion contract distinguishing an intentionally absent identity from a known
+/// canonical object whose derived index contribution is expected to exist (R3-02 / R4).
+///
+/// **Activation gate:** Shadow migration, live capacity accounting, and Storage V2 recovery
+/// remain explicitly gated behind `IndexPhase` until verified end-to-end.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeleteExpectation {
+    /// Caller asserts the object is intentionally unindexed (e.g. repeated idempotent erase).
+    /// Succeeds with `Ok(false)` **only** when both forward and reverse entries are absent.
+    IntentionallyAbsent {
+        scope: PersistedOwnerScope,
+        class: MemoryRecordClass,
+        identity: String,
+    },
+    /// Caller supplies the authoritative canonical contribution derived from the stored object.
+    /// **Both** reverse and forward entries must exist and match exactly (missing both is an error).
+    Indexed(ReverseContribution),
+}
+
 /// Transaction-local identity/capacity mutation buffer (P0-01, P0-02, P0-03, P1-05).
 ///
 /// Loads each capacity key at most once, accumulates every insert/delete/replay in
@@ -400,8 +419,8 @@ impl IdentityMutationContext {
     ///   `expected`: if the forward entry still exists, returns an explicit error instead of
     ///   silently leaving an orphan mapping; only when **both** are absent returns `Ok(false)`.
     ///
-    /// On any validation failure, leaves `capacities`, `pending_forward`, and `pending_reverse`
-    /// completely unchanged.
+    /// Prefer `delete_with_expectation(..., DeleteExpectation::Indexed(...))` when deleting a
+    /// known canonical object that **must** have both forward and reverse index entries.
     pub fn delete_verified(
         &mut self,
         engine: &dyn StorageEngine,
@@ -416,7 +435,6 @@ impl IdentityMutationContext {
             &expected.identity,
         );
         let Some(rc) = self.current_reverse(engine, &rev_key)? else {
-            // R3-02: distinguish legitimate idempotent delete from missing expected reverse row.
             if self.current_forward(engine, &fwd_key)?.is_some() {
                 return Err(KError::InvalidObject(format!(
                     "inconsistent derived state on delete: missing expected reverse entry for identity '{}'",
@@ -425,6 +443,69 @@ impl IdentityMutationContext {
             }
             return Ok(false);
         };
+        self.delete_checked_pair(engine, koid, rev_key, fwd_key, rc, expected)
+    }
+
+    /// Strict typed deletion contract (R3-02 / R4):
+    /// - `IntentionallyAbsent`: returns `Ok(false)` ONLY if both forward and reverse are absent.
+    /// - `Indexed(expected)`: requires BOTH forward and reverse entries to exist and match
+    ///   `expected` (missing both for a known indexed object is an error).
+    pub fn delete_with_expectation(
+        &mut self,
+        engine: &dyn StorageEngine,
+        koid: &KOID,
+        expectation: &DeleteExpectation,
+    ) -> KResult<bool> {
+        match expectation {
+            DeleteExpectation::IntentionallyAbsent {
+                scope,
+                class,
+                identity,
+            } => {
+                let rev_key = encode_reverse_key(self.generation, koid);
+                let fwd_key = encode_identity_key(
+                    identity_prefix_for(*class),
+                    self.generation,
+                    scope,
+                    identity,
+                );
+                if self.current_reverse(engine, &rev_key)?.is_some()
+                    || self.current_forward(engine, &fwd_key)?.is_some()
+                {
+                    return Err(KError::InvalidObject(format!(
+                        "unexpected derived index entry for IntentionallyAbsent identity '{identity}'"
+                    )));
+                }
+                Ok(false)
+            }
+            DeleteExpectation::Indexed(expected) => {
+                let rev_key = encode_reverse_key(self.generation, koid);
+                let fwd_key = encode_identity_key(
+                    identity_prefix_for(expected.class),
+                    self.generation,
+                    &expected.scope,
+                    &expected.identity,
+                );
+                let Some(rc) = self.current_reverse(engine, &rev_key)? else {
+                    return Err(KError::InvalidObject(format!(
+                        "inconsistent derived state on delete: missing expected reverse entry for known indexed identity '{}'",
+                        expected.identity
+                    )));
+                };
+                self.delete_checked_pair(engine, koid, rev_key, fwd_key, rc, expected)
+            }
+        }
+    }
+
+    fn delete_checked_pair(
+        &mut self,
+        engine: &dyn StorageEngine,
+        koid: &KOID,
+        rev_key: Vec<u8>,
+        fwd_key: Vec<u8>,
+        rc: ReverseContribution,
+        expected: &ReverseContribution,
+    ) -> KResult<bool> {
         // R3-01: validate charged_bytes and full contribution integrity before any decrement.
         if rc.charged_bytes != expected.charged_bytes {
             return Err(KError::InvalidObject(format!(
@@ -1095,5 +1176,62 @@ mod tests {
 
         let mut del2 = IdentityMutationContext::new(1);
         assert!(!del2.delete_verified(&engine, &k1, &rc1).unwrap());
+    }
+
+    /// R4 / R3-02: Missing BOTH forward and reverse records for a known indexed object MUST fail
+    /// loudly under `DeleteExpectation::Indexed`. `IntentionallyAbsent` succeeds with `Ok(false)`
+    /// only when both are absent and rejects any stray entry.
+    #[test]
+    fn r4_delete_expectation_distinguishes_absent_vs_missing_indexed_pair() {
+        let engine = MemoryEngine::new();
+        let s = scope(0xA4);
+        let k_missing = KOID(50u128.to_be_bytes());
+        let rc_expected = rev(s, MemoryRecordClass::Evidence, "known-ev", 128, 0xD1);
+
+        // Both forward and reverse are absent:
+        // - Indexed -> ERROR (cannot silently treat missing contribution as clean delete).
+        let mut ctx = IdentityMutationContext::new(1);
+        let err = ctx
+            .delete_with_expectation(
+                &engine,
+                &k_missing,
+                &DeleteExpectation::Indexed(rc_expected.clone()),
+            )
+            .expect_err("missing both forward and reverse for known indexed object must fail");
+        assert!(
+            matches!(err, KError::InvalidObject(ref m) if m.contains("known indexed identity"))
+        );
+
+        // - IntentionallyAbsent -> Ok(false).
+        assert!(!ctx
+            .delete_with_expectation(
+                &engine,
+                &k_missing,
+                &DeleteExpectation::IntentionallyAbsent {
+                    scope: s,
+                    class: MemoryRecordClass::Evidence,
+                    identity: "known-ev".into(),
+                },
+            )
+            .unwrap());
+
+        // Now insert a real entry and assert IntentionallyAbsent REJECTS it.
+        ctx.put(&engine, &k_missing, rc_expected.clone()).unwrap();
+        let mut b = WriteBatch::default();
+        ctx.finalize(&mut b);
+        engine.write_batch(&b).unwrap();
+
+        let mut ctx2 = IdentityMutationContext::new(1);
+        assert!(ctx2
+            .delete_with_expectation(
+                &engine,
+                &k_missing,
+                &DeleteExpectation::IntentionallyAbsent {
+                    scope: s,
+                    class: MemoryRecordClass::Evidence,
+                    identity: "known-ev".into(),
+                },
+            )
+            .is_err());
     }
 }
