@@ -1,3 +1,4 @@
+#![allow(dead_code)] // P1-7B phase-a state machine foundation; wired into imports.rs in next phase.
 //! P1-7B (LLD §4B) — durable resumable source reconciliation state machine foundation.
 //!
 //! Enforces strict lifecycle transitions (`Collect` → `Sealed` → `Reconcile` → `Done`,
