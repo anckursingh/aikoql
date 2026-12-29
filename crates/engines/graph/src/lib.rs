@@ -177,6 +177,7 @@ impl GraphEngine {
         let mut hits = Vec::new();
         let mut visited: HashSet<KOID> = HashSet::new();
         let mut queue: VecDeque<(KOID, u32)> = VecDeque::new();
+        let mut denied: HashSet<KOID> = HashSet::new();
         visited.insert(q.start);
         queue.push_back((q.start, 0));
 
@@ -243,9 +244,18 @@ impl GraphEngine {
                 }
             }
             for (rel_type, target, edge_dir) in edges {
-                let next_depth = depth + 1;
-                if kernel.verify(ctx.clone(), &target, Action::Read).is_err() {
+                if visited.contains(&target) || denied.contains(&target) {
                     continue;
+                }
+                let next_depth = depth + 1;
+                match kernel.verify(ctx.clone(), &target, Action::Read) {
+                    Ok(()) => {}
+                    Err(KError::AccessDenied { .. } | KError::NotFound(_)) => {
+                        denied.insert(target);
+                        continue;
+                    }
+                    // Never cache transient or operational errors as authorization denials.
+                    Err(_) => continue,
                 }
                 if visited.insert(target) {
                     hits.push(TraverseHit {
@@ -598,5 +608,107 @@ mod tests {
         assert_eq!(edges.len(), 1);
         assert_eq!(edges[0].0, "references");
         assert_eq!(edges[0].1, n1);
+    }
+
+    #[test]
+    fn traverse_diamond_visits_shared_target_once_at_min_depth() {
+        let k = mk();
+        let a = subject("alice");
+        let start = create(&k, &a, "note");
+        let left = create(&k, &a, "note");
+        let right = create(&k, &a, "note");
+        let shared = create(&k, &a, "note");
+
+        GraphEngine::relate(&k, RelateRequest::new(&a, start, left, "edge")).unwrap();
+        GraphEngine::relate(&k, RelateRequest::new(&a, start, right, "edge")).unwrap();
+        GraphEngine::relate(&k, RelateRequest::new(&a, left, shared, "edge")).unwrap();
+        GraphEngine::relate(&k, RelateRequest::new(&a, right, shared, "edge")).unwrap();
+
+        let hits = GraphEngine::traverse(&k, TraverseQuery::new(&a, start).with_depth(3)).unwrap();
+        let ids: Vec<KOID> = hits.iter().map(|h| h.koid).collect();
+        assert_eq!(ids.len(), 3, "shared diamond target must appear once");
+        assert!(ids.contains(&left) && ids.contains(&right) && ids.contains(&shared));
+        let shared_hit = hits.iter().find(|h| h.koid == shared).unwrap();
+        assert_eq!(shared_hit.depth, 2);
+    }
+
+    #[test]
+    fn traverse_cycle_terminates_without_revisiting_start() {
+        let k = mk();
+        let a = subject("alice");
+        let n1 = create(&k, &a, "note");
+        let n2 = create(&k, &a, "note");
+        let n3 = create(&k, &a, "note");
+
+        GraphEngine::relate(&k, RelateRequest::new(&a, n1, n2, "next")).unwrap();
+        GraphEngine::relate(&k, RelateRequest::new(&a, n2, n3, "next")).unwrap();
+        GraphEngine::relate(&k, RelateRequest::new(&a, n3, n1, "next")).unwrap();
+
+        let hits = GraphEngine::traverse(&k, TraverseQuery::new(&a, n1).with_depth(5)).unwrap();
+        let ids: Vec<KOID> = hits.iter().map(|h| h.koid).collect();
+        assert_eq!(ids, vec![n2, n3]);
+    }
+
+    #[test]
+    fn traverse_repeated_denied_hub_is_never_leaked() {
+        let k = mk();
+        let alice = subject("alice");
+        let bob = subject("bob");
+        let mk_readable = |ty: &str| {
+            let mut req = RememberRequest::create(
+                alice.clone(),
+                Metadata {
+                    type_name: ty.into(),
+                    tenant: None,
+                    schema_version: 1,
+                    tags: vec![],
+                },
+            );
+            req.security = Some(SecurityDescriptor {
+                owner: "alice".into(),
+                acl: vec![AclEntry {
+                    principal: "bob".into(),
+                    action: Action::Read,
+                    effect: Effect::Allow,
+                }],
+                classification: None,
+            });
+            k.remember(req).unwrap().koid
+        };
+        let start = mk_readable("note");
+        let b1 = mk_readable("note");
+        let b2 = mk_readable("note");
+
+        let mut secret_req = RememberRequest::create(
+            alice.clone(),
+            Metadata {
+                type_name: "secret".into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec![],
+            },
+        );
+        secret_req.security = Some(SecurityDescriptor {
+            owner: "alice".into(),
+            acl: vec![AclEntry {
+                principal: "bob".into(),
+                action: Action::Read,
+                effect: Effect::Deny,
+            }],
+            classification: None,
+        });
+        let secret = k.remember(secret_req).unwrap().koid;
+
+        GraphEngine::relate(&k, RelateRequest::new(&alice, start, b1, "edge")).unwrap();
+        GraphEngine::relate(&k, RelateRequest::new(&alice, start, b2, "edge")).unwrap();
+        // Both b1 and b2 point to the same denied target.
+        GraphEngine::relate(&k, RelateRequest::new(&alice, b1, secret, "edge")).unwrap();
+        GraphEngine::relate(&k, RelateRequest::new(&alice, b2, secret, "edge")).unwrap();
+
+        let hits =
+            GraphEngine::traverse(&k, TraverseQuery::new(&bob, start).with_depth(3)).unwrap();
+        let ids: Vec<KOID> = hits.iter().map(|h| h.koid).collect();
+        assert!(!ids.contains(&secret), "denied hub must never appear");
+        assert!(ids.contains(&b1) && ids.contains(&b2));
     }
 }
