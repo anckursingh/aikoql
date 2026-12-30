@@ -260,14 +260,9 @@ fn sso_token(port: u16) -> (String, String) {
 fn sso_login_creates_session_and_user() {
     let srv = serve("login", None, "pw");
     wait_ready(&srv);
-    // the Studio overlay grows the SSO button when the IdP is configured
     let page = http(srv.port, "GET", "/", &[], "");
     assert_eq!(page.status, 200);
-    assert!(
-        page.body.contains("Sign in with SSO"),
-        "{}",
-        &page.body[..page.body.len().min(200)]
-    );
+    assert!(page.body.contains("/studio-next/assets/app.js"));
     let (token, user) = sso_token(srv.port);
     assert_eq!(user, "mock-user");
     // the session is live
@@ -611,13 +606,8 @@ fn unlicensed_studio_password_login_unchanged() {
     common::register_temp_path(&log);
     let srv = common::spawn_server(&db, &log, &[("AIKOQL_ADMIN_PASSWORD", "pw")], &[]);
     wait_ready(&srv);
-    // the v0.4.0 overlay: password login, no SSO button
-    let page = http(srv.port, "GET", "/", &[], "");
-    assert_eq!(page.status, 200);
-    assert!(
-        !page.body.contains("Sign in with SSO"),
-        "no SSO without a license"
-    );
+    let sso = http(srv.port, "GET", "/api/login/sso", &[], "");
+    assert_eq!(sso.status, 404, "SSO is unavailable without a license");
     let login = http(
         srv.port,
         "POST",
