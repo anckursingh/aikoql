@@ -594,6 +594,30 @@ fn open_hooked_kernel(active: bool) -> (Kernel, Arc<HeadScanHookEngine>, Subject
 }
 
 #[test]
+fn auth_load_enforces_current_policy_without_scanning_all_heads() {
+    for active in [false, true] {
+        let (k, hooked, a) = open_hooked_kernel(active);
+        k.append_memory_evidence(a.clone(), "seed", vec![ev_record("s", "e1", "ok", 1)])
+            .unwrap();
+        if active {
+            promote_active(&k, &a);
+        }
+        install_deny_policy(&k, "alice", "write", None);
+        let head = k.journal_head().unwrap();
+        hooked.set_hook(|_, _| {
+            Err(KError::Store("authorization scanned all heads".into()))
+        });
+
+        let err = k
+            .append_memory_evidence(a, "denied", vec![ev_record("s", "e2", "blocked", 2)])
+            .unwrap_err();
+        assert!(matches!(err, KError::AccessDenied { .. }), "got {err:?}");
+        assert_eq!(k.journal_head().unwrap(), head);
+        assert_eq!(hooked.count(), 0);
+    }
+}
+
+#[test]
 fn r2_01_concurrent_erase_during_auth_load_retries_and_matches_modes() {
     for active in [false, true] {
         let (k, hooked, a) = open_hooked_kernel(active);
