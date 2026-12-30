@@ -2682,11 +2682,23 @@ mod tests {
         let old_reverse = encode_reverse_key(ver.generation, &ko.koid);
         assert!(store.get(&old_reverse).unwrap().is_some());
 
+        let posting =
+            super::super::postings::encode_posting_reverse_key(ver.generation, &scope, &ko.koid);
+        let other_scope =
+            OwnerScope::from_subject(&Subject::new("other")).derive_persisted(1, &KEY_V1);
+        let other_posting = super::super::postings::encode_posting_reverse_key(
+            ver.generation,
+            &other_scope,
+            &ko.koid,
+        );
+
         // Corrupt mm/ metadata before erase -> writes durable mx/ marker.
         let mut corrupt = WriteBatch::default();
         corrupt
             .puts
             .push((encode_shadow_meta_key(&scope), vec![0xFF, 0x01]));
+        corrupt.puts.push((posting.clone(), vec![]));
+        corrupt.puts.push((other_posting.clone(), vec![]));
         store.write_batch(&corrupt).unwrap();
         k.forget(&a, &ko.koid, ForgetMode::Erase, None, None)
             .unwrap();
@@ -2706,6 +2718,8 @@ mod tests {
             .get(&encode_cleanup_pending_key(&scope))
             .unwrap()
             .is_none());
+        assert!(store.get(&posting).unwrap().is_none());
+        assert!(store.get(&other_posting).unwrap().is_some());
         assert!(!k.reconcile_memory_identity_cleanup(&a).unwrap());
 
         k.build_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
@@ -3316,6 +3330,51 @@ mod tests {
         );
         let target_rev = encode_reverse_key(built.generation, &target.koid);
 
+        use super::super::postings::{
+            encode_entity_posting_key, encode_posting_reverse_key, encode_time_posting_key,
+            EntityPostingKey, EntityToken, SourceToken, TemporalPostingKey, P_MEM_ENTITY,
+        };
+
+        let time_key = |koid| {
+            encode_time_posting_key(&TemporalPostingKey {
+                generation: built.generation,
+                scope,
+                source_token: SourceToken([1; 32]),
+                observed_ms: 1000,
+                koid,
+            })
+        };
+        let entity_key = |koid| {
+            encode_entity_posting_key(&EntityPostingKey {
+                generation: built.generation,
+                scope,
+                entity_token: EntityToken([2; 32]),
+                observed_ms: 1000,
+                koid,
+            })
+        };
+        let target_rows = [time_key(target.koid), entity_key(target.koid)];
+        let live = k
+            .owned_memory(&a, MEMORY_EVIDENCE_TYPE)
+            .unwrap()
+            .into_iter()
+            .find(|obj| obj.koid != target.koid)
+            .unwrap()
+            .koid;
+        let live_rows = [time_key(live), entity_key(live)];
+        let target_locator = encode_posting_reverse_key(built.generation + 1, &scope, &target.koid);
+        let mut postings = WriteBatch::default();
+        for row in target_rows
+            .iter()
+            .chain(&live_rows)
+            .chain([&target_locator])
+        {
+            postings.puts.push((row.clone(), vec![]));
+        }
+        // The target has forward-only rows in the current generation. Its retired
+        // generation locator is corrupt, so recovery must use the keys themselves.
+        store.write_batch(&postings).unwrap();
+
         let k_un = Kernel::open(store.clone(), Arc::new(ManualClock::new(20_000)), 11).unwrap();
         k_un.forget(&a, &target.koid, ForgetMode::Erase, None, None)
             .unwrap();
@@ -3341,6 +3400,16 @@ mod tests {
         assert!(store.get(&target_fwd).unwrap().is_none());
         assert!(store.get(&target_rev).unwrap().is_none());
         assert!(store.get(RECOVERY_CURSOR_KEY).unwrap().is_none());
+        for row in target_rows.iter().chain([&target_locator]) {
+            assert!(store.get(row).unwrap().is_none(), "erased posting survived");
+        }
+        for row in live_rows {
+            assert!(
+                store.get(&row).unwrap().is_some(),
+                "unrelated posting removed"
+            );
+        }
+        assert_ne!(P_MEM_ENTITY, CLEANUP_PENDING_PREFIX);
     }
 
     #[test]
