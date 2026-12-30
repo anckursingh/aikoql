@@ -23,7 +23,7 @@ import {
 } from "lucide-react";
 import { apiGet, apiPost, setBearerToken, setUnauthorizedHandler } from "@/lib/api";
 import { cn, storageGet, storageRemove, storageSet } from "@/lib/utils";
-import type { PanelId, SessionInfo, ThemeMode, ToastItem } from "@/types";
+import type { PanelId, SessionInfo, TenantOption, ThemeMode, ToastItem } from "@/types";
 import { LoginView } from "@/components/LoginView";
 import { CommandPalette } from "@/components/CommandPalette";
 import { Toasts } from "@/components/Toasts";
@@ -192,7 +192,7 @@ export function App() {
     }
     return storageGet<string>(TENANT_KEY, "");
   });
-  const [tenants, setTenants] = useState<string[]>([]);
+  const [tenantOptions, setTenantOptions] = useState<TenantOption[]>([]);
   const [theme, setTheme] = useState<ThemeMode>(() => {
     const saved = storageGet<string | null>(THEME_KEY, null);
     if (saved === "light" || saved === "dark") return saved;
@@ -302,20 +302,23 @@ export function App() {
       const me = await apiGet<SessionInfo>("/api/session", {
         skipAuthRedirect: true,
       });
+      const tenancy = await apiGet<{
+        data?: { tenants: string[]; requires_tenant?: boolean };
+      }>("/api/v1/tenants", { skipAuthRedirect: true });
+      const projectOrg = me.project_org;
+      const options: TenantOption[] = (tenancy?.data?.tenants ?? []).map((name) => ({
+        value: name,
+        label: name === projectOrg ? `${name} (named tenant)` : name,
+      }));
+      if (!tenancy?.data?.requires_tenant) {
+        options.unshift({ value: "", label: projectOrg || "Default tenant" });
+      }
+      setTenantOptions(options);
+      setTenant((saved) =>
+        options.some(({ value }) => value === saved) ? saved : options[0]?.value ?? ""
+      );
       setSession(me);
       setAuthState("authed");
-      apiGet<{ data?: { tenants?: string[] } | string[]; tenants?: string[] }>(
-        "/api/v1/tenants"
-      )
-        .then((res) => {
-          const raw = res?.tenants ?? res?.data;
-          if (Array.isArray(raw)) {
-            setTenants(raw.map((x) => (typeof x === "string" ? x : String(x))));
-          } else if (raw && Array.isArray(raw.tenants)) {
-            setTenants(raw.tenants);
-          }
-        })
-        .catch(() => setTenants([]));
     } catch {
       setSession(null);
       setAuthState("anon");
@@ -501,11 +504,8 @@ export function App() {
                 onChange={(e) => setTenant(e.target.value)}
                 className="bg-transparent text-xs font-medium text-[var(--text-strong)] focus:outline-none cursor-pointer"
               >
-                <option value="">Default tenant</option>
-                {tenants.map((t) => (
-                  <option key={t} value={t}>
-                    {t}
-                  </option>
+                {tenantOptions.map(({ value, label }) => (
+                  <option key={value} value={value}>{label}</option>
                 ))}
               </select>
             </label>
@@ -589,7 +589,7 @@ export function App() {
             />
           )}
           {activePanel === "documents" && (
-            <DocumentsPanel onInspectKoid={handleInspectKoid} onNotify={notify} />
+            <DocumentsPanel key={tenant} tenant={tenant} onInspectKoid={handleInspectKoid} onNotify={notify} />
           )}
           {activePanel === "inspector" && (
             <InspectorPanel initialKoid={inspectKoid} onNotify={notify} />
@@ -612,7 +612,7 @@ export function App() {
         open={paletteOpen}
         onOpenChange={setPaletteOpen}
         navItems={NAV_ITEMS}
-        tenants={tenants}
+        tenantOptions={tenantOptions}
         theme={theme}
         onNavigate={navigate}
         onSelectTenant={setTenant}

@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Search, ArrowRight, SunMoon, Building2, LogOut } from "lucide-react";
-import type { PanelId, ThemeMode } from "@/types";
+import type { PanelId, TenantOption, ThemeMode } from "@/types";
 import { cn } from "@/lib/utils";
 
 interface NavItemMeta {
@@ -15,7 +15,7 @@ interface CommandPaletteProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   navItems: NavItemMeta[];
-  tenants: string[];
+  tenantOptions: TenantOption[];
   theme: ThemeMode;
   onNavigate: (panel: PanelId) => void;
   onSelectTenant: (tenant: string) => void;
@@ -36,7 +36,7 @@ export function CommandPalette({
   open,
   onOpenChange,
   navItems,
-  tenants,
+  tenantOptions,
   theme,
   onNavigate,
   onSelectTenant,
@@ -56,23 +56,14 @@ export function CommandPalette({
       run: () => onNavigate(item.id),
     }));
 
-    list.push({
-      id: "tenant-default",
-      label: "Switch tenant: Default (all visible)",
-      hint: "Global tenant context",
-      group: "Tenant",
-      icon: "tenant",
-      run: () => onSelectTenant(""),
-    });
-
-    for (const t of tenants) {
+    for (const { value, label } of tenantOptions) {
       list.push({
-        id: `tenant-${t}`,
-        label: `Switch tenant: ${t}`,
+        id: `tenant-${value}`,
+        label: `Switch tenant: ${label}`,
         hint: "Global tenant context",
         group: "Tenant",
         icon: "tenant",
-        run: () => onSelectTenant(t),
+        run: () => onSelectTenant(value),
       });
     }
 
@@ -97,7 +88,7 @@ export function CommandPalette({
     });
 
     return list;
-  }, [navItems, tenants, theme, onNavigate, onSelectTenant, onSetTheme, onLogout]);
+  }, [navItems, tenantOptions, theme, onNavigate, onSelectTenant, onSetTheme, onLogout]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

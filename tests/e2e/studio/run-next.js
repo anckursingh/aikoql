@@ -62,7 +62,7 @@ async function main() {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'aikoql-studio-next-e2e-'));
   const password = 'studio-next-e2e-password';
   const server = spawn(binary, ['serve', '--metrics-addr', `127.0.0.1:${port}`, path.join(dir, 'db')], {
-    env: { ...process.env, AIKOQL_ADMIN_PASSWORD: password, AIKOQL_MODEL_DIR: path.join(dir, 'no-models') },
+    env: { ...process.env, AIKOQL_ADMIN_PASSWORD: password, AIKOQL_MODEL_DIR: path.join(dir, 'no-models'), AIKOQL_PROJECT_ORG: 'studio-test' },
     stdio: 'ignore',
   });
   const serverExited = once(server, 'exit');
@@ -99,6 +99,7 @@ async function main() {
     await page.getByLabel('Password').fill(password);
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
     await page.getByRole('button', { name: 'Run', exact: true }).waitFor();
+    assert.equal(await page.getByLabel('Active tenant').locator('option:checked').innerText(), 'studio-test');
 
     await page.getByTitle('Theme: auto').click();
     await page.emulateMedia({ colorScheme: 'dark' });

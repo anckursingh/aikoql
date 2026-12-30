@@ -29,6 +29,16 @@ pub(crate) struct IdTokenClaims {
     /// The roles claim (`AIKOQL_OIDC_ROLES_CLAIM`, default "roles"); absent
     /// → empty — the caller maps empty to viewer.
     pub roles: Vec<String>,
+    cloud_role: Option<&'static str>,
+}
+
+impl IdTokenClaims {
+    pub(crate) fn studio_roles(&self) -> Vec<String> {
+        match self.cloud_role {
+            Some(role) => vec![role.to_owned()],
+            None => map_roles(&self.roles),
+        }
+    }
 }
 
 /// Why an OIDC step failed — Display names exactly what failed.
@@ -133,6 +143,92 @@ pub(crate) struct HttpOidcProvider {
     token_endpoint: String,
     keys: Vec<RsaKey>,
     agent: ureq::Agent,
+    supabase: Option<SupabaseProjectAuth>,
+}
+
+/// An opt-in Cloud project binding. The same issuer that supplied the verified
+/// ID and access tokens authenticates the user profile request.
+struct SupabaseProjectAuth {
+    org: String,
+    profile_url: String,
+    publishable_key: String,
+    agent: ureq::Agent,
+}
+
+impl SupabaseProjectAuth {
+    fn new(issuer: &str, org: String, publishable_key: String) -> Result<Self, OidcError> {
+        let url = url::Url::parse(issuer).map_err(|_| OidcError::Config("AIKOQL_OIDC_ISSUER"))?;
+        if url.scheme() != "https"
+            || url.host_str().is_none()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.path() != "/auth/v1"
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return Err(OidcError::Claims(
+                "Supabase issuer must be an HTTPS /auth/v1 URL",
+            ));
+        }
+        Ok(Self {
+            org,
+            profile_url: format!("{issuer}/user"),
+            publishable_key,
+            agent: crate::tls::agent_builder(Duration::from_secs(10))
+                .redirects(0)
+                .build(),
+        })
+    }
+
+    fn role(&self, tokens: &serde_json::Value, sub: &str) -> Result<&'static str, OidcError> {
+        let access_token = tokens
+            .get("access_token")
+            .and_then(|token| token.as_str())
+            .filter(|token| !token.is_empty())
+            .ok_or(OidcError::Claims(
+                "Supabase token response has no access token",
+            ))?;
+        let response = self
+            .agent
+            .get(&self.profile_url)
+            .set("apikey", &self.publishable_key)
+            .set("Authorization", &format!("Bearer {access_token}"))
+            .call()
+            .map_err(|_| OidcError::Claims("Supabase user profile is unavailable"))?;
+        if response.status() != 200 {
+            return Err(OidcError::Claims("Supabase user profile is unavailable"));
+        }
+        let profile = response
+            .into_json()
+            .map_err(|_| OidcError::Claims("Supabase user profile is invalid"))?;
+        cloud_project_role(&profile, sub, &self.org)
+    }
+}
+
+fn cloud_project_role(
+    profile: &serde_json::Value,
+    sub: &str,
+    org: &str,
+) -> Result<&'static str, OidcError> {
+    if profile.get("id").and_then(|value| value.as_str()) != Some(sub) {
+        return Err(OidcError::Claims(
+            "Supabase profile does not match the OIDC subject",
+        ));
+    }
+    let metadata = &profile["app_metadata"];
+    if metadata.get("org").and_then(|value| value.as_str()) != Some(org) {
+        return Err(OidcError::Claims(
+            "Supabase user does not belong to this Cloud project",
+        ));
+    }
+    match metadata.get("role").and_then(|value| value.as_str()) {
+        Some("owner" | "admin") => Ok("admin"),
+        Some("member") => Ok("editor"),
+        Some("viewer") => Ok("viewer"),
+        _ => Err(OidcError::Claims(
+            "Supabase user has no recognized Cloud role",
+        )),
+    }
 }
 
 impl HttpOidcProvider {
@@ -146,6 +242,9 @@ impl HttpOidcProvider {
         let client_secret = need("AIKOQL_OIDC_CLIENT_SECRET")?;
         let redirect_uri = need("AIKOQL_OIDC_REDIRECT_URI")?;
         let roles_claim = env("AIKOQL_OIDC_ROLES_CLAIM").unwrap_or_else(|| "roles".into());
+        let supabase = env("AIKOQL_OIDC_SUPABASE_PUBLISHABLE_KEY")
+            .map(|key| SupabaseProjectAuth::new(&issuer, need("AIKOQL_PROJECT_ORG")?, key))
+            .transpose()?;
         let agent = crate::tls::agent_builder(Duration::from_secs(10)).build();
         let discovery = get_json(
             &agent,
@@ -234,6 +333,7 @@ impl HttpOidcProvider {
             token_endpoint,
             keys,
             agent,
+            supabase,
         })
     }
 }
@@ -280,13 +380,17 @@ impl OidcProvider for HttpOidcProvider {
             .ok_or(OidcError::Missing(
                 "the token response has no id_token".into(),
             ))?;
-        verify_id_token(
+        let mut claims = verify_id_token(
             id_token,
             &self.keys,
             &self.issuer,
             &self.client_id,
             &self.roles_claim,
-        )
+        )?;
+        if let Some(supabase) = &self.supabase {
+            claims.cloud_role = Some(supabase.role(&json, &claims.sub)?);
+        }
+        Ok(claims)
     }
 }
 
@@ -525,7 +629,12 @@ fn verify_id_token(
             .ok_or(OidcError::Claims("the roles claim is not a string array"))?,
         Some(_) => return Err(OidcError::Claims("the roles claim is not a string array")),
     };
-    Ok(IdTokenClaims { sub, name, roles })
+    Ok(IdTokenClaims {
+        sub,
+        name,
+        roles,
+        cloud_role: None,
+    })
 }
 
 /// 32 random bytes, base64url, no padding — the PKCE S256 verifier.
@@ -823,6 +932,57 @@ mod tests {
 
     /// The ruling's role mapping: claim roles map onto {admin, viewer};
     /// unknown or missing → viewer, never admin.
+    #[test]
+    fn cloud_role_requires_the_verified_subject_and_project_organization() {
+        for (role, expected) in [
+            ("owner", "admin"),
+            ("admin", "admin"),
+            ("member", "editor"),
+            ("viewer", "viewer"),
+        ] {
+            let profile = serde_json::json!({
+                "id": "verified-user",
+                "app_metadata": {"org": "acme", "role": role}
+            });
+            assert_eq!(
+                cloud_project_role(&profile, "verified-user", "acme").unwrap(),
+                expected
+            );
+            assert!(cloud_project_role(&profile, "different-user", "acme").is_err());
+            assert!(cloud_project_role(&profile, "verified-user", "different-org").is_err());
+        }
+        for metadata in [
+            serde_json::json!({"role": "admin"}),
+            serde_json::json!({"org": "acme"}),
+            serde_json::json!({"org": "acme", "role": "unknown"}),
+        ] {
+            let profile = serde_json::json!({
+                "id": "verified-user",
+                "app_metadata": metadata,
+                "user_metadata": {"org": "acme", "role": "admin"}
+            });
+            assert!(cloud_project_role(&profile, "verified-user", "acme").is_err());
+        }
+    }
+
+    #[test]
+    fn cloud_profile_lookup_requires_https_and_the_same_auth_origin() {
+        for issuer in [
+            "http://example.test/auth/v1",
+            "https://example.test/other",
+            "https://user@example.test/auth/v1",
+        ] {
+            assert!(SupabaseProjectAuth::new(issuer, "acme".into(), "publishable".into()).is_err());
+        }
+        let profile = SupabaseProjectAuth::new(
+            "https://example.test/auth/v1",
+            "acme".into(),
+            "publishable".into(),
+        )
+        .unwrap();
+        assert_eq!(profile.profile_url, "https://example.test/auth/v1/user");
+    }
+
     #[test]
     fn claim_roles_map_to_admin_or_viewer() {
         assert_eq!(map_roles(&["admin".into()]), vec!["admin".to_string()]);

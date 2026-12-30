@@ -20,6 +20,12 @@ export interface SessionInfo {
   username: string;
   roles?: string[];
   tenants?: string[];
+  project_org?: string | null;
+}
+
+export interface TenantOption {
+  value: string;
+  label: string;
 }
 
 export interface QueryHistoryItem {

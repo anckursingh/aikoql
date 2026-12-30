@@ -4,11 +4,13 @@ import { apiGet, apiPost } from "@/lib/api";
 import { DataTable } from "@/components/DataTable";
 
 interface DocumentsPanelProps {
+  tenant: string;
   onInspectKoid: (koid: string) => void;
   onNotify: (kind: "info" | "success" | "error", msg: string) => void;
 }
 
 export function DocumentsPanel({
+  tenant,
   onInspectKoid,
   onNotify,
 }: DocumentsPanelProps) {
@@ -20,12 +22,13 @@ export function DocumentsPanel({
   const [dragging, setDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const scopeQuery = tenant ? `?tenant=${encodeURIComponent(tenant)}` : "";
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
       const res = await apiGet<{ data?: { documents?: Record<string, unknown>[] } }>(
-        "/api/v1/list-documents"
+        `/api/v1/list-documents${scopeQuery}`
       );
       const list = res?.data?.documents;
       setDocs(Array.isArray(list) ? list : []);
@@ -38,7 +41,7 @@ export function DocumentsPanel({
     } finally {
       setLoading(false);
     }
-  }, [onNotify]);
+  }, [onNotify, scopeQuery]);
 
   useEffect(() => {
     load();
@@ -56,6 +59,7 @@ export function DocumentsPanel({
         filename: file.name,
         mime_type: file.type || "application/octet-stream",
         content_base64,
+        tenant: tenant || undefined,
       });
       setStatusData(res);
       onNotify("success", `Uploaded ${file.name}`);
@@ -74,7 +78,7 @@ export function DocumentsPanel({
     setBusy(`status:${koid}`);
     try {
       const res = await apiGet<unknown>(
-        `/api/v1/documents/${encodeURIComponent(koid)}/status`
+        `/api/v1/documents/${encodeURIComponent(koid)}/status${scopeQuery}`
       );
       setStatusData(res);
     } catch (err) {
@@ -96,8 +100,8 @@ export function DocumentsPanel({
           : action === "commit"
             ? "/api/v1/documents/commit"
             : "/api/v1/documents/uncommit";
-      const body =
-        action === "compile" ? { koid, limit: 100, max_text: 1000 } : { koid };
+      const scope = { koid, tenant: tenant || undefined };
+      const body = action === "compile" ? { ...scope, limit: 100, max_text: 1000 } : scope;
       const res = await apiPost<unknown>(endpoint, body);
       setStatusData(res);
       onNotify("success", `Document ${action} finished`);

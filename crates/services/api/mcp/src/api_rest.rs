@@ -648,11 +648,14 @@ fn route_inner(
             need_auth()?;
             // what the console offers in its tenant picker: an admin every tenant the data
             // holds, anyone else the tenants they were given
-            let tenants = match tenant_access(token, sessions) {
-                Some(TenantAccess::Only(ts)) => ts,
-                _ => tenants_in_data(k)?,
+            let (tenants, requires_tenant) = match tenant_access(token, sessions) {
+                Some(TenantAccess::Only(ts)) => {
+                    let requires_tenant = !ts.is_empty();
+                    (ts, requires_tenant)
+                }
+                _ => (tenants_in_data(k)?, false),
             };
-            Ok(json!({ "tenants": tenants }))
+            Ok(json!({ "tenants": tenants, "requires_tenant": requires_tenant }))
         }
         ("GET", "/api/v1/ontology") => {
             need_auth()?;

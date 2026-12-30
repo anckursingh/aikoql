@@ -2174,7 +2174,11 @@ pub(crate) fn handle_http(
             Some(s) => (
                 "200 OK",
                 "application/json",
-                json!({"username": s.name, "roles": s.roles}).to_string(),
+                json!({
+                    "username": s.name,
+                    "roles": s.roles,
+                    "project_org": std::env::var("AIKOQL_PROJECT_ORG").ok().filter(|org| !org.is_empty())
+                }).to_string(),
             ),
             None => (
                 "401 Unauthorized",
@@ -2403,7 +2407,7 @@ fn callback(
             ),
         );
     }
-    let roles = crate::oidc::map_roles(&claims.roles);
+    let roles = claims.studio_roles();
     // the store is authoritative: first login inserts, later logins refresh
     if let Some(store) = crate::session::users() {
         let store = store.lock().unwrap(); // justified: Mutex poison is unrecoverable
