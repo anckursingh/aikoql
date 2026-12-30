@@ -959,6 +959,12 @@ text = "//! fencing, bounded activation telemetry, and canonical-scan counters f
 evidence = "active_index_new_event_performs_zero_canonical_scans"
 
 [[claim]]
+file = "crates/kernel/src/transaction/kernel/memory_evidence/activation.rs"
+line = 596
+text = "    /// **R12-02 Integrity Contract:** An `IdentityProbe::Miss` is authoritative in O(1)"
+evidence = "r12_02_deleted_active_forward_detected_by_verify_and_invalidated"
+
+[[claim]]
 file = "crates/kernel/src/transaction/kernel/history_page.rs"
 line = 4
 text = "//! random token from the platform CSPRNG stored in a bounded, process-local"

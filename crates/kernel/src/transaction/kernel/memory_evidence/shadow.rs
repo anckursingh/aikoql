@@ -676,10 +676,14 @@ impl Kernel {
             }
         }
 
-        // Persist global high-water mark and Build phase atomically.
+        // Persist global high-water mark, owner generation entry (R12-01), and Build phase atomically.
         let mut init = WriteBatch::default();
         init.puts
             .push((encode_global_gen_hw_key(), encode_gen_hw_value(next_gen)));
+        init.puts.push((
+            super::activation::encode_owner_generation_key(&scope, next_gen),
+            vec![1],
+        ));
         init.puts.push((
             encode_shadow_meta_key(&scope),
             encode_shadow_meta_value(&ShadowIndexMeta {

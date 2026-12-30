@@ -336,9 +336,14 @@ impl Kernel {
             .collect();
         let batch_digest = digest(&serde_json::json!(fingerprints));
         let batch_key = digest(&serde_json::json!([1, batch_id]));
+        let mut force_canonical = false;
         for _ in 0..8 {
             let head = self.journal_head()?;
-            let strategy = self.resolve_memory_inventory_strategy(&subject, head.0)?;
+            let strategy = if force_canonical {
+                activation::MemoryInventoryStrategy::Canonical
+            } else {
+                self.resolve_memory_inventory_strategy(&subject, head.0)?
+            };
             let fence = match &strategy {
                 activation::MemoryInventoryStrategy::Indexed { fence, .. } => Some(*fence),
                 activation::MemoryInventoryStrategy::Canonical => None,
@@ -370,6 +375,7 @@ impl Kernel {
                         self.memory_identity_metrics
                             .fallback_count
                             .fetch_add(1, Ordering::Relaxed);
+                        force_canonical = true;
                         continue;
                     }
                     Err(err) => return Err(err),
@@ -392,6 +398,7 @@ impl Kernel {
                                 self.memory_identity_metrics
                                     .fallback_count
                                     .fetch_add(1, Ordering::Relaxed);
+                                force_canonical = true;
                                 continue;
                             }
                             Err(err) => return Err(err),
