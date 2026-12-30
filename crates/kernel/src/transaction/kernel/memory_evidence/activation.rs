@@ -121,6 +121,29 @@ pub(super) fn stage_activation_binding(batch: &mut WriteBatch, key_version: u32,
         .push((ACTIVATION_BINDING_KEY.to_vec(), binding.encode()));
 }
 
+/// R17-01: Bounded check for whether the store contains any derived identity rows
+/// (`mr/`, `me/`, or `mb/`).
+fn has_derived_rows(engine: &dyn StorageEngine) -> KResult<bool> {
+    for prefix in [
+        super::identity::P_MEM_REVERSE,
+        super::identity::P_MEM_EVENT,
+        super::identity::P_MEM_BATCH,
+    ] {
+        if !engine.scan_page(prefix, None, 1)?.is_empty() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// R17-01: Stage a deduplicated durable `mu/<koid>` erase obligation in `batch`.
+fn stage_mu_once(batch: &mut WriteBatch, koid: &KOID, final_seq: u64) {
+    let mu_key = encode_unconfigured_erase_key(koid);
+    if !batch.puts.iter().any(|(k, _)| k == &mu_key) {
+        batch.puts.push((mu_key, final_seq.to_be_bytes().to_vec()));
+    }
+}
+
 /// R16-01: Single centralized helper for establishing or validating the store-wide `mbd/`
 /// binding. Used by **both** shadow building and promotion so neither path can bypass
 /// store-wide legacy protection.
@@ -138,15 +161,8 @@ pub(super) fn stage_initial_activation_binding(
         }
         return Ok(false);
     }
-    for prefix in [
-        super::identity::P_MEM_REVERSE,
-        super::identity::P_MEM_EVENT,
-        super::identity::P_MEM_BATCH,
-    ] {
-        if !engine.scan_page(prefix, None, 1)?.is_empty() {
-            batch.puts.push((LEGACY_CLEANUP_REQUIRED.to_vec(), vec![1]));
-            break;
-        }
+    if has_derived_rows(engine)? {
+        batch.puts.push((LEGACY_CLEANUP_REQUIRED.to_vec(), vec![1]));
     }
     stage_activation_binding(batch, key_version, domain_key);
     Ok(true)
@@ -1207,42 +1223,35 @@ impl Kernel {
         // R16-01: While store-wide legacy cleanup is required, protect EVERY erasure across
         // all owners and key versions with a durable mu/<koid> obligation (deduplicated).
         if engine.get(LEGACY_CLEANUP_REQUIRED)?.is_some() {
-            let mu_key = encode_unconfigured_erase_key(&head.koid);
-            if !batch.puts.iter().any(|(k, _)| k == &mu_key) {
-                batch.puts.push((mu_key, final_seq.to_be_bytes().to_vec()));
-            }
+            stage_mu_once(batch, &head.koid, final_seq);
         }
         let Some(cfg) = &self.memory_scope_key else {
             // R13-03: If any mm/ projection metadata exists on disk, record a durable
             // key-independent mu/ erase obligation so unconfigured erases cannot silently
             // abandon derived identity records.
             if !engine.scan_page(b"mm/", None, 1)?.is_empty() {
-                batch.puts.push((
-                    encode_unconfigured_erase_key(&head.koid),
-                    final_seq.to_be_bytes().to_vec(),
-                ));
+                stage_mu_once(batch, &head.koid, final_seq);
             }
             return Ok(false);
         };
-        // R14-01: If a store-level activation binding exists and does NOT match the configured
-        // key (different key_version OR same version with different key material), record a
-        // durable key-independent mu/ erase obligation so historical records are never abandoned.
+        // R14-01 / R17-01: If a store-level activation binding exists and does NOT match the
+        // configured key, OR is unreadable, OR is absent while derived rows exist (unbound legacy
+        // store possibly containing multiple keys), record a durable mu/<koid> obligation.
         match read_activation_binding(engine) {
             Ok(Some(binding)) if !binding.matches_key(cfg.key_version, cfg.key()) => {
-                batch.puts.push((
-                    encode_unconfigured_erase_key(&head.koid),
-                    final_seq.to_be_bytes().to_vec(),
-                ));
+                stage_mu_once(batch, &head.koid, final_seq);
                 return Ok(false);
             }
             Err(_) => {
-                batch.puts.push((
-                    encode_unconfigured_erase_key(&head.koid),
-                    final_seq.to_be_bytes().to_vec(),
-                ));
+                stage_mu_once(batch, &head.koid, final_seq);
                 return Ok(false);
             }
-            Ok(_) => {}
+            Ok(None) => {
+                if has_derived_rows(engine)? {
+                    stage_mu_once(batch, &head.koid, final_seq);
+                }
+            }
+            Ok(Some(_)) => {}
         }
         let scope = OwnerScope {
             tenant: head.metadata.tenant.clone(),
@@ -3384,5 +3393,188 @@ mod tests {
             EraseRecoveryCursor::decode(&mismatch),
             Err(KError::Codec(_))
         ));
+    }
+
+    #[test]
+    fn r17_01_unbound_k1_k2_erase_with_k1_before_binding_cleans_k2() {
+        let store = Arc::new(MemoryEngine::new());
+        let a = alice();
+        let key_v2 = [0x88; 32];
+
+        // 1. Build unbound shadow generations with K1 and K2 for the same owner.
+        let k_un = Kernel::open(store.clone(), Arc::new(ManualClock::new(10_000)), 11).unwrap();
+        k_un.append_memory_evidence(
+            a.clone(),
+            "r17-1",
+            vec![rec("s1", "r17-e1", "first"), rec("s1", "r17-e2", "second")],
+        )
+        .unwrap();
+        let g1 = k_un.build_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
+        let g2 = k_un.build_memory_identity_shadow(&a, 2, &key_v2).unwrap();
+        assert!(read_activation_binding(store.as_ref()).unwrap().is_none());
+
+        let target = k_un
+            .owned_memory(&a, MEMORY_EVIDENCE_TYPE)
+            .unwrap()
+            .remove(0);
+        let g1_rev = encode_reverse_key(g1.generation, &target.koid);
+        let g2_rev = encode_reverse_key(g2.generation, &target.koid);
+        assert!(store.get(&g1_rev).unwrap().is_some());
+        assert!(store.get(&g2_rev).unwrap().is_some());
+
+        // 2. Restart with K1 configured, and erase BEFORE rebuilding or promoting.
+        let k1 = Kernel::open(store.clone(), Arc::new(ManualClock::new(20_000)), 11)
+            .unwrap()
+            .with_memory_scope_key(MemoryScopeKeyConfig::new(1, KEY_V1).unwrap());
+        k1.forget(&a, &target.koid, ForgetMode::Erase, None, None)
+            .unwrap();
+
+        // 3. Because the store was unbound with derived rows, mu/<koid> MUST be staged.
+        let mu_key = encode_unconfigured_erase_key(&target.koid);
+        assert!(store.get(&mu_key).unwrap().is_some());
+
+        // 4. Bounded recovery must clean BOTH K1 and K2 reverse entries without needing K2.
+        let report = k1
+            .reconcile_unconfigured_memory_erases(EraseRecoveryBudget::default())
+            .unwrap();
+        assert_eq!(report.completed, 1);
+        assert!(!report.has_more);
+        assert!(store.get(&mu_key).unwrap().is_none());
+        assert!(store.get(&g1_rev).unwrap().is_none());
+        assert!(store.get(&g2_rev).unwrap().is_none());
+    }
+
+    #[test]
+    fn r17_02_failed_recovery_page_commit_preserves_cursor_and_recovers() {
+        struct FailNextWriteBatch {
+            inner: Arc<MemoryEngine>,
+            fail_next: std::sync::atomic::AtomicBool,
+        }
+
+        impl crate::storage::store::StorageEngine for FailNextWriteBatch {
+            fn get(&self, key: &[u8]) -> KResult<Option<Vec<u8>>> {
+                self.inner.get(key)
+            }
+            fn scan(&self, prefix: &[u8]) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
+                self.inner.scan(prefix)
+            }
+            fn write_batch(&self, batch: &WriteBatch) -> KResult<()> {
+                if self.fail_next.swap(false, Ordering::SeqCst) {
+                    return Err(KError::Store("injected recovery page failure".into()));
+                }
+                self.inner.write_batch(batch)
+            }
+            fn scan_from(&self, prefix: &[u8], start: &[u8]) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
+                self.inner.scan_from(prefix, start)
+            }
+            fn scan_page(
+                &self,
+                prefix: &[u8],
+                after: Option<&[u8]>,
+                limit: usize,
+            ) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
+                self.inner.scan_page(prefix, after, limit)
+            }
+        }
+
+        let inner = Arc::new(MemoryEngine::new());
+        let faulty = Arc::new(FailNextWriteBatch {
+            inner: inner.clone(),
+            fail_next: std::sync::atomic::AtomicBool::new(false),
+        });
+        let a = alice();
+        let k_cfg = Kernel::open(faulty.clone(), Arc::new(ManualClock::new(10_000)), 11)
+            .unwrap()
+            .with_memory_scope_key(MemoryScopeKeyConfig::new(1, KEY_V1).unwrap());
+        k_cfg
+            .append_memory_evidence(
+                a.clone(),
+                "r17-2",
+                vec![
+                    rec("s1", "rp-1", "one"),
+                    rec("s1", "rp-2", "two"),
+                    rec("s1", "rp-3", "three"),
+                    rec("s1", "rp-4", "four"),
+                ],
+            )
+            .unwrap();
+        let g1 = k_cfg.build_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
+
+        let target = k_cfg
+            .owned_memory(&a, MEMORY_EVIDENCE_TYPE)
+            .unwrap()
+            .into_iter()
+            .max_by_key(|o| encode_reverse_key(g1.generation, &o.koid))
+            .unwrap();
+        let rev_key = encode_reverse_key(g1.generation, &target.koid);
+        let rev_raw = inner.get(&rev_key).unwrap().unwrap();
+        let rev_val = decode_reverse_value(&rev_raw).unwrap();
+        let fwd_key = encode_identity_key(
+            identity_prefix_for(rev_val.class),
+            g1.generation,
+            &rev_val.scope,
+            &rev_val.identity,
+        );
+        assert!(inner.get(&rev_key).unwrap().is_some());
+        assert!(inner.get(&fwd_key).unwrap().is_some());
+
+        // Erase via unconfigured handle so mu/<koid> is recorded without removing derived keys.
+        let k_un = Kernel::open(faulty.clone(), Arc::new(ManualClock::new(20_000)), 11).unwrap();
+        k_un.forget(&a, &target.koid, ForgetMode::Erase, None, None)
+            .unwrap();
+        let mu_key = encode_unconfigured_erase_key(&target.koid);
+        assert!(inner.get(&mu_key).unwrap().is_some());
+
+        let page_budget = EraseRecoveryBudget {
+            max_obligations: 100,
+            max_rows: 1,
+        };
+
+        // First recovery page (max_rows = 1) establishes durable mup/ cursor.
+        let p1 = k_cfg
+            .reconcile_unconfigured_memory_erases(page_budget)
+            .unwrap();
+        assert!(p1.has_more);
+        let cursor_before = inner
+            .get(RECOVERY_CURSOR_KEY)
+            .unwrap()
+            .expect("durable recovery cursor must be persisted after partial page");
+
+        // Inject failure on the next intermediate recovery page commit.
+        faulty.fail_next.store(true, Ordering::SeqCst);
+        let err = k_cfg
+            .reconcile_unconfigured_memory_erases(page_budget)
+            .unwrap_err();
+        assert!(matches!(err, KError::Store(_)));
+
+        // Cursor bytes, mu/ obligation, and physical derived rows must all be preserved.
+        let cursor_after_fail = inner
+            .get(RECOVERY_CURSOR_KEY)
+            .unwrap()
+            .expect("recovery cursor must survive failed page commit");
+        assert_eq!(cursor_after_fail, cursor_before);
+        assert!(inner.get(&mu_key).unwrap().is_some());
+        assert!(inner.get(&rev_key).unwrap().is_some());
+        assert!(inner.get(&fwd_key).unwrap().is_some());
+
+        // Reopen fresh handle and finish recovery page-by-page.
+        let k_reopen = Kernel::open(faulty.clone(), Arc::new(ManualClock::new(30_000)), 11)
+            .unwrap()
+            .with_memory_scope_key(MemoryScopeKeyConfig::new(1, KEY_V1).unwrap());
+        let mut total_completed = 0usize;
+        for _ in 0..64 {
+            let r = k_reopen
+                .reconcile_unconfigured_memory_erases(page_budget)
+                .unwrap();
+            total_completed += r.completed;
+            if !r.has_more {
+                break;
+            }
+        }
+        assert_eq!(total_completed, 1);
+        assert!(inner.get(&mu_key).unwrap().is_none());
+        assert!(inner.get(RECOVERY_CURSOR_KEY).unwrap().is_none());
+        assert!(inner.get(&rev_key).unwrap().is_none());
+        assert!(inner.get(&fwd_key).unwrap().is_none());
     }
 }
