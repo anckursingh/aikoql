@@ -48,6 +48,11 @@ const UNCONFIGURED_ERASE_PREFIX: &[u8] = b"mu/";
 const ACTIVATION_BINDING_KEY: &[u8] = b"mbd/";
 const ACTIVATION_BINDING_FORMAT_V1: u8 = 1;
 const ACTIVATION_BINDING_LEN: usize = 1 + 4 + 32;
+/// R16-01: Durable store-wide flag set when the first `mbd/` binding is established
+/// on a store that already contains legacy derived rows (`mr/`, `me/`, or `mb/`).
+/// Protects every subsequent erasure across all owners and key versions with a `mu/`
+/// obligation until legacy cleanup is completed.
+const LEGACY_CLEANUP_REQUIRED: &[u8] = b"memory/identity/legacy-cleanup-required/v1";
 
 /// R14-01: Store-level activation binding tying live `mm/` projections to one scope key
 /// identity without ever persisting raw key bytes.
@@ -116,6 +121,37 @@ pub(super) fn stage_activation_binding(batch: &mut WriteBatch, key_version: u32,
         .push((ACTIVATION_BINDING_KEY.to_vec(), binding.encode()));
 }
 
+/// R16-01: Single centralized helper for establishing or validating the store-wide `mbd/`
+/// binding. Used by **both** shadow building and promotion so neither path can bypass
+/// store-wide legacy protection.
+pub(super) fn stage_initial_activation_binding(
+    engine: &dyn StorageEngine,
+    batch: &mut WriteBatch,
+    key_version: u32,
+    domain_key: &[u8],
+) -> KResult<bool> {
+    if let Some(binding) = read_activation_binding(engine)? {
+        if !binding.matches_key(key_version, domain_key) {
+            return Err(invalid(
+                "memory scope key does not match store activation binding",
+            ));
+        }
+        return Ok(false);
+    }
+    for prefix in [
+        super::identity::P_MEM_REVERSE,
+        super::identity::P_MEM_EVENT,
+        super::identity::P_MEM_BATCH,
+    ] {
+        if !engine.scan_page(prefix, None, 1)?.is_empty() {
+            batch.puts.push((LEGACY_CLEANUP_REQUIRED.to_vec(), vec![1]));
+            break;
+        }
+    }
+    stage_activation_binding(batch, key_version, domain_key);
+    Ok(true)
+}
+
 /// R14-02: Bounded maintenance budget for `Kernel::reconcile_unconfigured_memory_erases`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EraseRecoveryBudget {
@@ -132,12 +168,12 @@ impl Default for EraseRecoveryBudget {
     }
 }
 
-/// R14-02: Outcome summary for `Kernel::reconcile_unconfigured_memory_erases`.
+/// R14-02 / R16-04: Outcome summary for `Kernel::reconcile_unconfigured_memory_erases`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EraseRecoveryReport {
     pub examined: usize,
     pub completed: usize,
-    pub remaining: usize,
+    pub has_more: bool,
     pub generations_cleaned: usize,
 }
 
@@ -243,19 +279,48 @@ impl EraseRecoveryCursor {
         let last_key = if key_len == 0 {
             None
         } else {
-            Some(take(key_len, &mut pos)?.to_vec())
+            let key = take(key_len, &mut pos)?.to_vec();
+            if !key.starts_with(phase.prefix()) {
+                return Err(KError::Codec(
+                    "recovery cursor phase/key prefix mismatch".into(),
+                ));
+            }
+            Some(key)
         };
         let target_count = u32::from_be_bytes(take(4, &mut pos)?.try_into().unwrap()) as usize;
-        let mut target_koids = Vec::with_capacity(target_count);
+        let target_bytes = target_count
+            .checked_mul(16)
+            .ok_or_else(|| KError::Codec("recovery target byte count overflow".into()))?;
+        if target_count == 0 || target_bytes > raw.len().saturating_sub(pos) {
+            return Err(KError::Codec("invalid recovery target inventory".into()));
+        }
+        let mut target_koids = Vec::new();
+        target_koids
+            .try_reserve_exact(target_count)
+            .map_err(|_| KError::Codec("recovery target allocation failed".into()))?;
         for _ in 0..target_count {
             target_koids.push(take(16, &mut pos)?.try_into().unwrap());
         }
         let gen_count = u32::from_be_bytes(take(4, &mut pos)?.try_into().unwrap()) as usize;
+        let gen_bytes = gen_count
+            .checked_mul(8)
+            .ok_or_else(|| KError::Codec("recovery generation byte count overflow".into()))?;
+        if gen_bytes > raw.len().saturating_sub(pos) {
+            return Err(KError::Codec(
+                "invalid recovery generation inventory".into(),
+            ));
+        }
         let mut cleaned_gens = std::collections::BTreeSet::new();
         for _ in 0..gen_count {
             cleaned_gens.insert(u64::from_be_bytes(take(8, &mut pos)?.try_into().unwrap()));
         }
         let scope_count = u32::from_be_bytes(take(4, &mut pos)?.try_into().unwrap()) as usize;
+        let scope_bytes = scope_count
+            .checked_mul(36)
+            .ok_or_else(|| KError::Codec("recovery scope byte count overflow".into()))?;
+        if scope_bytes > raw.len().saturating_sub(pos) {
+            return Err(KError::Codec("invalid recovery scope inventory".into()));
+        }
         let mut affected_scopes = std::collections::BTreeMap::new();
         for _ in 0..scope_count {
             let key_version = u32::from_be_bytes(take(4, &mut pos)?.try_into().unwrap());
@@ -850,7 +915,7 @@ impl Kernel {
         };
         let mut batch = WriteBatch::default();
         if existing_binding.is_none() {
-            stage_activation_binding(&mut batch, cfg.key_version, cfg.key());
+            stage_initial_activation_binding(engine, &mut batch, cfg.key_version, cfg.key())?;
         }
         batch.puts.push((
             encode_shadow_meta_key(&scope),
@@ -1139,6 +1204,14 @@ impl Kernel {
             return Ok(false);
         }
         let engine = self.repo.engine();
+        // R16-01: While store-wide legacy cleanup is required, protect EVERY erasure across
+        // all owners and key versions with a durable mu/<koid> obligation (deduplicated).
+        if engine.get(LEGACY_CLEANUP_REQUIRED)?.is_some() {
+            let mu_key = encode_unconfigured_erase_key(&head.koid);
+            if !batch.puts.iter().any(|(k, _)| k == &mu_key) {
+                batch.puts.push((mu_key, final_seq.to_be_bytes().to_vec()));
+            }
+        }
         let Some(cfg) = &self.memory_scope_key else {
             // R13-03: If any mm/ projection metadata exists on disk, record a durable
             // key-independent mu/ erase obligation so unconfigured erases cannot silently
@@ -1490,17 +1563,20 @@ impl Kernel {
             0
         };
 
+        // R16-04: Compute has_more BEFORE write_batch so a post-commit read failure can never
+        // make an already-committed recovery appear unsuccessful.
+        let has_more = if all_phases_done {
+            let check = engine.scan_page(UNCONFIGURED_ERASE_PREFIX, None, examined + 1)?;
+            check.len() > examined
+        } else {
+            true
+        };
+
         engine.write_batch(&batch)?;
-        // R15-04: Bounded remaining check (no unbounded post-commit scan).
-        let remaining = usize::from(
-            !engine
-                .scan_page(UNCONFIGURED_ERASE_PREFIX, None, 1)?
-                .is_empty(),
-        );
         Ok(EraseRecoveryReport {
             examined,
             completed,
-            remaining,
+            has_more,
             generations_cleaned: cursor.cleaned_gens.len(),
         })
     }
@@ -2674,7 +2750,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(report.completed, 1);
-        assert_eq!(report.remaining, 0);
+        assert!(!report.has_more);
         assert!(!k2.has_pending_memory_erases().unwrap());
         assert!(store.get(&old_fwd).unwrap().is_none());
         assert!(store.get(&old_rev).unwrap().is_none());
@@ -2737,7 +2813,7 @@ mod tests {
             .reconcile_unconfigured_memory_erases(EraseRecoveryBudget::default())
             .unwrap();
         assert_eq!(report.completed, 1);
-        assert_eq!(report.remaining, 0);
+        assert!(!report.has_more);
         assert!(store.get(&v1_fwd).unwrap().is_none());
         assert!(store.get(&v1_rev).unwrap().is_none());
     }
@@ -2877,7 +2953,7 @@ mod tests {
             .reconcile_unconfigured_memory_erases(EraseRecoveryBudget::default())
             .unwrap();
         assert_eq!(report.completed, 1);
-        assert_eq!(report.remaining, 0);
+        assert!(!report.has_more);
         let promoted = k
             .promote_memory_identity_index(&c, vc.generation, vc.revision, IndexPhase::Active)
             .unwrap();
@@ -3147,7 +3223,7 @@ mod tests {
                 })
                 .unwrap();
             if report.completed == 1 {
-                assert_eq!(report.remaining, 0);
+                assert!(!report.has_more);
                 finished = true;
                 break;
             }
@@ -3180,19 +3256,12 @@ mod tests {
             .push(encode_owner_generation_key(&scope, g2.generation));
         store.write_batch(&del_gn).unwrap();
 
-        // First configured rebuild (G3) binds mbd/ AND discovers both G1 and G2.
+        // First configured rebuild (G3) binds mbd/ AND sets store-wide LEGACY_CLEANUP_REQUIRED.
         let k_cfg = Kernel::open(store.clone(), Arc::new(ManualClock::new(20_000)), 11)
             .unwrap()
             .with_memory_scope_key(MemoryScopeKeyConfig::new(1, KEY_V1).unwrap());
         let g3 = k_cfg.build_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
-        assert!(store
-            .get(&encode_owner_generation_key(&scope, g1.generation))
-            .unwrap()
-            .is_some());
-        assert!(store
-            .get(&encode_owner_generation_key(&scope, g2.generation))
-            .unwrap()
-            .is_some());
+        assert!(store.get(LEGACY_CLEANUP_REQUIRED).unwrap().is_some());
 
         let ko = k_cfg
             .owned_memory(&a, MEMORY_EVIDENCE_TYPE)
@@ -3204,8 +3273,116 @@ mod tests {
         k_cfg
             .forget(&a, &ko.koid, ForgetMode::Erase, None, None)
             .unwrap();
+        assert!(store
+            .get(&encode_unconfigured_erase_key(&ko.koid))
+            .unwrap()
+            .is_some());
+        let report = k_cfg
+            .reconcile_unconfigured_memory_erases(EraseRecoveryBudget::default())
+            .unwrap();
+        assert_eq!(report.completed, 1);
         assert!(store.get(&g1_rev).unwrap().is_none());
         assert!(store.get(&g2_rev).unwrap().is_none());
         assert!(store.get(&g3_rev).unwrap().is_none());
+    }
+
+    #[test]
+    fn r16_01_first_binding_protects_all_legacy_owners_and_keys() {
+        let store = Arc::new(MemoryEngine::new());
+        let a = alice();
+        let mut b = Subject::new("bob");
+        b.roles = vec!["agent".into()];
+        b.tenant = Some("tenant-b".into());
+        let key_v2 = [0x88; 32];
+
+        // Unbound store contains legacy projections for Alice (K1) and Bob (K2).
+        let k_un = Kernel::open(store.clone(), Arc::new(ManualClock::new(10_000)), 11).unwrap();
+        k_un.append_memory_evidence(a.clone(), "lo-a", vec![rec("s1", "ea", "alpha")])
+            .unwrap();
+        k_un.append_memory_evidence(b.clone(), "lo-b", vec![rec("s1", "eb", "beta")])
+            .unwrap();
+        let _ga = k_un.build_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
+        let gb = k_un.build_memory_identity_shadow(&b, 2, &key_v2).unwrap();
+
+        // First binding triggered by Alice (K1) sets LEGACY_CLEANUP_REQUIRED globally.
+        let k1 = Kernel::open(store.clone(), Arc::new(ManualClock::new(20_000)), 11)
+            .unwrap()
+            .with_memory_scope_key(MemoryScopeKeyConfig::new(1, KEY_V1).unwrap());
+        k1.build_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
+        assert!(store.get(LEGACY_CLEANUP_REQUIRED).unwrap().is_some());
+
+        // Erasing Bob's record (different owner AND different key K2) MUST stage mu/
+        // and recovery cleans Bob's historical K2 reverse record without needing K2.
+        let ko_b = k1.owned_memory(&b, MEMORY_EVIDENCE_TYPE).unwrap().remove(0);
+        let gb_rev = encode_reverse_key(gb.generation, &ko_b.koid);
+        assert!(store.get(&gb_rev).unwrap().is_some());
+        k1.forget(&b, &ko_b.koid, ForgetMode::Erase, None, None)
+            .unwrap();
+        assert!(store
+            .get(&encode_unconfigured_erase_key(&ko_b.koid))
+            .unwrap()
+            .is_some());
+        let report = k1
+            .reconcile_unconfigured_memory_erases(EraseRecoveryBudget::default())
+            .unwrap();
+        assert_eq!(report.completed, 1);
+        assert!(store.get(&gb_rev).unwrap().is_none());
+    }
+
+    #[test]
+    fn r16_01_promotion_cannot_bypass_legacy_migration() {
+        let store = Arc::new(MemoryEngine::new());
+        let a = alice();
+
+        // Create and verify shadow on an UNBOUND store (no mbd/ yet).
+        let k_un = Kernel::open(store.clone(), Arc::new(ManualClock::new(10_000)), 11).unwrap();
+        k_un.append_memory_evidence(a.clone(), "pm-a", vec![rec("s1", "pm-e1", "alpha")])
+            .unwrap();
+        k_un.build_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
+        let ver = k_un.verify_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
+
+        // First binding happens through PROMOTION -> MUST still set LEGACY_CLEANUP_REQUIRED.
+        let k_cfg = Kernel::open(store.clone(), Arc::new(ManualClock::new(20_000)), 11)
+            .unwrap()
+            .with_memory_scope_key(MemoryScopeKeyConfig::new(1, KEY_V1).unwrap());
+        let active = k_cfg
+            .promote_memory_identity_index(&a, ver.generation, ver.revision, IndexPhase::Active)
+            .unwrap();
+        assert_eq!(active.phase, IndexPhase::Active);
+        assert!(store.get(LEGACY_CLEANUP_REQUIRED).unwrap().is_some());
+    }
+
+    #[test]
+    fn r16_03_recovery_cursor_rejects_excessive_target_count_and_phase_mismatch() {
+        // 1. Excessive target_count with truncated payload must fail cleanly without panicking/OOM.
+        let mut bogus = vec![1u8, 0u8]; // fmt=1, phase=Reverse
+        bogus.extend_from_slice(&0u32.to_be_bytes()); // last_key len = 0
+        bogus.extend_from_slice(&(u32::MAX / 2).to_be_bytes()); // huge target_count
+        assert!(matches!(
+            EraseRecoveryCursor::decode(&bogus),
+            Err(KError::Codec(_))
+        ));
+
+        // 2. Zero target_count must be rejected.
+        let mut empty = vec![1u8, 0u8];
+        empty.extend_from_slice(&0u32.to_be_bytes());
+        empty.extend_from_slice(&0u32.to_be_bytes());
+        assert!(matches!(
+            EraseRecoveryCursor::decode(&empty),
+            Err(KError::Codec(_))
+        ));
+
+        // 3. Phase/key prefix mismatch (phase=Reverse, key starts with "me/") must be rejected.
+        let mut mismatch = vec![1u8, 0u8]; // phase=Reverse ("mr/")
+        mismatch.extend_from_slice(&3u32.to_be_bytes());
+        mismatch.extend_from_slice(b"me/");
+        mismatch.extend_from_slice(&1u32.to_be_bytes());
+        mismatch.extend_from_slice(&[0x11; 16]);
+        mismatch.extend_from_slice(&0u32.to_be_bytes());
+        mismatch.extend_from_slice(&0u32.to_be_bytes());
+        assert!(matches!(
+            EraseRecoveryCursor::decode(&mismatch),
+            Err(KError::Codec(_))
+        ));
     }
 }

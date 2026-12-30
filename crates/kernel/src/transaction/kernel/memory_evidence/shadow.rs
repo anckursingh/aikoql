@@ -678,8 +678,7 @@ impl Kernel {
 
         // R15-01: Once a store is bound via mbd/, EVERY handle (including unconfigured handles)
         // must respect that binding.
-        let existing_binding = super::activation::read_activation_binding(engine)?;
-        if let Some(binding) = existing_binding {
+        if let Some(binding) = super::activation::read_activation_binding(engine)? {
             if !binding.matches_key(key_version, domain_key) {
                 return Err(invalid(
                     "memory scope key does not match store activation binding",
@@ -694,10 +693,9 @@ impl Kernel {
                 ));
             }
         }
-        let stage_binding = self.memory_scope_key.is_some() && existing_binding.is_none();
 
         // Persist global high-water mark, owner generation entries (R12-01 + R14-03),
-        // optional mbd/ binding (R14-01), and Build phase atomically.
+        // centralized mbd/ binding + legacy cleanup flag (R16-01), and Build phase atomically.
         let mut init = WriteBatch::default();
         init.puts
             .push((encode_global_gen_hw_key(), encode_gen_hw_value(next_gen)));
@@ -707,34 +705,13 @@ impl Kernel {
                 vec![1],
             ));
         }
-        // R14-03: On first binding of a pre-gn/ store, register any older unregistered
-        // generations present in mr/ for this scope so historical erases discover them all.
-        if stage_binding {
-            let rev_prefix = super::identity::P_MEM_REVERSE;
-            let mut legacy_gens = std::collections::BTreeSet::new();
-            for (k, v) in engine.scan(rev_prefix)? {
-                if k.len() == rev_prefix.len() + 1 + 8 + 16 {
-                    if let Ok(rc) = decode_reverse_value(&v) {
-                        if rc.scope == scope {
-                            let gen = u64::from_be_bytes(
-                                k[rev_prefix.len() + 1..rev_prefix.len() + 9]
-                                    .try_into()
-                                    .unwrap(),
-                            );
-                            if gen > 0 && gen != next_gen {
-                                legacy_gens.insert(gen);
-                            }
-                        }
-                    }
-                }
-            }
-            for gen in legacy_gens {
-                init.puts.push((
-                    super::activation::encode_owner_generation_key(&scope, gen),
-                    vec![1],
-                ));
-            }
-            super::activation::stage_activation_binding(&mut init, key_version, domain_key);
+        if self.memory_scope_key.is_some() {
+            super::activation::stage_initial_activation_binding(
+                engine,
+                &mut init,
+                key_version,
+                domain_key,
+            )?;
         }
         init.puts.push((
             super::activation::encode_owner_generation_key(&scope, next_gen),

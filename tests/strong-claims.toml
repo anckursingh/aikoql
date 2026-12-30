@@ -960,13 +960,13 @@ evidence = "active_index_new_event_performs_zero_canonical_scans"
 
 [[claim]]
 file = "crates/kernel/src/transaction/kernel/memory_evidence/activation.rs"
-line = 889
+line = 954
 text = "    /// **R12-02 Integrity Contract:** An `IdentityProbe::Miss` is authoritative in O(1)"
 evidence = "r12_02_deleted_active_forward_detected_by_verify_and_invalidated"
 
 [[claim]]
 file = "crates/kernel/src/transaction/kernel/memory_evidence/activation.rs"
-line = 1342
+line = 1415
 text = "    /// atomically only after the bounded sweep completes cleanly without errors."
 evidence = "r14_02_failed_unconfigured_recovery_preserves_obligation"
 

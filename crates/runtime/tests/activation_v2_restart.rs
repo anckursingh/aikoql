@@ -206,3 +206,84 @@ fn active_memory_identity_index_survives_storage_v2_restart_and_opt_out_gap() {
         assert_eq!(ver.evidence.indexed_count, 4);
     }
 }
+
+#[test]
+fn erase_recovery_cursor_survives_storage_v2_restart() {
+    use aikoql_kernel::transaction::kernel::EraseRecoveryBudget;
+
+    let dir = TempDb::new("erase-recovery");
+    let a = alice();
+
+    // 1. Seed multiple records on disk, build, verify, promote to Active, and erase E4
+    //    via an unconfigured handle (creates durable mu/ obligation).
+    {
+        let k = open_v2_kernel(dir.path(), true);
+        let batch: Vec<_> = (0..8)
+            .map(|i| rec("s1", &format!("r-{i}"), &format!("payload-{i}")))
+            .collect();
+        k.append_memory_evidence(a.clone(), "er-seed", batch)
+            .unwrap();
+        k.build_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
+        let ver = k.verify_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
+        assert!(ver.is_clean());
+        k.promote_memory_identity_index(&a, ver.generation, ver.revision, IndexPhase::Active)
+            .unwrap();
+    }
+
+    let target_koid = {
+        let k_un = open_v2_kernel(dir.path(), false);
+        use sha2::Digest as _;
+        let ev_payload = serde_json::json!([1, "s1", "r-4"]).to_string();
+        let ev_key = format!("{:x}", sha2::Sha256::digest(ev_payload.as_bytes()));
+        let koid = k_un
+            .lookup_memory_identity_with_fallback(
+                &a,
+                aikoql_kernel::transaction::kernel::MemoryRecordClass::Evidence,
+                &ev_key,
+                1,
+                &KEY_V1,
+            )
+            .unwrap()
+            .koid
+            .unwrap();
+        k_un.forget(&a, &koid, ForgetMode::Erase, None, None)
+            .unwrap();
+        assert!(k_un.has_pending_memory_erases().unwrap());
+        koid
+    };
+
+    // 2. Drop and reopen the real on-disk AikoqlStorageEngineV2 between every single
+    //    max_rows = 1 recovery page until the obligation completes.
+    let mut completed = false;
+    let mut iterations = 0usize;
+    for _ in 0..100 {
+        iterations += 1;
+        let k = open_v2_kernel(dir.path(), true);
+        let report = k
+            .reconcile_unconfigured_memory_erases(EraseRecoveryBudget {
+                max_obligations: 1,
+                max_rows: 1,
+            })
+            .unwrap();
+        if report.completed == 1 {
+            assert!(!report.has_more);
+            completed = true;
+            break;
+        }
+        assert!(report.has_more);
+        assert!(k.has_pending_memory_erases().unwrap());
+    }
+    assert!(
+        completed,
+        "disk-backed 1-row budget recovery must complete across reopens"
+    );
+    assert!(
+        iterations > 1,
+        "recovery must span multiple disk-backed reopen iterations"
+    );
+
+    // 3. Reopen from disk and confirm obligation is cleared and target KOID is gone.
+    let reopened = open_v2_kernel(dir.path(), true);
+    assert!(!reopened.has_pending_memory_erases().unwrap());
+    assert!(reopened.get(a, &target_koid).is_err());
+}
