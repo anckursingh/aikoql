@@ -272,6 +272,8 @@ fn active_protected_mode_acl_and_masking_match_canonical() {
         k.append_memory_evidence(a.clone(), "seed", vec![secret.clone()])
             .unwrap();
 
+        let seed_head = k.journal_head().unwrap().0;
+
         install_deny_policy(&k, "alice", "read", Some("entities"));
         install_deny_policy(&k, "bob", "write", None);
 
@@ -326,16 +328,9 @@ fn active_protected_mode_acl_and_masking_match_canonical() {
             promote_active(&k, &bob);
             let live_bob = k.memory_identity_shadow_meta(&bob, 1, &KEY_V1).unwrap();
             assert_eq!(live_bob.phase, IndexPhase::Active);
-            // Under owner-local memory watermarks, verified_at_head tracks the owner's
-            // memory mutation watermark rather than the global journal head (policy
-            // writes advance journal_head without advancing mw/<scope>).
-            assert!(
-                live_bob.verified_at_head > 0
-                    && live_bob.verified_at_head <= k.journal_head().unwrap().0,
-                "expected positive owner-local watermark <= journal head {}, got {}",
-                k.journal_head().unwrap().0,
-                live_bob.verified_at_head
-            );
+            // Bob has no owner-local writes and inherits the pre-binding seed watermark.
+            assert_eq!(live_bob.verified_at_head, seed_head);
+            assert!(k.journal_head().unwrap().0 > seed_head);
         }
         let h2 = k.journal_head().unwrap();
         let before_bob = k.memory_identity_metrics();
@@ -389,13 +384,14 @@ fn active_protected_mode_acl_and_masking_match_canonical() {
     assert_eq!(active, canonical);
     assert_eq!(active, (1, 1, true, true, true));
 
-    // Also verify a policy added *after* Active promotion is never bypassed (canonical fallback).
+    // A policy added after promotion must still deny the write on the indexed path.
     let (k, a) = open_active_kernel();
     k.append_memory_evidence(a.clone(), "seed", vec![ev_record("s", "e1", "ok", 1)])
         .unwrap();
     promote_active(&k, &a);
     install_deny_policy(&k, "alice", "write", None);
     let h = k.journal_head().unwrap();
+    let before_deny = k.memory_identity_metrics();
     let err = k
         .append_memory_evidence(
             a.clone(),
@@ -408,6 +404,9 @@ fn active_protected_mode_acl_and_masking_match_canonical() {
         "expected AccessDenied after post-promotion deny policy, got: {err:?}"
     );
     assert_eq!(k.journal_head().unwrap(), h);
+    let after_deny = k.memory_identity_metrics();
+    assert!(after_deny.indexed_probes > before_deny.indexed_probes);
+    assert_eq!(after_deny.canonical_scans, before_deny.canonical_scans);
 }
 
 #[test]
