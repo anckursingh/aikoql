@@ -352,13 +352,22 @@ impl Kernel {
                 activation::MemoryInventoryStrategy::Canonical => None,
             };
             let prepared = match &strategy {
-                activation::MemoryInventoryStrategy::Canonical => self.prepare_memory_batch(
+                activation::MemoryInventoryStrategy::Canonical => match self.prepare_memory_batch(
                     &subject,
                     &batch_key,
                     &batch_digest,
                     &records,
                     &fingerprints,
-                )?,
+                ) {
+                    Ok(p) => p,
+                    Err(KError::Store(s))
+                        if s == "head points at missing version"
+                            && self.journal_head()? != head =>
+                    {
+                        continue;
+                    }
+                    Err(err) => return Err(err),
+                },
                 activation::MemoryInventoryStrategy::Indexed {
                     fence,
                     evidence_capacity,
@@ -379,6 +388,12 @@ impl Kernel {
                             .fallback_count
                             .fetch_add(1, Ordering::Relaxed);
                         force_canonical = true;
+                        continue;
+                    }
+                    Err(KError::Store(s))
+                        if s == "head points at missing version"
+                            && self.journal_head()? != head =>
+                    {
                         continue;
                     }
                     Err(err) => return Err(err),
@@ -404,11 +419,26 @@ impl Kernel {
                                 force_canonical = true;
                                 continue;
                             }
+                            Err(KError::Store(s))
+                                if s == "head points at missing version"
+                                    && self.journal_head()? != head =>
+                            {
+                                continue;
+                            }
                             Err(err) => return Err(err),
                         }
                     }
                     activation::MemoryInventoryStrategy::Canonical => {
-                        self.memory_batch_result(&subject, &batch_key, &batch_digest)?
+                        match self.memory_batch_result(&subject, &batch_key, &batch_digest) {
+                            Ok(r) => r,
+                            Err(KError::Store(s))
+                                if s == "head points at missing version"
+                                    && self.journal_head()? != head =>
+                            {
+                                continue;
+                            }
+                            Err(err) => return Err(err),
+                        }
                     }
                 };
                 return replayed.ok_or_else(|| invalid("memory batch no longer available"));

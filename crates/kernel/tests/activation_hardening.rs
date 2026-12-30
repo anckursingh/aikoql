@@ -88,7 +88,9 @@ fn open_active_kernel() -> (Kernel, Subject) {
     (k, a)
 }
 
-fn promote_active(k: &Kernel, owner: &Subject) {
+use aikoql_kernel::knowledge::kom::KError;
+
+fn promote_active(k: &Kernel, owner: &Subject) -> u64 {
     k.build_memory_identity_shadow(owner, 1, &KEY_V1).unwrap();
     let ver = k.verify_memory_identity_shadow(owner, 1, &KEY_V1).unwrap();
     assert!(
@@ -99,6 +101,7 @@ fn promote_active(k: &Kernel, owner: &Subject) {
         .promote_memory_identity_index(owner, ver.generation, ver.revision, IndexPhase::Active)
         .unwrap();
     assert_eq!(active.phase, IndexPhase::Active);
+    active.generation
 }
 
 #[test]
@@ -118,7 +121,7 @@ fn active_concurrent_appends_replays_and_erases_preserve_parity() {
         .collect();
     k.append_memory_evidence(a.clone(), "seed-victims", victims)
         .unwrap();
-    promote_active(&k, &a);
+    let promoted = promote_active(&k, &a);
 
     let victim_koids: Vec<_> = (0..4)
         .map(|i| {
@@ -140,6 +143,7 @@ fn active_concurrent_appends_replays_and_erases_preserve_parity() {
     // - 6 writers append 5 unique events + 1 shared overlapping event + 1 replay of v-0
     // - 2 erasers hard-erase v-1..=v-3
     let shared = ev_record("src-conc", "shared-ev", "shared concurrent fact", 500);
+    let v0_replay = ev_record("src-victim", "v-0", "victim payload 0", 10);
     let barrier = Arc::new(Barrier::new(8));
 
     let mut writer_handles = Vec::new();
@@ -148,9 +152,11 @@ fn active_concurrent_appends_replays_and_erases_preserve_parity() {
         let owner = a.clone();
         let bar = Arc::clone(&barrier);
         let sh = shared.clone();
+        let v0 = v0_replay.clone();
         writer_handles.push(std::thread::spawn(move || {
             bar.wait();
-            let mut batch = Vec::with_capacity(6);
+            let mut batch = Vec::with_capacity(7);
+            batch.push(v0);
             batch.push(sh);
             for j in 0..5u64 {
                 batch.push(ev_record(
@@ -199,29 +205,41 @@ fn active_concurrent_appends_replays_and_erases_preserve_parity() {
         h.join().unwrap();
     }
 
-    // 6 writers * 5 unique = 30 unique + 1 shared = 31 inserted, 5 deduped.
+    // 6 writers * 5 unique = 30 unique + 1 shared = 31 inserted;
+    // 5 deduped shared + 6 deduped v-0 replays = 11 deduped.
     assert_eq!(inserted, 31);
-    assert_eq!(deduped, 5);
+    assert_eq!(deduped, 11);
 
-    // Conflicting replay of the shared event must still fail loudly.
+    // Conflicting replay of the shared event must still fail loudly with InvalidObject.
     let tampered = ev_record("src-conc", "shared-ev", "TAMPERED content", 500);
-    assert!(k
+    let err = k
         .append_memory_evidence(a.clone(), "conflict-batch", vec![tampered])
-        .is_err());
+        .unwrap_err();
+    assert!(
+        matches!(err, KError::InvalidObject(_)),
+        "expected InvalidObject for conflicting replay, got: {err:?}"
+    );
 
-    // None of the erased victims may be served.
+    // None of the erased victims may be served (must return NotFound).
     for (i, koid) in victim_koids.iter().enumerate().skip(1) {
+        let err = k.get(a.clone(), koid).unwrap_err();
         assert!(
-            k.get(a.clone(), koid).is_err(),
-            "erased victim v-{i} must be gone"
+            matches!(err, KError::NotFound(_)),
+            "erased victim v-{i} must return NotFound, got: {err:?}"
         );
     }
 
-    // Rebuild & verify full canonical-vs-indexed parity:
+    // Verify the ORIGINAL promoted generation directly WITHOUT rebuilding first (R1-01):
     // 1 surviving victim (v-0) + 31 inserted = 32 live evidence records.
-    k.build_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
+    let live = k.memory_identity_shadow_meta(&a, 1, &KEY_V1).unwrap();
+    assert_eq!(live.generation, promoted);
+    assert_eq!(live.phase, IndexPhase::Active);
+    assert_eq!(live.verified_at_head, k.journal_head().unwrap().0);
     let ver = k.verify_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
-    assert!(ver.is_clean(), "post-concurrency parity failed: {ver:?}");
+    assert!(
+        ver.is_clean(),
+        "post-concurrency live parity failed: {ver:?}"
+    );
     assert_eq!(ver.evidence.canonical_count, 32);
     assert_eq!(ver.evidence.indexed_count, 32);
 }
@@ -284,23 +302,47 @@ fn active_protected_mode_acl_and_masking_match_canonical() {
             .unwrap()
             .is_empty();
 
-        // 2. Append with masked property must fail without advancing journal head.
+        // 2. Append with masked property must fail with PropertyDenied without advancing journal head.
         secret.event_id = Some("second".into());
         let h1 = k.journal_head().unwrap();
-        assert!(k
+        let err = k
             .append_memory_evidence(a.clone(), "denied-alice", vec![secret.clone()])
-            .is_err());
+            .unwrap_err();
+        assert!(
+            matches!(err, KError::PropertyDenied { .. }),
+            "expected PropertyDenied for masked-property append, got: {err:?}"
+        );
         assert_eq!(k.journal_head().unwrap(), h1);
 
-        // 3. Type-level write deny on Bob must fail without advancing journal head.
+        // 3. Freshly promoted Bob type-level write deny must fail with AccessDenied without
+        //    advancing journal head or running canonical scans (R1-02, R1-04).
         let mut bob = Subject::new("bob");
         bob.roles = vec!["agent".into()];
         bob.tenant = Some("tenant-a".into());
+        if active {
+            promote_active(&k, &bob);
+            let live_bob = k.memory_identity_shadow_meta(&bob, 1, &KEY_V1).unwrap();
+            assert_eq!(live_bob.phase, IndexPhase::Active);
+            assert_eq!(live_bob.verified_at_head, k.journal_head().unwrap().0);
+        }
         let h2 = k.journal_head().unwrap();
-        assert!(k
+        let before_bob = k.memory_identity_metrics();
+        let err = k
             .append_memory_evidence(bob, "denied-bob", vec![secret])
-            .is_err());
+            .unwrap_err();
+        let after_bob = k.memory_identity_metrics();
+        assert!(
+            matches!(err, KError::AccessDenied { .. }),
+            "expected AccessDenied for Bob write deny, got: {err:?}"
+        );
         assert_eq!(k.journal_head().unwrap(), h2);
+        if active {
+            assert!(
+                after_bob.indexed_probes > before_bob.indexed_probes,
+                "freshly promoted Bob must execute indexed probes on write attempt"
+            );
+            assert_eq!(after_bob.canonical_scans, before_bob.canonical_scans);
+        }
 
         if active {
             assert!(k
@@ -335,20 +377,24 @@ fn active_protected_mode_acl_and_masking_match_canonical() {
     assert_eq!(active, canonical);
     assert_eq!(active, (1, 1, true, true, true));
 
-    // Also verify a policy added *after* Active promotion is never bypassed.
+    // Also verify a policy added *after* Active promotion is never bypassed (canonical fallback).
     let (k, a) = open_active_kernel();
     k.append_memory_evidence(a.clone(), "seed", vec![ev_record("s", "e1", "ok", 1)])
         .unwrap();
     promote_active(&k, &a);
     install_deny_policy(&k, "alice", "write", None);
     let h = k.journal_head().unwrap();
-    assert!(k
+    let err = k
         .append_memory_evidence(
             a.clone(),
             "after-deny",
-            vec![ev_record("s", "e2", "blocked", 2)]
+            vec![ev_record("s", "e2", "blocked", 2)],
         )
-        .is_err());
+        .unwrap_err();
+    assert!(
+        matches!(err, KError::AccessDenied { .. }),
+        "expected AccessDenied after post-promotion deny policy, got: {err:?}"
+    );
     assert_eq!(k.journal_head().unwrap(), h);
 }
 
@@ -427,8 +473,9 @@ fn active_1k_append_avoids_canonical_scans_vs_canonical_baseline() {
         active_scans, 0,
         "Active 1k append must perform zero canonical scans"
     );
-    assert!(
-        active_probes >= (BATCHES * BATCH_SIZE) as u64,
-        "Active 1k append must probe the index for every record"
+    assert_eq!(
+        active_probes,
+        (BATCHES * (BATCH_SIZE + 1)) as u64,
+        "Active 1k append must probe exactly 1 batch receipt + BATCH_SIZE events per batch (R1-05)"
     );
 }
