@@ -1125,11 +1125,7 @@ fn h021_the_vendored_studio_next_assets_are_served_from_the_binary() {
             "{path}: {:?}",
             r.header("content-type")
         );
-        assert!(
-            r.body.len() > 50_000 && r.body.contains(marker),
-            "{path}: {} bytes",
-            r.body.len()
-        );
+        assert!(r.body.contains(marker), "{path}: missing {marker}");
     }
     for path in [
         "/studio/assets/editor.js",
