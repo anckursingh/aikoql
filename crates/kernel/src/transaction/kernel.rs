@@ -6059,13 +6059,12 @@ impl Kernel {
         let mut batch = WriteBatch::new();
         let mut events: Vec<KnowledgeEvent> = Vec::with_capacity(pending.len());
         let mut results = Vec::with_capacity(pending.len());
-        let track_memory_identity =
-            writer == Writer::MemoryEvidence && self.memory_scope_key.is_some();
-        let mut mem_committed: Vec<(KnowledgeObject, u64)> = if track_memory_identity {
-            Vec::with_capacity(pending.len())
-        } else {
-            Vec::new()
-        };
+        let mut mem_committed: Vec<memory_evidence::PendingIdentityContribution> =
+            if writer == Writer::MemoryEvidence && self.memory_scope_key.is_some() {
+                Vec::with_capacity(pending.len())
+            } else {
+                Vec::new()
+            };
         let mut prev_audit = pipe.audit;
         let mut prev_sig = pipe.prev_sig;
         let start_seq = pipe.seq;
@@ -6081,8 +6080,17 @@ impl Kernel {
             });
             ko.validate()?;
             let payload = codec::encode_ko(&ko);
-            if track_memory_identity {
-                mem_committed.push((ko.clone(), payload.len() as u64));
+            if writer == Writer::MemoryEvidence {
+                if let Some(cfg) = &self.memory_scope_key {
+                    let contribution = memory_evidence::canonical_contribution_for_ko_with_size(
+                        &ko,
+                        payload.len() as u64,
+                        cfg.key_version(),
+                        cfg.key(),
+                    )?;
+                    mem_committed
+                        .push(memory_evidence::PendingIdentityContribution { koid, contribution });
+                }
             }
             let payload_hash = sha256(&payload);
             let signature = self.signing_key.map(|key| hmac_sha256(&key, &payload));
@@ -6244,7 +6252,12 @@ impl Kernel {
                 .put_txn_record(&mut batch, tid, &txn::encode_txn_record(body, &results));
         }
         let mem_dirty_staged = if !mem_committed.is_empty() {
-            self.stage_memory_identity_commit_locked(&mut batch, &mem_committed, final_seq)?
+            self.stage_memory_identity_commit_locked(
+                &mut batch,
+                &mem_committed,
+                start_seq,
+                final_seq,
+            )?
         } else {
             0
         };
@@ -6842,7 +6855,12 @@ impl Kernel {
                     }
                 }
                 let staged_mem_dirty = if head.metadata.type_name == MEMORY_EVIDENCE_TYPE {
-                    self.stage_memory_identity_erase_locked(&mut batch, &head, seq)?
+                    self.stage_memory_identity_erase_locked(
+                        &mut batch,
+                        &head,
+                        seq.saturating_sub(1),
+                        seq,
+                    )?
                 } else {
                     false
                 };

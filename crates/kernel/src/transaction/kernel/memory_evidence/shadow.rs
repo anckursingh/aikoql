@@ -283,7 +283,7 @@ pub fn decode_shadow_meta_value(raw: &[u8]) -> KResult<ShadowIndexMeta> {
     })
 }
 
-fn decode_hex_32(hex: &str) -> KResult<[u8; 32]> {
+pub(super) fn decode_hex_32(hex: &str) -> KResult<[u8; 32]> {
     if hex.len() != 64 {
         return Err(KError::Codec(
             "memory digest extension must be 64 hex characters".into(),
@@ -563,7 +563,7 @@ impl Kernel {
 
     /// Mark `scope` `Dirty` under `self.pipe`. When `expected` is `Some((gen, rev))`,
     /// refuses to overwrite a newer generation or revision (R8-05).
-    fn mark_scope_dirty_locked(
+    pub(super) fn mark_scope_dirty_locked(
         &self,
         scope: &PersistedOwnerScope,
         expected: Option<(u64, u64)>,

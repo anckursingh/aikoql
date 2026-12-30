@@ -13,7 +13,7 @@ mod postings;
 mod postings_ops;
 mod scope;
 mod shadow;
-pub(crate) use activation::DirtyPublication;
+pub(crate) use activation::{DirtyPublication, PendingIdentityContribution};
 pub use activation::{MemoryIdentityMetrics, MemoryIdentityMetricsSnapshot, MemoryScopeKeyConfig};
 pub use assessment::{
     MemoryAssessmentPolicy, MemoryAssessmentQuery, MemoryAssessmentReference,
@@ -22,8 +22,9 @@ pub use assessment::{
 pub use backfill::{MemoryLexicalBackfill, MemoryLexicalBackfillQuery};
 pub use identity::{IndexPhase, MemoryRecordClass, OwnerCapacity, OwnerScope, ParityReport};
 pub use shadow::{
-    canonical_contribution_for_ko, stage_memory_identity_erase_with_ctx, IdentityLookupResult,
-    ShadowIndexMeta, ShadowParityOutcome,
+    canonical_contribution_for_ko, canonical_contribution_for_ko_with_size,
+    stage_memory_identity_erase_with_ctx, IdentityLookupResult, ShadowIndexMeta,
+    ShadowParityOutcome,
 };
 mod index;
 pub use context::{
@@ -337,7 +338,7 @@ impl Kernel {
         let batch_key = digest(&serde_json::json!([1, batch_id]));
         for _ in 0..8 {
             let head = self.journal_head()?;
-            let strategy = self.resolve_memory_inventory_strategy(&subject)?;
+            let strategy = self.resolve_memory_inventory_strategy(&subject, head.0)?;
             let fence = match &strategy {
                 activation::MemoryInventoryStrategy::Indexed { fence, .. } => Some(*fence),
                 activation::MemoryInventoryStrategy::Canonical => None,
@@ -354,7 +355,7 @@ impl Kernel {
                     fence,
                     evidence_capacity,
                     receipt_capacity,
-                } => self.prepare_memory_batch_indexed(
+                } => match self.prepare_memory_batch_indexed(
                     &subject,
                     &batch_key,
                     &batch_digest,
@@ -363,13 +364,39 @@ impl Kernel {
                     fence,
                     evidence_capacity,
                     receipt_capacity,
-                )?,
+                ) {
+                    Ok(p) => p,
+                    Err(KError::Retryable(s)) if s == "memory identity projection inconsistent" => {
+                        self.memory_identity_metrics
+                            .fallback_count
+                            .fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+                    Err(err) => return Err(err),
+                },
             };
             let Some((ops, result)) = prepared else {
                 // The replay manifest is immutable. Re-read the original result, with current ACL.
                 let replayed = match &strategy {
-                    activation::MemoryInventoryStrategy::Indexed { fence, .. } => self
-                        .memory_batch_result_indexed(&subject, fence, &batch_key, &batch_digest)?,
+                    activation::MemoryInventoryStrategy::Indexed { fence, .. } => {
+                        match self.memory_batch_result_indexed(
+                            &subject,
+                            fence,
+                            &batch_key,
+                            &batch_digest,
+                        ) {
+                            Ok(r) => r,
+                            Err(KError::Retryable(s))
+                                if s == "memory identity projection inconsistent" =>
+                            {
+                                self.memory_identity_metrics
+                                    .fallback_count
+                                    .fetch_add(1, Ordering::Relaxed);
+                                continue;
+                            }
+                            Err(err) => return Err(err),
+                        }
+                    }
                     activation::MemoryInventoryStrategy::Canonical => {
                         self.memory_batch_result(&subject, &batch_key, &batch_digest)?
                     }
@@ -441,11 +468,17 @@ impl Kernel {
         key: &str,
         fingerprint: &str,
     ) -> KResult<Option<MemoryAppendResult>> {
-        let Some(ko) =
-            self.indexed_point_lookup_ko(subject, fence, MemoryRecordClass::Receipt, key)?
-        else {
-            return Ok(None);
-        };
+        let ko =
+            match self.indexed_point_lookup_ko(subject, fence, MemoryRecordClass::Receipt, key)? {
+                activation::IdentityProbe::Miss => return Ok(None),
+                activation::IdentityProbe::Inconsistent(fault) => {
+                    self.invalidate_projection_on_fault(fence, fault);
+                    return Err(KError::Retryable(
+                        "memory identity projection inconsistent".into(),
+                    ));
+                }
+                activation::IdentityProbe::Hit(ko) => *ko,
+            };
         if text_value(&ko.extensions, DIGEST) != Some(fingerprint) {
             return Err(invalid(
                 "batch identity already used with different content",
@@ -498,18 +531,25 @@ impl Kernel {
                 }
                 continue;
             }
-            if let Some(existing_ko) =
-                self.indexed_point_lookup_ko(subject, fence, MemoryRecordClass::Evidence, &key)?
-            {
-                let old_fp = text_value(&existing_ko.extensions, DIGEST)
-                    .ok_or_else(|| invalid("indexed event missing digest"))?;
-                if old_fp != fp {
-                    return Err(invalid(
-                        "event identity already used with different content",
+            match self.indexed_point_lookup_ko(subject, fence, MemoryRecordClass::Evidence, &key)? {
+                activation::IdentityProbe::Miss => {}
+                activation::IdentityProbe::Inconsistent(fault) => {
+                    self.invalidate_projection_on_fault(fence, fault);
+                    return Err(KError::Retryable(
+                        "memory identity projection inconsistent".into(),
                     ));
                 }
-                seen_in_batch.insert(key, fp.clone());
-                continue;
+                activation::IdentityProbe::Hit(existing_ko) => {
+                    let old_fp = text_value(&existing_ko.extensions, DIGEST)
+                        .ok_or_else(|| invalid("indexed event missing digest"))?;
+                    if old_fp != fp {
+                        return Err(invalid(
+                            "event identity already used with different content",
+                        ));
+                    }
+                    seen_in_batch.insert(key, fp.clone());
+                    continue;
+                }
             }
             seen_in_batch.insert(key.clone(), fp.clone());
             ops.push(operation(record.clone().request(subject, key, fp.clone())));

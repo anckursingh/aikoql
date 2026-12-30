@@ -18,26 +18,84 @@
 //!    payload length (`canonical_contribution_for_ko_with_size`).
 
 use super::identity::{
-    decode_capacity_value, encode_capacity_key, encode_capacity_value, encode_identity_key,
+    decode_capacity_value, encode_capacity_key, encode_identity_key, encode_reverse_key,
     IndexPhase, MemoryRecordClass, OwnerCapacity, OwnerScope, PersistedOwnerScope,
 };
-use super::identity_ops::{decode_forward_value, identity_prefix_for, IdentityMutationContext};
+use super::identity_ops::{
+    decode_forward_value, decode_reverse_value, identity_prefix_for, DeleteExpectation,
+    IdentityMutationContext, ReverseContribution,
+};
 use super::shadow::{
-    canonical_contribution_for_ko_with_size, encode_shadow_meta_key, encode_shadow_meta_value,
-    read_shadow_meta, stage_memory_identity_erase_with_ctx, truncate_utf8_bytes, ShadowIndexMeta,
-    MAX_DIRTY_REASON_BYTES,
+    decode_hex_32, encode_shadow_meta_key, encode_shadow_meta_value, read_shadow_meta,
+    truncate_utf8_bytes, ShadowIndexMeta, MAX_DIRTY_REASON_BYTES,
 };
 use super::*;
 use crate::storage::store::WriteBatch;
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// Prefix for durable cleanup-pending markers written when an erase encounters
+/// unreadable `mm/` metadata (R11-02). Prevents the affected scope from regaining
+/// authoritative status until rebuilt/verified.
+const CLEANUP_PENDING_PREFIX: &[u8] = b"mx/";
+
+pub(crate) fn encode_cleanup_pending_key(scope: &PersistedOwnerScope) -> Vec<u8> {
+    let mut out = Vec::with_capacity(CLEANUP_PENDING_PREFIX.len() + 4 + 32);
+    out.extend_from_slice(CLEANUP_PENDING_PREFIX);
+    out.extend_from_slice(&scope.key_version.to_be_bytes());
+    out.extend_from_slice(&scope.owner_token);
+    out
+}
+
+/// Compact derived identity contribution collected during canonical encoding inside
+/// `transact_guarded` — avoids cloning full `KnowledgeObject`s under `self.pipe` (P2).
+pub(crate) struct PendingIdentityContribution {
+    pub koid: KOID,
+    pub contribution: ReverseContribution,
+}
+
+/// Typed outcome of probing an `Active` forward identity index (R11-04).
+#[derive(Debug)]
+pub(crate) enum IdentityProbe {
+    Hit(Box<KnowledgeObject>),
+    Miss,
+    Inconsistent(ProjectionFault),
+}
+
+/// Specific derived-state fault observed during an `Active` forward probe (R11-04).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProjectionFault {
+    InvalidForwardEncoding,
+    MissingCanonicalObject,
+    WrongType,
+    WrongOwner,
+    WrongVersion,
+    WrongIdentity,
+    WrongDigest,
+    MissingWriterMarker,
+}
+
+impl ProjectionFault {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::InvalidForwardEncoding => "invalid forward encoding",
+            Self::MissingCanonicalObject => "missing canonical object",
+            Self::WrongType => "wrong canonical type",
+            Self::WrongOwner => "wrong canonical owner or tenant",
+            Self::WrongVersion => "canonical version mismatch",
+            Self::WrongIdentity => "canonical identity mismatch",
+            Self::WrongDigest => "canonical digest mismatch",
+            Self::MissingWriterMarker => "missing memory writer marker",
+        }
+    }
+}
+
 /// Immutable, kernel-owned scope-key configuration for owner-scoped memory identity indexes.
 ///
 /// Never prints key material in `Debug`, never invents a fallback key, and rejects
 /// `key_version == 0` or an all-zero key.
 pub struct MemoryScopeKeyConfig {
-    pub key_version: u32,
+    key_version: u32,
     key: [u8; 32],
 }
 
@@ -52,6 +110,10 @@ impl MemoryScopeKeyConfig {
             return Err(KError::InvalidObject("invalid memory scope key".into()));
         }
         Ok(Self { key_version, key })
+    }
+
+    pub fn key_version(&self) -> u32 {
+        self.key_version
     }
 
     pub(crate) fn key(&self) -> &[u8; 32] {
@@ -128,11 +190,82 @@ impl IndexPhase {
         matches!(self, Self::Shadow | Self::Canary | Self::Active)
     }
 
+    /// Phases that may contain derived identity/reverse/capacity rows which MUST be
+    /// cleaned on canonical erasure (R11-02).
+    pub fn requires_erasure_cleanup(self) -> bool {
+        matches!(
+            self,
+            Self::Build | Self::Shadow | Self::Canary | Self::Active | Self::Dirty
+        )
+    }
+
     /// Phases where an absent forward lookup *may* be authoritative — still requires valid
-    /// metadata, both verified capacities, and a current projection fence.
+    /// metadata, exact journal freshness, both verified capacities, and a current projection fence.
     pub fn permits_authoritative_negative(self) -> bool {
         matches!(self, Self::Active)
     }
+}
+
+/// R11-01: An `Active` projection is authoritative only when its verified journal watermark
+/// equals `current_head` (proving continuous maintenance with zero bypassed writes).
+fn projection_is_current(
+    meta: &ShadowIndexMeta,
+    current_head: u64,
+    key_version: u32,
+    evidence: &OwnerCapacity,
+    receipt: &OwnerCapacity,
+) -> bool {
+    meta.generation > 0
+        && meta.phase.permits_authoritative_negative()
+        && meta.key_version == key_version
+        && meta.verified_at_head != 0
+        && meta.verified_at_head == current_head
+        && evidence.verified
+        && receipt.verified
+}
+
+/// R11-03: Require an existing, verified `mc/` capacity row during maintenance of an
+/// already-verified projection. Never initializes missing capacity from zero.
+fn read_verified_capacity(
+    engine: &dyn StorageEngine,
+    generation: u64,
+    scope: &PersistedOwnerScope,
+    class: MemoryRecordClass,
+) -> KResult<OwnerCapacity> {
+    let key = encode_capacity_key(generation, scope, class);
+    let raw = engine
+        .get(&key)?
+        .ok_or_else(|| invalid("missing verified capacity record"))?;
+    let cap = decode_capacity_value(&raw)?;
+    if !cap.verified {
+        return Err(invalid("unverified capacity during live maintenance"));
+    }
+    Ok(cap)
+}
+
+/// R11-02: Stage derived index cleanup using the stored historical reverse contribution
+/// validated against the canonical object's owner scope and identity. Works safely even
+/// after a tombstone has bumped the canonical object's version.
+fn stage_derived_cleanup(
+    engine: &dyn StorageEngine,
+    ctx: &mut IdentityMutationContext,
+    generation: u64,
+    koid: &KOID,
+    expected_scope: &PersistedOwnerScope,
+    expected_identity: &str,
+) -> KResult<bool> {
+    let rev_key = encode_reverse_key(generation, koid);
+    let Some(raw) = engine.get(&rev_key)? else {
+        return Err(invalid("missing reverse contribution during erase"));
+    };
+    let stored = decode_reverse_value(&raw)?;
+    if stored.scope != *expected_scope
+        || stored.class != MemoryRecordClass::Evidence
+        || stored.identity != expected_identity
+    {
+        return Err(invalid("erase contribution ownership mismatch"));
+    }
+    ctx.delete_with_expectation(engine, koid, &DeleteExpectation::Indexed(stored))
 }
 
 /// Commit-time fence protecting against projection changes independent of the canonical journal.
@@ -247,15 +380,24 @@ impl Kernel {
     }
 
     /// Resolve the single inventory strategy for this owner once per append attempt.
+    /// R11-01: Requires exact journal freshness (`meta.verified_at_head == current_head`).
+    /// R11-02: Refuses authority when a durable `mx/` cleanup-pending marker exists.
     pub(crate) fn resolve_memory_inventory_strategy(
         &self,
         subject: &Subject,
+        current_head: u64,
     ) -> KResult<MemoryInventoryStrategy> {
         let Some(cfg) = &self.memory_scope_key else {
             return Ok(MemoryInventoryStrategy::Canonical);
         };
         let scope = OwnerScope::from_subject(subject).derive_persisted(cfg.key_version, cfg.key());
         let engine = self.repo.engine();
+        if engine.get(&encode_cleanup_pending_key(&scope))?.is_some() {
+            self.memory_identity_metrics
+                .fallback_count
+                .fetch_add(1, Ordering::Relaxed);
+            return Ok(MemoryInventoryStrategy::Canonical);
+        }
         let meta = match read_shadow_meta(engine, &scope) {
             Ok(m) => m,
             Err(_) => {
@@ -269,21 +411,17 @@ impl Kernel {
             || meta.key_version != cfg.key_version
             || !meta.phase.permits_authoritative_negative()
             || meta.verified_at_head == 0
+            || meta.verified_at_head != current_head
         {
             return Ok(MemoryInventoryStrategy::Canonical);
         }
-        let ev_key = encode_capacity_key(meta.generation, &scope, MemoryRecordClass::Evidence);
-        let rc_key = encode_capacity_key(meta.generation, &scope, MemoryRecordClass::Receipt);
-        let (Some(ev_raw), Some(rc_raw)) = (engine.get(&ev_key)?, engine.get(&rc_key)?) else {
-            return Ok(MemoryInventoryStrategy::Canonical);
-        };
         let (Ok(ev_cap), Ok(rc_cap)) = (
-            decode_capacity_value(&ev_raw),
-            decode_capacity_value(&rc_raw),
+            read_verified_capacity(engine, meta.generation, &scope, MemoryRecordClass::Evidence),
+            read_verified_capacity(engine, meta.generation, &scope, MemoryRecordClass::Receipt),
         ) else {
             return Ok(MemoryInventoryStrategy::Canonical);
         };
-        if !ev_cap.verified || !rc_cap.verified {
+        if !projection_is_current(&meta, current_head, cfg.key_version, &ev_cap, &rc_cap) {
             return Ok(MemoryInventoryStrategy::Canonical);
         }
         Ok(MemoryInventoryStrategy::Indexed {
@@ -300,9 +438,9 @@ impl Kernel {
     }
 
     /// Explicit, guarded phase promotion (`Shadow -> Canary -> Active`, or safe demotion).
-    /// Rejects `Dirty -> Active` / `Off -> Active` / `Build -> Active` and requires
-    /// `verified_at_head > 0` plus both verified `mc/` capacity rows before entering
-    /// `Canary` or `Active`.
+    /// Rejects `Dirty -> Active` / `Off -> Active` / `Build -> Active`, stale verification
+    /// (`verified_at_head != journal_head`), pending cleanup markers (`mx/`), and missing/
+    /// unverified `mc/` capacity rows before entering `Canary` or `Active`.
     pub fn promote_memory_identity_index(
         &self,
         subject: &Subject,
@@ -333,22 +471,24 @@ impl Kernel {
             )));
         }
         if matches!(target, IndexPhase::Canary | IndexPhase::Active) {
+            if engine.get(&encode_cleanup_pending_key(&scope))?.is_some() {
+                return Err(invalid(
+                    "cannot promote projection while cleanup is pending; rebuild and verify",
+                ));
+            }
             if current.verified_at_head == 0 {
                 return Err(invalid(
                     "cannot promote unverified memory identity projection; run verification first",
                 ));
             }
+            let current_head = self.repo.journal_head()?.map(|h| h.0).unwrap_or(0);
+            if current.verified_at_head != current_head {
+                return Err(KError::Retryable(
+                    "projection requires fresh verification".into(),
+                ));
+            }
             for class in [MemoryRecordClass::Evidence, MemoryRecordClass::Receipt] {
-                let cap_key = encode_capacity_key(current.generation, &scope, class);
-                let raw = engine
-                    .get(&cap_key)?
-                    .ok_or_else(|| invalid("missing capacity record for promotion"))?;
-                let cap = decode_capacity_value(&raw)?;
-                if !cap.verified {
-                    return Err(invalid(
-                        "capacity record is not verified; cannot promote projection",
-                    ));
-                }
+                let _ = read_verified_capacity(engine, current.generation, &scope, class)?;
             }
         }
         let next_rev = current
@@ -378,18 +518,32 @@ impl Kernel {
         validate_projection_fence(&current, fence)
     }
 
+    /// Guarded invalidation when an `Active` probe detects derived-state inconsistency (R11-04).
+    /// Acquires `self.pipe` and only marks `Dirty` if `(generation, revision)` still matches.
+    pub(crate) fn invalidate_projection_on_fault(
+        &self,
+        fence: &MemoryProjectionFence,
+        fault: ProjectionFault,
+    ) {
+        let _pipe = self.pipe.lock().unwrap();
+        let _ = self.mark_scope_dirty_locked(
+            &fence.scope,
+            Some((fence.generation, fence.revision)),
+            fault.as_str(),
+        );
+    }
+
     /// Direct point lookup through an `Active` verified forward index (`me/` or `mb/`).
-    /// Increments `indexed_probes`. Returns `Ok(Some(ko))` only after validating the
-    /// canonical head, writer marker, owner/tenant, and BOTH fresh + cached ACLs.
-    /// Returns `Ok(None)` when the identity is absent (authoritative only when guarded by
-    /// the caller's [`MemoryProjectionFence`]).
+    /// Increments `indexed_probes`. Returns typed [`IdentityProbe`] so inconsistent derived
+    /// entries trigger guarded `Dirty` invalidation and canonical retry instead of leaving
+    /// the index `Active` (R11-04). Preserves genuine storage and authorization errors.
     pub(crate) fn indexed_point_lookup_ko(
         &self,
         subject: &Subject,
         fence: &MemoryProjectionFence,
         class: MemoryRecordClass,
         identity: &str,
-    ) -> KResult<Option<KnowledgeObject>> {
+    ) -> KResult<IdentityProbe> {
         self.memory_identity_metrics
             .indexed_probes
             .fetch_add(1, Ordering::Relaxed);
@@ -401,28 +555,42 @@ impl Kernel {
             identity,
         );
         let Some(raw) = engine.get(&fwd_key)? else {
-            return Ok(None);
+            return Ok(IdentityProbe::Miss);
         };
-        let fwd = decode_forward_value(&raw)?;
+        let Ok(fwd) = decode_forward_value(&raw) else {
+            return Ok(IdentityProbe::Inconsistent(
+                ProjectionFault::InvalidForwardEncoding,
+            ));
+        };
         let Some(ko) = self.head_object(&fwd.koid)? else {
-            return Err(KError::InvalidObject(
-                "memory identity index points to missing canonical object".into(),
+            return Ok(IdentityProbe::Inconsistent(
+                ProjectionFault::MissingCanonicalObject,
             ));
         };
         let expected_type = match class {
             MemoryRecordClass::Evidence => MEMORY_EVIDENCE_TYPE,
             MemoryRecordClass::Receipt => MEMORY_BATCH_TYPE,
         };
-        if ko.metadata.type_name != expected_type
-            || ko.metadata.tenant != subject.tenant
-            || ko.security.owner != subject.name
-            || ko.version != fwd.version
-            || !self.memory_writer_recorded(&fwd.koid)?
-            || text_value(&ko.extensions, KEY) != Some(identity)
-        {
-            return Err(KError::InvalidObject(
-                "memory identity index disagrees with canonical head".into(),
+        if ko.metadata.type_name != expected_type {
+            return Ok(IdentityProbe::Inconsistent(ProjectionFault::WrongType));
+        }
+        if ko.metadata.tenant != subject.tenant || ko.security.owner != subject.name {
+            return Ok(IdentityProbe::Inconsistent(ProjectionFault::WrongOwner));
+        }
+        if ko.version != fwd.version {
+            return Ok(IdentityProbe::Inconsistent(ProjectionFault::WrongVersion));
+        }
+        if !self.memory_writer_recorded(&fwd.koid)? {
+            return Ok(IdentityProbe::Inconsistent(
+                ProjectionFault::MissingWriterMarker,
             ));
+        }
+        if text_value(&ko.extensions, KEY) != Some(identity) {
+            return Ok(IdentityProbe::Inconsistent(ProjectionFault::WrongIdentity));
+        }
+        match text_value(&ko.extensions, DIGEST).and_then(|h| decode_hex_32(h).ok()) {
+            Some(d) if d == fwd.digest => {}
+            _ => return Ok(IdentityProbe::Inconsistent(ProjectionFault::WrongDigest)),
         }
         let fresh = AuthManager::load(&self.repo)?;
         fresh.authorize(subject, &ko, Action::Read)?;
@@ -430,18 +598,24 @@ impl Kernel {
             .read()
             .unwrap()
             .authorize(subject, &ko, Action::Read)?;
-        Ok(Some(ko))
+        Ok(IdentityProbe::Hit(Box::new(ko)))
     }
 
     /// Stage derived `me/`/`mb/`/`mr/`/`mc/` + bumped `mm/` revision into the SAME
     /// `WriteBatch` as a `Writer::MemoryEvidence` canonical commit (called under `self.pipe`).
-    /// Reuses each object's already-encoded canonical payload length (zero redundant encoding).
-    /// Returns the number of `Dirty` transitions staged so the caller records
-    /// `DirtyPublication` telemetry strictly after `write_batch` completes.
+    /// Uses compact [`PendingIdentityContribution`]s (no full `KnowledgeObject` cloning, P2).
+    ///
+    /// - **R11-01:** If `meta.verified_at_head != 0 && meta.verified_at_head != previous_seq`,
+    ///   invalidates the stale projection to `Dirty` instead of advancing its watermark.
+    /// - **R11-03:** Validates both `mc/` rows via [`read_verified_capacity`] before extending
+    ///   verified state and never initializes missing capacity from zero or forces `verified = true`.
+    /// - **R11-05:** Propagates errors for `Active` projections so contradictory commits abort
+    ///   instead of silently committing after an authoritative index decision.
     pub(crate) fn stage_memory_identity_commit_locked(
         &self,
         batch: &mut WriteBatch,
-        committed: &[(KnowledgeObject, u64)],
+        committed: &[PendingIdentityContribution],
+        previous_seq: u64,
         final_seq: u64,
     ) -> KResult<usize> {
         let Some(cfg) = &self.memory_scope_key else {
@@ -451,17 +625,12 @@ impl Kernel {
             return Ok(0);
         }
         let engine = self.repo.engine();
-        // Group by owner scope (a single append batch normally has one owner).
         let mut by_scope: std::collections::BTreeMap<
             (u32, [u8; 32]),
-            Vec<&(KnowledgeObject, u64)>,
+            Vec<&PendingIdentityContribution>,
         > = std::collections::BTreeMap::new();
         for item in committed {
-            let scope = OwnerScope {
-                tenant: item.0.metadata.tenant.clone(),
-                owner: item.0.security.owner.clone(),
-            }
-            .derive_persisted(cfg.key_version, cfg.key());
+            let scope = item.contribution.scope;
             by_scope
                 .entry((scope.key_version, scope.owner_token))
                 .or_default()
@@ -482,16 +651,35 @@ impl Kernel {
             {
                 continue;
             }
-            let stage_res: KResult<(WriteBatch, ShadowIndexMeta)> = (|| {
+            // R11-01: Never advance or re-certify a previously stale projection.
+            if meta.verified_at_head != 0 && meta.verified_at_head != previous_seq {
+                let _ = stage_identity_dirty_locked(
+                    batch,
+                    &scope,
+                    &meta,
+                    "projection maintenance gap",
+                )?;
+                dirty_staged += 1;
+                continue;
+            }
+            // R11-03: Validate existing verified capacity rows before extending verified state.
+            // On missing/unverified capacity, invalidate to Dirty and retain canonical authority.
+            if meta.verified_at_head > 0 {
+                let cap_check = [MemoryRecordClass::Evidence, MemoryRecordClass::Receipt]
+                    .into_iter()
+                    .try_for_each(|class| {
+                        read_verified_capacity(engine, meta.generation, &scope, class).map(|_| ())
+                    });
+                if let Err(err) = cap_check {
+                    let _ = stage_identity_dirty_locked(batch, &scope, &meta, &err.to_string())?;
+                    dirty_staged += 1;
+                    continue;
+                }
+            }
+            let stage_res: KResult<WriteBatch> = (|| {
                 let mut ctx = IdentityMutationContext::new(meta.generation);
-                for (ko, payload_len) in &items {
-                    let rc = canonical_contribution_for_ko_with_size(
-                        ko,
-                        *payload_len,
-                        cfg.key_version,
-                        cfg.key(),
-                    )?;
-                    ctx.put(engine, &ko.koid, rc)?;
+                for item in &items {
+                    ctx.put(engine, &item.koid, item.contribution.clone())?;
                 }
                 let mut local = WriteBatch::default();
                 ctx.finalize(&mut local);
@@ -504,18 +692,6 @@ impl Kernel {
                 } else {
                     0
                 };
-                // Preserve verified flag on updated mc/ rows only if the previous projection was
-                // already verified and we are executing atomically under self.pipe.
-                if verified_at_head > 0 {
-                    for class in [MemoryRecordClass::Evidence, MemoryRecordClass::Receipt] {
-                        let cap_key = encode_capacity_key(meta.generation, &scope, class);
-                        if let Some((_, val)) = local.puts.iter_mut().find(|(k, _)| *k == cap_key) {
-                            let mut cap = decode_capacity_value(val)?;
-                            cap.verified = true;
-                            *val = encode_capacity_value(&cap);
-                        }
-                    }
-                }
                 let next_meta = ShadowIndexMeta {
                     generation: meta.generation,
                     revision: next_rev,
@@ -528,14 +704,19 @@ impl Kernel {
                     encode_shadow_meta_key(&scope),
                     encode_shadow_meta_value(&next_meta)?,
                 ));
-                Ok((local, next_meta))
+                Ok(local)
             })();
             match stage_res {
-                Ok((local, _)) => {
+                Ok(local) => {
                     batch.puts.extend(local.puts);
                     batch.dels.extend(local.dels);
                 }
                 Err(err) => {
+                    // R11-05: For Active projections (which may have participated in authoritative
+                    // uniqueness/capacity decisions), abort the commit instead of silently drifting.
+                    if meta.phase == IndexPhase::Active {
+                        return Err(err);
+                    }
                     let _ = stage_identity_dirty_locked(batch, &scope, &meta, &err.to_string())?;
                     dirty_staged += 1;
                 }
@@ -577,13 +758,20 @@ impl Kernel {
     }
 
     /// Stage derived index cleanup into the SAME `WriteBatch` as a `ForgetMode::Erase`
-    /// on a memory evidence object (called under `self.pipe`). If derived state is
-    /// inconsistent, marks `mm/` `Dirty` in the same batch so legal erasure still succeeds.
+    /// on a memory evidence object (called under `self.pipe`).
+    /// - **R11-02:** Cleans derived entries across `Build | Shadow | Canary | Active | Dirty`
+    ///   using validated historical reverse contributions (so tombstone-then-erase works).
+    /// - **R11-02:** If `mm/` cannot be read, persists a durable `mx/` cleanup-pending marker
+    ///   so the scope cannot regain authority while cleanup is outstanding, without blocking
+    ///   legal erasure.
+    /// - **R11-01:** Never advances `verified_at_head` when `meta.verified_at_head != previous_seq`.
+    ///
     /// Returns `true` if a `Dirty` transition was staged (caller records telemetry after `write_batch`).
     pub(crate) fn stage_memory_identity_erase_locked(
         &self,
         batch: &mut WriteBatch,
         head: &KnowledgeObject,
+        previous_seq: u64,
         final_seq: u64,
     ) -> KResult<bool> {
         let Some(cfg) = &self.memory_scope_key else {
@@ -601,7 +789,11 @@ impl Kernel {
         let meta = match read_shadow_meta(engine, &scope) {
             Ok(m) => m,
             Err(_) => {
-                // Legal erasure must not be blocked; record the metadata read failure.
+                // Legal erasure must not be blocked; persist a durable cleanup-pending marker
+                // so this scope cannot regain authority until rebuilt/verified.
+                batch
+                    .puts
+                    .push((encode_cleanup_pending_key(&scope), vec![1]));
                 self.memory_identity_metrics
                     .record_dirty(DirtyPublication::Failed);
                 return Ok(false);
@@ -609,20 +801,40 @@ impl Kernel {
         };
         if meta.generation == 0
             || meta.key_version != cfg.key_version
-            || !meta.phase.maintains_identity_index()
+            || !meta.phase.requires_erasure_cleanup()
         {
             return Ok(false);
         }
+        let Some(identity) = text_value(&head.extensions, KEY) else {
+            stage_identity_dirty_locked(
+                batch,
+                &scope,
+                &meta,
+                "erase target missing key extension",
+            )?;
+            return Ok(true);
+        };
         let mut ctx = IdentityMutationContext::new(meta.generation);
-        match stage_memory_identity_erase_with_ctx(
+        match stage_derived_cleanup(
             engine,
             &mut ctx,
-            head,
-            cfg.key_version,
-            cfg.key(),
+            meta.generation,
+            &head.koid,
+            &scope,
+            identity,
         ) {
             Ok(_) => {
                 ctx.finalize(batch);
+                let is_stale = meta.verified_at_head != 0 && meta.verified_at_head != previous_seq;
+                if is_stale {
+                    stage_identity_dirty_locked(
+                        batch,
+                        &scope,
+                        &meta,
+                        "projection maintenance gap on erase",
+                    )?;
+                    return Ok(true);
+                }
                 let next_rev = meta
                     .revision
                     .checked_add(1)
@@ -637,7 +849,7 @@ impl Kernel {
                     } else {
                         0
                     },
-                    dirty_reason: None,
+                    dirty_reason: meta.dirty_reason,
                 };
                 batch.puts.push((
                     encode_shadow_meta_key(&scope),
@@ -1060,32 +1272,343 @@ mod tests {
 
     #[test]
     fn indexed_and_canonical_capacity_boundary_equivalence() {
+        let (k, store) = kernel_with_key();
         let a = alice();
+        // Seed one real committed KnowledgeObject so we compare real encoded sizes.
+        k.append_memory_evidence(a.clone(), "cap-seed", vec![rec("s1", "cap0", "hello")])
+            .unwrap();
+        let inv = k.owned_memory(&a, MEMORY_EVIDENCE_TYPE).unwrap();
+        let encoded_bytes: u64 = inv.iter().map(|ko| codec::encode_ko(ko).len() as u64).sum();
+        let cap = OwnerCapacity {
+            count: inv.len() as u64,
+            encoded_bytes,
+            verified: true,
+            revision: 1,
+        };
         let op = operation(rec("s1", "cap1", "x").request(&a, "k1".into(), "d1".into()));
-        let req_len = request_bytes(&op.request) as u64;
+        let canonical = check_inventory_capacity(&inv, std::slice::from_ref(&op));
+        let indexed = check_indexed_capacity(&cap, std::slice::from_ref(&op));
+        assert_eq!(canonical.is_ok(), indexed.is_ok());
 
-        let at_limit = OwnerCapacity {
-            count: MAX_RECORDS as u64 - 1,
-            encoded_bytes: MAX_SCAN_BYTES as u64 - req_len,
+        // Over-count boundary: both refuse when count reaches MAX_RECORDS.
+        let mut at_max = Vec::with_capacity(MAX_RECORDS);
+        for _ in 0..MAX_RECORDS {
+            at_max.push(inv[0].clone());
+        }
+        let max_bytes: u64 = at_max
+            .iter()
+            .map(|ko| codec::encode_ko(ko).len() as u64)
+            .sum();
+        let max_cap = OwnerCapacity {
+            count: at_max.len() as u64,
+            encoded_bytes: max_bytes,
             verified: true,
-            revision: 0,
+            revision: 1,
         };
-        assert!(check_indexed_capacity(&at_limit, std::slice::from_ref(&op)).is_ok());
+        assert_eq!(
+            check_inventory_capacity(&at_max, std::slice::from_ref(&op)).is_ok(),
+            check_indexed_capacity(&max_cap, std::slice::from_ref(&op)).is_ok()
+        );
+        assert!(check_indexed_capacity(&max_cap, std::slice::from_ref(&op)).is_err());
+        let _ = store;
+    }
 
-        let over_count = OwnerCapacity {
-            count: MAX_RECORDS as u64,
-            encoded_bytes: 0,
-            verified: true,
-            revision: 0,
-        };
-        assert!(check_indexed_capacity(&over_count, std::slice::from_ref(&op)).is_err());
+    #[test]
+    fn r11_01_active_index_rejects_stale_state_after_opt_out_write() {
+        let store = Arc::new(MemoryEngine::new());
+        let cfg = MemoryScopeKeyConfig::new(1, KEY_V1).unwrap();
+        let a = alice();
 
-        let over_bytes = OwnerCapacity {
-            count: 0,
-            encoded_bytes: MAX_SCAN_BYTES as u64 - req_len + 1,
-            verified: true,
-            revision: 0,
+        // 1. Build, verify, and activate index.
+        let k1 = Kernel::open(store.clone(), Arc::new(ManualClock::new(10_000)), 11)
+            .unwrap()
+            .with_memory_scope_key(cfg);
+        k1.append_memory_evidence(a.clone(), "b1", vec![rec("s1", "e1", "first")])
+            .unwrap();
+        k1.build_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
+        let ver = k1.verify_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
+        k1.promote_memory_identity_index(&a, ver.generation, ver.revision, IndexPhase::Active)
+            .unwrap();
+
+        // 2. Reopen WITHOUT scope key and append event E2 through canonical path.
+        let k_opt_out =
+            Kernel::open(store.clone(), Arc::new(ManualClock::new(20_000)), 11).unwrap();
+        k_opt_out
+            .append_memory_evidence(a.clone(), "b2", vec![rec("s1", "e2", "second")])
+            .unwrap();
+
+        // 3. Reopen WITH original scope key and replay E2 under a DIFFERENT batch ID.
+        let k2 = Kernel::open(store.clone(), Arc::new(ManualClock::new(30_000)), 11)
+            .unwrap()
+            .with_memory_scope_key(MemoryScopeKeyConfig::new(1, KEY_V1).unwrap());
+        let before = k2.memory_identity_metrics().canonical_scans;
+        let res = k2
+            .append_memory_evidence(a.clone(), "b3", vec![rec("s1", "e2", "second")])
+            .unwrap();
+        // MUST fall back to canonical and deduplicate (never admit a duplicate!).
+        assert_eq!(res.inserted, 0);
+        assert_eq!(res.deduplicated, 1);
+        assert!(k2.memory_identity_metrics().canonical_scans > before);
+        assert_eq!(k2.owned_memory(&a, MEMORY_EVIDENCE_TYPE).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn r11_01_stale_projection_cannot_be_recertified_by_append() {
+        let store = Arc::new(MemoryEngine::new());
+        let a = alice();
+        let k = Kernel::open(store.clone(), Arc::new(ManualClock::new(10_000)), 11)
+            .unwrap()
+            .with_memory_scope_key(MemoryScopeKeyConfig::new(1, KEY_V1).unwrap());
+        k.append_memory_evidence(a.clone(), "s1", vec![rec("s1", "e1", "one")])
+            .unwrap();
+        k.build_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
+        let ver = k.verify_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
+        k.promote_memory_identity_index(&a, ver.generation, ver.revision, IndexPhase::Active)
+            .unwrap();
+
+        // Unconfigured reopen advances canonical journal past verified_at_head.
+        let k_un = Kernel::open(store.clone(), Arc::new(ManualClock::new(20_000)), 11).unwrap();
+        k_un.append_memory_evidence(a.clone(), "s2", vec![rec("s1", "e2", "two")])
+            .unwrap();
+
+        // Configured reopen appends E3: MUST mark stale projection Dirty instead of advancing watermark.
+        let k2 = Kernel::open(store.clone(), Arc::new(ManualClock::new(30_000)), 11)
+            .unwrap()
+            .with_memory_scope_key(MemoryScopeKeyConfig::new(1, KEY_V1).unwrap());
+        k2.append_memory_evidence(a.clone(), "s3", vec![rec("s1", "e3", "three")])
+            .unwrap();
+        let meta = k2.memory_identity_shadow_meta(&a, 1, &KEY_V1).unwrap();
+        assert_eq!(meta.phase, IndexPhase::Dirty);
+        assert_eq!(meta.verified_at_head, 0);
+    }
+
+    #[test]
+    fn r11_01_promote_rejects_stale_verification() {
+        let store = Arc::new(MemoryEngine::new());
+        let a = alice();
+        let k = Kernel::open(store.clone(), Arc::new(ManualClock::new(10_000)), 11)
+            .unwrap()
+            .with_memory_scope_key(MemoryScopeKeyConfig::new(1, KEY_V1).unwrap());
+        k.append_memory_evidence(a.clone(), "ps1", vec![rec("s1", "e1", "one")])
+            .unwrap();
+        k.build_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
+        let ver = k.verify_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
+
+        // Advance journal via unconfigured handle after verify.
+        let k_un = Kernel::open(store.clone(), Arc::new(ManualClock::new(20_000)), 11).unwrap();
+        k_un.append_memory_evidence(a.clone(), "ps2", vec![rec("s1", "e2", "two")])
+            .unwrap();
+
+        let err = k
+            .promote_memory_identity_index(&a, ver.generation, ver.revision, IndexPhase::Active)
+            .unwrap_err();
+        assert!(matches!(err, KError::Retryable(_)));
+    }
+
+    #[test]
+    fn r11_02_direct_tombstone_and_dirty_erase_clean_raw_derived_rows() {
+        for mode in ["direct", "tombstone", "dirty"] {
+            let (k, store) = kernel_with_key();
+            let a = alice();
+            let scope = OwnerScope::from_subject(&a).derive_persisted(1, &KEY_V1);
+            k.append_memory_evidence(a.clone(), "er-b", vec![rec("s1", "er-e", "bye")])
+                .unwrap();
+            k.build_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
+            let ver = k.verify_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
+            let active = k
+                .promote_memory_identity_index(&a, ver.generation, ver.revision, IndexPhase::Active)
+                .unwrap();
+            let ko = k.owned_memory(&a, MEMORY_EVIDENCE_TYPE).unwrap().remove(0);
+            let identity = text_value(&ko.extensions, KEY).unwrap();
+            let fwd_key = encode_identity_key(
+                identity_prefix_for(MemoryRecordClass::Evidence),
+                active.generation,
+                &scope,
+                identity,
+            );
+            let rev_key = encode_reverse_key(active.generation, &ko.koid);
+            let cap_key =
+                encode_capacity_key(active.generation, &scope, MemoryRecordClass::Evidence);
+            assert!(store.get(&fwd_key).unwrap().is_some());
+            assert!(store.get(&rev_key).unwrap().is_some());
+
+            match mode {
+                "tombstone" => {
+                    k.forget(&a, &ko.koid, ForgetMode::Tombstone, None, None)
+                        .unwrap();
+                }
+                "dirty" => {
+                    k.mark_memory_identity_dirty(&a, 1, &KEY_V1, "pre-erase dirty")
+                        .unwrap();
+                }
+                _ => {}
+            }
+            k.forget(&a, &ko.koid, ForgetMode::Erase, None, None)
+                .unwrap();
+            assert!(
+                store.get(&fwd_key).unwrap().is_none(),
+                "mode={mode}: forward key must be physically deleted on erase"
+            );
+            assert!(
+                store.get(&rev_key).unwrap().is_none(),
+                "mode={mode}: reverse key must be physically deleted on erase"
+            );
+            let cap = decode_capacity_value(&store.get(&cap_key).unwrap().unwrap()).unwrap();
+            assert_eq!(cap.count, 0, "mode={mode}: capacity count must be 0");
+            assert_eq!(
+                cap.encoded_bytes, 0,
+                "mode={mode}: capacity bytes must be 0"
+            );
+        }
+    }
+
+    #[test]
+    fn r11_02_unreadable_meta_during_erase_writes_cleanup_pending_marker() {
+        let (k, store) = kernel_with_key();
+        let a = alice();
+        let scope = OwnerScope::from_subject(&a).derive_persisted(1, &KEY_V1);
+        k.append_memory_evidence(a.clone(), "mx-b", vec![rec("s1", "mx-e", "bye")])
+            .unwrap();
+        k.build_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
+        let ver = k.verify_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
+        k.promote_memory_identity_index(&a, ver.generation, ver.revision, IndexPhase::Active)
+            .unwrap();
+        let ko = k.owned_memory(&a, MEMORY_EVIDENCE_TYPE).unwrap().remove(0);
+
+        // Corrupt mm/ metadata before erase.
+        let mut corrupt = WriteBatch::default();
+        corrupt
+            .puts
+            .push((encode_shadow_meta_key(&scope), vec![0xFF, 0x01]));
+        store.write_batch(&corrupt).unwrap();
+
+        k.forget(&a, &ko.koid, ForgetMode::Erase, None, None)
+            .unwrap();
+        assert!(store
+            .get(&encode_cleanup_pending_key(&scope))
+            .unwrap()
+            .is_some());
+        assert!(matches!(
+            k.resolve_memory_inventory_strategy(&a, k.journal_head().unwrap().0)
+                .unwrap(),
+            MemoryInventoryStrategy::Canonical
+        ));
+    }
+
+    #[test]
+    fn r11_03_missing_capacity_cannot_be_recertified_by_append() {
+        for missing_class in [MemoryRecordClass::Evidence, MemoryRecordClass::Receipt] {
+            let (k, store) = kernel_with_key();
+            let a = alice();
+            let scope = OwnerScope::from_subject(&a).derive_persisted(1, &KEY_V1);
+            k.append_memory_evidence(a.clone(), "mc-seed", vec![rec("s1", "m1", "one")])
+                .unwrap();
+            k.build_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
+            let ver = k.verify_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
+            let active = k
+                .promote_memory_identity_index(&a, ver.generation, ver.revision, IndexPhase::Active)
+                .unwrap();
+
+            // Delete one verified mc/ capacity row.
+            let cap_key = encode_capacity_key(active.generation, &scope, missing_class);
+            let mut del = WriteBatch::default();
+            del.dels.push(cap_key.clone());
+            store.write_batch(&del).unwrap();
+
+            // Append falls back to Canonical and MUST mark the projection Dirty instead of
+            // initializing capacity from zero and re-certifying it verified!
+            k.append_memory_evidence(a.clone(), "mc-after", vec![rec("s1", "m2", "two")])
+                .unwrap();
+            let meta = k.memory_identity_shadow_meta(&a, 1, &KEY_V1).unwrap();
+            assert_eq!(
+                meta.phase,
+                IndexPhase::Dirty,
+                "missing {missing_class:?} capacity must invalidate projection to Dirty"
+            );
+            assert_eq!(meta.verified_at_head, 0);
+        }
+    }
+
+    #[test]
+    fn r11_04_corrupt_forward_entry_invalidates_projection_and_falls_back_canonically() {
+        let (k, store) = kernel_with_key();
+        let a = alice();
+        let scope = OwnerScope::from_subject(&a).derive_persisted(1, &KEY_V1);
+        k.append_memory_evidence(a.clone(), "cf-b1", vec![rec("s1", "cf1", "one")])
+            .unwrap();
+        k.build_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
+        let ver = k.verify_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
+        let active = k
+            .promote_memory_identity_index(&a, ver.generation, ver.revision, IndexPhase::Active)
+            .unwrap();
+        let ko = k.owned_memory(&a, MEMORY_EVIDENCE_TYPE).unwrap().remove(0);
+        let identity = text_value(&ko.extensions, KEY).unwrap();
+        let fwd_key = encode_identity_key(
+            identity_prefix_for(MemoryRecordClass::Evidence),
+            active.generation,
+            &scope,
+            identity,
+        );
+        let mut corrupt = WriteBatch::default();
+        corrupt.puts.push((fwd_key, vec![0xDE, 0xAD]));
+        store.write_batch(&corrupt).unwrap();
+
+        let res = k
+            .append_memory_evidence(a.clone(), "cf-b2", vec![rec("s1", "cf1", "one")])
+            .unwrap();
+        assert_eq!(res.inserted, 0);
+        assert_eq!(res.deduplicated, 1);
+        assert_eq!(
+            k.memory_identity_shadow_meta(&a, 1, &KEY_V1).unwrap().phase,
+            IndexPhase::Dirty
+        );
+        assert!(k.memory_identity_metrics().fallback_count >= 1);
+    }
+
+    #[test]
+    fn r11_06_protected_mode_off_vs_active_differential() {
+        let run = |activate: bool| {
+            let store = Arc::new(MemoryEngine::new());
+            let k = if activate {
+                Kernel::open(store, Arc::new(ManualClock::new(10_000)), 11)
+                    .unwrap()
+                    .with_memory_scope_key(MemoryScopeKeyConfig::new(1, KEY_V1).unwrap())
+            } else {
+                Kernel::open(store, Arc::new(ManualClock::new(10_000)), 11).unwrap()
+            };
+            let a = alice();
+            let mut b = Subject::new("alice");
+            b.roles = vec!["agent".into()];
+            b.tenant = Some("tenant-b".into());
+
+            let r1 = k
+                .append_memory_evidence(a.clone(), "p-b1", vec![rec("s1", "shared", "alpha")])
+                .unwrap();
+            if activate {
+                k.build_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
+                let ver = k.verify_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
+                k.promote_memory_identity_index(
+                    &a,
+                    ver.generation,
+                    ver.revision,
+                    IndexPhase::Active,
+                )
+                .unwrap();
+            }
+            // Same owner name across different tenant is completely isolated.
+            let r_b = k
+                .append_memory_evidence(b, "p-b1", vec![rec("s1", "shared", "beta")])
+                .unwrap();
+            // Replay identical event & batch.
+            let replay = k
+                .append_memory_evidence(a.clone(), "p-b1", vec![rec("s1", "shared", "alpha")])
+                .unwrap();
+            // Conflicting replay fails identically.
+            let conflict = k
+                .append_memory_evidence(a, "p-b2", vec![rec("s1", "shared", "mutated")])
+                .is_err();
+            (r1, r_b, replay, conflict)
         };
-        assert!(check_indexed_capacity(&over_bytes, std::slice::from_ref(&op)).is_err());
+        assert_eq!(run(false), run(true));
     }
 }
