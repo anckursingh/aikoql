@@ -349,13 +349,13 @@ export function GraphPreviewPanel({
       const hasHighlight = highlightClassSet.size > 0;
 
       const styles = getComputedStyle(document.documentElement);
-      const textColor = styles.getPropertyValue("--text-strong").trim() || "#f6f8fc";
-      const mutedColor = styles.getPropertyValue("--muted").trim() || "#8e98b4";
-      const borderColor = styles.getPropertyValue("--border-strong").trim() || "#39425c";
+      const textColor = styles.getPropertyValue("--text-strong").trim() || "#ededed";
+      const mutedColor = styles.getPropertyValue("--muted").trim() || "#929292";
+      const borderColor = styles.getPropertyValue("--border-strong").trim() || "#3b3b3b";
 
-      const isLight =
-        document.documentElement.getAttribute("data-theme") === "light" ||
-        document.documentElement.classList.contains("light");
+      const isLight = styles.colorScheme === "light";
+      const accentColor = styles.getPropertyValue("--accent").trim() || "#3ecf8e";
+      const surfaceColor = styles.getPropertyValue("--surface").trim() || "#161616";
       const hitFontColor = isLight ? "#78350f" : "#fef3c7";
       const hitBorderColor = isLight ? "#b45309" : "#fef3c7";
       const schemaEdgeColor = isLight ? "#6366f1" : "#818cf8";
@@ -484,7 +484,7 @@ export function GraphPreviewPanel({
                 : schemaEdgeColor,
             size: e.isHit ? 11 : 10,
             strokeWidth: 3,
-            strokeColor: isLight ? "#ffffff" : "#0b1120",
+            strokeColor: surfaceColor,
             align: "top",
           },
         }));
@@ -502,7 +502,7 @@ export function GraphPreviewPanel({
             borderWidth: 1.5,
           },
           edges: {
-            color: { color: borderColor, highlight: "#5cc3f0" },
+            color: { color: borderColor, highlight: accentColor },
             font: { color: mutedColor, size: 10, strokeWidth: 0 },
             smooth: false,
           },
