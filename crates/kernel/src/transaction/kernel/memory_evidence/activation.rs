@@ -1838,6 +1838,24 @@ impl Kernel {
         Ok(progress)
     }
 
+    fn validate_scoped_cleanup_key(key: &[u8], prefix: &[u8], family: usize) -> KResult<()> {
+        let suffix = key
+            .strip_prefix(prefix)
+            .ok_or_else(|| KError::Codec("scoped cleanup key prefix mismatch".into()))?;
+        match family {
+            0 if suffix.len() == 16 => Ok(()),
+            0 => Err(KError::Codec("invalid reverse KOID key length".into())),
+            1 => decode_identity_key(identity_prefix_for(MemoryRecordClass::Evidence), key)
+                .map(|_| ()),
+            2 => decode_identity_key(identity_prefix_for(MemoryRecordClass::Receipt), key)
+                .map(|_| ()),
+            3 => decode_time_posting_key(key).map(|_| ()),
+            4 => decode_entity_posting_key(key).map(|_| ()),
+            5 => decode_posting_reverse_key(key).map(|_| ()),
+            _ => Err(KError::Codec("invalid scoped cleanup key family".into())),
+        }
+    }
+
     fn plan_scoped_cleanup_page(
         engine: &dyn StorageEngine,
         scope: &PersistedOwnerScope,
@@ -1858,6 +1876,16 @@ impl Kernel {
             ScopedCleanupCursor::decode(marker)?
         };
 
+        if cursor.generation != 0
+            && engine
+                .get(&encode_owner_generation_key(scope, cursor.generation))?
+                .is_some()
+                != cursor.registered
+        {
+            return Err(KError::Codec(
+                "scoped cleanup generation registration changed".into(),
+            ));
+        }
         if cursor.generation == 0 {
             let registry_prefix = encode_owner_generation_prefix(scope);
             let after = (cursor.registry_after != 0)
@@ -1908,26 +1936,17 @@ impl Kernel {
             for (family, prefix) in prefixes.enumerate().skip(cursor.family) {
                 let after = (family == cursor.family && !cursor.after.is_empty())
                     .then_some(cursor.after.as_slice());
-                if after.is_some_and(|key| !key.starts_with(&prefix)) {
-                    return Err(KError::Codec(
-                        "scoped cleanup cursor prefix mismatch".into(),
-                    ));
+                if let Some(after) = after {
+                    Self::validate_scoped_cleanup_key(after, &prefix, family)?;
                 }
                 let page = engine.scan_page(&prefix, after, SCOPED_CLEANUP_PAGE_ROWS)?;
                 if page.is_empty() {
                     continue;
                 }
                 for (key, value) in page {
-                    let suffix = key.strip_prefix(prefix.as_slice()).ok_or_else(|| {
-                        KError::Codec("scoped cleanup row prefix mismatch".into())
-                    })?;
-                    if family == 0 {
-                        if suffix.len() != 16 {
-                            return Err(KError::Codec("invalid reverse KOID key length".into()));
-                        }
-                        if decode_reverse_value(&value)?.scope != *scope {
-                            return Err(KError::Codec("reverse generation scope mismatch".into()));
-                        }
+                    Self::validate_scoped_cleanup_key(&key, &prefix, family)?;
+                    if family == 0 && decode_reverse_value(&value)?.scope != *scope {
+                        return Err(KError::Codec("reverse generation scope mismatch".into()));
                     }
                     batch.del(key);
                 }
