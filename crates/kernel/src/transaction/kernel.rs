@@ -2577,25 +2577,25 @@ impl Kernel {
         }
     }
 
-    /// The caller holds the writer lock. Keep readers out between the
-    /// durable commit and publication of its already prepared policy view.
-    fn write_with_auth(
+    /// The writer lock covers the predecessor check, local write, and outcome probe.
+    /// A returned acknowledgement error still requires the caller to publish the commit.
+    fn write_journal_batch(
         &self,
-        batch: &WriteBatch,
+        pipe: &Pipeline,
+        batch: &mut WriteBatch,
         changes: &BTreeMap<KOID, Option<KnowledgeObject>>,
     ) -> KResult<Option<KError>> {
         self.auth.read().unwrap().require_available()?;
-        if changes.is_empty() {
-            self.repo.write_batch(batch)?;
-            return Ok(None);
-        }
-        let loaded = AuthManager::load_replacing(&self.repo, changes)?;
-        let mut current = self.auth.write().unwrap();
-        let previous = self.repo.journal_bytes()?;
+        let loaded = if changes.is_empty() {
+            None
+        } else {
+            Some(AuthManager::load_replacing(&self.repo, changes, batch)?)
+        };
+        let previous = self.repo.journal_predecessor(pipe.seq, pipe.audit)?;
+        let current = loaded.as_ref().map(|_| self.auth.write().unwrap());
         let acknowledgement_error = match self.repo.write_batch(batch) {
             Ok(()) => None,
             Err(error) => {
-                // Synchronous replication can fail to acknowledge an already durable write.
                 match self
                     .repo
                     .batch_journal_committed(batch, previous.as_deref())
@@ -2603,17 +2603,20 @@ impl Kernel {
                     Ok(true) => Some(error),
                     Ok(false) => return Err(error),
                     Err(probe_error) => {
-                        current.mark_unavailable();
+                        let mut auth = current.unwrap_or_else(|| self.auth.write().unwrap());
+                        auth.mark_unavailable();
                         self.memory_auth_generation.fetch_add(1, Ordering::AcqRel);
                         return Err(KError::Store(format!(
-                            "authorization commit outcome is unknown: {probe_error}"
+                            "journal commit outcome is unknown: {probe_error}"
                         )));
                     }
                 }
             }
         };
-        current.install_loaded(loaded);
-        self.memory_auth_generation.fetch_add(1, Ordering::AcqRel);
+        if let (Some(mut auth), Some(loaded)) = (current, loaded) {
+            auth.install_loaded(loaded);
+            self.memory_auth_generation.fetch_add(1, Ordering::AcqRel);
+        }
         Ok(acknowledgement_error)
     }
 
@@ -2813,7 +2816,7 @@ impl Kernel {
             };
         let mut auth_changes = BTreeMap::new();
         self.stage_auth_change(&mut batch, &mut auth_changes, &ko, previous);
-        let write_res = self.write_with_auth(&batch, &auth_changes);
+        let write_res = self.write_journal_batch(pipe, &mut batch, &auth_changes);
         if staged_mem_dirty {
             let outcome = if write_res.is_ok() {
                 memory_evidence::DirtyPublication::Persisted
@@ -6337,7 +6340,7 @@ impl Kernel {
             }
             0
         };
-        let write_res = self.write_with_auth(&batch, &auth_changes);
+        let write_res = self.write_journal_batch(&pipe, &mut batch, &auth_changes);
         if mem_dirty_staged > 0 {
             let outcome = if write_res.is_ok() {
                 memory_evidence::DirtyPublication::Persisted
@@ -6927,7 +6930,7 @@ impl Kernel {
                     self.repo.delete_auth_head(&mut batch, koid);
                     auth_changes.insert(*koid, None);
                 }
-                let write_res = self.write_with_auth(&batch, &auth_changes);
+                let write_res = self.write_journal_batch(&pipe, &mut batch, &auth_changes);
                 if staged_mem_dirty {
                     let outcome = if write_res.is_ok() {
                         memory_evidence::DirtyPublication::Persisted
@@ -9074,7 +9077,6 @@ impl Kernel {
     /// carries KOID::ZERO); the admission itself is what is being audited.
     pub(crate) fn record_audit(&self, note: &str) -> KResult<()> {
         let mut pipe = self.pipe.lock().unwrap();
-        self.auth.read().unwrap().require_available()?;
         let commit_ts = self.hlc.now(self.clock.as_ref());
         let seq = pipe.seq + 1;
         let note_hash = sha256(note.as_bytes());
@@ -9113,12 +9115,13 @@ impl Kernel {
         self.repo.put_journal(&mut batch, seq, audit, commit_ts);
         // AG-32b: the watermark rides this batch too — every head advance.
         batch.put(USAGE_HEAD_KEY.to_vec(), usage_head(seq, commit_ts));
-        self.repo.write_batch(&batch)?;
+        let acknowledgement_error =
+            self.write_journal_batch(&pipe, &mut batch, &BTreeMap::new())?;
         pipe.seq = seq;
         pipe.audit = audit;
         pipe.prev_sig = audit_signature.unwrap_or([0u8; 64]);
         self.broadcast(&ke);
-        Ok(())
+        acknowledgement_error.map_or(Ok(()), Err)
     }
 
     /// M7a — submit a reasoning job (MRFC-0011 §6.10). Returns the handle

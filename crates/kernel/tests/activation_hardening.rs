@@ -1052,7 +1052,7 @@ fn writable_open_reconciles_missing_and_stale_auth_pointers() {
 
 #[test]
 fn policy_commit_with_failed_ack_publishes_or_fences_authorization() {
-    for probe_fails in [false, true] {
+    for (policy_change, probe_fails) in [(true, false), (true, true), (false, true)] {
         let (k, hooked, a) = open_hooked_kernel(false);
         k.append_memory_evidence(a.clone(), "seed", vec![ev_record("s", "e1", "ok", 1)])
             .unwrap();
@@ -1071,11 +1071,6 @@ fn policy_commit_with_failed_ack_publishes_or_fences_authorization() {
         let seq = k.journal_head().unwrap().0;
         hooked.fail_ack.store(true, Ordering::SeqCst);
         hooked.fail_ack_probe.store(probe_fails, Ordering::SeqCst);
-        let err = k
-            .remember(deny_policy_request("alice", "read", None))
-            .unwrap_err();
-        assert_eq!(k.journal_head().unwrap().0, seq + 1);
-        let read = k.get(a.clone(), &target).unwrap_err();
         let req = RememberRequest::create(
             a.clone(),
             Metadata {
@@ -1085,20 +1080,24 @@ fn policy_commit_with_failed_ack_publishes_or_fences_authorization() {
                 tags: vec![],
             },
         );
+        let lost_ack = if policy_change {
+            deny_policy_request("alice", "read", None)
+        } else {
+            req.clone()
+        };
+        let err = k.remember(lost_ack).unwrap_err();
+        assert_eq!(k.journal_head().unwrap().0, seq + 1);
+        let read = k.get(a.clone(), &target).unwrap_err();
         if probe_fails {
             assert!(
-                matches!(err, KError::Store(s) if s.starts_with("authorization commit outcome is unknown"))
+                matches!(err, KError::Store(s) if s.starts_with("journal commit outcome is unknown"))
             );
-            assert!(
-                matches!(read, KError::Store(s) if s == "authorization commit outcome is unknown")
-            );
+            assert!(matches!(read, KError::Store(s) if s == "journal commit outcome is unknown"));
             assert!(k.remember(req).is_err());
             let err = k.reason(&a, "aikoql:note", Default::default()).unwrap_err();
+            assert!(matches!(err, KError::Store(s) if s == "journal commit outcome is unknown"));
             assert!(
-                matches!(err, KError::Store(s) if s == "authorization commit outcome is unknown")
-            );
-            assert!(
-                matches!(k.catch_up(), Err(KError::Store(s)) if s == "authorization commit outcome is unknown")
+                matches!(k.catch_up(), Err(KError::Store(s)) if s == "journal commit outcome is unknown")
             );
             assert_eq!(k.journal_head().unwrap().0, seq + 1);
         } else {
@@ -1163,21 +1162,29 @@ fn authorization_review_journal_preserves_locally_committed_events_after_lost_ac
             matches!(err, KError::Store(s) if s == "injected replication acknowledgement failure"),
             "{operation}",
         );
+        if operation == "audit" {
+            assert!(k.jobs().unwrap().is_empty());
+        }
         let proof = k.prove_export().unwrap();
         let delta = if operation == "transaction" { 2 } else { 1 };
         assert_eq!(proof.journal_seq, previous.0 + delta, "{operation}");
-        let acknowledged_late = &proof.events[(previous.0 as usize)..];
-        assert_eq!(acknowledged_late.len() as u64, delta);
-        assert!(acknowledged_late.iter().all(|event| event.kind == expected));
-        assert_eq!(acknowledged_late[0].prev_audit_hash, previous.1);
-        let last = acknowledged_late.last().unwrap();
+        let committed_without_ack = &proof.events[(previous.0 as usize)..];
+        assert_eq!(committed_without_ack.len() as u64, delta);
+        assert!(committed_without_ack
+            .iter()
+            .all(|event| event.kind == expected));
+        assert_eq!(committed_without_ack[0].prev_audit_hash, previous.1);
+        assert!(committed_without_ack
+            .windows(2)
+            .all(|events| events[1].prev_audit_hash == events[0].audit_hash));
+        let last = committed_without_ack.last().unwrap();
 
         let policy = install_deny_policy(&k, "alice", "write", None);
         assert_eq!(policy.journal_seq, last.seq + 1, "{operation}");
         let events = k.prove_export().unwrap().events;
         assert_eq!(
             events[previous.0 as usize].audit_hash,
-            acknowledged_late[0].audit_hash
+            committed_without_ack[0].audit_hash
         );
         assert_eq!(events[(last.seq - 1) as usize].audit_hash, last.audit_hash);
         assert_eq!(
@@ -1189,7 +1196,7 @@ fn authorization_review_journal_preserves_locally_committed_events_after_lost_ac
 
 #[test]
 fn authorization_review_rejects_missing_and_stale_policy_pointers() {
-    for stale in [false, true] {
+    for damage_kind in ["missing pointer", "stale pointer", "missing manifest"] {
         let (k, hooked, alice) = open_hooked_kernel(false);
         let previous = install_deny_policy(&k, "bob", "write", None);
         let key = [b"auth/head/".as_slice(), previous.koid.as_bytes()].concat();
@@ -1201,10 +1208,11 @@ fn authorization_review_rejects_missing_and_stale_policy_pointers() {
         let journal = k.journal_head().unwrap();
 
         let mut damage = WriteBatch::new();
-        if stale {
-            damage.put(key, old_pin);
-        } else {
-            damage.del(key);
+        match damage_kind {
+            "missing pointer" => damage.del(key),
+            "stale pointer" => damage.put(key, old_pin),
+            "missing manifest" => damage.del(b"auth/head/".to_vec()),
+            _ => unreachable!(),
         }
         hooked.write_batch(&damage).unwrap();
 
@@ -1222,4 +1230,112 @@ fn authorization_review_rejects_missing_and_stale_policy_pointers() {
         assert!(matches!(err, KError::Store(s) if s == "authorization pin inventory mismatch"));
         assert_eq!(k.journal_head().unwrap(), journal);
     }
+}
+
+#[test]
+fn authorization_review_rejects_malformed_pins_and_invalid_pinned_objects() {
+    use aikoql_kernel::knowledge::codec::{decode_ko_wire, encode_ko_wire};
+
+    for damage_kind in ["key", "value", "type", "version"] {
+        let (k, hooked, alice) = open_hooked_kernel(false);
+        let policy = install_deny_policy(&k, "alice", "write", None);
+        let key = [b"auth/head/".as_slice(), policy.koid.as_bytes()].concat();
+        let pin = hooked.get(&key).unwrap().unwrap();
+        let journal = k.journal_head().unwrap();
+        let mut damage = WriteBatch::new();
+        match damage_kind {
+            "key" => damage.put(b"auth/head/bad".to_vec(), pin),
+            "value" => damage.put(key, vec![0]),
+            "type" | "version" => {
+                let key = [
+                    b"ko/".as_slice(),
+                    policy.koid.as_bytes(),
+                    &policy.commit_ts.to_be_bytes(),
+                ]
+                .concat();
+                let mut ko = decode_ko_wire(&hooked.get(&key).unwrap().unwrap()).unwrap();
+                if damage_kind == "type" {
+                    ko.metadata.type_name = "aikoql:note".into();
+                } else {
+                    ko.version += 1;
+                }
+                damage.put(key, encode_ko_wire(&ko));
+            }
+            _ => unreachable!(),
+        }
+        hooked.write_batch(&damage).unwrap();
+        let err = k
+            .append_memory_evidence(
+                alice,
+                "damaged-policy",
+                vec![ev_record("s", "e1", "blocked", 1)],
+            )
+            .unwrap_err();
+        match damage_kind {
+            "key" => {
+                assert!(matches!(err, KError::Codec(s) if s == "invalid authorization head key"))
+            }
+            "value" => assert!(
+                matches!(err, KError::Codec(s) if s == "invalid authorization head version")
+            ),
+            _ => assert!(
+                matches!(err, KError::Store(s) if s == "invalid authorization head version")
+            ),
+        }
+        assert_eq!(k.journal_head().unwrap(), journal);
+    }
+}
+
+#[test]
+fn authorization_review_bounds_retry_when_each_pinned_policy_is_erased() {
+    let (k, hooked, alice) = open_hooked_kernel(false);
+    let policy = Mutex::new(install_deny_policy(&k, "alice", "write", None));
+    let before = k.journal_head().unwrap().0;
+    let writer = k.clone_handle();
+    hooked.set_hook(b"auth/head/", move |_, _| {
+        let mut policy = policy.lock().unwrap();
+        writer.forget(
+            Subject::with_roles("root", &["admin"]),
+            &policy.koid,
+            ForgetMode::Erase,
+            None,
+            None,
+        )?;
+        *policy = install_deny_policy(&writer, "alice", "write", None);
+        Ok(())
+    });
+    let query = MemoryEvidenceQuery {
+        text: "policy churn".into(),
+        limit: 1,
+        ..Default::default()
+    };
+    let err = k
+        .search_memory_evidence_reference(alice.clone(), &query)
+        .unwrap_err();
+    hooked.clear_hook();
+    assert!(matches!(err, KError::Store(s) if s == "head points at missing version"));
+    assert_eq!(hooked.count(), 8);
+    assert_eq!(k.journal_head().unwrap().0, before + 16);
+    assert!(k.search_memory_evidence_reference(alice, &query).is_ok());
+}
+
+#[test]
+fn authorization_review_stale_writer_cannot_reuse_a_durable_predecessor() {
+    let store = Arc::new(MemoryEngine::new());
+    let clock = Arc::new(ManualClock::new(100_000));
+    let writer = Kernel::open(store.clone(), clock.clone(), 42).unwrap();
+    let stale = Kernel::open(store, clock, 43).unwrap();
+    let policy = install_deny_policy(&writer, "alice", "write", None);
+    let journal = writer.journal_head().unwrap();
+
+    let err = stale
+        .remember(deny_policy_request("bob", "write", None))
+        .unwrap_err();
+    assert!(matches!(err, KError::Store(s) if s == "journal does not match the writer's head"));
+    let proof = writer.prove_export().unwrap();
+    assert_eq!((proof.journal_seq, proof.head_audit_hash), journal);
+    let event = proof.events.last().unwrap();
+    assert_eq!(event.seq, policy.journal_seq);
+    assert_eq!(event.koid, policy.koid);
+    assert_eq!(event.audit_hash, journal.1);
 }

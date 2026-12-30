@@ -6,6 +6,7 @@
 
 use crate::knowledge::kom::*;
 use crate::storage::repository::KnowledgeRepository;
+use crate::storage::store::WriteBatch;
 use crate::transaction::kernel::Subject;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -397,6 +398,7 @@ impl AuthManager {
     pub(crate) fn load_replacing(
         repo: &KnowledgeRepository,
         changes: &BTreeMap<KOID, Option<KnowledgeObject>>,
+        batch: &mut WriteBatch,
     ) -> KResult<Self> {
         let objects = repo.authorization_objects()?;
         let mut heads: BTreeMap<_, _> = objects.iter().map(|ko| (ko.koid, ko)).collect();
@@ -407,6 +409,7 @@ impl AuthManager {
                 heads.remove(id);
             }
         }
+        repo.put_auth_manifest(batch, heads.values().copied());
         Ok(Self::from_objects(heads.into_values()))
     }
 
@@ -458,9 +461,7 @@ impl AuthManager {
 
     pub(crate) fn require_available(&self) -> KResult<()> {
         if self.unavailable {
-            return Err(KError::Store(
-                "authorization commit outcome is unknown".into(),
-            ));
+            return Err(KError::Store("journal commit outcome is unknown".into()));
         }
         Ok(())
     }

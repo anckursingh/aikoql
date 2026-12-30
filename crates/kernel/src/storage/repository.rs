@@ -315,6 +315,18 @@ fn encode_auth_pin(ko: &KnowledgeObject) -> Vec<u8> {
     [ko.version.to_be_bytes(), ko.commit_ts.to_be_bytes()].concat()
 }
 
+fn auth_inventory_digest(pins: impl IntoIterator<Item = (KOID, u64, u64)>) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+
+    let mut digest = Sha256::new();
+    for (id, version, ts) in pins {
+        digest.update(id.as_bytes());
+        digest.update(version.to_be_bytes());
+        digest.update(ts.to_be_bytes());
+    }
+    digest.finalize().into()
+}
+
 fn decode_head(b: &[u8]) -> KResult<(u64, u64, LifecycleState)> {
     let mut d = Dec::new(b);
     let v = d.u64()?;
@@ -1309,8 +1321,22 @@ impl KnowledgeRepository {
         batch.put(K_JOURNAL.to_vec(), encode_journal(seq, audit, last_ts));
     }
 
-    pub(crate) fn journal_bytes(&self) -> KResult<Option<Vec<u8>>> {
-        self.engine().get(K_JOURNAL)
+    pub(crate) fn journal_predecessor(
+        &self,
+        expected_seq: u64,
+        expected_audit: [u8; 32],
+    ) -> KResult<Option<Vec<u8>>> {
+        let row = self.engine().get(K_JOURNAL)?;
+        let (seq, audit, _) = match row.as_deref() {
+            Some(bytes) => decode_journal(bytes)?,
+            None => (0, [0; 32], 0),
+        };
+        if (seq, audit) != (expected_seq, expected_audit) {
+            return Err(KError::Store(
+                "journal does not match the writer's head".into(),
+            ));
+        }
+        Ok(row)
     }
 
     pub(crate) fn batch_journal_committed(
@@ -1324,16 +1350,14 @@ impl KnowledgeRepository {
             .rev()
             .find(|(key, _)| key == K_JOURNAL)
             .map(|(_, value)| value)
-            .ok_or_else(|| KError::Store("authorization commit lacks a journal row".into()))?;
-        let current = self.journal_bytes()?;
+            .ok_or_else(|| KError::Store("commit lacks a journal row".into()))?;
+        let current = self.engine().get(K_JOURNAL)?;
         if current.as_ref() == Some(expected) {
             Ok(true)
         } else if current.as_deref() == previous {
             Ok(false)
         } else {
-            Err(KError::Store(
-                "unexpected journal after authorization commit".into(),
-            ))
+            Err(KError::Store("unexpected journal after commit".into()))
         }
     }
 
@@ -1561,6 +1585,7 @@ impl KnowledgeRepository {
     pub(crate) fn prepare_auth_heads(&mut self) -> KResult<()> {
         let objects = self.authorization_objects()?;
         let mut current = BTreeMap::new();
+        current.insert(P_AUTH_HEAD.to_vec(), Self::auth_manifest(objects.iter()));
         for ko in objects {
             current.insert(Self::auth_head_key(&ko.koid), encode_auth_pin(&ko));
         }
@@ -1580,6 +1605,24 @@ impl KnowledgeRepository {
         }
         self.auth_heads_ready = true;
         Ok(())
+    }
+
+    fn auth_manifest<'a>(objects: impl IntoIterator<Item = &'a KnowledgeObject>) -> Vec<u8> {
+        auth_inventory_digest(
+            objects
+                .into_iter()
+                .map(|ko| (ko.koid, ko.version, ko.commit_ts)),
+        )
+        .to_vec()
+    }
+
+    pub(crate) fn put_auth_manifest<'a>(
+        &self,
+        batch: &mut WriteBatch,
+        objects: impl IntoIterator<Item = &'a KnowledgeObject>,
+    ) {
+        // The manifest sorts first and travels with the pointers in one scan and one commit.
+        batch.put(P_AUTH_HEAD.to_vec(), Self::auth_manifest(objects));
     }
 
     fn auth_head_key(koid: &KOID) -> Vec<u8> {
@@ -1647,7 +1690,18 @@ impl KnowledgeRepository {
         let mut rows = self.engine().scan(P_AUTH_HEAD)?;
         let mut failure = MISSING_HEAD_VERSION;
         for attempt in 1..=8 {
-            let pins = rows
+            let Some(((key, manifest), entries)) = rows.split_first() else {
+                return Err(KError::Store("authorization pin inventory mismatch".into()));
+            };
+            if key != P_AUTH_HEAD {
+                return Err(KError::Store("authorization pin inventory mismatch".into()));
+            }
+            if manifest.len() != 32 {
+                return Err(KError::Codec(
+                    "invalid authorization inventory digest".into(),
+                ));
+            }
+            let pins = entries
                 .iter()
                 .map(|(key, value)| {
                     let id = key
@@ -1663,6 +1717,11 @@ impl KnowledgeRepository {
                     ))
                 })
                 .collect::<KResult<Vec<_>>>()?;
+            let observed =
+                auth_inventory_digest(pins.iter().map(|&((id, ts), version)| (id, version, ts)));
+            if manifest.as_slice() != observed {
+                return Err(KError::Store("authorization pin inventory mismatch".into()));
+            }
             let keys: Vec<_> = pins.iter().map(|(key, _)| *key).collect();
             let versions = repo.get_object_versions_many(&keys)?;
             let mut objects = Vec::with_capacity(pins.len());
@@ -1682,7 +1741,7 @@ impl KnowledgeRepository {
                 }
                 objects.push(ko);
             }
-            if objects.len() == rows.len() {
+            if objects.len() == entries.len() {
                 return Ok(objects);
             }
             if attempt == 8 {
