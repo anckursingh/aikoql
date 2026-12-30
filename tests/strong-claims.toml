@@ -960,21 +960,15 @@ evidence = "active_index_new_event_performs_zero_canonical_scans"
 
 [[claim]]
 file = "crates/kernel/src/transaction/kernel/memory_evidence/activation.rs"
-line = 739
+line = 889
 text = "    /// **R12-02 Integrity Contract:** An `IdentityProbe::Miss` is authoritative in O(1)"
 evidence = "r12_02_deleted_active_forward_detected_by_verify_and_invalidated"
 
 [[claim]]
 file = "crates/kernel/src/transaction/kernel/memory_evidence/activation.rs"
-line = 1184
+line = 1342
 text = "    /// atomically only after the bounded sweep completes cleanly without errors."
 evidence = "r14_02_failed_unconfigured_recovery_preserves_obligation"
-
-[[claim]]
-file = "crates/kernel/src/transaction/kernel/memory_evidence/activation.rs"
-line = 1321
-text = "        // 4. Only retire mu/ markers if every bounded scan finished cleanly."
-evidence = "r13_03_erase_without_config_preserves_obligation_and_blocks_promotion"
 
 [[claim]]
 file = "crates/kernel/src/transaction/kernel/history_page.rs"

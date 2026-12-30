@@ -676,20 +676,25 @@ impl Kernel {
             }
         }
 
-        // R14-01: When live activation key is configured, enforce store-level mbd/ binding.
-        let stage_binding = if self.memory_scope_key.is_some() {
-            match super::activation::read_activation_binding(engine)? {
-                Some(binding) if !binding.matches_key(key_version, domain_key) => {
-                    return Err(invalid(
-                        "memory scope key does not match store activation binding",
-                    ));
-                }
-                Some(_) => false,
-                None => true,
+        // R15-01: Once a store is bound via mbd/, EVERY handle (including unconfigured handles)
+        // must respect that binding.
+        let existing_binding = super::activation::read_activation_binding(engine)?;
+        if let Some(binding) = existing_binding {
+            if !binding.matches_key(key_version, domain_key) {
+                return Err(invalid(
+                    "memory scope key does not match store activation binding",
+                ));
             }
-        } else {
-            false
-        };
+        }
+        // R15-01: A configured kernel must never build or persist a binding for a different key.
+        if let Some(cfg) = self.memory_scope_key.as_ref() {
+            if cfg.key_version() != key_version || cfg.key().as_slice() != domain_key {
+                return Err(invalid(
+                    "requested scope key differs from configured memory scope key",
+                ));
+            }
+        }
+        let stage_binding = self.memory_scope_key.is_some() && existing_binding.is_none();
 
         // Persist global high-water mark, owner generation entries (R12-01 + R14-03),
         // optional mbd/ binding (R14-01), and Build phase atomically.
@@ -702,13 +707,39 @@ impl Kernel {
                 vec![1],
             ));
         }
+        // R14-03: On first binding of a pre-gn/ store, register any older unregistered
+        // generations present in mr/ for this scope so historical erases discover them all.
+        if stage_binding {
+            let rev_prefix = super::identity::P_MEM_REVERSE;
+            let mut legacy_gens = std::collections::BTreeSet::new();
+            for (k, v) in engine.scan(rev_prefix)? {
+                if k.len() == rev_prefix.len() + 1 + 8 + 16 {
+                    if let Ok(rc) = decode_reverse_value(&v) {
+                        if rc.scope == scope {
+                            let gen = u64::from_be_bytes(
+                                k[rev_prefix.len() + 1..rev_prefix.len() + 9]
+                                    .try_into()
+                                    .unwrap(),
+                            );
+                            if gen > 0 && gen != next_gen {
+                                legacy_gens.insert(gen);
+                            }
+                        }
+                    }
+                }
+            }
+            for gen in legacy_gens {
+                init.puts.push((
+                    super::activation::encode_owner_generation_key(&scope, gen),
+                    vec![1],
+                ));
+            }
+            super::activation::stage_activation_binding(&mut init, key_version, domain_key);
+        }
         init.puts.push((
             super::activation::encode_owner_generation_key(&scope, next_gen),
             vec![1],
         ));
-        if stage_binding {
-            super::activation::stage_activation_binding(&mut init, key_version, domain_key);
-        }
         init.puts.push((
             encode_shadow_meta_key(&scope),
             encode_shadow_meta_value(&ShadowIndexMeta {
