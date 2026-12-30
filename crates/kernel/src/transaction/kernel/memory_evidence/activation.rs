@@ -20,7 +20,7 @@
 use super::identity::{
     decode_capacity_value, decode_identity_key, encode_capacity_key, encode_identity_key,
     encode_reverse_key, IndexPhase, MemoryRecordClass, OwnerCapacity, OwnerScope,
-    PersistedOwnerScope,
+    PersistedOwnerScope, IDENTITY_FORMAT_V1, P_MEM_REVERSE,
 };
 use super::identity_ops::{
     decode_forward_value, decode_reverse_value, identity_prefix_for, DeleteExpectation,
@@ -32,12 +32,20 @@ use super::postings::{
 };
 use super::shadow::{
     decode_hex_32, encode_shadow_meta_key, encode_shadow_meta_value, read_shadow_meta,
-    truncate_utf8_bytes, ShadowIndexMeta, MAX_DIRTY_REASON_BYTES, P_MEM_META,
+    scope_prefix, truncate_utf8_bytes, ShadowIndexMeta, MAX_DIRTY_REASON_BYTES, P_MEM_META,
 };
 use super::*;
 use crate::storage::store::WriteBatch;
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
+
+const SCOPED_CLEANUP_PAGE_ROWS: usize = 256;
+
+enum ScopedCleanupPage {
+    Absent,
+    Progress,
+    Finished,
+}
 
 /// Prefix for durable cleanup-pending markers written when an erase encounters
 /// unreadable `mm/` metadata (R11-02). Prevents the affected scope from regaining
@@ -1030,7 +1038,16 @@ impl Kernel {
 
     /// Validate a captured [`MemoryProjectionFence`] under `self.pipe`.
     pub(crate) fn check_projection_fence(&self, fence: &MemoryProjectionFence) -> KResult<()> {
-        let current = read_shadow_meta(self.repo.engine(), &fence.scope)?;
+        let engine = self.repo.engine();
+        if engine
+            .get(&encode_cleanup_pending_key(&fence.scope))?
+            .is_some()
+        {
+            return Err(KError::Retryable(
+                "memory identity projection changed".into(),
+            ));
+        }
+        let current = read_shadow_meta(engine, &fence.scope)?;
         validate_projection_fence(&current, fence)
     }
 
@@ -1174,6 +1191,10 @@ impl Kernel {
                 key_version,
                 owner_token,
             };
+            if engine.get(&encode_cleanup_pending_key(&scope))?.is_some() {
+                stage_owner_watermark(batch, &scope, final_seq);
+                continue;
+            }
             // read_shadow_meta returns Ok(default) when mm/ is absent; Err is a real
             // store/codec/key-version error — fail closed so Active cannot drift silently.
             let meta = read_shadow_meta(engine, &scope)?;
@@ -1728,77 +1749,128 @@ impl Kernel {
         })
     }
 
-    /// R12-04 / R13-01: Reconcile and clear a durable `mx/` cleanup-pending marker for `subject`.
-    /// Removes identity, capacity, and posting rows for every registered generation before
-    /// clearing the generation registry (`gn/`) and cleanup marker (`mx/`) atomically
-    /// under `self.pipe`. Preserves `mx/` and `gn/` on any storage or reverse-inventory error.
-    /// Returns `Ok(true)` if a pending marker was cleared, `Ok(false)` if none existed.
+    /// Reconcile a durable `mx/` marker, releasing the writer mutex between page commits.
+    /// Each successful page removes rows durably. The marker stays until every registered
+    /// generation and the legacy metadata generation have been drained.
+    /// Returns true if this call cleared the marker.
     pub fn reconcile_memory_identity_cleanup(&self, subject: &Subject) -> KResult<bool> {
         let cfg = self
             .memory_scope_key
             .as_ref()
             .ok_or_else(|| invalid("memory scope key is not configured"))?;
+        let scope = OwnerScope::from_subject(subject).derive_persisted(cfg.key_version, cfg.key());
+        loop {
+            match self.reconcile_memory_identity_cleanup_page(&scope)? {
+                ScopedCleanupPage::Absent => return Ok(false),
+                ScopedCleanupPage::Progress => {}
+                ScopedCleanupPage::Finished => return Ok(true),
+            }
+        }
+    }
+
+    fn reconcile_memory_identity_cleanup_page(
+        &self,
+        scope: &PersistedOwnerScope,
+    ) -> KResult<ScopedCleanupPage> {
         let _pipe = self.pipe.lock().unwrap();
         let engine = self.repo.engine();
-        let scope = OwnerScope::from_subject(subject).derive_persisted(cfg.key_version, cfg.key());
-        let mx_key = encode_cleanup_pending_key(&scope);
+        let mx_key = encode_cleanup_pending_key(scope);
         if engine.get(&mx_key)?.is_none() {
-            return Ok(false);
+            return Ok(ScopedCleanupPage::Absent);
         }
-        // R13-01: Only treat Codec errors as corrupt mm/; propagate genuine Store/IO errors.
-        let current_gen = match read_shadow_meta(engine, &scope) {
-            Ok(meta) => meta.generation,
-            Err(KError::Codec(_)) => 0,
-            Err(err) => return Err(err),
+
+        let registry_prefix = encode_owner_generation_prefix(scope);
+        let registration = engine
+            .scan_page(&registry_prefix, None, 1)?
+            .into_iter()
+            .next()
+            .map(|(key, _)| key);
+        let generation = if let Some(key) = &registration {
+            let bytes = key
+                .strip_prefix(registry_prefix.as_slice())
+                .and_then(|suffix| suffix.try_into().ok())
+                .ok_or_else(|| KError::Codec("invalid cleanup generation key".into()))?;
+            let generation = u64::from_be_bytes(bytes);
+            if generation == 0 {
+                return Err(KError::Codec("invalid zero cleanup generation".into()));
+            }
+            generation
+        } else {
+            // Recover registered generations even if their current metadata is corrupt.
+            match read_shadow_meta(engine, scope) {
+                Ok(meta) => meta.generation,
+                Err(KError::Codec(_)) => 0,
+                Err(err) => return Err(err),
+            }
         };
-        let generations = list_owner_generations(engine, &scope, current_gen)?;
-        let mut batch = WriteBatch::default();
-        for gen in generations {
-            // R13-01: Delete ALL reverse (mr/) records for this generation atomically before
-            // removing gn/ and mx/. Propagate errors so mx/ and gn/ stay intact on failure.
-            let (events, receipts) =
-                super::shadow::reverse_inventory_for_generation(engine, gen, &scope)?;
-            for koid in events.keys().chain(receipts.keys()) {
-                batch.dels.push(encode_reverse_key(gen, koid));
-            }
-            for prefix in [
-                identity_prefix_for(MemoryRecordClass::Evidence),
-                identity_prefix_for(MemoryRecordClass::Receipt),
-            ] {
-                let mut p = Vec::with_capacity(prefix.len() + 1 + 8 + 4 + 32);
-                p.extend_from_slice(prefix);
-                p.push(super::identity::IDENTITY_FORMAT_V1);
-                p.extend_from_slice(&gen.to_be_bytes());
-                p.extend_from_slice(&scope.key_version.to_be_bytes());
-                p.extend_from_slice(&scope.owner_token);
-                for (k, _) in engine.scan(&p)? {
-                    batch.dels.push(k);
+
+        let mut batch = WriteBatch::new();
+        if generation != 0 {
+            let reverse_prefix = [
+                P_MEM_REVERSE,
+                &[IDENTITY_FORMAT_V1],
+                &generation.to_be_bytes(),
+            ]
+            .concat();
+            let prefixes = [
+                reverse_prefix,
+                scope_prefix(
+                    identity_prefix_for(MemoryRecordClass::Evidence),
+                    generation,
+                    scope,
+                ),
+                scope_prefix(
+                    identity_prefix_for(MemoryRecordClass::Receipt),
+                    generation,
+                    scope,
+                ),
+            ]
+            .into_iter()
+            .chain(POSTING_PREFIXES.map(|family| posting_scope_prefix(family, generation, scope)));
+            for prefix in prefixes {
+                // Deletions themselves advance the scan. Empty pages are the only EOF signal.
+                let page = engine.scan_page(&prefix, None, SCOPED_CLEANUP_PAGE_ROWS)?;
+                if page.is_empty() {
+                    continue;
                 }
+                for (key, value) in page {
+                    if prefix.starts_with(P_MEM_REVERSE) {
+                        if key.len() != prefix.len() + 16 {
+                            return Err(KError::Codec("invalid reverse KOID key length".into()));
+                        }
+                        if decode_reverse_value(&value)?.scope != *scope {
+                            return Err(KError::Codec("reverse generation scope mismatch".into()));
+                        }
+                    }
+                    batch.del(key);
+                }
+                engine.write_batch(&batch)?;
+                return Ok(ScopedCleanupPage::Progress);
             }
+
             for class in [MemoryRecordClass::Evidence, MemoryRecordClass::Receipt] {
-                batch.dels.push(encode_capacity_key(gen, &scope, class));
+                batch.del(encode_capacity_key(generation, scope, class));
             }
-            for family in POSTING_PREFIXES {
-                for (key, _) in engine.scan(&posting_scope_prefix(family, gen, &scope))? {
-                    batch.dels.push(key);
-                }
-            }
-            batch.dels.push(encode_owner_generation_key(&scope, gen));
         }
-        batch.puts.push((
-            encode_shadow_meta_key(&scope),
+        if let Some(registration) = registration {
+            batch.del(registration);
+            engine.write_batch(&batch)?;
+            return Ok(ScopedCleanupPage::Progress);
+        }
+        batch.put(
+            encode_shadow_meta_key(scope),
             encode_shadow_meta_value(&ShadowIndexMeta {
                 generation: 0,
                 revision: 1,
                 phase: IndexPhase::Dirty,
-                key_version: cfg.key_version,
+                key_version: scope.key_version,
                 verified_at_head: 0,
                 dirty_reason: Some("cleanup reconciled; rebuild required".into()),
             })?,
-        ));
-        batch.dels.push(mx_key);
+        );
+        batch.del(mx_key);
         engine.write_batch(&batch)?;
-        Ok(true)
+        Ok(ScopedCleanupPage::Finished)
     }
 }
 
@@ -2933,6 +3005,33 @@ mod tests {
 
         drop(kernel);
         let kernel = open();
+        let other = Subject::new("other");
+        for (writer, event) in [(&owner, "between-pages"), (&other, "other-owner")] {
+            let append = kernel
+                .append_memory_evidence(writer.clone(), event, vec![rec("s1", event, "keep")])
+                .unwrap();
+            assert_eq!(append.inserted, 1);
+        }
+        let current = kernel.owned_memory(&owner, MEMORY_EVIDENCE_TYPE).unwrap();
+        assert_eq!(current.len(), 1);
+        let canonical = &current[0];
+        let identity = text_value(&canonical.extensions, KEY).unwrap();
+        let lookup = kernel
+            .lookup_memory_identity_with_fallback(
+                &owner,
+                MemoryRecordClass::Evidence,
+                identity,
+                1,
+                &KEY_V1,
+            )
+            .unwrap();
+        assert_eq!(lookup.koid, Some(canonical.koid));
+        assert!(lookup.fell_back);
+        assert!(engine
+            .get(&encode_reverse_key(second, &canonical.koid))
+            .unwrap()
+            .is_none());
+
         assert!(kernel.reconcile_memory_identity_cleanup(&owner).unwrap());
         assert!(!kernel.reconcile_memory_identity_cleanup(&owner).unwrap());
         for key in target_keys {

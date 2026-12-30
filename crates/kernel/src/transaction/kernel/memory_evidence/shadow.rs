@@ -373,7 +373,7 @@ pub fn stage_memory_identity_erase_with_ctx(
     ctx.delete_with_expectation(engine, &ko.koid, &DeleteExpectation::Indexed(expected))
 }
 
-fn scope_prefix(prefix: &[u8], generation: u64, scope: &PersistedOwnerScope) -> Vec<u8> {
+pub(super) fn scope_prefix(prefix: &[u8], generation: u64, scope: &PersistedOwnerScope) -> Vec<u8> {
     let mut out = Vec::with_capacity(prefix.len() + 1 + 8 + 4 + 32);
     out.extend_from_slice(prefix);
     out.push(IDENTITY_FORMAT_V1);
@@ -381,6 +381,19 @@ fn scope_prefix(prefix: &[u8], generation: u64, scope: &PersistedOwnerScope) -> 
     out.extend_from_slice(&scope.key_version.to_be_bytes());
     out.extend_from_slice(&scope.owner_token);
     out
+}
+
+fn require_no_scope_cleanup(
+    engine: &dyn StorageEngine,
+    scope: &PersistedOwnerScope,
+) -> KResult<()> {
+    if engine
+        .get(&super::activation::encode_cleanup_pending_key(scope))?
+        .is_some()
+    {
+        return Err(KError::Retryable("memory identity cleanup pending".into()));
+    }
+    Ok(())
 }
 
 fn write_shadow_meta(
@@ -658,6 +671,7 @@ impl Kernel {
         let lock_start = Instant::now();
         let engine = self.repo.engine();
         let scope = OwnerScope::from_subject(subject).derive_persisted(key_version, domain_key);
+        require_no_scope_cleanup(engine, &scope)?;
         // R9-06: Propagate actual metadata read/codec errors instead of silently resetting.
         let prev_meta = read_shadow_meta(engine, &scope)?;
         let prev_hw = read_global_gen_hw(engine)?;
@@ -808,6 +822,7 @@ impl Kernel {
         let _pipe = self.pipe.lock().unwrap();
         let phase3_start = Instant::now();
         let _ = head;
+        require_no_scope_cleanup(engine, &scope)?;
         let current = read_shadow_meta(engine, &scope)?;
         if current.generation != next_gen
             || current.revision != build_rev
@@ -896,6 +911,7 @@ impl Kernel {
     ) -> KResult<ShadowParityOutcome> {
         let engine = self.repo.engine();
         let scope = OwnerScope::from_subject(subject).derive_persisted(key_version, domain_key);
+        require_no_scope_cleanup(engine, &scope)?;
         let head_before = self.journal_head()?;
         let wm_before = super::activation::effective_owner_watermark(engine, &scope)?;
         let meta = read_shadow_meta(engine, &scope)?;
@@ -1005,6 +1021,7 @@ impl Kernel {
         // R9-05: Unified publication fence BEFORE interpreting codec-error, dirty, or success
         // results so a stale verifier can never mutate metadata for a newer snapshot.
         let _pipe = self.pipe.lock().unwrap();
+        require_no_scope_cleanup(engine, &scope)?;
         let current = read_shadow_meta(engine, &scope)?;
         let stale = self.journal_head()? != head_before
             || current.generation != meta.generation
@@ -1117,16 +1134,21 @@ impl Kernel {
     ) -> KResult<IdentityLookupResult> {
         let engine = self.repo.engine();
         let scope = OwnerScope::from_subject(subject).derive_persisted(key_version, domain_key);
-        let meta = match read_shadow_meta(engine, &scope) {
-            Ok(m) => m,
-            Err(_) => {
-                let found = self.canonical_identity_lookup(subject, class, identity)?;
-                return Ok(IdentityLookupResult {
-                    koid: found,
-                    used_index: false,
-                    fell_back: true,
-                });
-            }
+        let meta = if engine
+            .get(&super::activation::encode_cleanup_pending_key(&scope))?
+            .is_none()
+        {
+            read_shadow_meta(engine, &scope).ok()
+        } else {
+            None
+        };
+        let Some(meta) = meta else {
+            let found = self.canonical_identity_lookup(subject, class, identity)?;
+            return Ok(IdentityLookupResult {
+                koid: found,
+                used_index: false,
+                fell_back: true,
+            });
         };
         let usable = matches!(
             meta.phase,

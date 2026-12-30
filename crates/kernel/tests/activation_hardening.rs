@@ -781,6 +781,41 @@ fn r2_01_same_batch_replay_during_concurrent_erase_is_idempotent() {
 }
 
 #[test]
+fn captured_indexed_replay_survives_scoped_cleanup() {
+    let (kernel, store, owner) = open_hooked_kernel(true);
+    let records = vec![ev_record("source", "original", "keep this", 10)];
+    let original = kernel
+        .append_memory_evidence(owner.clone(), "replay", records.clone())
+        .unwrap();
+    promote_active(&kernel, &owner);
+    let metadata = store.scan(b"mm/").unwrap();
+    assert_eq!(metadata.len(), 1);
+    let scope = metadata[0].0.strip_prefix(b"mm/\x01").unwrap();
+    assert_eq!(scope.len(), 36);
+    let marker = [b"mx/".as_slice(), scope].concat();
+
+    let cleaner = kernel.clone_handle();
+    let subject = owner.clone();
+    store.set_hook(b"auth/head/", move |count, engine| {
+        if count == 1 {
+            let mut fixture = WriteBatch::new();
+            fixture.put(marker.clone(), vec![1]);
+            engine.write_batch(&fixture)?;
+            assert!(cleaner.reconcile_memory_identity_cleanup(&subject)?);
+        }
+        Ok(())
+    });
+    let head = kernel.journal_head().unwrap();
+    let replayed = kernel
+        .append_memory_evidence(owner, "replay", records)
+        .unwrap();
+    assert_eq!(replayed.inserted, original.inserted);
+    assert_eq!(replayed.deduplicated, original.deduplicated);
+    assert_eq!(kernel.journal_head().unwrap(), head);
+    assert!(kernel.memory_identity_metrics().fence_retries > 0);
+}
+
+#[test]
 fn erased_policy_during_auth_load_retries_the_snapshot() {
     for active in [false, true] {
         let (k, hooked, a) = open_hooked_kernel(active);

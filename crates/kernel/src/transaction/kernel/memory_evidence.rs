@@ -414,6 +414,18 @@ impl Kernel {
                         self.memory_batch_result(&subject, &batch_key, &batch_digest)?
                     }
                 };
+                if let Some(fence) = fence.filter(|_| replayed.is_none()) {
+                    let _pipe = self.pipe.lock().unwrap();
+                    match self.check_projection_fence(&fence) {
+                        Err(KError::Retryable(s)) if s == "memory identity projection changed" => {
+                            self.memory_identity_metrics
+                                .fence_retries
+                                .fetch_add(1, Ordering::Relaxed);
+                            continue;
+                        }
+                        result => result?,
+                    }
+                }
                 return replayed.ok_or_else(|| invalid("memory batch no longer available"));
             };
             let guard = || {
