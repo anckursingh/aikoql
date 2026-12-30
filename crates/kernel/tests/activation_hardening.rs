@@ -781,7 +781,7 @@ fn erased_policy_during_auth_load_retries_the_snapshot() {
         if active {
             promote_active(&k, &a);
         }
-        let policy = install_deny_policy(&k, "alice", "write", None);
+        let policy = install_deny_policy(&k, "alice", "*", None);
         let writer = k.clone_handle();
         hooked.set_hook(b"auth/head/", move |n, _| {
             if n == 1 {
@@ -796,12 +796,27 @@ fn erased_policy_during_auth_load_retries_the_snapshot() {
             Ok(())
         });
 
+        // A hit loads authorization before the writer lock on the indexed path.
+        let before = k.memory_identity_metrics();
         let written = k
-            .append_memory_evidence(a, "after-erase", vec![ev_record("s", "e2", "accepted", 2)])
+            .append_memory_evidence(
+                a,
+                "after-erase",
+                vec![
+                    ev_record("s", "e1", "ok", 1),
+                    ev_record("s", "e2", "accepted", 2),
+                ],
+            )
             .unwrap();
         hooked.clear_hook();
         assert_eq!(written.inserted, 1);
+        assert_eq!(written.deduplicated, 1);
         assert!(hooked.count() >= 2);
+        if active {
+            let after = k.memory_identity_metrics();
+            assert!(after.indexed_probes > before.indexed_probes);
+            assert_eq!(after.canonical_scans, before.canonical_scans);
+        }
     }
 }
 
