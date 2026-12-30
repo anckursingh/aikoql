@@ -1273,10 +1273,7 @@ impl Kernel {
             // R14-01: Pre-binding store where mm/ metadata exists under another key/scope:
             // record a durable mu/ obligation instead of silently returning Ok(false).
             if !engine.scan_page(b"mm/", None, 1)?.is_empty() {
-                batch.puts.push((
-                    encode_unconfigured_erase_key(&head.koid),
-                    final_seq.to_be_bytes().to_vec(),
-                ));
+                stage_mu_once(batch, &head.koid, final_seq);
             }
             return Ok(false);
         }
@@ -3446,12 +3443,13 @@ mod tests {
 
     #[test]
     fn r17_02_failed_recovery_page_commit_preserves_cursor_and_recovers() {
-        struct FailNextWriteBatch {
+        struct FailOnDeleteKey {
             inner: Arc<MemoryEngine>,
-            fail_next: std::sync::atomic::AtomicBool,
+            armed: std::sync::Mutex<Option<Vec<u8>>>,
+            hit: std::sync::atomic::AtomicBool,
         }
 
-        impl crate::storage::store::StorageEngine for FailNextWriteBatch {
+        impl crate::storage::store::StorageEngine for FailOnDeleteKey {
             fn get(&self, key: &[u8]) -> KResult<Option<Vec<u8>>> {
                 self.inner.get(key)
             }
@@ -3459,9 +3457,20 @@ mod tests {
                 self.inner.scan(prefix)
             }
             fn write_batch(&self, batch: &WriteBatch) -> KResult<()> {
-                if self.fail_next.swap(false, Ordering::SeqCst) {
+                let mut armed = self.armed.lock().unwrap();
+                if armed.as_ref().is_some_and(|key| batch.dels.contains(key)) {
+                    assert!(
+                        batch
+                            .puts
+                            .iter()
+                            .any(|(k, _)| k.as_slice() == RECOVERY_CURSOR_KEY),
+                        "failed batch must be an intermediate page that both deletes the target and advances mup/"
+                    );
+                    armed.take();
+                    self.hit.store(true, Ordering::SeqCst);
                     return Err(KError::Store("injected recovery page failure".into()));
                 }
+                drop(armed);
                 self.inner.write_batch(batch)
             }
             fn scan_from(&self, prefix: &[u8], start: &[u8]) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
@@ -3478,9 +3487,10 @@ mod tests {
         }
 
         let inner = Arc::new(MemoryEngine::new());
-        let faulty = Arc::new(FailNextWriteBatch {
+        let faulty = Arc::new(FailOnDeleteKey {
             inner: inner.clone(),
-            fail_next: std::sync::atomic::AtomicBool::new(false),
+            armed: std::sync::Mutex::new(None),
+            hit: std::sync::atomic::AtomicBool::new(false),
         });
         let a = alice();
         let k_cfg = Kernel::open(faulty.clone(), Arc::new(ManualClock::new(10_000)), 11)
@@ -3530,29 +3540,38 @@ mod tests {
             max_rows: 1,
         };
 
-        // First recovery page (max_rows = 1) establishes durable mup/ cursor.
-        let p1 = k_cfg
-            .reconcile_unconfigured_memory_erases(page_budget)
-            .unwrap();
-        assert!(p1.has_more);
-        let cursor_before = inner
-            .get(RECOVERY_CURSOR_KEY)
-            .unwrap()
-            .expect("durable recovery cursor must be persisted after partial page");
+        // Arm failure specifically for the intermediate page batch that deletes rev_key.
+        *faulty.armed.lock().unwrap() = Some(rev_key.clone());
+        let mut cursor_before_fail = None;
+        let mut saw_error = false;
+        for _ in 0..16 {
+            let prev_cursor = inner.get(RECOVERY_CURSOR_KEY).unwrap();
+            match k_cfg.reconcile_unconfigured_memory_erases(page_budget) {
+                Ok(r) => {
+                    assert!(
+                        r.has_more,
+                        "expected failure before recovery completed without hitting target deletion batch"
+                    );
+                }
+                Err(err) => {
+                    assert!(matches!(err, KError::Store(_)));
+                    cursor_before_fail = prev_cursor;
+                    saw_error = true;
+                    break;
+                }
+            }
+        }
+        assert!(saw_error);
+        assert!(faulty.hit.load(Ordering::SeqCst));
+        let cursor_before_fail = cursor_before_fail
+            .expect("durable recovery cursor must already exist before the failed deletion page");
 
-        // Inject failure on the next intermediate recovery page commit.
-        faulty.fail_next.store(true, Ordering::SeqCst);
-        let err = k_cfg
-            .reconcile_unconfigured_memory_erases(page_budget)
-            .unwrap_err();
-        assert!(matches!(err, KError::Store(_)));
-
-        // Cursor bytes, mu/ obligation, and physical derived rows must all be preserved.
+        // Cursor bytes, mu/ obligation, and physical target rev/fwd rows must all be preserved.
         let cursor_after_fail = inner
             .get(RECOVERY_CURSOR_KEY)
             .unwrap()
-            .expect("recovery cursor must survive failed page commit");
-        assert_eq!(cursor_after_fail, cursor_before);
+            .expect("recovery cursor must survive failed deletion page commit");
+        assert_eq!(cursor_after_fail, cursor_before_fail);
         assert!(inner.get(&mu_key).unwrap().is_some());
         assert!(inner.get(&rev_key).unwrap().is_some());
         assert!(inner.get(&fwd_key).unwrap().is_some());
