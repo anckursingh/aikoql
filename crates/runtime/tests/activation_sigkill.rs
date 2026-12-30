@@ -167,8 +167,9 @@ fn wait_for_marker(rx: &mpsc::Receiver<String>, child: &mut Child, expected: &st
                 panic!("timed out waiting for child marker {expected:?} after {WAIT_TIMEOUT:?}");
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
+                let _ = child.kill();
                 let status = child.wait().ok();
-                panic!("child exited ({status:?}) before emitting {expected:?}");
+                panic!("child exited or closed stdout ({status:?}) before emitting {expected:?}");
             }
         }
     }
@@ -302,6 +303,30 @@ fn sigkill_during_active_append_preserves_index_parity() {
             .unwrap_or_else(|e| panic!("acknowledged event {ev} ({expected_koid}) lost: {e:?}"));
         assert_eq!(got.koid, *expected_koid);
     }
+
+    // R2-01: Replay an existing live batch BEFORE calling verify_memory_identity_shadow
+    // so we prove recovered Active authority works directly without re-verification repair.
+    let before_replay = k.memory_identity_metrics();
+    let head_before_replay = k.journal_head().unwrap();
+    let live_replay = k
+        .append_memory_evidence(
+            a.clone(),
+            "live-b-5",
+            vec![rec("s1", "live-5", "live payload 5", 1005)],
+        )
+        .unwrap();
+    let after_replay = k.memory_identity_metrics();
+    assert_eq!(live_replay.inserted, 1);
+    assert_eq!(live_replay.deduplicated, 0);
+    assert_eq!(k.journal_head().unwrap(), head_before_replay);
+    assert!(
+        after_replay.indexed_probes > before_replay.indexed_probes,
+        "pre-verify live replay must probe the recovered Active index"
+    );
+    assert_eq!(
+        after_replay.canonical_scans, before_replay.canonical_scans,
+        "pre-verify live replay must perform zero canonical scans"
+    );
 
     // Now verify full canonical-vs-indexed parity.
     let ver = k.verify_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
@@ -457,6 +482,48 @@ fn sigkill_with_pending_mu_and_mup_recovers_completely() {
     let mut total_completed = 0usize;
     let mut pages = 0usize;
     let mut saw_cursor_advance = false;
+    let decode_cursor_pos = |raw: &[u8]| -> (u8, Vec<u8>) {
+        assert!(raw.len() >= 6, "mup/ cursor too short");
+        assert_eq!(raw[0], 1, "unexpected mup/ cursor format version");
+        let phase = raw[1];
+        let key_len = u32::from_be_bytes(raw[2..6].try_into().unwrap()) as usize;
+        assert!(raw.len() >= 6 + key_len, "mup/ cursor truncated key");
+        (phase, raw[6..6 + key_len].to_vec())
+    };
+    let assert_physically_erased = |kk: &Kernel, eng: &AikoqlStorageEngineV2, label: &str| {
+        assert!(
+            !kk.has_pending_memory_erases().unwrap(),
+            "{label}: mu/ must be cleared"
+        );
+        assert!(
+            eng.get(b"mup/").unwrap().is_none(),
+            "{label}: mup/ must be cleared"
+        );
+        assert!(
+            matches!(kk.get(a.clone(), &target_koid), Err(KError::NotFound(_))),
+            "{label}: erased target must return NotFound before rebuild"
+        );
+        let mr_rows = eng.scan(b"mr/").unwrap();
+        assert!(
+            mr_rows
+                .iter()
+                .all(|(key, _)| !key.ends_with(target_koid.as_bytes())),
+            "{label}: no mr/ reverse entry for erased target may survive recovery"
+        );
+        assert_eq!(
+            mr_rows.len(),
+            8,
+            "{label}: all 7 surviving evidence + 1 batch receipt reverse entries must remain intact before rebuild"
+        );
+        for fk in &saved_fwd_keys {
+            assert!(
+                eng.get(fk).unwrap().is_none(),
+                "{label}: target me/ forward entry must be physically removed before rebuild"
+            );
+        }
+    };
+
+    let saved_pos = decode_cursor_pos(&saved_cursor);
     for _ in 0..100 {
         pages += 1;
         let report = k
@@ -471,9 +538,10 @@ fn sigkill_with_pending_mu_and_mup_recovers_completely() {
                 .get(b"mup/")
                 .unwrap()
                 .expect("mup/ cursor must remain present while has_more is true");
-            assert_ne!(
-                next_cursor, saved_cursor,
-                "first resumed recovery page must advance past the persisted cursor"
+            let next_pos = decode_cursor_pos(&next_cursor);
+            assert!(
+                next_pos > saved_pos,
+                "first resumed recovery page must strictly advance (phase, last_key): saved={saved_pos:?}, next={next_pos:?}"
             );
             saw_cursor_advance = true;
         }
@@ -492,36 +560,13 @@ fn sigkill_with_pending_mu_and_mup_recovers_completely() {
     );
 
     // R1-02: Verify physical removal of mu/, mup/, mr/, and me/ BEFORE rebuilding!
-    assert!(!k.has_pending_memory_erases().unwrap());
-    assert!(engine.get(b"mup/").unwrap().is_none());
-    assert!(
-        matches!(k.get(a.clone(), &target_koid), Err(KError::NotFound(_))),
-        "erased target must return NotFound before rebuild"
-    );
-    let mr_rows = engine.scan(b"mr/").unwrap();
-    assert!(
-        mr_rows
-            .iter()
-            .all(|(key, _)| !key.ends_with(target_koid.as_bytes())),
-        "no mr/ reverse entry for erased target may survive recovery"
-    );
-    assert_eq!(
-        mr_rows.len(),
-        8,
-        "all 7 surviving evidence + 1 batch receipt reverse entries must remain intact before rebuild"
-    );
-    for fk in &saved_fwd_keys {
-        assert!(
-            engine.get(fk).unwrap().is_none(),
-            "target me/ forward entry must be physically removed before rebuild"
-        );
-    }
+    assert_physically_erased(&k, &engine, "post-recovery");
 
-    // Final clean reopen + rebuild + parity verification (7 surviving records).
+    // R2-02: Final clean reopen -> repeat physical removal assertions BEFORE rebuilding.
     drop(k);
     drop(engine);
-    let (reopened, _engine) = open_v2(dir.path(), true, 50_000);
-    assert!(!reopened.has_pending_memory_erases().unwrap());
+    let (reopened, reopened_engine) = open_v2(dir.path(), true, 50_000);
+    assert_physically_erased(&reopened, &reopened_engine, "final-reopen");
     reopened
         .build_memory_identity_shadow(&a, 1, &KEY_V1)
         .unwrap();
