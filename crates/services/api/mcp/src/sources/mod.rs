@@ -10,6 +10,7 @@ pub(crate) mod ontology;
 pub(crate) mod p2_live;
 pub(crate) mod proposals;
 pub(crate) mod reconcile;
+pub(crate) mod reconcile_store;
 pub(crate) mod registry;
 #[cfg(test)]
 mod registry_tests;
