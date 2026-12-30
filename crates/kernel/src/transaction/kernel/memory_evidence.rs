@@ -321,6 +321,22 @@ impl Kernel {
         self.repo.memory_evidence_written(id)
     }
 
+    fn retry_changed_memory_projection(
+        &self,
+        fence: &activation::MemoryProjectionFence,
+    ) -> KResult<bool> {
+        let _pipe = self.pipe.lock().unwrap();
+        match self.check_projection_fence(fence) {
+            Err(KError::Retryable(message)) if message == "memory identity projection changed" => {
+                self.memory_identity_metrics
+                    .fence_retries
+                    .fetch_add(1, Ordering::Relaxed);
+                Ok(true)
+            }
+            result => result.map(|_| false),
+        }
+    }
+
     /// Append one atomic batch. Explicit event identities survive independent retries;
     /// anonymous observations remain distinct across batches and ordinals.
     pub fn append_memory_evidence(
@@ -384,6 +400,14 @@ impl Kernel {
                         force_canonical = true;
                         continue;
                     }
+                    Err(KError::InvalidObject(message))
+                        if message == "owner memory capacity exceeded" =>
+                    {
+                        if self.retry_changed_memory_projection(fence)? {
+                            continue;
+                        }
+                        return Err(KError::InvalidObject(message));
+                    }
                     Err(err) => return Err(err),
                 },
             };
@@ -415,15 +439,8 @@ impl Kernel {
                     }
                 };
                 if let Some(fence) = fence.filter(|_| replayed.is_none()) {
-                    let _pipe = self.pipe.lock().unwrap();
-                    match self.check_projection_fence(&fence) {
-                        Err(KError::Retryable(s)) if s == "memory identity projection changed" => {
-                            self.memory_identity_metrics
-                                .fence_retries
-                                .fetch_add(1, Ordering::Relaxed);
-                            continue;
-                        }
-                        result => result?,
+                    if self.retry_changed_memory_projection(&fence)? {
+                        continue;
                     }
                 }
                 return replayed.ok_or_else(|| invalid("memory batch no longer available"));

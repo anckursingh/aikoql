@@ -408,7 +408,7 @@ fn scoped_cleanup_resumes_on_disk_after_a_durable_page_loses_its_ack() {
     };
     let (kernel, store) = open();
     assert!(store.scan(b"mr/").unwrap().is_empty());
-    assert!(store.get(&marker).unwrap().is_some());
+    assert_eq!(store.get(&marker).unwrap().unwrap()[0], 2);
     assert!(store.get(&target_keys[0]).unwrap().is_some());
     assert!(kernel.reconcile_memory_identity_cleanup(&owner).unwrap());
     drop(kernel);

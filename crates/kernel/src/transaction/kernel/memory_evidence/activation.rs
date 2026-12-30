@@ -31,8 +31,9 @@ use super::postings::{
     posting_scope_prefix, POSTING_PREFIXES, P_MEM_ENTITY, P_MEM_POSTING_REV, P_MEM_TIME,
 };
 use super::shadow::{
-    decode_hex_32, encode_shadow_meta_key, encode_shadow_meta_value, read_shadow_meta,
-    scope_prefix, truncate_utf8_bytes, ShadowIndexMeta, MAX_DIRTY_REASON_BYTES, P_MEM_META,
+    decode_hex_32, encode_global_gen_hw_key, encode_shadow_meta_key, encode_shadow_meta_value,
+    read_shadow_meta, scope_prefix, truncate_utf8_bytes, ShadowIndexMeta, MAX_DIRTY_REASON_BYTES,
+    P_MEM_META,
 };
 use super::*;
 use crate::storage::store::WriteBatch;
@@ -45,6 +46,47 @@ enum ScopedCleanupPage {
     Absent,
     Progress,
     Finished,
+}
+
+// Version 1 markers have no cursor. Version 2 stores progress in the marker itself.
+#[derive(Default, serde::Deserialize, serde::Serialize)]
+struct ScopedCleanupCursor {
+    registry_after: u64,
+    legacy_generation: u64,
+    generation: u64,
+    registered: bool,
+    family: usize,
+    after: Vec<u8>,
+}
+
+impl ScopedCleanupCursor {
+    fn decode(raw: &[u8]) -> KResult<Self> {
+        let payload = raw
+            .strip_prefix(&[2])
+            .ok_or_else(|| KError::Codec("unknown scoped cleanup cursor format".into()))?;
+        let cursor: Self = serde_json::from_slice(payload)
+            .map_err(|err| KError::Codec(format!("invalid scoped cleanup cursor: {err}")))?;
+        if cursor.family >= 6
+            || (cursor.generation == 0
+                && (cursor.registered || cursor.family != 0 || !cursor.after.is_empty()))
+            || (cursor.generation != 0 && cursor.after.is_empty())
+            || (cursor.registered && cursor.generation <= cursor.registry_after)
+            || (!cursor.registered
+                && cursor.generation != 0
+                && cursor.generation != cursor.legacy_generation)
+        {
+            return Err(KError::Codec("inconsistent scoped cleanup cursor".into()));
+        }
+        Ok(cursor)
+    }
+
+    fn encode(&self) -> KResult<Vec<u8>> {
+        let mut raw = vec![2];
+        serde_json::to_writer(&mut raw, self).map_err(|err| {
+            KError::Codec(format!("could not encode scoped cleanup cursor: {err}"))
+        })?;
+        Ok(raw)
+    }
 }
 
 /// Prefix for durable cleanup-pending markers written when an erase encounters
@@ -1400,6 +1442,11 @@ impl Kernel {
             owner: head.security.owner.clone(),
         }
         .derive_persisted(cfg.key_version, cfg.key());
+        if engine.get(&encode_cleanup_pending_key(&scope))?.is_some() {
+            stage_mu_once(batch, &head.koid, final_seq);
+            stage_owner_watermark(batch, &scope, final_seq);
+            return Ok(false);
+        }
         // Until postings have generation-local maintenance, derived rows can
         // outlive their metadata or locator. Queue key-independent cleanup.
         for family in POSTING_PREFIXES {
@@ -1772,39 +1819,70 @@ impl Kernel {
         &self,
         scope: &PersistedOwnerScope,
     ) -> KResult<ScopedCleanupPage> {
-        let _pipe = self.pipe.lock().unwrap();
         let engine = self.repo.engine();
         let mx_key = encode_cleanup_pending_key(scope);
-        if engine.get(&mx_key)?.is_none() {
+        let hw_key = encode_global_gen_hw_key();
+        let high_water = engine.get(&hw_key)?;
+        let Some(marker) = engine.get(&mx_key)? else {
             return Ok(ScopedCleanupPage::Absent);
+        };
+        let planned = Self::plan_scoped_cleanup_page(engine, scope, &mx_key, &marker);
+        let _pipe = self.pipe.lock().unwrap();
+        // Another cleanup may have advanced the marker. The generation high-water
+        // also fences an old plan if cleanup completed and the scope was rebuilt.
+        if engine.get(&mx_key)?.as_ref() != Some(&marker) || engine.get(&hw_key)? != high_water {
+            return Ok(ScopedCleanupPage::Progress);
         }
+        let (batch, progress) = planned?;
+        engine.write_batch(&batch)?;
+        Ok(progress)
+    }
 
-        let registry_prefix = encode_owner_generation_prefix(scope);
-        let registration = engine
-            .scan_page(&registry_prefix, None, 1)?
-            .into_iter()
-            .next()
-            .map(|(key, _)| key);
-        let generation = if let Some(key) = &registration {
-            let bytes = key
-                .strip_prefix(registry_prefix.as_slice())
-                .and_then(|suffix| suffix.try_into().ok())
-                .ok_or_else(|| KError::Codec("invalid cleanup generation key".into()))?;
-            let generation = u64::from_be_bytes(bytes);
-            if generation == 0 {
-                return Err(KError::Codec("invalid zero cleanup generation".into()));
-            }
-            generation
-        } else {
-            // Recover registered generations even if their current metadata is corrupt.
-            match read_shadow_meta(engine, scope) {
+    fn plan_scoped_cleanup_page(
+        engine: &dyn StorageEngine,
+        scope: &PersistedOwnerScope,
+        mx_key: &[u8],
+        marker: &[u8],
+    ) -> KResult<(WriteBatch, ScopedCleanupPage)> {
+        let mut cursor = if marker == [1] {
+            let legacy_generation = match read_shadow_meta(engine, scope) {
                 Ok(meta) => meta.generation,
                 Err(KError::Codec(_)) => 0,
                 Err(err) => return Err(err),
+            };
+            ScopedCleanupCursor {
+                legacy_generation,
+                ..Default::default()
             }
+        } else {
+            ScopedCleanupCursor::decode(marker)?
         };
 
+        if cursor.generation == 0 {
+            let registry_prefix = encode_owner_generation_prefix(scope);
+            let after = (cursor.registry_after != 0)
+                .then(|| encode_owner_generation_key(scope, cursor.registry_after));
+            let registration = engine
+                .scan_page(&registry_prefix, after.as_deref(), 1)?
+                .into_iter()
+                .next();
+            if let Some((key, _)) = registration {
+                let bytes = key
+                    .strip_prefix(registry_prefix.as_slice())
+                    .and_then(|suffix| suffix.try_into().ok())
+                    .ok_or_else(|| KError::Codec("invalid cleanup generation key".into()))?;
+                cursor.generation = u64::from_be_bytes(bytes);
+                if cursor.generation <= cursor.registry_after {
+                    return Err(KError::Codec("invalid cleanup generation order".into()));
+                }
+                cursor.registered = true;
+            } else {
+                cursor.generation = cursor.legacy_generation;
+            }
+        }
+
         let mut batch = WriteBatch::new();
+        let generation = cursor.generation;
         if generation != 0 {
             let reverse_prefix = [
                 P_MEM_REVERSE,
@@ -1827,15 +1905,24 @@ impl Kernel {
             ]
             .into_iter()
             .chain(POSTING_PREFIXES.map(|family| posting_scope_prefix(family, generation, scope)));
-            for prefix in prefixes {
-                // Deletions themselves advance the scan. Empty pages are the only EOF signal.
-                let page = engine.scan_page(&prefix, None, SCOPED_CLEANUP_PAGE_ROWS)?;
+            for (family, prefix) in prefixes.enumerate().skip(cursor.family) {
+                let after = (family == cursor.family && !cursor.after.is_empty())
+                    .then_some(cursor.after.as_slice());
+                if after.is_some_and(|key| !key.starts_with(&prefix)) {
+                    return Err(KError::Codec(
+                        "scoped cleanup cursor prefix mismatch".into(),
+                    ));
+                }
+                let page = engine.scan_page(&prefix, after, SCOPED_CLEANUP_PAGE_ROWS)?;
                 if page.is_empty() {
                     continue;
                 }
                 for (key, value) in page {
-                    if prefix.starts_with(P_MEM_REVERSE) {
-                        if key.len() != prefix.len() + 16 {
+                    let suffix = key.strip_prefix(prefix.as_slice()).ok_or_else(|| {
+                        KError::Codec("scoped cleanup row prefix mismatch".into())
+                    })?;
+                    if family == 0 {
+                        if suffix.len() != 16 {
                             return Err(KError::Codec("invalid reverse KOID key length".into()));
                         }
                         if decode_reverse_value(&value)?.scope != *scope {
@@ -1844,18 +1931,28 @@ impl Kernel {
                     }
                     batch.del(key);
                 }
-                engine.write_batch(&batch)?;
-                return Ok(ScopedCleanupPage::Progress);
+                cursor.family = family;
+                cursor.after = batch.dels.last().unwrap().clone();
+                batch.put(mx_key.to_vec(), cursor.encode()?);
+                return Ok((batch, ScopedCleanupPage::Progress));
             }
-
             for class in [MemoryRecordClass::Evidence, MemoryRecordClass::Receipt] {
                 batch.del(encode_capacity_key(generation, scope, class));
             }
         }
-        if let Some(registration) = registration {
-            batch.del(registration);
-            engine.write_batch(&batch)?;
-            return Ok(ScopedCleanupPage::Progress);
+        if cursor.registered {
+            batch.del(encode_owner_generation_key(scope, generation));
+            let next = ScopedCleanupCursor {
+                registry_after: generation,
+                legacy_generation: if cursor.legacy_generation == generation {
+                    0
+                } else {
+                    cursor.legacy_generation
+                },
+                ..Default::default()
+            };
+            batch.put(mx_key.to_vec(), next.encode()?);
+            return Ok((batch, ScopedCleanupPage::Progress));
         }
         batch.put(
             encode_shadow_meta_key(scope),
@@ -1868,9 +1965,8 @@ impl Kernel {
                 dirty_reason: Some("cleanup reconciled; rebuild required".into()),
             })?,
         );
-        batch.del(mx_key);
-        engine.write_batch(&batch)?;
-        Ok(ScopedCleanupPage::Finished)
+        batch.del(mx_key.to_vec());
+        Ok((batch, ScopedCleanupPage::Finished))
     }
 }
 
@@ -2867,6 +2963,7 @@ mod tests {
             watch: AtomicBool,
             fail_entity_page: AtomicBool,
             posting_batches: AtomicUsize,
+            time_starts: std::sync::Mutex<std::collections::BTreeSet<Vec<u8>>>,
         }
 
         impl StorageEngine for MeteredCleanup {
@@ -2899,6 +2996,15 @@ mod tests {
                 after: Option<&[u8]>,
                 limit: usize,
             ) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
+                if self.watch.load(Ordering::SeqCst)
+                    && prefix.starts_with(P_MEM_TIME)
+                    && after.is_none()
+                {
+                    assert!(
+                        self.time_starts.lock().unwrap().insert(prefix.to_vec()),
+                        "cleanup restarted a chronological range"
+                    );
+                }
                 self.inner.scan_page(prefix, after, limit.min(97))
             }
 
