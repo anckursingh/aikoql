@@ -210,14 +210,17 @@ fn active_concurrent_appends_replays_and_erases_preserve_parity() {
     assert_eq!(inserted, 31);
     assert_eq!(deduped, 11);
 
-    // Conflicting replay of the shared event must still fail loudly with InvalidObject.
+    // Conflicting replay of the shared event must still fail loudly with the exact conflict error (R2-03).
     let tampered = ev_record("src-conc", "shared-ev", "TAMPERED content", 500);
     let err = k
         .append_memory_evidence(a.clone(), "conflict-batch", vec![tampered])
         .unwrap_err();
     assert!(
-        matches!(err, KError::InvalidObject(_)),
-        "expected InvalidObject for conflicting replay, got: {err:?}"
+        matches!(
+            &err,
+            KError::InvalidObject(s) if s == "event identity already used with different content"
+        ),
+        "expected exact conflict error, got: {err:?}"
     );
 
     // None of the erased victims may be served (must return NotFound).
@@ -477,5 +480,291 @@ fn active_1k_append_avoids_canonical_scans_vs_canonical_baseline() {
         active_probes,
         (BATCHES * (BATCH_SIZE + 1)) as u64,
         "Active 1k append must probe exactly 1 batch receipt + BATCH_SIZE events per batch (R1-05)"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// R2-01 / R2-02: Deterministic AuthManager::load torn-read & retry regression tests
+// ---------------------------------------------------------------------------
+
+use aikoql_kernel::knowledge::kom::KResult;
+use aikoql_kernel::storage::store::{StorageEngine, WriteBatch};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Mutex;
+
+type ScanHook = Arc<dyn Fn(usize, &MemoryEngine) -> Result<(), KError> + Send + Sync>;
+
+/// Deterministic `StorageEngine` wrapper that fires a hook on `scan(b"head/")`
+/// (the exact enumeration step inside `AuthManager::load`).
+struct HeadScanHookEngine {
+    inner: Arc<MemoryEngine>,
+    head_scans: AtomicUsize,
+    in_hook: AtomicBool,
+    on_head_scan: Mutex<Option<ScanHook>>,
+}
+
+impl HeadScanHookEngine {
+    fn new(inner: Arc<MemoryEngine>) -> Self {
+        Self {
+            inner,
+            head_scans: AtomicUsize::new(0),
+            in_hook: AtomicBool::new(false),
+            on_head_scan: Mutex::new(None),
+        }
+    }
+
+    fn set_hook(
+        &self,
+        hook: impl Fn(usize, &MemoryEngine) -> Result<(), KError> + Send + Sync + 'static,
+    ) {
+        *self.on_head_scan.lock().unwrap() = Some(Arc::new(hook));
+    }
+
+    fn clear_hook(&self) {
+        *self.on_head_scan.lock().unwrap() = None;
+    }
+
+    fn reset_count(&self) {
+        self.head_scans.store(0, Ordering::SeqCst);
+    }
+
+    fn count(&self) -> usize {
+        self.head_scans.load(Ordering::SeqCst)
+    }
+}
+
+impl StorageEngine for HeadScanHookEngine {
+    fn get(&self, key: &[u8]) -> KResult<Option<Vec<u8>>> {
+        self.inner.get(key)
+    }
+
+    fn scan(&self, prefix: &[u8]) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
+        if prefix == b"head/" {
+            let res = self.inner.scan(prefix)?;
+            let hook = self.on_head_scan.lock().unwrap().clone();
+            if let Some(hook) = hook {
+                if !self.in_hook.swap(true, Ordering::SeqCst) {
+                    let n = self.head_scans.fetch_add(1, Ordering::SeqCst) + 1;
+                    let r = hook(n, &self.inner);
+                    self.in_hook.store(false, Ordering::SeqCst);
+                    r?;
+                }
+            }
+            return Ok(res);
+        }
+        self.inner.scan(prefix)
+    }
+
+    fn write_batch(&self, batch: &WriteBatch) -> KResult<()> {
+        self.inner.write_batch(batch)
+    }
+
+    fn scan_from(&self, prefix: &[u8], start: &[u8]) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
+        self.inner.scan_from(prefix, start)
+    }
+
+    fn scan_page(
+        &self,
+        prefix: &[u8],
+        after: Option<&[u8]>,
+        limit: usize,
+    ) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
+        self.inner.scan_page(prefix, after, limit)
+    }
+}
+
+fn open_hooked_kernel(active: bool) -> (Kernel, Arc<HeadScanHookEngine>, Subject) {
+    let inner = Arc::new(MemoryEngine::new());
+    let hooked = Arc::new(HeadScanHookEngine::new(inner));
+    let k = Kernel::open(hooked.clone(), Arc::new(ManualClock::new(100_000)), 41).unwrap();
+    let k = if active {
+        k.with_memory_scope_key(MemoryScopeKeyConfig::new(1, KEY_V1).unwrap())
+    } else {
+        k
+    };
+    (k, hooked, alice())
+}
+
+#[test]
+fn r2_01_concurrent_erase_during_auth_load_retries_and_matches_modes() {
+    for active in [false, true] {
+        let (k, hooked, a) = open_hooked_kernel(active);
+        k.append_memory_evidence(
+            a.clone(),
+            "seed",
+            vec![
+                ev_record("s", "keep", "keep me", 10),
+                ev_record("s", "erase-me", "erase me", 20),
+            ],
+        )
+        .unwrap();
+        if active {
+            promote_active(&k, &a);
+        }
+
+        // Advance journal head atomically on the FIRST head/ scan and simulate
+        // the exact torn-read error emitted by AuthManager::load when ForgetMode::Erase
+        // removes an unrelated object version between scan_heads() and get_object_version().
+        let k_bg = k.clone_handle();
+        let a_bg = a.clone();
+        hooked.reset_count();
+        hooked.set_hook(move |n, _engine| {
+            if n == 1 {
+                let mut req = RememberRequest::create(
+                    a_bg.clone(),
+                    Metadata {
+                        type_name: "aikoql:note".into(),
+                        tenant: a_bg.tenant.clone(),
+                        schema_version: 1,
+                        tags: vec![],
+                    },
+                );
+                req.properties
+                    .insert("label".into(), Value::Text("concurrent-write".into()));
+                k_bg.remember(req)?;
+                return Err(KError::Store("head points at missing version".into()));
+            }
+            Ok(())
+        });
+
+        let res = k
+            .append_memory_evidence(
+                a.clone(),
+                "after-torn-read",
+                vec![
+                    ev_record("s", "keep", "keep me", 10),
+                    ev_record("s", "new-ev", "new payload", 30),
+                ],
+            )
+            .expect("torn AuthManager::load with advancing journal head must retry and succeed");
+        hooked.clear_hook();
+        assert_eq!(res.inserted, 1);
+        assert_eq!(res.deduplicated, 1);
+        assert!(
+            hooked.count() >= 2,
+            "mode active={active} must have exercised retry path (head_scans={})",
+            hooked.count()
+        );
+    }
+}
+
+#[test]
+fn r2_01_same_batch_replay_during_concurrent_erase_is_idempotent() {
+    for active in [false, true] {
+        let (k, hooked, a) = open_hooked_kernel(active);
+        let batch = vec![ev_record("s", "dup-1", "deterministic payload", 10)];
+        let first = k
+            .append_memory_evidence(a.clone(), "same-batch", batch.clone())
+            .unwrap();
+        assert_eq!(first.inserted, 1);
+        if active {
+            promote_active(&k, &a);
+        }
+
+        let k_bg = k.clone_handle();
+        let a_bg = a.clone();
+        hooked.reset_count();
+        hooked.set_hook(move |n, _engine| {
+            if n == 1 {
+                let mut req = RememberRequest::create(
+                    a_bg.clone(),
+                    Metadata {
+                        type_name: "aikoql:note".into(),
+                        tenant: a_bg.tenant.clone(),
+                        schema_version: 1,
+                        tags: vec![],
+                    },
+                );
+                req.properties
+                    .insert("label".into(), Value::Text("concurrent-erase".into()));
+                k_bg.remember(req)?;
+                return Err(KError::Store("head points at missing version".into()));
+            }
+            Ok(())
+        });
+
+        let replay = k
+            .append_memory_evidence(a.clone(), "same-batch", batch)
+            .expect("same-batch replay during torn AuthManager::load must succeed idempotently");
+        hooked.clear_hook();
+        // Same-batch replay returns the immutable receipt from the first execution.
+        assert_eq!(replay.inserted, first.inserted);
+        assert_eq!(replay.deduplicated, first.deduplicated);
+        assert!(hooked.count() >= 2);
+    }
+}
+
+#[test]
+fn r2_01_missing_version_unchanged_journal_and_unrelated_errors_fail_immediately() {
+    // 1. Missing version with UNCHANGED journal head MUST fail immediately without retry.
+    let (k, hooked, a) = open_hooked_kernel(true);
+    k.append_memory_evidence(a.clone(), "seed", vec![ev_record("s", "e1", "ok", 1)])
+        .unwrap();
+    promote_active(&k, &a);
+
+    hooked.reset_count();
+    hooked.set_hook(|_n, _engine| Err(KError::Store("head points at missing version".into())));
+    let err = k
+        .append_memory_evidence(a.clone(), "b2", vec![ev_record("s", "e2", "fail", 2)])
+        .unwrap_err();
+    hooked.clear_hook();
+    assert!(
+        matches!(&err, KError::Store(s) if s == "head points at missing version"),
+        "expected immediate MISSING_HEAD_VERSION error, got: {err:?}"
+    );
+    assert_eq!(hooked.count(), 1, "unchanged journal head must NOT retry");
+
+    // 2. Unrelated storage error MUST fail immediately without retry.
+    hooked.reset_count();
+    hooked.set_hook(|_n, _engine| Err(KError::Store("unrelated disk io error".into())));
+    let err = k
+        .append_memory_evidence(a.clone(), "b3", vec![ev_record("s", "e3", "fail", 3)])
+        .unwrap_err();
+    hooked.clear_hook();
+    assert!(
+        matches!(&err, KError::Store(s) if s == "unrelated disk io error"),
+        "expected immediate unrelated Store error, got: {err:?}"
+    );
+    assert_eq!(hooked.count(), 1, "unrelated storage error must NOT retry");
+}
+
+#[test]
+fn r2_02_repeated_missing_version_exhausts_budget_and_preserves_original_error() {
+    let (k, hooked, a) = open_hooked_kernel(false);
+    k.append_memory_evidence(a.clone(), "seed", vec![ev_record("s", "e1", "ok", 1)])
+        .unwrap();
+
+    let k_bg = k.clone_handle();
+    let a_bg = a.clone();
+    hooked.reset_count();
+    hooked.set_hook(move |n, _engine| {
+        let mut req = RememberRequest::create(
+            a_bg.clone(),
+            Metadata {
+                type_name: "aikoql:note".into(),
+                tenant: a_bg.tenant.clone(),
+                schema_version: 1,
+                tags: vec![],
+            },
+        );
+        req.properties
+            .insert("label".into(), Value::Text(format!("tick-{n}")));
+        k_bg.remember(req)?;
+        Err(KError::Store("head points at missing version".into()))
+    });
+
+    let err = k
+        .append_memory_evidence(a.clone(), "exhaust", vec![ev_record("s", "e2", "nope", 2)])
+        .unwrap_err();
+    hooked.clear_hook();
+
+    assert!(
+        matches!(&err, KError::Store(s) if s == "head points at missing version"),
+        "retry exhaustion MUST preserve original KError::Store, got: {err:?}"
+    );
+    assert_eq!(
+        hooked.count(),
+        8,
+        "must exhaust exactly MAX_ATTEMPTS = 8 before returning original error"
     );
 }
