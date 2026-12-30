@@ -90,23 +90,27 @@ No async suspension anywhere in `transaction/kernel.rs` or
 `transaction/kernel/txn.rs` — the pipe lock is a std Mutex held across
 validation and batch publication (grep-pinned by tx000).
 
-## Authorization commits
+## Journal acknowledgements and authorization
+
+Handles for a writable store share the commit pipeline through `Kernel::clone_handle`.
+All journal writers verify the durable predecessor under the writer lock. If
+replication fails to acknowledge a local write, the kernel checks the exact
+stored journal row. It advances the live journal and publishes the committed
+events when the batch landed, then returns the acknowledgement error. An
+indeterminate outcome fences journal writes and authorization until restart.
 
 On writable open, the kernel reconciles an authorization-only index against
-canonical role and policy heads. A primary reload scans that index once to pin
-the exact object versions. If an erase removes a pinned version, the loader
-retries only when the index changed. A missing version under the same index
-view is a storage error.
+canonical role and policy heads. A primary reload scans the authorization pins
+and their inventory digest together. It verifies the complete pin set before
+reading the exact object versions. If an erase removes a pinned version, the
+loader retries only when the index view changed. A stable mismatch is a
+storage error.
 
-Policy and role changes update their index entries with the object and journal
-in the same storage batch. The kernel prepares the next authorization view
-before committing and installs it under the authorization lock after the batch
-is locally durable. If a replication acknowledgement fails after local commit,
-the kernel checks the exact stored journal row. It publishes the committed view
-while returning the acknowledgement error. If it cannot determine the outcome,
-authorization-dependent operations fail closed until restart. Standbys use
-journal-fenced canonical reads so they can follow a primary that predates the
-index.
+Policy and role changes update the pins and digest in the same batch as the
+object and journal. The kernel prepares the next authorization view before
+committing and installs it under the authorization lock after the batch is
+locally durable. Standbys use journal-fenced canonical reads so they can
+follow a primary that predates the index.
 
 ## Metrics
 

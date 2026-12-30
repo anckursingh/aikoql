@@ -183,6 +183,12 @@ Answer each item for the change, with the test that pins the answer:
    re-read that exact version for the caller while applying current-head access revocations.
    Apply authorization, decryption, then masking on every scan and history path, including
    streaming scans and the public unpaged history method.
+   When an index determines authorization, verify its complete inventory at the same snapshot
+   before trusting the entries. Test an omitted pointer and a pointer to a still-valid older
+   version, and ensure a later policy write cannot publish a view built from either.
+   Every journal writer must reconcile a failed acknowledgement after local durability before
+   accepting another write. Inject the failure through ordinary writes, transactions, erasure,
+   and audit-only admission, then verify the next event's sequence and predecessor hash.
 8. **Error classification.** Can a failed lookup or a permission error silently become a different
    action (skip, fallback, retry, default)? When a new guard also matches an older invalid record,
    keep the documented error precedence; run the previous-release record tests. If an operation
