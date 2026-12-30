@@ -56,7 +56,7 @@ use std::time::Instant;
 pub const P_MEM_META: &[u8] = b"mm/";
 pub const P_MEM_GEN_HW: &[u8] = b"mg/";
 pub const SHADOW_META_FORMAT_V2: u8 = 2;
-const MAX_DIRTY_REASON_BYTES: usize = 512;
+pub(super) const MAX_DIRTY_REASON_BYTES: usize = 512;
 
 /// Persisted lifecycle state for an owner's derived memory identity index (`mm/`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -112,7 +112,7 @@ impl ShadowParityOutcome {
 }
 
 /// Truncate a UTF-8 string strictly on a char boundary so its byte length is `<= max_bytes`.
-fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> String {
+pub(super) fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> String {
     if s.len() <= max_bytes {
         return s.to_owned();
     }
@@ -385,7 +385,7 @@ fn write_shadow_meta(
     engine.write_batch(&batch)
 }
 
-fn read_shadow_meta(
+pub(super) fn read_shadow_meta(
     engine: &dyn StorageEngine,
     scope: &PersistedOwnerScope,
 ) -> KResult<ShadowIndexMeta> {

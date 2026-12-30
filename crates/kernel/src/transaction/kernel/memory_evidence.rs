@@ -3,6 +3,7 @@ use super::*;
 use crate::knowledge::evidence::Evidence;
 use crate::knowledge::scoring::cosine;
 use sha2::{Digest, Sha256};
+mod activation;
 mod assessment;
 mod backfill;
 mod context;
@@ -11,6 +12,7 @@ mod identity_ops;
 mod postings;
 mod scope;
 mod shadow;
+pub use activation::{MemoryIdentityMetrics, MemoryIdentityMetricsSnapshot, MemoryScopeKeyConfig};
 pub use assessment::{
     MemoryAssessmentPolicy, MemoryAssessmentQuery, MemoryAssessmentReference,
     MemoryAssessmentResult, MemoryCalibration, MemoryScoredEvidence, MemoryVerdict,
