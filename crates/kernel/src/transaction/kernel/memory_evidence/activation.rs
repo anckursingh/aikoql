@@ -3350,6 +3350,42 @@ mod tests {
     }
 
     #[test]
+    fn erasing_posting_only_orphans_queues_key_independent_cleanup() {
+        for configured in [false, true] {
+            let (k, store) = kernel_with_key();
+            let owner = alice();
+            k.append_memory_evidence(owner.clone(), "orphan", vec![rec("s1", "e1", "memory")])
+                .unwrap();
+            let target = k.owned_memory(&owner, MEMORY_EVIDENCE_TYPE).unwrap()[0].koid;
+            let scope = OwnerScope::from_subject(&owner).derive_persisted(1, &KEY_V1);
+            let posting = super::super::postings::encode_posting_reverse_key(1, &scope, &target);
+            let mut fixtures = WriteBatch::default();
+            stage_activation_binding(&mut fixtures, 1, &KEY_V1);
+            fixtures.puts.push((posting.clone(), vec![]));
+            store.write_batch(&fixtures).unwrap();
+            assert!(store.scan(b"mm/").unwrap().is_empty());
+
+            let eraser = if configured {
+                k
+            } else {
+                Kernel::open(store.clone(), Arc::new(ManualClock::new(20_000)), 11).unwrap()
+            };
+            eraser
+                .forget(&owner, &target, ForgetMode::Erase, None, None)
+                .unwrap();
+            assert!(eraser.has_pending_memory_erases().unwrap());
+            assert_eq!(
+                eraser
+                    .reconcile_unconfigured_memory_erases(EraseRecoveryBudget::default())
+                    .unwrap()
+                    .completed,
+                1
+            );
+            assert!(store.get(&posting).unwrap().is_none());
+        }
+    }
+
+    #[test]
     fn r15_04_recovery_makes_progress_with_one_row_budget_and_restart() {
         let store = Arc::new(MemoryEngine::new());
         let a = alice();
