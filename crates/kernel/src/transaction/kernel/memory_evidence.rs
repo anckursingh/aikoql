@@ -340,8 +340,16 @@ impl Kernel {
         let batch_digest = digest(&serde_json::json!(fingerprints));
         let batch_key = digest(&serde_json::json!([1, batch_id]));
         let mut force_canonical = false;
-        for _ in 0..8 {
+        const MAX_ATTEMPTS: usize = 8;
+        for attempt in 0..MAX_ATTEMPTS {
             let head = self.journal_head()?;
+            let retry_missing = |err: &KError| -> KResult<bool> {
+                Ok(
+                    matches!(err, KError::Store(s) if s == crate::security::auth::MISSING_HEAD_VERSION)
+                        && attempt + 1 < MAX_ATTEMPTS
+                        && self.journal_head()? != head,
+                )
+            };
             let strategy = if force_canonical {
                 activation::MemoryInventoryStrategy::Canonical
             } else {
@@ -352,13 +360,17 @@ impl Kernel {
                 activation::MemoryInventoryStrategy::Canonical => None,
             };
             let prepared = match &strategy {
-                activation::MemoryInventoryStrategy::Canonical => self.prepare_memory_batch(
+                activation::MemoryInventoryStrategy::Canonical => match self.prepare_memory_batch(
                     &subject,
                     &batch_key,
                     &batch_digest,
                     &records,
                     &fingerprints,
-                )?,
+                ) {
+                    Ok(p) => p,
+                    Err(err) if retry_missing(&err)? => continue,
+                    Err(err) => return Err(err),
+                },
                 activation::MemoryInventoryStrategy::Indexed {
                     fence,
                     evidence_capacity,
@@ -381,6 +393,7 @@ impl Kernel {
                         force_canonical = true;
                         continue;
                     }
+                    Err(err) if retry_missing(&err)? => continue,
                     Err(err) => return Err(err),
                 },
             };
@@ -404,11 +417,16 @@ impl Kernel {
                                 force_canonical = true;
                                 continue;
                             }
+                            Err(err) if retry_missing(&err)? => continue,
                             Err(err) => return Err(err),
                         }
                     }
                     activation::MemoryInventoryStrategy::Canonical => {
-                        self.memory_batch_result(&subject, &batch_key, &batch_digest)?
+                        match self.memory_batch_result(&subject, &batch_key, &batch_digest) {
+                            Ok(r) => r,
+                            Err(err) if retry_missing(&err)? => continue,
+                            Err(err) => return Err(err),
+                        }
                     }
                 };
                 return replayed.ok_or_else(|| invalid("memory batch no longer available"));
