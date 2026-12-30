@@ -676,14 +676,39 @@ impl Kernel {
             }
         }
 
-        // Persist global high-water mark, owner generation entry (R12-01), and Build phase atomically.
+        // R14-01: When live activation key is configured, enforce store-level mbd/ binding.
+        let stage_binding = if self.memory_scope_key.is_some() {
+            match super::activation::read_activation_binding(engine)? {
+                Some(binding) if !binding.matches_key(key_version, domain_key) => {
+                    return Err(invalid(
+                        "memory scope key does not match store activation binding",
+                    ));
+                }
+                Some(_) => false,
+                None => true,
+            }
+        } else {
+            false
+        };
+
+        // Persist global high-water mark, owner generation entries (R12-01 + R14-03),
+        // optional mbd/ binding (R14-01), and Build phase atomically.
         let mut init = WriteBatch::default();
         init.puts
             .push((encode_global_gen_hw_key(), encode_gen_hw_value(next_gen)));
+        if prev_meta.generation > 0 {
+            init.puts.push((
+                super::activation::encode_owner_generation_key(&scope, prev_meta.generation),
+                vec![1],
+            ));
+        }
         init.puts.push((
             super::activation::encode_owner_generation_key(&scope, next_gen),
             vec![1],
         ));
+        if stage_binding {
+            super::activation::stage_activation_binding(&mut init, key_version, domain_key);
+        }
         init.puts.push((
             encode_shadow_meta_key(&scope),
             encode_shadow_meta_value(&ShadowIndexMeta {

@@ -14,7 +14,10 @@ mod postings_ops;
 mod scope;
 mod shadow;
 pub(crate) use activation::{DirtyPublication, PendingIdentityContribution};
-pub use activation::{MemoryIdentityMetrics, MemoryIdentityMetricsSnapshot, MemoryScopeKeyConfig};
+pub use activation::{
+    EraseRecoveryBudget, EraseRecoveryReport, MemoryIdentityMetrics, MemoryIdentityMetricsSnapshot,
+    MemoryScopeKeyConfig,
+};
 pub use assessment::{
     MemoryAssessmentPolicy, MemoryAssessmentQuery, MemoryAssessmentReference,
     MemoryAssessmentResult, MemoryCalibration, MemoryScoredEvidence, MemoryVerdict,
