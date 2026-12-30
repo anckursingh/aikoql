@@ -423,9 +423,9 @@ impl AuthManager {
                 if let Some(target) = text_prop(&ko.properties, "target_type") {
                     auth.policies
                         .insert(target, parse_acl_rules(&ko.properties, "rules"));
-                } else if let Some(rule) = property_rule(&ko) {
+                } else if let Some(rule) = property_rule(ko) {
                     property_rules.push(rule);
-                } else if let Some(rule) = deny_rule(&ko) {
+                } else if let Some(rule) = deny_rule(ko) {
                     auth.denies.push(rule);
                 }
             }

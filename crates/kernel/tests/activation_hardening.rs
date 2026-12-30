@@ -1076,6 +1076,13 @@ fn policy_commit_with_failed_ack_publishes_or_fences_authorization() {
                 matches!(read, KError::Store(s) if s == "authorization commit outcome is unknown")
             );
             assert!(k.remember(req).is_err());
+            let err = k.reason(&a, "aikoql:note", Default::default()).unwrap_err();
+            assert!(
+                matches!(err, KError::Store(s) if s == "authorization commit outcome is unknown")
+            );
+            assert!(
+                matches!(k.catch_up(), Err(KError::Store(s)) if s == "authorization commit outcome is unknown")
+            );
             assert_eq!(k.journal_head().unwrap().0, seq + 1);
         } else {
             assert!(

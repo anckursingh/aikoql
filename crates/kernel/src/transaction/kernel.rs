@@ -1237,6 +1237,7 @@ impl Kernel {
         let schemas = load_schemas(&self.repo)?;
         {
             let mut current = self.auth.write().unwrap();
+            current.require_available()?;
             current.install_loaded(auth);
             self.memory_auth_generation.fetch_add(1, Ordering::AcqRel);
         }
@@ -2590,11 +2591,15 @@ impl Kernel {
         }
         let loaded = AuthManager::load_replacing(&self.repo, changes)?;
         let mut current = self.auth.write().unwrap();
+        let previous = self.repo.journal_bytes()?;
         let acknowledgement_error = match self.repo.write_batch(batch) {
             Ok(()) => None,
             Err(error) => {
                 // Synchronous replication can fail to acknowledge an already durable write.
-                match self.repo.batch_journal_is_current(batch) {
+                match self
+                    .repo
+                    .batch_journal_committed(batch, previous.as_deref())
+                {
                     Ok(true) => Some(error),
                     Ok(false) => return Err(error),
                     Err(probe_error) => {
@@ -9069,6 +9074,7 @@ impl Kernel {
     /// carries KOID::ZERO); the admission itself is what is being audited.
     pub(crate) fn record_audit(&self, note: &str) -> KResult<()> {
         let mut pipe = self.pipe.lock().unwrap();
+        self.auth.read().unwrap().require_available()?;
         let commit_ts = self.hlc.now(self.clock.as_ref());
         let seq = pipe.seq + 1;
         let note_hash = sha256(note.as_bytes());

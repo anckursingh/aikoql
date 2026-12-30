@@ -1309,7 +1309,15 @@ impl KnowledgeRepository {
         batch.put(K_JOURNAL.to_vec(), encode_journal(seq, audit, last_ts));
     }
 
-    pub(crate) fn batch_journal_is_current(&self, batch: &WriteBatch) -> KResult<bool> {
+    pub(crate) fn journal_bytes(&self) -> KResult<Option<Vec<u8>>> {
+        self.engine().get(K_JOURNAL)
+    }
+
+    pub(crate) fn batch_journal_committed(
+        &self,
+        batch: &WriteBatch,
+        previous: Option<&[u8]>,
+    ) -> KResult<bool> {
         let expected = batch
             .puts
             .iter()
@@ -1317,7 +1325,16 @@ impl KnowledgeRepository {
             .find(|(key, _)| key == K_JOURNAL)
             .map(|(_, value)| value)
             .ok_or_else(|| KError::Store("authorization commit lacks a journal row".into()))?;
-        Ok(self.engine().get(K_JOURNAL)?.as_ref() == Some(expected))
+        let current = self.journal_bytes()?;
+        if current.as_ref() == Some(expected) {
+            Ok(true)
+        } else if current.as_deref() == previous {
+            Ok(false)
+        } else {
+            Err(KError::Store(
+                "unexpected journal after authorization commit".into(),
+            ))
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -1589,25 +1606,36 @@ impl KnowledgeRepository {
             for _ in 0..8 {
                 let journal = repo.journal_head()?;
                 let mut objects = Vec::new();
-                let mut missing = false;
-                for (id, _, ts, state) in repo.scan_heads()? {
+                let mut failure = None;
+                for (id, version, ts, state) in repo.scan_heads()? {
                     if state == LifecycleState::Deleted {
                         continue;
                     }
                     match repo.get_object_version(&id, ts)? {
-                        Some(ko) if is_auth_type(&ko.metadata.type_name) => objects.push(ko),
-                        Some(_) => (),
-                        None => {
-                            missing = true;
+                        Some(ko)
+                            if ko.koid == id
+                                && ko.version == version
+                                && ko.commit_ts == ts
+                                && ko.lifecycle.state == state =>
+                        {
+                            if is_auth_type(&ko.metadata.type_name) {
+                                objects.push(ko);
+                            }
+                        }
+                        value => {
+                            failure = Some(if value.is_none() {
+                                MISSING_HEAD_VERSION
+                            } else {
+                                "invalid canonical authorization head version"
+                            });
                             break;
                         }
                     }
                 }
                 if repo.journal_head()? == journal {
-                    return if missing {
-                        Err(KError::Store(MISSING_HEAD_VERSION.into()))
-                    } else {
-                        Ok(objects)
+                    return match failure {
+                        Some(reason) => Err(KError::Store(reason.into())),
+                        None => Ok(objects),
                     };
                 }
             }
