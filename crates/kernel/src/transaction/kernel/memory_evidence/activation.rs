@@ -32,7 +32,7 @@ use super::postings::{
 };
 use super::shadow::{
     decode_hex_32, encode_shadow_meta_key, encode_shadow_meta_value, read_shadow_meta,
-    truncate_utf8_bytes, ShadowIndexMeta, MAX_DIRTY_REASON_BYTES,
+    truncate_utf8_bytes, ShadowIndexMeta, MAX_DIRTY_REASON_BYTES, P_MEM_META,
 };
 use super::*;
 use crate::storage::store::WriteBatch;
@@ -46,7 +46,7 @@ const CLEANUP_PENDING_PREFIX: &[u8] = b"mx/";
 const OWNER_GEN_PREFIX: &[u8] = b"gn/";
 /// R13-03: Key-independent durable erase obligation written when `ForgetMode::Erase` runs
 /// without `memory_scope_key` configured (or with a mismatched key, R14-01) on a store that
-/// has derived `mm/` projections.
+/// has projection metadata or derived rows.
 const UNCONFIGURED_ERASE_PREFIX: &[u8] = b"mu/";
 /// R14-01: Store-level single-key activation binding (never stores raw key material).
 const ACTIVATION_BINDING_KEY: &[u8] = b"mbd/";
@@ -190,6 +190,10 @@ fn has_derived_rows(engine: &dyn StorageEngine) -> KResult<bool> {
         }
     }
     Ok(false)
+}
+
+fn has_projection_state(engine: &dyn StorageEngine) -> KResult<bool> {
+    Ok(!engine.scan_page(P_MEM_META, None, 1)?.is_empty() || has_derived_rows(engine)?)
 }
 
 /// R17-01: Stage a deduplicated durable `mu/<koid>` erase obligation in `batch`.
@@ -1337,10 +1341,8 @@ impl Kernel {
             // P0·3G / R11-01: Advance the store-wide opt-out watermark so every
             // Active projection falls back canonically until re-verified.
             stage_opt_out_watermark(batch, final_seq);
-            // R13-03: If any mm/ projection metadata exists on disk, record a durable
-            // key-independent mu/ erase obligation so unconfigured erases cannot silently
-            // abandon derived identity records.
-            if !engine.scan_page(b"mm/", None, 1)?.is_empty() {
+            // R13-03: Metadata can be absent while orphaned derived rows remain.
+            if has_projection_state(engine)? {
                 stage_mu_once(batch, &head.koid, final_seq);
             }
             return Ok(false);
@@ -1384,9 +1386,8 @@ impl Kernel {
             }
         };
         if meta.generation == 0 {
-            // R14-01: Pre-binding store where mm/ metadata exists under another key/scope:
-            // record a durable mu/ obligation instead of silently returning Ok(false).
-            if !engine.scan_page(b"mm/", None, 1)?.is_empty() {
+            // R14-01: Other key scopes and metadata-less orphans need key-independent recovery.
+            if has_projection_state(engine)? {
                 stage_mu_once(batch, &head.koid, final_seq);
             }
             return Ok(false);
@@ -1531,11 +1532,10 @@ impl Kernel {
 
     /// R14-02: Bounded administrative recovery for key-independent `mu/` erase obligations.
     ///
-    /// Discovers and physically removes matching identity and temporal posting rows
-    /// for up to `budget.max_obligations` pending erased KOIDs across **all**
-    /// generations and key versions (without needing the original plaintext owner or old key),
-    /// invalidates any affected `mm/` projections to `Dirty`, and retires the `mu/` markers
-    /// atomically only after the bounded sweep completes cleanly without errors.
+    /// A new sweep selects up to `budget.max_obligations` erased KOIDs and keeps that set
+    /// across restarts. Each call inspects up to `budget.max_rows` identity and temporal posting
+    /// rows across generations and key versions without needing the original owner or key.
+    /// The final batch marks affected projections Dirty and retires the selected obligations.
     pub fn reconcile_unconfigured_memory_erases(
         &self,
         budget: EraseRecoveryBudget,
@@ -3363,7 +3363,7 @@ mod tests {
             stage_activation_binding(&mut fixtures, 1, &KEY_V1);
             fixtures.puts.push((posting.clone(), vec![]));
             store.write_batch(&fixtures).unwrap();
-            assert!(store.scan(b"mm/").unwrap().is_empty());
+            assert!(store.scan(P_MEM_META).unwrap().is_empty());
 
             let eraser = if configured {
                 k
