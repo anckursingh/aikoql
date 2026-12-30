@@ -22,17 +22,27 @@
 //! - **R8-08:** Measures `self.pipe` hold duration during shadow build via
 //!   [`Kernel::build_memory_identity_shadow_timed`]. Bounded snapshot-based backfill
 //!   with resumable generation progress belongs to the next integration milestone.
-//! - **R8-09:** Missing forward records in `Shadow`, `Canary`, and `Active` perform
-//!   canonical fallback rather than exposing unverified authoritative negative lookups.
+//! - **R9-04:** Scans the complete globally-unique `mr/ | fmt | gen` reverse inventory
+//!   during verification (validating key length, scope, class, and duplicate KOIDs) so
+//!   reverse-only orphans cannot escape parity verification.
+//! - **R9-05:** Unifies the `self.pipe` publication fence (`journal_head`, `generation`,
+//!   `revision`, `phase`, `key_version`) across codec-error, dirty, and success outcomes,
+//!   and propagates dirty-write storage failures.
+//! - **R9-06:** Propagates metadata and high-water read errors instead of falling back to
+//!   default metadata.
+//! - **R9-07:** Treats missing capacity rows (including empty classes) as strict parity
+//!   failures.
 //!
 //! **Maturity:** Runtime-verified kernel API tested on real `Kernel` instances with
-//! `MemoryEngine` cold reopen (NOT Storage V2 durable restart — that belongs to the
-//! next activation milestone alongside live `append_memory_evidence`/`forget` wiring).
+//! real on-disk `AikoqlStorageEngineV2` durable restart (`crates/runtime/tests/shadow_v2_restart.rs`).
+//! Live wiring into `append_memory_evidence`, `forget`, and `search_memory_evidence`,
+//! abrupt `SIGKILL` crash recovery, and large-scale benchmarks remain in the next
+//! activation milestone.
 
 use super::identity::{
     decode_capacity_value, decode_identity_key, encode_capacity_key, encode_capacity_value,
     encode_identity_key, encode_reverse_key, IndexPhase, MemoryRecordClass, OwnerCapacity,
-    OwnerScope, ParityReport, PersistedOwnerScope, IDENTITY_FORMAT_V1,
+    OwnerScope, ParityReport, PersistedOwnerScope, IDENTITY_FORMAT_V1, P_MEM_REVERSE,
 };
 use super::identity_ops::{
     compare_owner_inventory_with_reverse, decode_forward_value, decode_reverse_value,
@@ -40,7 +50,7 @@ use super::identity_ops::{
 };
 use super::*;
 use crate::storage::store::{StorageEngine, WriteBatch};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::time::Instant;
 
 pub const P_MEM_META: &[u8] = b"mm/";
@@ -400,11 +410,53 @@ fn read_global_gen_hw(engine: &dyn StorageEngine) -> KResult<u64> {
     }
 }
 
+type ReverseInventory = HashMap<KOID, ReverseContribution>;
+
+/// R9-04: Enumerate the complete `mr/ | fmt | generation` reverse inventory for a
+/// globally unique generation allocated through `mg/`. Validates key length, scope,
+/// record class, and duplicate KOIDs so reverse-only orphans cannot escape verification.
+fn reverse_inventory_for_generation(
+    engine: &dyn StorageEngine,
+    generation: u64,
+    scope: &PersistedOwnerScope,
+) -> KResult<(ReverseInventory, ReverseInventory)> {
+    let mut prefix = Vec::with_capacity(P_MEM_REVERSE.len() + 1 + 8);
+    prefix.extend_from_slice(P_MEM_REVERSE);
+    prefix.push(IDENTITY_FORMAT_V1);
+    prefix.extend_from_slice(&generation.to_be_bytes());
+    let mut evidence = HashMap::new();
+    let mut receipts = HashMap::new();
+    for (key, value) in engine.scan(&prefix)? {
+        let suffix = key
+            .strip_prefix(prefix.as_slice())
+            .ok_or_else(|| KError::Codec("invalid reverse key prefix".into()))?;
+        let bytes: [u8; 16] = suffix
+            .try_into()
+            .map_err(|_| KError::Codec("invalid reverse KOID key length".into()))?;
+        let koid = KOID::from_bytes(bytes);
+        let rc = decode_reverse_value(&value)?;
+        if rc.scope != *scope {
+            return Err(KError::Codec("reverse generation scope mismatch".into()));
+        }
+        let target = match rc.class {
+            MemoryRecordClass::Evidence => &mut evidence,
+            MemoryRecordClass::Receipt => &mut receipts,
+        };
+        if target.insert(koid, rc).is_some() {
+            return Err(KError::Codec(
+                "duplicate reverse contribution in generation".into(),
+            ));
+        }
+    }
+    Ok((evidence, receipts))
+}
+
 fn index_contributions_for_class(
     engine: &dyn StorageEngine,
     generation: u64,
     scope: &PersistedOwnerScope,
     class: MemoryRecordClass,
+    reverse_inventory: &ReverseInventory,
 ) -> KResult<HashMap<String, super::identity::IdentityContribution>> {
     let prefix = identity_prefix_for(class);
     let scan_prefix = scope_prefix(prefix, generation, scope);
@@ -415,9 +467,8 @@ fn index_contributions_for_class(
             continue;
         }
         let fwd = decode_forward_value(&v)?;
-        let rev_key = encode_reverse_key(generation, &fwd.koid);
-        let (charged_bytes, has_reverse) = match engine.get(&rev_key)? {
-            Some(rv) => (decode_reverse_value(&rv)?.charged_bytes, true),
+        let (charged_bytes, has_reverse) = match reverse_inventory.get(&fwd.koid) {
+            Some(rc) => (rc.charged_bytes, true),
             None => (0, false),
         };
         out.insert(
@@ -434,24 +485,8 @@ fn index_contributions_for_class(
     Ok(out)
 }
 
-/// Point-read reverse entries strictly for KOIDs referenced by this owner's canonical
-/// and forward sets. Never scans other tenants' or owners' `mr/` rows.
-fn reverse_entries_for_koids(
-    engine: &dyn StorageEngine,
-    generation: u64,
-    koids: &BTreeSet<KOID>,
-) -> KResult<HashMap<KOID, ReverseContribution>> {
-    let mut out = HashMap::new();
-    for koid in koids {
-        let key = encode_reverse_key(generation, koid);
-        if let Some(raw) = engine.get(&key)? {
-            let rc = decode_reverse_value(&raw)?;
-            out.insert(*koid, rc);
-        }
-    }
-    Ok(out)
-}
-
+/// R9-07: Strict capacity check — absent capacity rows fail parity even when expected
+/// count and bytes are zero (never silently synthesizes missing persisted state).
 fn check_capacity_counts(
     engine: &dyn StorageEngine,
     generation: u64,
@@ -462,14 +497,6 @@ fn check_capacity_counts(
 ) -> KResult<Option<OwnerCapacity>> {
     let key = encode_capacity_key(generation, scope, class);
     let Some(raw) = engine.get(&key)? else {
-        if expected_count == 0 && expected_bytes == 0 {
-            return Ok(Some(OwnerCapacity {
-                count: 0,
-                encoded_bytes: 0,
-                revision: 0,
-                verified: false,
-            }));
-        }
         return Ok(None);
     };
     let cap = decode_capacity_value(&raw)?;
@@ -526,20 +553,13 @@ impl Kernel {
                 }
                 m
             }
-            Err(_) => {
+            Err(err) => {
                 if expected.is_some() {
                     return Err(KError::Retryable(
                         "shadow metadata unreadable; skipping guarded dirty write".into(),
                     ));
                 }
-                ShadowIndexMeta {
-                    generation: read_global_gen_hw(engine).unwrap_or(0),
-                    revision: 0,
-                    phase: IndexPhase::Dirty,
-                    key_version: scope.key_version,
-                    verified_at_head: 0,
-                    dirty_reason: None,
-                }
+                return Err(err);
             }
         };
         let safe_reason = truncate_utf8_bytes(reason, MAX_DIRTY_REASON_BYTES);
@@ -589,7 +609,8 @@ impl Kernel {
         let lock_start = Instant::now();
         let engine = self.repo.engine();
         let scope = OwnerScope::from_subject(subject).derive_persisted(key_version, domain_key);
-        let prev_meta = read_shadow_meta(engine, &scope).unwrap_or_default();
+        // R9-06: Propagate actual metadata read/codec errors instead of silently resetting.
+        let prev_meta = read_shadow_meta(engine, &scope)?;
         let prev_hw = read_global_gen_hw(engine)?;
         let next_gen = prev_meta
             .generation
@@ -773,10 +794,8 @@ impl Kernel {
             Option<OwnerCapacity>,
         )> = (|| {
             let mut canonical_ev = HashMap::new();
-            let mut ev_koids = BTreeSet::new();
             for ko in self.owned_memory(subject, MEMORY_EVIDENCE_TYPE)? {
                 let rc = canonical_contribution_for_ko(&ko, key_version, domain_key)?;
-                ev_koids.insert(ko.koid);
                 canonical_ev.insert(
                     rc.identity,
                     super::identity::IdentityContribution {
@@ -789,10 +808,8 @@ impl Kernel {
                 );
             }
             let mut canonical_rc = HashMap::new();
-            let mut rc_koids = BTreeSet::new();
             for ko in self.owned_memory(subject, MEMORY_BATCH_TYPE)? {
                 let rc = canonical_contribution_for_ko(&ko, key_version, domain_key)?;
-                rc_koids.insert(ko.koid);
                 canonical_rc.insert(
                     rc.identity,
                     super::identity::IdentityContribution {
@@ -805,16 +822,15 @@ impl Kernel {
                 );
             }
 
+            let (reverse_ev, reverse_rc) =
+                reverse_inventory_for_generation(engine, meta.generation, &scope)?;
             let indexed_ev = index_contributions_for_class(
                 engine,
                 meta.generation,
                 &scope,
                 MemoryRecordClass::Evidence,
+                &reverse_ev,
             )?;
-            for ic in indexed_ev.values() {
-                ev_koids.insert(ic.koid);
-            }
-            let reverse_ev = reverse_entries_for_koids(engine, meta.generation, &ev_koids)?;
             let ev_report = compare_owner_inventory_with_reverse(
                 &scope,
                 MemoryRecordClass::Evidence,
@@ -828,11 +844,8 @@ impl Kernel {
                 meta.generation,
                 &scope,
                 MemoryRecordClass::Receipt,
+                &reverse_rc,
             )?;
-            for ic in indexed_rc.values() {
-                rc_koids.insert(ic.koid);
-            }
-            let reverse_rc = reverse_entries_for_koids(engine, meta.generation, &rc_koids)?;
             let rc_report = compare_owner_inventory_with_reverse(
                 &scope,
                 MemoryRecordClass::Receipt,
@@ -860,52 +873,47 @@ impl Kernel {
             Ok((ev_report, rc_report, cap_ev, cap_rc))
         })();
 
-        // Deterministic interleaving point for R8-05 barrier tests.
+        // Deterministic interleaving point for R8-05 / R9-05 barrier tests.
         before_publish();
+
+        // R9-05: Unified publication fence BEFORE interpreting codec-error, dirty, or success
+        // results so a stale verifier can never mutate metadata for a newer snapshot.
+        let _pipe = self.pipe.lock().unwrap();
+        let current = read_shadow_meta(engine, &scope)?;
+        let stale = self.journal_head()? != head_before
+            || current.generation != meta.generation
+            || current.revision != meta.revision
+            || current.phase != meta.phase
+            || current.key_version != meta.key_version;
+        if stale {
+            return Err(KError::Retryable(
+                "shadow verification snapshot changed (stale verifier rejected)".into(),
+            ));
+        }
 
         let (ev_report, rc_report, cap_ev, cap_rc) = match verify_inner {
             Ok(vals) => vals,
             Err(err @ KError::Codec(_)) => {
-                let _pipe = self.pipe.lock().unwrap();
-                let _ = self.mark_scope_dirty_locked(
+                self.mark_scope_dirty_locked(
                     &scope,
-                    Some((meta.generation, meta.revision)),
+                    Some((current.generation, current.revision)),
                     &err.to_string(),
-                );
+                )?;
                 return Err(err);
             }
             Err(err) => return Err(err),
         };
-
-        // R8-05: Acquire commit lock and revalidate BOTH journal_head and full shadow metadata.
-        let _pipe = self.pipe.lock().unwrap();
-        if self.journal_head()? != head_before {
-            return Err(KError::Retryable(
-                "journal head changed during shadow parity verification".into(),
-            ));
-        }
-        let current = read_shadow_meta(engine, &scope)?;
-        if current.generation != meta.generation
-            || current.revision != meta.revision
-            || current.phase != meta.phase
-            || current.key_version != meta.key_version
-        {
-            return Err(KError::Retryable(
-                "shadow metadata changed during parity verification (stale verifier rejected)"
-                    .into(),
-            ));
-        }
 
         let capacity_ok = cap_ev.is_some() && cap_rc.is_some();
         let clean = ev_report.is_clean() && rc_report.is_clean() && capacity_ok;
         if !clean {
             let dirty = self.mark_scope_dirty_locked(
                 &scope,
-                Some((meta.generation, meta.revision)),
+                Some((current.generation, current.revision)),
                 "shadow parity mismatch",
             )?;
             return Ok(ShadowParityOutcome {
-                generation: meta.generation,
+                generation: current.generation,
                 revision: dirty.revision,
                 evidence: ev_report,
                 receipts: rc_report,
@@ -1731,5 +1739,289 @@ mod tests {
         assert!(k
             .build_memory_identity_shadow(&alice, TEST_KEY_VER, TEST_KEY)
             .is_err());
+    }
+
+    /// R9-04: Reverse-only orphan entries (evidence AND receipt) MUST be detected and mark Dirty.
+    #[test]
+    fn r9_04_reverse_only_orphan_evidence_and_receipt_detected() {
+        for class in [MemoryRecordClass::Evidence, MemoryRecordClass::Receipt] {
+            let (k, _store) = test_kernel();
+            let alice = test_subject("tenant-a", "alice");
+            k.append_memory_evidence(
+                alice.clone(),
+                "b-r904",
+                vec![sample_record("src", "e1", "payload")],
+            )
+            .unwrap();
+            let meta = k
+                .build_memory_identity_shadow(&alice, TEST_KEY_VER, TEST_KEY)
+                .unwrap();
+            let scope = OwnerScope::from_subject(&alice).derive_persisted(TEST_KEY_VER, TEST_KEY);
+            let orphan_koid = KOID::from_bytes([0xee; 16]);
+            let orphan_rc = ReverseContribution {
+                class,
+                version: 1,
+                charged_bytes: 128,
+                digest: [0xaa; 32],
+                scope,
+                identity: "orphan-id".into(),
+            };
+            let mut batch = WriteBatch::default();
+            batch.puts.push((
+                encode_reverse_key(meta.generation, &orphan_koid),
+                encode_reverse_value(&orphan_rc),
+            ));
+            k.repo.engine().write_batch(&batch).unwrap();
+
+            let res = k
+                .verify_memory_identity_shadow(&alice, TEST_KEY_VER, TEST_KEY)
+                .unwrap();
+            assert!(!res.is_clean(), "class {class:?} orphan must fail parity");
+            assert!(res.marked_dirty);
+            let report = match class {
+                MemoryRecordClass::Evidence => &res.evidence,
+                MemoryRecordClass::Receipt => &res.receipts,
+            };
+            assert!(
+                report.orphan_identities > 0,
+                "expected orphan_identities > 0 for {class:?}, got {report:?}"
+            );
+        }
+    }
+
+    /// R9-04: Wrong-scope reverse entry and malformed reverse key both fail verification.
+    #[test]
+    fn r9_04_reverse_wrong_scope_and_malformed_key_rejected() {
+        // Case A: wrong scope.
+        {
+            let (k, _store) = test_kernel();
+            let alice = test_subject("tenant-a", "alice");
+            let bob = test_subject("tenant-b", "bob");
+            k.append_memory_evidence(
+                alice.clone(),
+                "b-r904s",
+                vec![sample_record("src", "e1", "payload")],
+            )
+            .unwrap();
+            let meta = k
+                .build_memory_identity_shadow(&alice, TEST_KEY_VER, TEST_KEY)
+                .unwrap();
+            let bob_scope = OwnerScope::from_subject(&bob).derive_persisted(TEST_KEY_VER, TEST_KEY);
+            let foreign_koid = KOID::from_bytes([0xdd; 16]);
+            let foreign_rc = ReverseContribution {
+                class: MemoryRecordClass::Evidence,
+                version: 1,
+                charged_bytes: 64,
+                digest: [0xbb; 32],
+                scope: bob_scope,
+                identity: "foreign-id".into(),
+            };
+            let mut batch = WriteBatch::default();
+            batch.puts.push((
+                encode_reverse_key(meta.generation, &foreign_koid),
+                encode_reverse_value(&foreign_rc),
+            ));
+            k.repo.engine().write_batch(&batch).unwrap();
+            assert!(k
+                .verify_memory_identity_shadow(&alice, TEST_KEY_VER, TEST_KEY)
+                .is_err());
+        }
+
+        // Case B: malformed reverse key length under the same generation prefix.
+        {
+            let (k, _store) = test_kernel();
+            let alice = test_subject("tenant-a", "alice");
+            k.append_memory_evidence(
+                alice.clone(),
+                "b-r904k",
+                vec![sample_record("src", "e1", "payload")],
+            )
+            .unwrap();
+            let meta = k
+                .build_memory_identity_shadow(&alice, TEST_KEY_VER, TEST_KEY)
+                .unwrap();
+            let mut bad_key = Vec::new();
+            bad_key.extend_from_slice(P_MEM_REVERSE);
+            bad_key.push(IDENTITY_FORMAT_V1);
+            bad_key.extend_from_slice(&meta.generation.to_be_bytes());
+            bad_key.extend_from_slice(&[1, 2, 3]); // truncated KOID
+            let mut batch = WriteBatch::default();
+            batch.puts.push((bad_key, vec![]));
+            k.repo.engine().write_batch(&batch).unwrap();
+            assert!(k
+                .verify_memory_identity_shadow(&alice, TEST_KEY_VER, TEST_KEY)
+                .is_err());
+        }
+    }
+
+    /// R9-05: Codec-error verification MUST cross the unified publication fence so it cannot
+    /// dirty a newer generation or ignore a changed journal_head.
+    #[test]
+    fn r9_05_codec_error_verifier_cannot_dirty_new_generation() {
+        let (k, _store) = test_kernel();
+        let k = Arc::new(k);
+        let alice = test_subject("tenant-a", "alice");
+        k.append_memory_evidence(
+            alice.clone(),
+            "b-r905",
+            vec![sample_record("src", "e1", "payload")],
+        )
+        .unwrap();
+        let gen1 = k
+            .build_memory_identity_shadow(&alice, TEST_KEY_VER, TEST_KEY)
+            .unwrap();
+
+        // Corrupt a reverse row in gen 1 so verify_inner produces Err(KError::Codec(_)).
+        let mut bad_key = Vec::new();
+        bad_key.extend_from_slice(P_MEM_REVERSE);
+        bad_key.push(IDENTITY_FORMAT_V1);
+        bad_key.extend_from_slice(&gen1.generation.to_be_bytes());
+        bad_key.extend_from_slice(&[0xff; 16]);
+        let mut batch = WriteBatch::default();
+        batch.puts.push((bad_key, vec![0x00, 0x01]));
+        k.repo.engine().write_batch(&batch).unwrap();
+
+        let b1 = Arc::new(Barrier::new(2));
+        let b2 = Arc::new(Barrier::new(2));
+        let k_ver = k.clone();
+        let a_ver = alice.clone();
+        let b1_v = b1.clone();
+        let b2_v = b2.clone();
+        let t = std::thread::spawn(move || {
+            k_ver.verify_memory_identity_shadow_with_hook(&a_ver, TEST_KEY_VER, TEST_KEY, || {
+                b1_v.wait();
+                b2_v.wait();
+            })
+        });
+        b1.wait();
+        let gen2 = k
+            .build_memory_identity_shadow(&alice, TEST_KEY_VER, TEST_KEY)
+            .unwrap();
+        assert!(gen2.generation > gen1.generation);
+        b2.wait();
+
+        let err = t.join().unwrap().unwrap_err();
+        assert!(matches!(err, KError::Retryable(_)), "got {err:?}");
+        let meta_after = k
+            .memory_identity_shadow_meta(&alice, TEST_KEY_VER, TEST_KEY)
+            .unwrap();
+        assert_eq!(meta_after.generation, gen2.generation);
+        assert_eq!(meta_after.phase, IndexPhase::Shadow);
+    }
+
+    /// R9-05: Codec-error verification rejects changed journal_head before marking Dirty.
+    #[test]
+    fn r9_05_codec_error_verifier_rejects_changed_journal_head() {
+        let (k, _store) = test_kernel();
+        let k = Arc::new(k);
+        let alice = test_subject("tenant-a", "alice");
+        k.append_memory_evidence(
+            alice.clone(),
+            "b-r905j",
+            vec![sample_record("src", "e1", "payload")],
+        )
+        .unwrap();
+        let gen1 = k
+            .build_memory_identity_shadow(&alice, TEST_KEY_VER, TEST_KEY)
+            .unwrap();
+
+        // Corrupt a reverse row in gen 1 so verify_inner produces Err(KError::Codec(_)).
+        let mut bad_key = Vec::new();
+        bad_key.extend_from_slice(P_MEM_REVERSE);
+        bad_key.push(IDENTITY_FORMAT_V1);
+        bad_key.extend_from_slice(&gen1.generation.to_be_bytes());
+        bad_key.extend_from_slice(&[0xfe; 16]);
+        let mut batch = WriteBatch::default();
+        batch.puts.push((bad_key, vec![0x00, 0x01]));
+        k.repo.engine().write_batch(&batch).unwrap();
+
+        let b1 = Arc::new(Barrier::new(2));
+        let b2 = Arc::new(Barrier::new(2));
+        let k_ver = k.clone();
+        let a_ver = alice.clone();
+        let b1_v = b1.clone();
+        let b2_v = b2.clone();
+        let t = std::thread::spawn(move || {
+            k_ver.verify_memory_identity_shadow_with_hook(&a_ver, TEST_KEY_VER, TEST_KEY, || {
+                b1_v.wait();
+                b2_v.wait();
+            })
+        });
+        b1.wait();
+        k.append_memory_evidence(
+            alice.clone(),
+            "b-r905j-2",
+            vec![sample_record("src", "e2", "new write")],
+        )
+        .unwrap();
+        b2.wait();
+
+        let err = t.join().unwrap().unwrap_err();
+        assert!(matches!(err, KError::Retryable(_)), "got {err:?}");
+        assert_eq!(
+            k.memory_identity_shadow_meta(&alice, TEST_KEY_VER, TEST_KEY)
+                .unwrap()
+                .phase,
+            IndexPhase::Shadow
+        );
+    }
+
+    /// R9-06: Corrupt metadata causes build_memory_identity_shadow to fail and preserves
+    /// the existing raw metadata bytes instead of silently resetting with unwrap_or_default().
+    #[test]
+    fn r9_06_shadow_build_rejects_corrupt_metadata_and_preserves_state() {
+        let (k, _store) = test_kernel();
+        let alice = test_subject("tenant-a", "alice");
+        k.append_memory_evidence(
+            alice.clone(),
+            "b-r906",
+            vec![sample_record("src", "e1", "payload")],
+        )
+        .unwrap();
+        let scope = OwnerScope::from_subject(&alice).derive_persisted(TEST_KEY_VER, TEST_KEY);
+        let corrupt = vec![0xde, 0xad, 0xbe, 0xef];
+        let mut batch = WriteBatch::default();
+        batch
+            .puts
+            .push((encode_shadow_meta_key(&scope), corrupt.clone()));
+        k.repo.engine().write_batch(&batch).unwrap();
+
+        assert!(k
+            .build_memory_identity_shadow(&alice, TEST_KEY_VER, TEST_KEY)
+            .is_err());
+        assert_eq!(
+            k.repo
+                .engine()
+                .get(&encode_shadow_meta_key(&scope))
+                .unwrap()
+                .unwrap(),
+            corrupt
+        );
+    }
+
+    /// R9-07: Deleting an empty capacity row fails parity strictly (never silently synthesized).
+    #[test]
+    fn r9_07_absent_empty_capacity_row_fails_parity() {
+        let (k, _store) = test_kernel();
+        let alice = test_subject("tenant-a", "alice");
+        // No memory records appended for Alice => both Evidence and Receipt classes are empty.
+        let meta = k
+            .build_memory_identity_shadow(&alice, TEST_KEY_VER, TEST_KEY)
+            .unwrap();
+        let scope = OwnerScope::from_subject(&alice).derive_persisted(TEST_KEY_VER, TEST_KEY);
+        let mut batch = WriteBatch::default();
+        batch.dels.push(encode_capacity_key(
+            meta.generation,
+            &scope,
+            MemoryRecordClass::Evidence,
+        ));
+        k.repo.engine().write_batch(&batch).unwrap();
+
+        let res = k
+            .verify_memory_identity_shadow(&alice, TEST_KEY_VER, TEST_KEY)
+            .unwrap();
+        assert!(!res.capacity_ok);
+        assert!(!res.is_clean());
+        assert!(res.marked_dirty);
     }
 }

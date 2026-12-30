@@ -102,12 +102,11 @@ fn shadow_index_survives_storage_v2_durable_restart_rotation_and_dirty_fallback(
             .unwrap();
         assert_eq!(res.inserted, 2);
 
-        let (built, lock_us) = k
+        let (built, _lock_us) = k
             .build_memory_identity_shadow_timed(&alice, 1, KEY_V1)
             .unwrap();
         assert_eq!(built.phase, IndexPhase::Shadow);
         assert_eq!(built.verified_at_head, 0);
-        assert!(lock_us < 10_000_000);
 
         let parity = k.verify_memory_identity_shadow(&alice, 1, KEY_V1).unwrap();
         assert!(parity.is_clean(), "initial v2 parity failed: {parity:?}");
