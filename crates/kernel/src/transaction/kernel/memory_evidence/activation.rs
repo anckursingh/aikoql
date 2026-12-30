@@ -69,7 +69,6 @@ impl ScopedCleanupCursor {
         if cursor.family >= 6
             || (cursor.generation == 0
                 && (cursor.registered || cursor.family != 0 || !cursor.after.is_empty()))
-            || (cursor.generation != 0 && cursor.after.is_empty())
             || (cursor.registered && cursor.generation <= cursor.registry_after)
             || (!cursor.registered
                 && cursor.generation != 0
@@ -1943,15 +1942,27 @@ impl Kernel {
                 if page.is_empty() {
                     continue;
                 }
+                let mut last_valid = after.map_or_else(Vec::new, <[u8]>::to_vec);
                 for (key, value) in page {
-                    Self::validate_scoped_cleanup_key(&key, &prefix, family)?;
-                    if family == 0 && decode_reverse_value(&value)?.scope != *scope {
-                        return Err(KError::Codec("reverse generation scope mismatch".into()));
+                    if !key.starts_with(&prefix) {
+                        return Err(KError::Codec("scoped cleanup key prefix mismatch".into()));
                     }
+                    let shape = Self::validate_scoped_cleanup_key(&key, &prefix, family);
+                    if family == 0 {
+                        shape?;
+                        if decode_reverse_value(&value)?.scope != *scope {
+                            return Err(KError::Codec("reverse generation scope mismatch".into()));
+                        }
+                        last_valid.clone_from(&key);
+                    } else if shape.is_ok() {
+                        last_valid.clone_from(&key);
+                    }
+                    // Scope-prefixed rows can be removed even when their suffix
+                    // is corrupt. Resume from the last structurally valid key.
                     batch.del(key);
                 }
                 cursor.family = family;
-                cursor.after = batch.dels.last().unwrap().clone();
+                cursor.after = last_valid;
                 batch.put(mx_key.to_vec(), cursor.encode()?);
                 return Ok((batch, ScopedCleanupPage::Progress));
             }
