@@ -169,6 +169,11 @@ Answer each item for the change, with the test that pins the answer:
    not own, or done before a limit is checked? A named lookup should use a point read; a tenant
    list must walk that tenant's index, not materialize all tenants before filtering. Repeat the
    check inside commit locks, where a global scan also stalls unrelated writes.
+   When a storage page limits its maximum size, advance until an empty page. Test a short
+   nonempty page, then an inserted key before a frozen recovery cursor. Keep durable cleanup
+   obligations when metadata or reverse locators cannot enumerate every affected key family.
+   Restart with real engine storage at each new recovery phase and inject a pre-commit
+   write failure before retiring its cursor or obligation.
 6. **Cross-tenant signals.** Can errors, counts, sizes, budgets, ordering or timing reveal another
    tenant's data or existence, or reveal an unreadable object within the same tenant? Preflight
    a type-wide Read Deny before walking an index, including for an empty result. Authorize the

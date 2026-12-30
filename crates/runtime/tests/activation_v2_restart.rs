@@ -308,31 +308,8 @@ fn erase_recovery_cursor_survives_storage_v2_restart() {
     };
     let mut phases = BTreeSet::new();
     let mut completed = false;
-    let mut failed_cursor = None;
     for _ in 0..100 {
-        // Phase 3 has just consumed the live chronological row, so the next
-        // intermediate batch deletes the erased row and advances the cursor.
-        let inject_failure = phases.contains(&3) && failed_cursor.is_none();
-        let (kernel, engine) = open(inject_failure);
-        if inject_failure {
-            let before = engine.get(CURSOR).unwrap().unwrap();
-            assert!(engine.get(&target_keys[0]).unwrap().is_some());
-            let err = kernel
-                .reconcile_unconfigured_memory_erases(budget)
-                .unwrap_err();
-            assert!(
-                matches!(err, KError::Store(message) if message.contains("injected WAL append failure"))
-            );
-            assert_eq!(engine.get(CURSOR).unwrap().as_ref(), Some(&before));
-            failed_cursor = Some(before);
-            continue;
-        }
-        if let Some(before) = failed_cursor.as_ref().filter(|_| !phases.contains(&4)) {
-            if engine.get(&target_keys[0]).unwrap().is_some() {
-                assert_eq!(engine.get(CURSOR).unwrap().as_ref(), Some(before));
-                assert!(engine.get(&obligation).unwrap().is_some());
-            }
-        }
+        let (kernel, engine) = open(false);
         let report = kernel.reconcile_unconfigured_memory_erases(budget).unwrap();
         if report.completed == 1 {
             assert!(!report.has_more);
@@ -343,12 +320,26 @@ fn erase_recovery_cursor_survives_storage_v2_restart() {
         assert!(kernel.has_pending_memory_erases().unwrap());
         let cursor = engine.get(CURSOR).unwrap().unwrap();
         assert_eq!(cursor[0], 1);
-        phases.insert(cursor[1]);
+        if phases.insert(cursor[1]) && cursor[1] == 3 {
+            // The next page deletes the target chronological row and advances the cursor.
+            drop(kernel);
+            drop(engine);
+            {
+                let (kernel, engine) = open(true);
+                assert!(engine.get(&target_keys[0]).unwrap().is_some());
+                let err = kernel
+                    .reconcile_unconfigured_memory_erases(budget)
+                    .unwrap_err();
+                assert!(
+                    matches!(err, KError::Store(message) if message.contains("injected WAL append failure"))
+                );
+            }
+            let (_, engine) = open(false);
+            assert_eq!(engine.get(CURSOR).unwrap(), Some(cursor));
+            assert!(engine.get(&target_keys[0]).unwrap().is_some());
+            assert!(engine.get(&obligation).unwrap().is_some());
+        }
     }
-    assert!(
-        failed_cursor.is_some(),
-        "expected an intermediate WAL failure"
-    );
     assert!([3, 4, 5].into_iter().all(|phase| phases.contains(&phase)));
     assert!(
         completed,

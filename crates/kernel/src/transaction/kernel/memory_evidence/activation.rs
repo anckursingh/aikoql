@@ -44,9 +44,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// authoritative status until rebuilt/verified.
 const CLEANUP_PENDING_PREFIX: &[u8] = b"mx/";
 const OWNER_GEN_PREFIX: &[u8] = b"gn/";
-/// R13-03: Key-independent durable erase obligation written when `ForgetMode::Erase` runs
-/// without `memory_scope_key` configured (or with a mismatched key, R14-01) on a store that
-/// has projection metadata or derived rows.
+/// R13-03: Durable obligation to sweep for derived rows when scoped erasure cannot
+/// establish completeness.
 const UNCONFIGURED_ERASE_PREFIX: &[u8] = b"mu/";
 /// R14-01: Store-level single-key activation binding (never stores raw key material).
 const ACTIVATION_BINDING_KEY: &[u8] = b"mbd/";
@@ -449,6 +448,12 @@ pub(crate) fn encode_unconfigured_erase_key(koid: &KOID) -> Vec<u8> {
     out.extend_from_slice(UNCONFIGURED_ERASE_PREFIX);
     out.extend_from_slice(&koid.0);
     out
+}
+
+fn decode_unconfigured_erase_key(key: &[u8]) -> KResult<[u8; 16]> {
+    key.strip_prefix(UNCONFIGURED_ERASE_PREFIX)
+        .and_then(|id| id.try_into().ok())
+        .ok_or_else(|| KError::Codec("malformed unconfigured erase obligation key".into()))
 }
 
 /// R13-02: Stage exactly one `mx/` cleanup-pending marker per scope in `batch`.
@@ -1374,6 +1379,14 @@ impl Kernel {
             owner: head.security.owner.clone(),
         }
         .derive_persisted(cfg.key_version, cfg.key());
+        // Until postings have generation-local maintenance, derived rows can
+        // outlive their metadata or locator. Queue key-independent cleanup.
+        for family in POSTING_PREFIXES {
+            if !engine.scan_page(family, None, 1)?.is_empty() {
+                stage_mu_once(batch, &head.koid, final_seq);
+                break;
+            }
+        }
         let meta = match read_shadow_meta(engine, &scope) {
             Ok(m) => m,
             Err(_) => {
@@ -1515,8 +1528,7 @@ impl Kernel {
         Ok(false)
     }
 
-    /// R13-03: Count durable key-independent `mu/` erase obligations created by erases
-    /// performed without `memory_scope_key` configured (or with a mismatched key).
+    /// R13-03: Count durable key-independent `mu/` erase obligations.
     pub fn pending_memory_erase_obligations(&self) -> KResult<usize> {
         Ok(self.repo.engine().scan(UNCONFIGURED_ERASE_PREFIX)?.len())
     }
@@ -1554,17 +1566,10 @@ impl Kernel {
                 if pending.is_empty() {
                     return Ok(EraseRecoveryReport::default());
                 }
-                let mut target_koids = Vec::with_capacity(pending.len());
-                for (k, _) in pending {
-                    if k.len() != UNCONFIGURED_ERASE_PREFIX.len() + 16 {
-                        return Err(KError::Codec(
-                            "malformed unconfigured erase obligation key".into(),
-                        ));
-                    }
-                    let mut raw = [0u8; 16];
-                    raw.copy_from_slice(&k[UNCONFIGURED_ERASE_PREFIX.len()..]);
-                    target_koids.push(raw);
-                }
+                let target_koids = pending
+                    .into_iter()
+                    .map(|(key, _)| decode_unconfigured_erase_key(&key))
+                    .collect::<KResult<Vec<_>>>()?;
                 EraseRecoveryCursor::new(target_koids)
             }
         };
@@ -1595,7 +1600,6 @@ impl Kernel {
                     }
                 }
             }
-            let full_page = page.len() == page_limit;
             rows_seen += page.len();
             let last_key = page.last().unwrap().0.clone();
 
@@ -1665,21 +1669,7 @@ impl Kernel {
                 }
             }
 
-            if !full_page {
-                // Short page proves EOF for this phase.
-                match cursor.phase.next() {
-                    Some(next_phase) => {
-                        cursor.phase = next_phase;
-                        cursor.last_key = None;
-                    }
-                    None => {
-                        all_phases_done = true;
-                        break;
-                    }
-                }
-            } else {
-                cursor.last_key = Some(last_key);
-            }
+            cursor.last_key = Some(last_key);
         }
 
         let completed = if all_phases_done {
@@ -1714,8 +1704,17 @@ impl Kernel {
         // R16-04: Compute has_more BEFORE write_batch so a post-commit read failure can never
         // make an already-committed recovery appear unsuccessful.
         let has_more = if all_phases_done {
-            let check = engine.scan_page(UNCONFIGURED_ERASE_PREFIX, None, examined + 1)?;
-            check.len() > examined
+            let mut after = None;
+            loop {
+                let page = engine.scan_page(UNCONFIGURED_ERASE_PREFIX, after.as_deref(), 1)?;
+                let Some((key, _)) = page.into_iter().next() else {
+                    break false;
+                };
+                if !target_set.contains(&decode_unconfigured_erase_key(&key)?) {
+                    break true;
+                }
+                after = Some(key);
+            }
         } else {
             true
         };
@@ -2769,6 +2768,13 @@ mod tests {
         assert!(store.get(&posting).unwrap().is_none());
         assert!(store.get(&other_posting).unwrap().is_some());
         assert!(!k.reconcile_memory_identity_cleanup(&a).unwrap());
+
+        assert!(k.has_pending_memory_erases().unwrap());
+        let report = k
+            .reconcile_unconfigured_memory_erases(EraseRecoveryBudget::default())
+            .unwrap();
+        assert_eq!(report.completed, 1);
+        assert!(store.get(&other_posting).unwrap().is_none());
 
         k.build_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
         let v2 = k.verify_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
