@@ -2449,7 +2449,24 @@ fn cloud_studio_config() -> Option<(String, String, String)> {
     {
         return None;
     }
-    Some((url, token, parsed.origin().ascii_serialization()))
+    let origin = match std::env::var("AIKOQL_CLOUD_STUDIO_ORIGIN") {
+        Ok(value) => {
+            let origin = url::Url::parse(&value).ok()?;
+            if origin.scheme() != "https"
+                || !origin.username().is_empty()
+                || origin.password().is_some()
+                || origin.path() != "/"
+                || origin.query().is_some()
+                || origin.fragment().is_some()
+            {
+                return None;
+            }
+            origin.origin().ascii_serialization()
+        }
+        Err(std::env::VarError::NotPresent) => parsed.origin().ascii_serialization(),
+        Err(_) => return None,
+    };
+    Some((url, token, origin))
 }
 
 #[derive(serde::Deserialize)]
@@ -2486,9 +2503,19 @@ fn cloud_studio_login(
     }) else {
         return failed("400 Bad Request");
     };
-    let agent = ureq::AgentBuilder::new().redirects(0)
-        .timeout_connect(Duration::from_secs(3)).timeout(Duration::from_secs(6)).build();
-    let result = agent.post(&url)
+    let mut agent = ureq::AgentBuilder::new().redirects(0)
+        .timeout_connect(Duration::from_secs(3)).timeout(Duration::from_secs(6));
+    match std::env::var("AIKOQL_CLOUD_STUDIO_CA") {
+        Ok(path) => {
+            let Ok(tls) = crate::tls::read(&path).and_then(|pem| crate::tls::client_config(&pem)) else {
+                return failed("503 Service Unavailable");
+            };
+            agent = agent.tls_config(tls);
+        }
+        Err(std::env::VarError::NotPresent) => {}
+        Err(_) => return failed("503 Service Unavailable"),
+    }
+    let result = agent.build().post(&url)
         .set("Authorization", &format!("Bearer {secret}"))
         .set("Content-Type", "application/json")
         .send_string(&json!({"code": code}).to_string());
