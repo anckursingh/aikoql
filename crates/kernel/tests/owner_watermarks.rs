@@ -218,3 +218,135 @@ fn p0_3g_unlocked_shadow_build_tolerates_unrelated_writers_and_publishes_cleanly
     assert!(ver.is_clean(), "shadow parity must be clean: {ver:?}");
     assert_eq!(ver.evidence.canonical_count, 100);
 }
+
+#[test]
+fn p0_3g_mismatched_key_append_tombstone_erase_invalidate_active_owner() {
+    use aikoql_kernel::ForgetMode;
+
+    const KEY_V2: [u8; 32] = *b"p03g-other-wm-key-v2-98765432101";
+
+    // Helper: Alice promotes Active under K1 (establishes store binding mbd/ = K1),
+    // then a separate handle opens WITH mismatched key K2 (simulating restart with wrong key).
+    let setup = || {
+        let store = Arc::new(MemoryEngine::new());
+        let k1 = Kernel::open(store.clone(), Arc::new(ManualClock::new(10_000)), 7)
+            .unwrap()
+            .with_memory_scope_key(MemoryScopeKeyConfig::new(1, KEY_V1).unwrap());
+        let alice = owner("alice", "tenant-a");
+        k1.append_memory_evidence(
+            alice.clone(),
+            "seed",
+            vec![ev_record("s1", "a1", "initial", 10)],
+        )
+        .unwrap();
+        promote_active(&k1, &alice);
+        let k2 = Kernel::open(store, Arc::new(ManualClock::new(20_000)), 7)
+            .unwrap()
+            .with_memory_scope_key(MemoryScopeKeyConfig::new(2, KEY_V2).unwrap());
+        (k1, k2, alice)
+    };
+
+    // 1. Mismatched K2 append MUST bump mwo/ so K1 falls back canonically and marks Dirty.
+    {
+        let (k1, k2, alice) = setup();
+        k2.append_memory_evidence(
+            alice.clone(),
+            "k2-append",
+            vec![ev_record("s1", "a-k2", "from k2", 20)],
+        )
+        .unwrap();
+
+        let before = k1.memory_identity_metrics();
+        let replay = k1
+            .append_memory_evidence(
+                alice.clone(),
+                "k2-dup-check",
+                vec![ev_record("s1", "a-k2", "from k2", 20)],
+            )
+            .unwrap();
+        assert_eq!(replay.inserted, 0);
+        assert_eq!(replay.deduplicated, 1);
+        assert!(
+            k1.memory_identity_metrics().canonical_scans > before.canonical_scans,
+            "mismatched K2 append must invalidate K1 Active projection"
+        );
+        k1.append_memory_evidence(
+            alice.clone(),
+            "k1-after-k2",
+            vec![ev_record("s1", "a-after", "after k2", 30)],
+        )
+        .unwrap();
+        let meta = k1.memory_identity_shadow_meta(&alice, 1, &KEY_V1).unwrap();
+        assert_eq!(meta.phase, IndexPhase::Dirty);
+        assert_eq!(meta.verified_at_head, 0);
+    }
+
+    // 2. Mismatched K2 tombstone MUST bump mwo/ so K1 falls back canonically.
+    {
+        use sha2::{Digest, Sha256};
+        let (k1, k2, alice) = setup();
+        let ev_key = format!(
+            "{:x}",
+            Sha256::digest(serde_json::json!([1, "s1", "a1"]).to_string().as_bytes())
+        );
+        let koid = k1
+            .lookup_memory_identity_with_fallback(
+                &alice,
+                aikoql_kernel::transaction::kernel::MemoryRecordClass::Evidence,
+                &ev_key,
+                1,
+                &KEY_V1,
+            )
+            .unwrap()
+            .koid
+            .unwrap();
+        k2.forget(&alice, &koid, ForgetMode::Tombstone, None, None)
+            .unwrap();
+        let before = k1.memory_identity_metrics();
+        k1.append_memory_evidence(
+            alice.clone(),
+            "k1-after-k2-tombstone",
+            vec![ev_record("s1", "a2", "after tombstone", 30)],
+        )
+        .unwrap();
+        assert!(
+            k1.memory_identity_metrics().canonical_scans > before.canonical_scans,
+            "mismatched K2 tombstone must invalidate K1 Active projection"
+        );
+    }
+
+    // 3. Mismatched K2 erase MUST bump mwo/ so K1 falls back canonically.
+    {
+        use sha2::{Digest, Sha256};
+        let (k1, k2, alice) = setup();
+        let ev_key = format!(
+            "{:x}",
+            Sha256::digest(serde_json::json!([1, "s1", "a1"]).to_string().as_bytes())
+        );
+        let koid = k1
+            .lookup_memory_identity_with_fallback(
+                &alice,
+                aikoql_kernel::transaction::kernel::MemoryRecordClass::Evidence,
+                &ev_key,
+                1,
+                &KEY_V1,
+            )
+            .unwrap()
+            .koid
+            .unwrap();
+        k2.forget(&alice, &koid, ForgetMode::Erase, None, None)
+            .unwrap();
+        assert!(k2.has_pending_memory_erases().unwrap());
+        let before = k1.memory_identity_metrics();
+        k1.append_memory_evidence(
+            alice.clone(),
+            "k1-after-k2-erase",
+            vec![ev_record("s1", "a2", "after erase", 30)],
+        )
+        .unwrap();
+        assert!(
+            k1.memory_identity_metrics().canonical_scans > before.canonical_scans,
+            "mismatched K2 erase must invalidate K1 Active projection"
+        );
+    }
+}

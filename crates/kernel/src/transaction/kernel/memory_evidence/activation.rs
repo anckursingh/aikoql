@@ -1120,6 +1120,16 @@ impl Kernel {
             return Ok(0);
         }
         let engine = self.repo.engine();
+        // P0·3G: Configured handles whose key does not match the durable mbd/ binding
+        // (or when the binding is absent/unreadable) MUST NOT maintain owner-local
+        // watermarks; advance the store-wide opt-out watermark mwo/ instead.
+        match read_activation_binding(engine) {
+            Ok(Some(binding)) if binding.matches_key(cfg.key_version, cfg.key()) => {}
+            _ => {
+                stage_opt_out_watermark(batch, final_seq);
+                return Ok(0);
+            }
+        }
         let mut by_scope: std::collections::BTreeMap<
             (u32, [u8; 32]),
             Vec<&PendingIdentityContribution>,
@@ -1253,6 +1263,14 @@ impl Kernel {
             stage_opt_out_watermark(batch, final_seq);
             return Ok(false);
         };
+        let engine = self.repo.engine();
+        match read_activation_binding(engine) {
+            Ok(Some(binding)) if binding.matches_key(cfg.key_version, cfg.key()) => {}
+            _ => {
+                stage_opt_out_watermark(batch, final_seq);
+                return Ok(false);
+            }
+        }
         let scope = OwnerScope {
             tenant: head.metadata.tenant.clone(),
             owner: head.security.owner.clone(),
@@ -1314,14 +1332,17 @@ impl Kernel {
         // store possibly containing multiple keys), record a durable mu/<koid> obligation.
         match read_activation_binding(engine) {
             Ok(Some(binding)) if !binding.matches_key(cfg.key_version, cfg.key()) => {
+                stage_opt_out_watermark(batch, final_seq);
                 stage_mu_once(batch, &head.koid, final_seq);
                 return Ok(false);
             }
             Err(_) => {
+                stage_opt_out_watermark(batch, final_seq);
                 stage_mu_once(batch, &head.koid, final_seq);
                 return Ok(false);
             }
             Ok(None) => {
+                stage_opt_out_watermark(batch, final_seq);
                 if has_derived_rows(engine)? {
                     stage_mu_once(batch, &head.koid, final_seq);
                 }

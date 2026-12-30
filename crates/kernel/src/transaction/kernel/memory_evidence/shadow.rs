@@ -643,6 +643,16 @@ impl Kernel {
         key_version: u32,
         domain_key: &[u8],
     ) -> KResult<(ShadowIndexMeta, u64)> {
+        self.build_memory_identity_shadow_inner(subject, key_version, domain_key, || {})
+    }
+
+    fn build_memory_identity_shadow_inner<F: FnOnce()>(
+        &self,
+        subject: &Subject,
+        key_version: u32,
+        domain_key: &[u8],
+        during_unlocked_scan: F,
+    ) -> KResult<(ShadowIndexMeta, u64)> {
         let _pipe = self.pipe.lock().unwrap();
         let lock_start = Instant::now();
         let engine = self.repo.engine();
@@ -734,6 +744,7 @@ impl Kernel {
         // P0·3G / R8-08: Release the global writer lock during canonical scanning and
         // SHA-256 contribution derivation so unrelated writers proceed unimpeded.
         drop(_pipe);
+        during_unlocked_scan();
 
         let build_result: KResult<WriteBatch> = (|| {
             let mut ctx = IdentityMutationContext::new(next_gen);
@@ -2441,5 +2452,192 @@ mod tests {
             insert_canonical_contribution(&mut inv, "dup-id".into(), c2),
             Err(KError::Codec(_))
         ));
+    }
+
+    fn p0_3g_cfg() -> super::super::activation::MemoryScopeKeyConfig {
+        let key: [u8; 32] = TEST_KEY.try_into().unwrap();
+        super::super::activation::MemoryScopeKeyConfig::new(TEST_KEY_VER, key).unwrap()
+    }
+
+    fn p0_3g_subject(name: &str) -> Subject {
+        let mut s = Subject::new(name);
+        s.roles = vec!["agent".into()];
+        s.tenant = Some(format!("tenant-{name}"));
+        s
+    }
+
+    fn p0_3g_rec(source: &str, event_id: &str, content: &str) -> MemoryEvidenceRecord {
+        MemoryEvidenceRecord {
+            source_id: source.into(),
+            event_id: Some(event_id.into()),
+            content: content.into(),
+            modality: "text".into(),
+            observed_at_ms: Some(1_000),
+            evidence: vec![Evidence::new(source, EvidenceMethod::HumanProvided)],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn p0_3g_unrelated_owner_commits_during_unlocked_scan() {
+        let store = Arc::new(MemoryEngine::new());
+        let k = Kernel::open(store, Arc::new(ManualClock::new(10_000)), 7)
+            .unwrap()
+            .with_memory_scope_key(p0_3g_cfg());
+        let alice = p0_3g_subject("alice");
+        let bob = p0_3g_subject("bob");
+        k.append_memory_evidence(
+            alice.clone(),
+            "a-seed",
+            vec![p0_3g_rec("s1", "a1", "alpha")],
+        )
+        .unwrap();
+
+        let k_bob = k.clone_handle();
+        let bob_committed = std::sync::atomic::AtomicBool::new(false);
+        let flag = &bob_committed;
+        // Runs synchronously INSIDE Phase 2 after drop(_pipe); would deadlock if self.pipe were held.
+        let (built, _lock_us) = k
+            .build_memory_identity_shadow_inner(&alice, TEST_KEY_VER, TEST_KEY, || {
+                k_bob
+                    .append_memory_evidence(
+                        bob.clone(),
+                        "b-mid",
+                        vec![p0_3g_rec("sb", "b1", "beta")],
+                    )
+                    .unwrap();
+                flag.store(true, Ordering::SeqCst);
+            })
+            .expect("unrelated owner write during unlocked scan must not block or abort Alice");
+        assert!(bob_committed.load(Ordering::SeqCst));
+        assert_eq!(built.phase, IndexPhase::Shadow);
+        let ver = k
+            .verify_memory_identity_shadow(&alice, TEST_KEY_VER, TEST_KEY)
+            .unwrap();
+        assert!(ver.is_clean());
+        assert_eq!(ver.evidence.canonical_count, 1);
+    }
+
+    #[test]
+    fn p0_3g_same_owner_mutation_during_unlocked_scan_prevents_stale_publish() {
+        let store = Arc::new(MemoryEngine::new());
+        let k = Kernel::open(store, Arc::new(ManualClock::new(10_000)), 7)
+            .unwrap()
+            .with_memory_scope_key(p0_3g_cfg());
+        let alice = p0_3g_subject("alice");
+        k.append_memory_evidence(
+            alice.clone(),
+            "a-seed",
+            vec![p0_3g_rec("s1", "a1", "alpha")],
+        )
+        .unwrap();
+
+        let k_mid = k.clone_handle();
+        let a_mid = alice.clone();
+        let err = k
+            .build_memory_identity_shadow_inner(&alice, TEST_KEY_VER, TEST_KEY, || {
+                k_mid
+                    .append_memory_evidence(a_mid, "a-mid", vec![p0_3g_rec("s1", "a2", "beta")])
+                    .unwrap();
+            })
+            .unwrap_err();
+        assert!(
+            matches!(err, KError::Retryable(_)),
+            "same-owner mutation during unlocked scan must reject stale publish, got: {err:?}"
+        );
+        let meta = k
+            .memory_identity_shadow_meta(&alice, TEST_KEY_VER, TEST_KEY)
+            .unwrap();
+        assert_eq!(meta.phase, IndexPhase::Dirty);
+        assert_eq!(meta.verified_at_head, 0);
+    }
+
+    #[test]
+    fn p0_3g_intervening_erase_during_unlocked_scan_cannot_resurrect_identity() {
+        let store = Arc::new(MemoryEngine::new());
+        let k = Kernel::open(store.clone(), Arc::new(ManualClock::new(10_000)), 7)
+            .unwrap()
+            .with_memory_scope_key(p0_3g_cfg());
+        let alice = p0_3g_subject("alice");
+        k.append_memory_evidence(
+            alice.clone(),
+            "a-seed",
+            vec![
+                p0_3g_rec("s1", "keep", "keep"),
+                p0_3g_rec("s1", "victim", "erase"),
+            ],
+        )
+        .unwrap();
+        let victim_koid = k
+            .owned_memory(&alice, MEMORY_EVIDENCE_TYPE)
+            .unwrap()
+            .remove(0)
+            .koid;
+
+        let k_mid = k.clone_handle();
+        let a_mid = alice.clone();
+        let err = k
+            .build_memory_identity_shadow_inner(&alice, TEST_KEY_VER, TEST_KEY, || {
+                k_mid
+                    .forget(&a_mid, &victim_koid, ForgetMode::Erase, None, None)
+                    .unwrap();
+            })
+            .unwrap_err();
+        assert!(
+            matches!(err, KError::Retryable(_)),
+            "intervening erase during unlocked scan must abort stale publish, got: {err:?}"
+        );
+        assert!(matches!(
+            k.get(alice.clone(), &victim_koid),
+            Err(KError::NotFound(_))
+        ));
+        let meta = k
+            .memory_identity_shadow_meta(&alice, TEST_KEY_VER, TEST_KEY)
+            .unwrap();
+        assert_eq!(meta.phase, IndexPhase::Dirty);
+        // No reverse entry for victim may exist in the aborted generation.
+        assert!(store
+            .scan(b"mr/")
+            .unwrap()
+            .iter()
+            .all(|(key, _)| !key.ends_with(victim_koid.as_bytes())));
+    }
+
+    #[test]
+    fn p0_3g_superseded_build_cannot_overwrite_newer_generation() {
+        let store = Arc::new(MemoryEngine::new());
+        let k = Kernel::open(store, Arc::new(ManualClock::new(10_000)), 7)
+            .unwrap()
+            .with_memory_scope_key(p0_3g_cfg());
+        let alice = p0_3g_subject("alice");
+        k.append_memory_evidence(
+            alice.clone(),
+            "a-seed",
+            vec![p0_3g_rec("s1", "a1", "alpha")],
+        )
+        .unwrap();
+
+        let k_mid = k.clone_handle();
+        let a_mid = alice.clone();
+        let newer_meta = std::sync::Mutex::new(None);
+        let err = k
+            .build_memory_identity_shadow_inner(&alice, TEST_KEY_VER, TEST_KEY, || {
+                let g2 = k_mid
+                    .build_memory_identity_shadow(&a_mid, TEST_KEY_VER, TEST_KEY)
+                    .unwrap();
+                *newer_meta.lock().unwrap() = Some(g2);
+            })
+            .unwrap_err();
+        assert!(
+            matches!(err, KError::Retryable(_)),
+            "superseded build must reject overwriting newer generation, got: {err:?}"
+        );
+        let g2 = newer_meta.lock().unwrap().clone().unwrap();
+        let current = k
+            .memory_identity_shadow_meta(&alice, TEST_KEY_VER, TEST_KEY)
+            .unwrap();
+        assert_eq!(current.generation, g2.generation);
+        assert_eq!(current.revision, g2.revision);
+        assert_eq!(current.phase, IndexPhase::Shadow);
     }
 }
