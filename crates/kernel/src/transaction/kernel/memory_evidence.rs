@@ -9,6 +9,7 @@ mod context;
 mod identity;
 mod identity_ops;
 mod postings;
+mod postings_ops;
 mod scope;
 mod shadow;
 pub use assessment::{

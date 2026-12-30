@@ -965,6 +965,30 @@ text = "/// and every returned revision, decrypts, and masks each entry. Uses bo
 evidence = "history_page_matches_full_history_and_enforces_snapshot_isolation"
 
 [[claim]]
+file = "crates/kernel/src/transaction/kernel/memory_evidence/postings_ops.rs"
+line = 8
+text = "//!   `engine.scan_page(&prefix, Some(&self_key), 1)` (O(log N) seeks on storage engines"
+evidence = "adjacent_seek_examines_at_most_two_entries_even_in_large_list"
+
+[[claim]]
+file = "crates/kernel/src/transaction/kernel/memory_evidence/postings_ops.rs"
+line = 10
+text = "//! - `shared_entity_neighbors` uses bounded `engine.scan_page(...)` loops with an explicit"
+evidence = "t10_cross_source_filter_runs_before_limiting"
+
+[[claim]]
+file = "crates/kernel/src/transaction/kernel/memory_evidence/postings_ops.rs"
+line = 232
+text = "/// Committed reverse locator read from storage at most once per KOID."
+evidence = "r2_06_posting_mutation_context_handles_all_transitions_without_orphans"
+
+[[claim]]
+file = "crates/kernel/src/transaction/kernel/memory_evidence/postings_ops.rs"
+line = 513
+text = "/// bounded by `candidate_budget`. Applies time bounds, `exclude_koids`, `exclude_source`, and"
+evidence = "t10_cross_source_filter_runs_before_limiting"
+
+[[claim]]
 file = "crates/kernel/src/transaction/kernel/memory_evidence/identity_ops.rs"
 line = 224
 text = "/// Loads each capacity key at most once, accumulates every insert/delete/replay in"
