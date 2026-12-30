@@ -2411,7 +2411,12 @@ fn callback(
     // the store is authoritative: first login inserts, later logins refresh
     if let Some(store) = crate::session::users() {
         let store = store.lock().unwrap(); // justified: Mutex poison is unrecoverable
-        if let Err(e) = store.upsert_oidc_user(&claims.sub, claims.name.as_deref(), &roles) {
+        if let Err(e) = store.refresh_oidc_user(
+            &claims.sub,
+            claims.name.as_deref(),
+            &roles,
+            claims.cloud_tenant(),
+        ) {
             drop(store);
             return page("500 Internal Server Error", format!("user store: {e}"));
         }

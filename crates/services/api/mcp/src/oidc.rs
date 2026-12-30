@@ -29,15 +29,19 @@ pub(crate) struct IdTokenClaims {
     /// The roles claim (`AIKOQL_OIDC_ROLES_CLAIM`, default "roles"); absent
     /// → empty — the caller maps empty to viewer.
     pub roles: Vec<String>,
-    cloud_role: Option<&'static str>,
+    cloud_access: Option<(String, &'static str)>,
 }
 
 impl IdTokenClaims {
     pub(crate) fn studio_roles(&self) -> Vec<String> {
-        match self.cloud_role {
-            Some(role) => vec![role.to_owned()],
+        match &self.cloud_access {
+            Some((_, role)) => vec![(*role).to_owned()],
             None => map_roles(&self.roles),
         }
+    }
+
+    pub(crate) fn cloud_tenant(&self) -> Option<&str> {
+        self.cloud_access.as_ref().map(|(org, _)| org.as_str())
     }
 }
 
@@ -388,7 +392,8 @@ impl OidcProvider for HttpOidcProvider {
             &self.roles_claim,
         )?;
         if let Some(supabase) = &self.supabase {
-            claims.cloud_role = Some(supabase.role(&json, &claims.sub)?);
+            let role = supabase.role(&json, &claims.sub)?;
+            claims.cloud_access = Some((supabase.org.clone(), role));
         }
         Ok(claims)
     }
@@ -633,7 +638,7 @@ fn verify_id_token(
         sub,
         name,
         roles,
-        cloud_role: None,
+        cloud_access: None,
     })
 }
 
