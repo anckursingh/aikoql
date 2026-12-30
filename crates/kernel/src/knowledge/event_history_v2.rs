@@ -541,12 +541,7 @@ pub fn reconstruct_event_refs_dual_reader(
             KError::Codec("event history v2 metadata present without delta payload".into())
         })?;
     let delta = decode_event_history_v2(&raw_delta)?;
-    let checkpoint_owned =
-        match engine.get(&encode_eh2_base_checkpoint_key(koid, actual_generation))? {
-            Some(raw_cp) => Some(decode_v1_event_refs(&raw_cp)?),
-            None => None,
-        };
-    let effective_base = checkpoint_owned.as_deref().unwrap_or(base_refs);
+    let (effective_base, _) = resolve_effective_base(engine, koid, actual_generation, base_refs)?;
     let binding = HistoryObjectBinding {
         expected_koid: *koid,
         actual_koid,
@@ -554,7 +549,35 @@ pub fn reconstruct_event_refs_dual_reader(
         actual_generation,
         expected_tail_seq,
     };
-    reconstruct_event_refs_bound(&binding, effective_base, &delta)
+    reconstruct_event_refs_bound(&binding, &effective_base, &delta)
+}
+
+/// R8-01: Single authoritative effective-base resolution shared across read, append, and rollback.
+/// Loads `hb/<koid>/<generation>` if present; otherwise returns `supplied_base`.
+/// Returns `(effective_base, Option<persisted_checkpoint>)`.
+fn resolve_effective_base(
+    engine: &dyn crate::storage::store::StorageEngine,
+    koid: &KOID,
+    generation: u64,
+    supplied_base: &[EventRef],
+) -> KResult<(Vec<EventRef>, Option<Vec<EventRef>>)> {
+    match engine.get(&encode_eh2_base_checkpoint_key(koid, generation))? {
+        Some(raw_cp) => {
+            let cp = decode_v1_event_refs(&raw_cp)?;
+            Ok((cp.clone(), Some(cp)))
+        }
+        None => Ok((supplied_base.to_vec(), None)),
+    }
+}
+
+/// Separate byte and delete accounting produced by `HistoryMutationContext::finalize_with_retention`
+/// (R8-02, R8-03).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StagedHistoryMetrics {
+    pub checkpoint_bytes: usize,
+    pub delta_bytes: usize,
+    pub meta_bytes: usize,
+    pub retired_deletes: usize,
 }
 
 enum PendingHistoryState {
@@ -565,18 +588,25 @@ enum PendingHistoryState {
         delta_refs: Vec<EventRef>,
         /// Durable generation-scoped base checkpoint persisted to `hb/<koid>/<gen>` (R7-01).
         checkpoint_base: Option<Vec<EventRef>>,
+        /// R8-02: true only when `checkpoint_base` is newly created/replaced in this tx.
+        /// Ordinary appends over an existing `hb/` leave this false and do not rewrite `hb/`.
+        checkpoint_dirty: bool,
         /// True when activating a new V2 generation over a rolled-back `hv/` record so
         /// `finalize()` removes the obsolete `hv/` entry atomically (R6-02).
         clear_obsolete_hv: bool,
+        /// R8-03: previously committed/active generations retired in this tx.
+        retired_generations: Vec<u64>,
     },
     RolledBackV1 {
         generation: u64,
         full_refs: Vec<EventRef>,
+        /// R8-03: generations retired during rollback (preserved across same-tx reactivation).
+        retired_generations: Vec<u64>,
     },
 }
 
 /// Supported transaction-local coordinator for event-history V2 appends and lossless rollbacks
-/// (R5-02, R6-02..05, R7-01..04).
+/// (R5-02, R6-02..05, R7-01..04, R8-01..03).
 #[derive(Default)]
 pub struct HistoryMutationContext {
     entries: std::collections::BTreeMap<KOID, PendingHistoryState>,
@@ -595,9 +625,6 @@ impl HistoryMutationContext {
         base_refs: &[EventRef],
         mut new_refs: Vec<EventRef>,
     ) -> KResult<usize> {
-        let base_wm = base_refs.len() as u64;
-        let base_tail = base_refs.last().map(|r| r.seq);
-
         if let Some(existing_entry) = self.entries.get(koid) {
             match existing_entry {
                 PendingHistoryState::Active {
@@ -605,6 +632,7 @@ impl HistoryMutationContext {
                     base_watermark,
                     base_tail_seq,
                     delta_refs,
+                    checkpoint_base,
                     ..
                 } => {
                     if *g != generation {
@@ -612,7 +640,13 @@ impl HistoryMutationContext {
                             "event history v2 conflicting generation in transaction".into(),
                         ));
                     }
-                    if *base_watermark != base_wm || *base_tail_seq != base_tail {
+                    // R8-01: resolve effective base from pending checkpoint when present so
+                    // passing the original canonical base works for subsequent appends too.
+                    let (eff_base_wm, eff_base_tail) = match checkpoint_base {
+                        Some(cp) => (cp.len() as u64, cp.last().map(|r| r.seq)),
+                        None => (base_refs.len() as u64, base_refs.last().map(|r| r.seq)),
+                    };
+                    if *base_watermark != eff_base_wm || *base_tail_seq != eff_base_tail {
                         return Err(KError::Codec(
                             "event history v2 watermark/tail mismatch in transaction".into(),
                         ));
@@ -625,18 +659,22 @@ impl HistoryMutationContext {
                                 KError::Codec("event history v2 delta length overflow".into())
                             })?;
                     let expected_total =
-                        base_wm.checked_add(new_delta_len as u64).ok_or_else(|| {
-                            KError::Codec("event history v2 total count overflow".into())
-                        })?;
-                    validate_delta_header_invariants(base_wm, expected_total, new_delta_len)?;
+                        eff_base_wm
+                            .checked_add(new_delta_len as u64)
+                            .ok_or_else(|| {
+                                KError::Codec("event history v2 total count overflow".into())
+                            })?;
+                    validate_delta_header_invariants(eff_base_wm, expected_total, new_delta_len)?;
                 }
                 PendingHistoryState::RolledBackV1 {
                     full_refs,
                     generation: rolled_gen,
+                    retired_generations,
                 } => {
-                    // R6-02 / R7-01 / R7-02: reactivating V2 after rollback in the same tx
-                    // checks overflow, enforces strictly newer generation, and persists a
-                    // durable base checkpoint to `hb/<koid>/<generation>`.
+                    // R6-02 / R7-01 / R7-02 / R8-03: reactivating V2 after rollback in the same
+                    // tx checks overflow, enforces strictly newer generation, persists a new
+                    // durable base checkpoint to `hb/<koid>/<generation>`, and preserves retired
+                    // generations for safe cleanup.
                     if *rolled_gen == u64::MAX {
                         return Err(KError::Codec(
                             "event history v2 generation overflow (R7-02)".into(),
@@ -654,12 +692,18 @@ impl HistoryMutationContext {
                                 .into(),
                         ));
                     }
+                    let base_wm = base_refs.len() as u64;
+                    let base_tail = base_refs.last().map(|r| r.seq);
                     let expected_total =
                         base_wm.checked_add(new_refs.len() as u64).ok_or_else(|| {
                             KError::Codec("event history v2 total count overflow".into())
                         })?;
                     validate_delta_header_invariants(base_wm, expected_total, new_refs.len())?;
                     let cp = full_refs.clone();
+                    let mut retired = retired_generations.clone();
+                    if !retired.contains(rolled_gen) {
+                        retired.push(*rolled_gen);
+                    }
                     let new_len = new_refs.len();
                     self.entries.insert(
                         *koid,
@@ -669,7 +713,9 @@ impl HistoryMutationContext {
                             base_tail_seq: base_tail,
                             delta_refs: new_refs,
                             checkpoint_base: Some(cp),
+                            checkpoint_dirty: true,
                             clear_obsolete_hv: true,
+                            retired_generations: retired,
                         },
                     );
                     return Ok(new_len);
@@ -685,9 +731,14 @@ impl HistoryMutationContext {
 
         // R6-04: Load AND validate ALL invariants into local variables BEFORE inserting into
         // `self.entries`, so any failure leaves the coordinator completely empty/unchanged.
-        let (loaded_delta, checkpoint_base, clear_obsolete_hv) = match engine
-            .get(&encode_eh2_meta_key(koid))?
-        {
+        let (
+            loaded_delta,
+            base_wm,
+            base_tail,
+            checkpoint_base,
+            checkpoint_dirty,
+            clear_obsolete_hv,
+        ) = match engine.get(&encode_eh2_meta_key(koid))? {
             None => {
                 // R7-02: enforce persistent generation high-water monotonicity across tx/reopen.
                 if let Some(hw) = read_high_water(engine, koid)? {
@@ -702,7 +753,7 @@ impl HistoryMutationContext {
                             )));
                     }
                 }
-                let (cp, has_hv) = match engine.get(&encode_eh2_full_v1_key(koid))? {
+                let (cp, cp_dirty, has_hv) = match engine.get(&encode_eh2_full_v1_key(koid))? {
                     Some(raw_v1) => {
                         let existing_v1 = decode_v1_event_refs(&raw_v1)?;
                         if base_refs != existing_v1.as_slice() {
@@ -711,11 +762,18 @@ impl HistoryMutationContext {
                                         .into(),
                                 ));
                         }
-                        (Some(existing_v1), true)
+                        (Some(existing_v1), true, true)
                     }
-                    None => (None, false),
+                    None => (None, false, false),
                 };
-                (Vec::new(), cp, has_hv)
+                (
+                    Vec::new(),
+                    base_refs.len() as u64,
+                    base_refs.last().map(|r| r.seq),
+                    cp,
+                    cp_dirty,
+                    has_hv,
+                )
             }
             Some(raw_meta) => {
                 let (actual_koid, actual_gen, expected_tail) = decode_eh2_meta(&raw_meta)?;
@@ -724,7 +782,12 @@ impl HistoryMutationContext {
                         "event history v2 append binding/generation mismatch".into(),
                     ));
                 }
-                if base_tail != expected_tail {
+                // R8-01: resolve effective base from persisted hb/ checkpoint BEFORE validating
+                // watermark/tail, using the exact same helper as the dual reader.
+                let (eff_base, cp) = resolve_effective_base(engine, koid, generation, base_refs)?;
+                let eff_wm = eff_base.len() as u64;
+                let eff_tail = eff_base.last().map(|r| r.seq);
+                if eff_tail != expected_tail {
                     return Err(KError::Codec(
                         "event history v2 append base tail sequence mismatch".into(),
                     ));
@@ -737,16 +800,13 @@ impl HistoryMutationContext {
                         )
                     })?;
                 let existing = decode_event_history_v2(&raw_delta)?;
-                if existing.base_watermark != base_wm {
+                if existing.base_watermark != eff_wm {
                     return Err(KError::Codec(
                         "event history v2 append base watermark mismatch".into(),
                     ));
                 }
-                let cp = match engine.get(&encode_eh2_base_checkpoint_key(koid, generation))? {
-                    Some(raw_cp) => Some(decode_v1_event_refs(&raw_cp)?),
-                    None => None,
-                };
-                (existing.delta_refs, cp, false)
+                // R8-02: existing hb/ checkpoint is unchanged — do not rewrite it on append.
+                (existing.delta_refs, eff_wm, eff_tail, cp, false, false)
             }
         };
 
@@ -770,7 +830,9 @@ impl HistoryMutationContext {
                 base_tail_seq: base_tail,
                 delta_refs,
                 checkpoint_base,
+                checkpoint_dirty,
                 clear_obsolete_hv,
+                retired_generations: Vec::new(),
             },
         );
         Ok(len)
@@ -783,7 +845,7 @@ impl HistoryMutationContext {
         expected_generation: u64,
         base_refs: &[EventRef],
     ) -> KResult<Vec<EventRef>> {
-        let full = if let Some(pending) = self.entries.get(koid) {
+        let (full, mut retired) = if let Some(pending) = self.entries.get(koid) {
             match pending {
                 PendingHistoryState::Active {
                     generation,
@@ -791,6 +853,7 @@ impl HistoryMutationContext {
                     base_tail_seq,
                     delta_refs,
                     checkpoint_base,
+                    retired_generations,
                     ..
                 } => {
                     if *generation != expected_generation {
@@ -821,11 +884,12 @@ impl HistoryMutationContext {
                     let mut all = Vec::with_capacity(total_len);
                     all.extend_from_slice(eff_base);
                     all.extend_from_slice(delta_refs);
-                    all
+                    (all, retired_generations.clone())
                 }
                 PendingHistoryState::RolledBackV1 {
                     generation,
                     full_refs,
+                    ..
                 } => {
                     // R7-02: reject repeated rollback with conflicting expected_generation.
                     if *generation != expected_generation {
@@ -843,27 +907,48 @@ impl HistoryMutationContext {
                     "cannot rollback event history v2: missing metadata for koid".into(),
                 ));
             }
-            reconstruct_event_refs_dual_reader(engine, koid, base_refs, expected_generation)?
+            (
+                reconstruct_event_refs_dual_reader(engine, koid, base_refs, expected_generation)?,
+                Vec::new(),
+            )
         };
         if full.len() > MAX_LOGICAL_HISTORY_EVENTS {
             return Err(KError::Codec(
                 "v1 event refs count exceeds logical history cap".into(),
             ));
         }
+        if !retired.contains(&expected_generation) {
+            retired.push(expected_generation);
+        }
         self.entries.insert(
             *koid,
             PendingHistoryState::RolledBackV1 {
                 generation: expected_generation,
                 full_refs: full.clone(),
+                retired_generations: retired,
             },
         );
         Ok(full)
     }
 
     pub fn finalize(self, batch: &mut crate::storage::store::WriteBatch) -> KResult<()> {
+        let _ = self.finalize_with_retention(batch, false)?;
+        Ok(())
+    }
+
+    /// Finalize pending mutations with explicit snapshot retention control (R8-02, R8-03).
+    /// When `retain_snapshots` is `true`, retired `hd/` and `hb/` keys are preserved for
+    /// snapshot readers instead of deleted. Returns separate byte counts for checkpoints,
+    /// deltas, and metadata.
+    pub fn finalize_with_retention(
+        self,
+        batch: &mut crate::storage::store::WriteBatch,
+        retain_snapshots: bool,
+    ) -> KResult<StagedHistoryMetrics> {
         let mut dels: Vec<Vec<u8>> = Vec::new();
         let mut puts: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
         let mut put_keys: std::collections::BTreeSet<Vec<u8>> = std::collections::BTreeSet::new();
+        let mut metrics = StagedHistoryMetrics::default();
 
         for (koid, state) in self.entries {
             match state {
@@ -873,7 +958,9 @@ impl HistoryMutationContext {
                     base_tail_seq,
                     delta_refs,
                     checkpoint_base,
+                    checkpoint_dirty,
                     clear_obsolete_hv,
+                    retired_generations,
                 } => {
                     let total_event_count = base_watermark
                         .checked_add(delta_refs.len() as u64)
@@ -891,6 +978,8 @@ impl HistoryMutationContext {
                         delta_refs,
                     })?;
                     let encoded_meta = encode_eh2_meta(&koid, generation, base_tail_seq);
+                    metrics.delta_bytes = metrics.delta_bytes.saturating_add(encoded_delta.len());
+                    metrics.meta_bytes = metrics.meta_bytes.saturating_add(encoded_meta.len());
                     let m_key = encode_eh2_meta_key(&koid);
                     let d_key = encode_eh2_delta_key(&koid, generation);
                     let hg_key = encode_eh2_high_water_key(&koid);
@@ -900,30 +989,53 @@ impl HistoryMutationContext {
                     puts.push((m_key, encoded_meta));
                     puts.push((d_key, encoded_delta));
                     puts.push((hg_key, generation.to_be_bytes().to_vec()));
-                    if let Some(cp) = checkpoint_base {
-                        let cp_key = encode_eh2_base_checkpoint_key(&koid, generation);
-                        let encoded_cp = encode_v1_event_refs(&cp)?;
-                        put_keys.insert(cp_key.clone());
-                        puts.push((cp_key, encoded_cp));
+                    // R8-02: only emit hb/ checkpoint when newly created/replaced in this tx.
+                    if checkpoint_dirty {
+                        if let Some(cp) = checkpoint_base {
+                            let cp_key = encode_eh2_base_checkpoint_key(&koid, generation);
+                            let encoded_cp = encode_v1_event_refs(&cp)?;
+                            metrics.checkpoint_bytes =
+                                metrics.checkpoint_bytes.saturating_add(encoded_cp.len());
+                            put_keys.insert(cp_key.clone());
+                            puts.push((cp_key, encoded_cp));
+                        }
                     }
                     if clear_obsolete_hv {
                         dels.push(encode_eh2_full_v1_key(&koid));
+                    }
+                    // R8-03: retire superseded generations safely unless snapshots are retained.
+                    if !retain_snapshots {
+                        for old_gen in retired_generations {
+                            if old_gen != generation {
+                                dels.push(encode_eh2_delta_key(&koid, old_gen));
+                                dels.push(encode_eh2_base_checkpoint_key(&koid, old_gen));
+                                metrics.retired_deletes = metrics.retired_deletes.saturating_add(2);
+                            }
+                        }
                     }
                 }
                 PendingHistoryState::RolledBackV1 {
                     generation,
                     full_refs,
+                    retired_generations,
                 } => {
                     let v1_key = encode_eh2_full_v1_key(&koid);
                     let hg_key = encode_eh2_high_water_key(&koid);
                     let encoded_v1 = encode_v1_event_refs(&full_refs)?;
+                    metrics.checkpoint_bytes =
+                        metrics.checkpoint_bytes.saturating_add(encoded_v1.len());
                     put_keys.insert(v1_key.clone());
                     put_keys.insert(hg_key.clone());
                     puts.push((v1_key, encoded_v1));
                     puts.push((hg_key, generation.to_be_bytes().to_vec()));
                     dels.push(encode_eh2_meta_key(&koid));
-                    dels.push(encode_eh2_delta_key(&koid, generation));
-                    dels.push(encode_eh2_base_checkpoint_key(&koid, generation));
+                    if !retain_snapshots {
+                        for old_gen in retired_generations {
+                            dels.push(encode_eh2_delta_key(&koid, old_gen));
+                            dels.push(encode_eh2_base_checkpoint_key(&koid, old_gen));
+                            metrics.retired_deletes = metrics.retired_deletes.saturating_add(2);
+                        }
+                    }
                 }
             }
         }
@@ -957,7 +1069,7 @@ impl HistoryMutationContext {
             .dels
             .extend(dels.into_iter().filter(|k| !put_keys.contains(k)));
         batch.puts.extend(puts);
-        Ok(())
+        Ok(metrics)
     }
 }
 
@@ -1829,5 +1941,215 @@ mod tests {
         })
         .expect_err("encoder must reject combined base + delta exceeding logical cap");
         assert!(matches!(err, KError::Codec(ref m) if m.contains("logical length")));
+    }
+
+    /// R8-01: Full 9-step lifecycle using one authoritative effective-base resolution helper
+    /// across read, fresh-context append, pending append, and rollback.
+    #[test]
+    fn r8_01_checkpoint_read_then_fresh_append_and_rollback() {
+        use crate::storage::store::StorageEngine;
+        let engine = crate::storage::store::MemoryEngine::new();
+        let k = KOID::from_bytes([0x81; 16]);
+        let ev = |s: u64| EventRef {
+            seq: s,
+            kind: EventKind::Updated,
+            commit_ts: s * 10,
+        };
+        let canonical_base = vec![ev(1)];
+
+        // 1-2. Gen 1 append [2, 3].
+        {
+            let mut ctx = HistoryMutationContext::new();
+            ctx.append(&engine, &k, 1, &canonical_base, vec![ev(2), ev(3)])
+                .unwrap();
+            let mut b = crate::storage::store::WriteBatch::default();
+            ctx.finalize(&mut b).unwrap();
+            engine.write_batch(&b).unwrap();
+        }
+        // 3. Roll back gen 1.
+        let rolled1 = {
+            let mut ctx = HistoryMutationContext::new();
+            let r = ctx
+                .rollback_lossless(&engine, &k, 1, &canonical_base)
+                .unwrap();
+            let mut b = crate::storage::store::WriteBatch::default();
+            ctx.finalize(&mut b).unwrap();
+            engine.write_batch(&b).unwrap();
+            r
+        };
+        // 4. Gen 2 reactivate with [4].
+        {
+            let mut ctx = HistoryMutationContext::new();
+            ctx.append(&engine, &k, 2, &rolled1, vec![ev(4)]).unwrap();
+            let mut b = crate::storage::store::WriteBatch::default();
+            ctx.finalize(&mut b).unwrap();
+            engine.write_batch(&b).unwrap();
+        }
+        // 5. Discard retained rollback vector.
+        drop(rolled1);
+
+        // 6. Reconstruct using ONLY the original canonical base [1].
+        let rec = reconstruct_event_refs_dual_reader(&engine, &k, &canonical_base, 2).unwrap();
+        assert_eq!(rec, vec![ev(1), ev(2), ev(3), ev(4)]);
+
+        // 7. Append [5] using a FRESH mutation context and the ORIGINAL canonical base [1].
+        //    Also append [6] as a subsequent pending append in the same context using [1].
+        {
+            let mut ctx = HistoryMutationContext::new();
+            ctx.append(&engine, &k, 2, &canonical_base, vec![ev(5)])
+                .unwrap();
+            ctx.append(&engine, &k, 2, &canonical_base, vec![ev(6)])
+                .unwrap();
+            let mut b = crate::storage::store::WriteBatch::default();
+            ctx.finalize(&mut b).unwrap();
+            engine.write_batch(&b).unwrap();
+        }
+
+        // 8. Verify [1, 2, 3, 4, 5, 6] via dual reader.
+        let rec_all = reconstruct_event_refs_dual_reader(&engine, &k, &canonical_base, 2).unwrap();
+        assert_eq!(rec_all, vec![ev(1), ev(2), ev(3), ev(4), ev(5), ev(6)]);
+
+        // 9. Roll back and verify all events survive.
+        let rolled2 = {
+            let mut ctx = HistoryMutationContext::new();
+            let r = ctx
+                .rollback_lossless(&engine, &k, 2, &canonical_base)
+                .unwrap();
+            let mut b = crate::storage::store::WriteBatch::default();
+            ctx.finalize(&mut b).unwrap();
+            engine.write_batch(&b).unwrap();
+            r
+        };
+        assert_eq!(rolled2, vec![ev(1), ev(2), ev(3), ev(4), ev(5), ev(6)]);
+        assert_eq!(
+            reconstruct_event_refs_dual_reader(&engine, &k, &canonical_base, 2).unwrap(),
+            rolled2
+        );
+    }
+
+    /// R8-02: Ordinary append over an existing `hb/` checkpoint does NOT rewrite `hb/`.
+    /// Verified directly against the staged `WriteBatch` and `StagedHistoryMetrics`.
+    #[test]
+    fn r8_02_ordinary_append_suppresses_unchanged_checkpoint_rewrite() {
+        use crate::storage::store::StorageEngine;
+        let engine = crate::storage::store::MemoryEngine::new();
+        let k = KOID::from_bytes([0x82; 16]);
+        let ev = |s: u64| EventRef {
+            seq: s,
+            kind: EventKind::Updated,
+            commit_ts: s * 10,
+        };
+        let canonical_base = vec![ev(1)];
+
+        // Gen 1 -> rollback -> gen 2 (creates hb/<k>/2).
+        {
+            let mut ctx = HistoryMutationContext::new();
+            ctx.append(&engine, &k, 1, &canonical_base, vec![ev(2)])
+                .unwrap();
+            let mut b = crate::storage::store::WriteBatch::default();
+            ctx.finalize(&mut b).unwrap();
+            engine.write_batch(&b).unwrap();
+        }
+        let rolled1 = {
+            let mut ctx = HistoryMutationContext::new();
+            let r = ctx
+                .rollback_lossless(&engine, &k, 1, &canonical_base)
+                .unwrap();
+            let mut b = crate::storage::store::WriteBatch::default();
+            ctx.finalize(&mut b).unwrap();
+            engine.write_batch(&b).unwrap();
+            r
+        };
+        let reactivate_metrics = {
+            let mut ctx = HistoryMutationContext::new();
+            ctx.append(&engine, &k, 2, &rolled1, vec![ev(3)]).unwrap();
+            let mut b = crate::storage::store::WriteBatch::default();
+            let m = ctx.finalize_with_retention(&mut b, false).unwrap();
+            assert!(
+                b.puts
+                    .iter()
+                    .any(|(key, _)| *key == encode_eh2_base_checkpoint_key(&k, 2)),
+                "reactivation must persist hb/<k>/2"
+            );
+            engine.write_batch(&b).unwrap();
+            m
+        };
+        assert!(reactivate_metrics.checkpoint_bytes > 0);
+        assert!(reactivate_metrics.delta_bytes > 0);
+
+        // Ordinary append on gen 2 MUST NOT emit hb/<k>/2 in batch.puts.
+        let mut ctx = HistoryMutationContext::new();
+        ctx.append(&engine, &k, 2, &canonical_base, vec![ev(4)])
+            .unwrap();
+        let mut b = crate::storage::store::WriteBatch::default();
+        let append_metrics = ctx.finalize_with_retention(&mut b, false).unwrap();
+        assert!(
+            !b.puts
+                .iter()
+                .any(|(key, _)| *key == encode_eh2_base_checkpoint_key(&k, 2)),
+            "ordinary append must not rewrite unchanged hb/ checkpoint"
+        );
+        assert_eq!(append_metrics.checkpoint_bytes, 0);
+        assert!(append_metrics.delta_bytes > 0);
+    }
+
+    /// R8-03: Rolling back a committed generation and reactivating a newer generation inside
+    /// one transaction retires old `hd/`/`hb/` when `retain_snapshots == false` and preserves
+    /// them when `retain_snapshots == true`.
+    #[test]
+    fn r8_03_same_tx_committed_generation_retirement_and_retention() {
+        use crate::storage::store::StorageEngine;
+        let engine = crate::storage::store::MemoryEngine::new();
+        let k = KOID::from_bytes([0x83; 16]);
+        let ev = |s: u64| EventRef {
+            seq: s,
+            kind: EventKind::Updated,
+            commit_ts: s * 10,
+        };
+        let canonical_base = vec![ev(1)];
+
+        // Commit gen 1.
+        {
+            let mut ctx = HistoryMutationContext::new();
+            ctx.append(&engine, &k, 1, &canonical_base, vec![ev(2)])
+                .unwrap();
+            let mut b = crate::storage::store::WriteBatch::default();
+            ctx.finalize(&mut b).unwrap();
+            engine.write_batch(&b).unwrap();
+        }
+
+        // Case A: retain_snapshots == true preserves hd/<k>/1 and hb/<k>/1.
+        {
+            let mut ctx = HistoryMutationContext::new();
+            let rolled = ctx
+                .rollback_lossless(&engine, &k, 1, &canonical_base)
+                .unwrap();
+            ctx.append(&engine, &k, 2, &rolled, vec![ev(3)]).unwrap();
+            let mut b = crate::storage::store::WriteBatch::default();
+            let m = ctx.finalize_with_retention(&mut b, true).unwrap();
+            assert_eq!(m.retired_deletes, 0);
+            assert!(!b.dels.contains(&encode_eh2_delta_key(&k, 1)));
+            assert!(!b.dels.contains(&encode_eh2_base_checkpoint_key(&k, 1)));
+        }
+
+        // Case B: retain_snapshots == false emits deletes for old hd/<k>/1 and hb/<k>/1.
+        {
+            let mut ctx = HistoryMutationContext::new();
+            let rolled = ctx
+                .rollback_lossless(&engine, &k, 1, &canonical_base)
+                .unwrap();
+            ctx.append(&engine, &k, 2, &rolled, vec![ev(3)]).unwrap();
+            let mut b = crate::storage::store::WriteBatch::default();
+            let m = ctx.finalize_with_retention(&mut b, false).unwrap();
+            assert_eq!(m.retired_deletes, 2);
+            assert!(b.dels.contains(&encode_eh2_delta_key(&k, 1)));
+            assert!(b.dels.contains(&encode_eh2_base_checkpoint_key(&k, 1)));
+            engine.write_batch(&b).unwrap();
+        }
+        assert!(engine.get(&encode_eh2_delta_key(&k, 1)).unwrap().is_none());
+        assert_eq!(
+            reconstruct_event_refs_dual_reader(&engine, &k, &canonical_base, 2).unwrap(),
+            vec![ev(1), ev(2), ev(3)]
+        );
     }
 }
