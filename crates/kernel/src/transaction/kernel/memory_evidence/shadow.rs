@@ -410,6 +410,23 @@ fn read_global_gen_hw(engine: &dyn StorageEngine) -> KResult<u64> {
     }
 }
 
+/// R10-04: Checked insertion into canonical inventory so duplicate canonical identities
+/// return a codec error instead of silently overwriting an earlier contribution.
+fn insert_canonical_contribution(
+    inventory: &mut HashMap<String, super::identity::IdentityContribution>,
+    identity: String,
+    contribution: super::identity::IdentityContribution,
+) -> KResult<()> {
+    use std::collections::hash_map::Entry;
+    match inventory.entry(identity) {
+        Entry::Vacant(slot) => {
+            slot.insert(contribution);
+            Ok(())
+        }
+        Entry::Occupied(_) => Err(KError::Codec("duplicate canonical memory identity".into())),
+    }
+}
+
 type ReverseInventory = HashMap<KOID, ReverseContribution>;
 
 /// R9-04: Enumerate the complete `mr/ | fmt | generation` reverse inventory for a
@@ -711,11 +728,11 @@ impl Kernel {
         let res = match build_result {
             Ok(batch) => {
                 if self.journal_head()? != head {
-                    let _ = self.mark_scope_dirty_locked(
+                    self.mark_scope_dirty_locked(
                         &scope,
                         Some((next_gen, build_rev)),
                         "concurrent write during shadow build",
-                    );
+                    )?;
                     return Err(KError::Retryable(
                         "journal head changed during memory shadow build".into(),
                     ));
@@ -724,11 +741,12 @@ impl Kernel {
                 read_shadow_meta(engine, &scope)
             }
             Err(err) => {
-                let _ = self.mark_scope_dirty_locked(
+                // R10-03: Propagate dirty-publication failure instead of silently discarding it.
+                self.mark_scope_dirty_locked(
                     &scope,
                     Some((next_gen, build_rev)),
                     &err.to_string(),
-                );
+                )?;
                 Err(err)
             }
         };
@@ -750,11 +768,11 @@ impl Kernel {
         key_version: u32,
         domain_key: &[u8],
     ) -> KResult<ShadowParityOutcome> {
-        self.verify_memory_identity_shadow_inner(subject, key_version, domain_key, || {})
+        self.verify_memory_identity_shadow_inner(subject, key_version, domain_key, |_| {})
     }
 
     #[cfg(test)]
-    fn verify_memory_identity_shadow_with_hook<F: FnOnce()>(
+    fn verify_memory_identity_shadow_with_hook<F: FnOnce(Option<&KError>)>(
         &self,
         subject: &Subject,
         key_version: u32,
@@ -764,7 +782,7 @@ impl Kernel {
         self.verify_memory_identity_shadow_inner(subject, key_version, domain_key, before_publish)
     }
 
-    fn verify_memory_identity_shadow_inner<F: FnOnce()>(
+    fn verify_memory_identity_shadow_inner<F: FnOnce(Option<&KError>)>(
         &self,
         subject: &Subject,
         key_version: u32,
@@ -796,7 +814,8 @@ impl Kernel {
             let mut canonical_ev = HashMap::new();
             for ko in self.owned_memory(subject, MEMORY_EVIDENCE_TYPE)? {
                 let rc = canonical_contribution_for_ko(&ko, key_version, domain_key)?;
-                canonical_ev.insert(
+                insert_canonical_contribution(
+                    &mut canonical_ev,
                     rc.identity,
                     super::identity::IdentityContribution {
                         koid: ko.koid,
@@ -805,12 +824,13 @@ impl Kernel {
                         charged_bytes: rc.charged_bytes,
                         has_reverse: true,
                     },
-                );
+                )?;
             }
             let mut canonical_rc = HashMap::new();
             for ko in self.owned_memory(subject, MEMORY_BATCH_TYPE)? {
                 let rc = canonical_contribution_for_ko(&ko, key_version, domain_key)?;
-                canonical_rc.insert(
+                insert_canonical_contribution(
+                    &mut canonical_rc,
                     rc.identity,
                     super::identity::IdentityContribution {
                         koid: ko.koid,
@@ -819,7 +839,7 @@ impl Kernel {
                         charged_bytes: rc.charged_bytes,
                         has_reverse: true,
                     },
-                );
+                )?;
             }
 
             let (reverse_ev, reverse_rc) =
@@ -873,8 +893,8 @@ impl Kernel {
             Ok((ev_report, rc_report, cap_ev, cap_rc))
         })();
 
-        // Deterministic interleaving point for R8-05 / R9-05 barrier tests.
-        before_publish();
+        // R10-01: Expose pending verification error to deterministic concurrency tests.
+        before_publish(verify_inner.as_ref().err());
 
         // R9-05: Unified publication fence BEFORE interpreting codec-error, dirty, or success
         // results so a stale verifier can never mutate metadata for a newer snapshot.
@@ -1424,7 +1444,7 @@ mod tests {
         let b1_v = b1.clone();
         let b2_v = b2.clone();
         let t = std::thread::spawn(move || {
-            k_ver.verify_memory_identity_shadow_with_hook(&a_ver, TEST_KEY_VER, TEST_KEY, || {
+            k_ver.verify_memory_identity_shadow_with_hook(&a_ver, TEST_KEY_VER, TEST_KEY, |_| {
                 b1_v.wait();
                 b2_v.wait();
             })
@@ -1468,7 +1488,7 @@ mod tests {
         let b1_v = b1.clone();
         let b2_v = b2.clone();
         let t = std::thread::spawn(move || {
-            k_ver.verify_memory_identity_shadow_with_hook(&a_ver, TEST_KEY_VER, TEST_KEY, || {
+            k_ver.verify_memory_identity_shadow_with_hook(&a_ver, TEST_KEY_VER, TEST_KEY, |_| {
                 b1_v.wait();
                 b2_v.wait();
             })
@@ -1854,10 +1874,11 @@ mod tests {
         }
     }
 
-    /// R9-05: Codec-error verification MUST cross the unified publication fence so it cannot
-    /// dirty a newer generation or ignore a changed journal_head.
+    /// R9-05 / R10-01: Codec-error verification MUST observe KError::Codec before racing
+    /// and cross the unified publication fence without dirtying a newer generation.
     #[test]
     fn r9_05_codec_error_verifier_cannot_dirty_new_generation() {
+        use std::sync::atomic::{AtomicBool, Ordering};
         let (k, _store) = test_kernel();
         let k = Arc::new(k);
         let alice = test_subject("tenant-a", "alice");
@@ -1870,17 +1891,23 @@ mod tests {
         let gen1 = k
             .build_memory_identity_shadow(&alice, TEST_KEY_VER, TEST_KEY)
             .unwrap();
+        let ko = k
+            .owned_memory(&alice, MEMORY_EVIDENCE_TYPE)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
 
-        // Corrupt a reverse row in gen 1 so verify_inner produces Err(KError::Codec(_)).
-        let mut bad_key = Vec::new();
-        bad_key.extend_from_slice(P_MEM_REVERSE);
-        bad_key.push(IDENTITY_FORMAT_V1);
-        bad_key.extend_from_slice(&gen1.generation.to_be_bytes());
-        bad_key.extend_from_slice(&[0xff; 16]);
+        // Corrupt an actual canonical KOID's reverse row in gen 1 so verify_inner errors.
         let mut batch = WriteBatch::default();
-        batch.puts.push((bad_key, vec![0x00, 0x01]));
+        batch.puts.push((
+            encode_reverse_key(gen1.generation, &ko.koid),
+            vec![0x00, 0x01],
+        ));
         k.repo.engine().write_batch(&batch).unwrap();
 
+        let saw_codec = Arc::new(AtomicBool::new(false));
+        let observed = Arc::clone(&saw_codec);
         let b1 = Arc::new(Barrier::new(2));
         let b2 = Arc::new(Barrier::new(2));
         let k_ver = k.clone();
@@ -1888,10 +1915,19 @@ mod tests {
         let b1_v = b1.clone();
         let b2_v = b2.clone();
         let t = std::thread::spawn(move || {
-            k_ver.verify_memory_identity_shadow_with_hook(&a_ver, TEST_KEY_VER, TEST_KEY, || {
-                b1_v.wait();
-                b2_v.wait();
-            })
+            k_ver.verify_memory_identity_shadow_with_hook(
+                &a_ver,
+                TEST_KEY_VER,
+                TEST_KEY,
+                |pending_err| {
+                    observed.store(
+                        matches!(pending_err, Some(KError::Codec(_))),
+                        Ordering::SeqCst,
+                    );
+                    b1_v.wait();
+                    b2_v.wait();
+                },
+            )
         });
         b1.wait();
         let gen2 = k
@@ -1901,17 +1937,24 @@ mod tests {
         b2.wait();
 
         let err = t.join().unwrap().unwrap_err();
+        assert!(
+            saw_codec.load(Ordering::SeqCst),
+            "verifier must actually observe KError::Codec before racing"
+        );
         assert!(matches!(err, KError::Retryable(_)), "got {err:?}");
         let meta_after = k
             .memory_identity_shadow_meta(&alice, TEST_KEY_VER, TEST_KEY)
             .unwrap();
         assert_eq!(meta_after.generation, gen2.generation);
+        assert_eq!(meta_after.revision, gen2.revision);
         assert_eq!(meta_after.phase, IndexPhase::Shadow);
     }
 
-    /// R9-05: Codec-error verification rejects changed journal_head before marking Dirty.
+    /// R9-05 / R10-01: Codec-error verification observes KError::Codec and rejects a
+    /// changed journal_head before marking Dirty.
     #[test]
     fn r9_05_codec_error_verifier_rejects_changed_journal_head() {
+        use std::sync::atomic::{AtomicBool, Ordering};
         let (k, _store) = test_kernel();
         let k = Arc::new(k);
         let alice = test_subject("tenant-a", "alice");
@@ -1924,17 +1967,22 @@ mod tests {
         let gen1 = k
             .build_memory_identity_shadow(&alice, TEST_KEY_VER, TEST_KEY)
             .unwrap();
+        let ko = k
+            .owned_memory(&alice, MEMORY_EVIDENCE_TYPE)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
 
-        // Corrupt a reverse row in gen 1 so verify_inner produces Err(KError::Codec(_)).
-        let mut bad_key = Vec::new();
-        bad_key.extend_from_slice(P_MEM_REVERSE);
-        bad_key.push(IDENTITY_FORMAT_V1);
-        bad_key.extend_from_slice(&gen1.generation.to_be_bytes());
-        bad_key.extend_from_slice(&[0xfe; 16]);
         let mut batch = WriteBatch::default();
-        batch.puts.push((bad_key, vec![0x00, 0x01]));
+        batch.puts.push((
+            encode_reverse_key(gen1.generation, &ko.koid),
+            vec![0x00, 0x01],
+        ));
         k.repo.engine().write_batch(&batch).unwrap();
 
+        let saw_codec = Arc::new(AtomicBool::new(false));
+        let observed = Arc::clone(&saw_codec);
         let b1 = Arc::new(Barrier::new(2));
         let b2 = Arc::new(Barrier::new(2));
         let k_ver = k.clone();
@@ -1942,10 +1990,19 @@ mod tests {
         let b1_v = b1.clone();
         let b2_v = b2.clone();
         let t = std::thread::spawn(move || {
-            k_ver.verify_memory_identity_shadow_with_hook(&a_ver, TEST_KEY_VER, TEST_KEY, || {
-                b1_v.wait();
-                b2_v.wait();
-            })
+            k_ver.verify_memory_identity_shadow_with_hook(
+                &a_ver,
+                TEST_KEY_VER,
+                TEST_KEY,
+                |pending_err| {
+                    observed.store(
+                        matches!(pending_err, Some(KError::Codec(_))),
+                        Ordering::SeqCst,
+                    );
+                    b1_v.wait();
+                    b2_v.wait();
+                },
+            )
         });
         b1.wait();
         k.append_memory_evidence(
@@ -1957,12 +2014,89 @@ mod tests {
         b2.wait();
 
         let err = t.join().unwrap().unwrap_err();
+        assert!(
+            saw_codec.load(Ordering::SeqCst),
+            "verifier must actually observe KError::Codec before racing"
+        );
         assert!(matches!(err, KError::Retryable(_)), "got {err:?}");
         assert_eq!(
             k.memory_identity_shadow_meta(&alice, TEST_KEY_VER, TEST_KEY)
                 .unwrap()
                 .phase,
             IndexPhase::Shadow
+        );
+    }
+
+    /// R10-01: Codec-error verifier racing with an external Dirty transition leaves the
+    /// external Dirty generation, revision, phase, and reason completely intact.
+    #[test]
+    fn r10_01_codec_error_verifier_cannot_overwrite_external_dirty() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (k, _store) = test_kernel();
+        let k = Arc::new(k);
+        let alice = test_subject("tenant-a", "alice");
+        k.append_memory_evidence(
+            alice.clone(),
+            "b-r1001",
+            vec![sample_record("src", "e1", "payload")],
+        )
+        .unwrap();
+        let gen1 = k
+            .build_memory_identity_shadow(&alice, TEST_KEY_VER, TEST_KEY)
+            .unwrap();
+        let ko = k
+            .owned_memory(&alice, MEMORY_EVIDENCE_TYPE)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+
+        let mut batch = WriteBatch::default();
+        batch.puts.push((
+            encode_reverse_key(gen1.generation, &ko.koid),
+            vec![0x00, 0x01],
+        ));
+        k.repo.engine().write_batch(&batch).unwrap();
+
+        let saw_codec = Arc::new(AtomicBool::new(false));
+        let observed = Arc::clone(&saw_codec);
+        let b1 = Arc::new(Barrier::new(2));
+        let b2 = Arc::new(Barrier::new(2));
+        let k_ver = k.clone();
+        let a_ver = alice.clone();
+        let b1_v = b1.clone();
+        let b2_v = b2.clone();
+        let t = std::thread::spawn(move || {
+            k_ver.verify_memory_identity_shadow_with_hook(
+                &a_ver,
+                TEST_KEY_VER,
+                TEST_KEY,
+                |pending_err| {
+                    observed.store(
+                        matches!(pending_err, Some(KError::Codec(_))),
+                        Ordering::SeqCst,
+                    );
+                    b1_v.wait();
+                    b2_v.wait();
+                },
+            )
+        });
+        b1.wait();
+        let ext_dirty = k
+            .mark_memory_identity_dirty(&alice, TEST_KEY_VER, TEST_KEY, "external dirty reason")
+            .unwrap();
+        b2.wait();
+
+        let err = t.join().unwrap().unwrap_err();
+        assert!(
+            saw_codec.load(Ordering::SeqCst),
+            "verifier must actually observe KError::Codec before racing"
+        );
+        assert!(matches!(err, KError::Retryable(_)), "got {err:?}");
+        assert_eq!(
+            k.memory_identity_shadow_meta(&alice, TEST_KEY_VER, TEST_KEY)
+                .unwrap(),
+            ext_dirty
         );
     }
 
@@ -2004,7 +2138,6 @@ mod tests {
     fn r9_07_absent_empty_capacity_row_fails_parity() {
         let (k, _store) = test_kernel();
         let alice = test_subject("tenant-a", "alice");
-        // No memory records appended for Alice => both Evidence and Receipt classes are empty.
         let meta = k
             .build_memory_identity_shadow(&alice, TEST_KEY_VER, TEST_KEY)
             .unwrap();
@@ -2023,5 +2156,203 @@ mod tests {
         assert!(!res.capacity_ok);
         assert!(!res.is_clean());
         assert!(res.marked_dirty);
+    }
+
+    /// Test-only StorageEngine wrapper for R10-02 one-shot fault injection.
+    struct ShadowFaultEngine {
+        inner: MemoryEngine,
+        fail_meta_read: std::sync::atomic::AtomicBool,
+        fail_hw_read: std::sync::atomic::AtomicBool,
+        fail_dirty_write: std::sync::atomic::AtomicBool,
+    }
+
+    impl ShadowFaultEngine {
+        fn new() -> Self {
+            Self {
+                inner: MemoryEngine::new(),
+                fail_meta_read: std::sync::atomic::AtomicBool::new(false),
+                fail_hw_read: std::sync::atomic::AtomicBool::new(false),
+                fail_dirty_write: std::sync::atomic::AtomicBool::new(false),
+            }
+        }
+    }
+
+    impl StorageEngine for ShadowFaultEngine {
+        fn get(&self, key: &[u8]) -> KResult<Option<Vec<u8>>> {
+            use std::sync::atomic::Ordering;
+            if key.starts_with(P_MEM_META) && self.fail_meta_read.swap(false, Ordering::SeqCst) {
+                return Err(KError::Retryable("injected metadata read failure".into()));
+            }
+            if key.starts_with(P_MEM_GEN_HW) && self.fail_hw_read.swap(false, Ordering::SeqCst) {
+                return Err(KError::Retryable("injected high-water read failure".into()));
+            }
+            self.inner.get(key)
+        }
+
+        fn scan(&self, prefix: &[u8]) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
+            self.inner.scan(prefix)
+        }
+
+        fn scan_limit(&self, prefix: &[u8], limit: usize) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
+            self.inner.scan_limit(prefix, limit)
+        }
+
+        fn write_batch(&self, batch: &WriteBatch) -> KResult<()> {
+            use std::sync::atomic::Ordering;
+            let writes_dirty = batch.puts.iter().any(|(key, value)| {
+                key.starts_with(P_MEM_META)
+                    && matches!(decode_shadow_meta_value(value), Ok(m) if m.phase == IndexPhase::Dirty)
+            });
+            if writes_dirty && self.fail_dirty_write.swap(false, Ordering::SeqCst) {
+                return Err(KError::Retryable(
+                    "injected dirty publication failure".into(),
+                ));
+            }
+            self.inner.write_batch(batch)
+        }
+    }
+
+    /// R10-02: Metadata read failure propagates and preserves existing metadata & high-water.
+    #[test]
+    fn r10_02_shadow_build_propagates_metadata_read_failure() {
+        use std::sync::atomic::Ordering;
+        let store = Arc::new(ShadowFaultEngine::new());
+        let k = Kernel::open(store.clone(), Arc::new(ManualClock::new(10_000)), 9).unwrap();
+        let alice = test_subject("tenant-a", "alice");
+        let original = k
+            .build_memory_identity_shadow(&alice, TEST_KEY_VER, TEST_KEY)
+            .unwrap();
+        let hw_key = encode_global_gen_hw_key();
+        let hw_before = store.get(&hw_key).unwrap();
+
+        store.fail_meta_read.store(true, Ordering::SeqCst);
+        let result = k.build_memory_identity_shadow(&alice, TEST_KEY_VER, TEST_KEY);
+        assert!(matches!(
+            result,
+            Err(KError::Retryable(ref msg)) if msg == "injected metadata read failure"
+        ));
+        assert_eq!(
+            k.memory_identity_shadow_meta(&alice, TEST_KEY_VER, TEST_KEY)
+                .unwrap(),
+            original
+        );
+        assert_eq!(store.get(&hw_key).unwrap(), hw_before);
+    }
+
+    /// R10-02: High-water read failure propagates and preserves existing metadata & high-water.
+    #[test]
+    fn r10_02_shadow_build_propagates_high_water_read_failure() {
+        use std::sync::atomic::Ordering;
+        let store = Arc::new(ShadowFaultEngine::new());
+        let k = Kernel::open(store.clone(), Arc::new(ManualClock::new(10_000)), 9).unwrap();
+        let alice = test_subject("tenant-a", "alice");
+        let original = k
+            .build_memory_identity_shadow(&alice, TEST_KEY_VER, TEST_KEY)
+            .unwrap();
+        let hw_key = encode_global_gen_hw_key();
+        let hw_before = store.get(&hw_key).unwrap();
+
+        store.fail_hw_read.store(true, Ordering::SeqCst);
+        let result = k.build_memory_identity_shadow(&alice, TEST_KEY_VER, TEST_KEY);
+        assert!(matches!(
+            result,
+            Err(KError::Retryable(ref msg)) if msg == "injected high-water read failure"
+        ));
+        assert_eq!(
+            k.memory_identity_shadow_meta(&alice, TEST_KEY_VER, TEST_KEY)
+                .unwrap(),
+            original
+        );
+        assert_eq!(store.get(&hw_key).unwrap(), hw_before);
+    }
+
+    /// R10-02: Dirty publication storage failure propagates, preserves metadata & capacity
+    /// records, and a subsequent verification persists Dirty once the fault clears.
+    #[test]
+    fn r10_02_dirty_publication_storage_failure_is_propagated() {
+        use std::sync::atomic::Ordering;
+        let store = Arc::new(ShadowFaultEngine::new());
+        let k = Kernel::open(store.clone(), Arc::new(ManualClock::new(10_000)), 9).unwrap();
+        let alice = test_subject("tenant-a", "alice");
+        k.append_memory_evidence(
+            alice.clone(),
+            "b-r1002",
+            vec![sample_record("src", "e1", "payload")],
+        )
+        .unwrap();
+        let meta_before = k
+            .build_memory_identity_shadow(&alice, TEST_KEY_VER, TEST_KEY)
+            .unwrap();
+        let scope = OwnerScope::from_subject(&alice).derive_persisted(TEST_KEY_VER, TEST_KEY);
+        let ev_cap_key =
+            encode_capacity_key(meta_before.generation, &scope, MemoryRecordClass::Evidence);
+        let rc_cap_key =
+            encode_capacity_key(meta_before.generation, &scope, MemoryRecordClass::Receipt);
+        let ev_cap_before = store.get(&ev_cap_key).unwrap();
+        let rc_cap_before = store.get(&rc_cap_key).unwrap();
+
+        // Corrupt an actual canonical KOID's reverse row.
+        let ko = k
+            .owned_memory(&alice, MEMORY_EVIDENCE_TYPE)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let mut batch = WriteBatch::default();
+        batch.puts.push((
+            encode_reverse_key(meta_before.generation, &ko.koid),
+            vec![0x01, 0x02],
+        ));
+        store.write_batch(&batch).unwrap();
+
+        store.fail_dirty_write.store(true, Ordering::SeqCst);
+        let result = k.verify_memory_identity_shadow(&alice, TEST_KEY_VER, TEST_KEY);
+        assert!(matches!(
+            result,
+            Err(KError::Retryable(ref msg)) if msg == "injected dirty publication failure"
+        ));
+        assert_eq!(
+            k.memory_identity_shadow_meta(&alice, TEST_KEY_VER, TEST_KEY)
+                .unwrap(),
+            meta_before
+        );
+        assert_eq!(store.get(&ev_cap_key).unwrap(), ev_cap_before);
+        assert_eq!(store.get(&rc_cap_key).unwrap(), rc_cap_before);
+
+        // Once the injected failure clears, subsequent verify persists Dirty.
+        assert!(k
+            .verify_memory_identity_shadow(&alice, TEST_KEY_VER, TEST_KEY)
+            .is_err());
+        assert_eq!(
+            k.memory_identity_shadow_meta(&alice, TEST_KEY_VER, TEST_KEY)
+                .unwrap()
+                .phase,
+            IndexPhase::Dirty
+        );
+    }
+
+    /// R10-04: Checked canonical inventory insertion rejects duplicate identities.
+    #[test]
+    fn r10_04_duplicate_canonical_identity_rejected() {
+        let mut inv = HashMap::new();
+        let c1 = super::super::identity::IdentityContribution {
+            koid: KOID::from_bytes([1; 16]),
+            version: 1,
+            digest: [0x11; 32],
+            charged_bytes: 100,
+            has_reverse: true,
+        };
+        let c2 = super::super::identity::IdentityContribution {
+            koid: KOID::from_bytes([2; 16]),
+            version: 1,
+            digest: [0x22; 32],
+            charged_bytes: 100,
+            has_reverse: true,
+        };
+        assert!(insert_canonical_contribution(&mut inv, "dup-id".into(), c1).is_ok());
+        assert!(matches!(
+            insert_canonical_contribution(&mut inv, "dup-id".into(), c2),
+            Err(KError::Codec(_))
+        ));
     }
 }
