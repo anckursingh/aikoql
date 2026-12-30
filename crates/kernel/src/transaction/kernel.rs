@@ -826,6 +826,8 @@ pub struct Kernel {
     auth: Arc<RwLock<AuthManager>>,
     memory_auth_generation: Arc<AtomicU64>,
     memory_index_cache: Arc<Mutex<memory_evidence::MemoryIndexCache>>,
+    memory_scope_key: Option<Arc<memory_evidence::MemoryScopeKeyConfig>>,
+    memory_identity_metrics: Arc<memory_evidence::MemoryIdentityMetrics>,
     history_cursors: Arc<Mutex<history_page::HistoryCursorStore>>,
     indexes: Arc<RwLock<Option<Arc<IndexCoordinator>>>>,
     /// P5-M8 — the live property-index registry: declarations load from the
@@ -1141,6 +1143,8 @@ impl Kernel {
             auth: Arc::new(RwLock::new(auth)),
             memory_auth_generation: Arc::new(AtomicU64::new(0)),
             memory_index_cache: Arc::new(Mutex::new(memory_evidence::MemoryIndexCache::default())),
+            memory_scope_key: None,
+            memory_identity_metrics: Arc::new(memory_evidence::MemoryIdentityMetrics::default()),
             history_cursors: Arc::new(Mutex::new(history_page::HistoryCursorStore::default())),
             indexes: Arc::new(RwLock::new(Some(IndexCoordinator::new()))),
             property_indexes: Arc::new(RwLock::new(Vec::new())),
@@ -1923,6 +1927,8 @@ impl Kernel {
             auth: self.auth.clone(),
             memory_auth_generation: self.memory_auth_generation.clone(),
             memory_index_cache: self.memory_index_cache.clone(),
+            memory_scope_key: self.memory_scope_key.clone(),
+            memory_identity_metrics: self.memory_identity_metrics.clone(),
             history_cursors: self.history_cursors.clone(),
             indexes: self.indexes.clone(),
             property_indexes: self.property_indexes.clone(),
@@ -2740,7 +2746,22 @@ impl Kernel {
                 None,
             );
         }
-        self.repo.write_batch(&batch)?;
+        let staged_mem_dirty =
+            if kind == EventKind::Forgotten && ko.metadata.type_name == MEMORY_EVIDENCE_TYPE {
+                self.stage_memory_identity_tombstone_locked(&mut batch, &ko)?
+            } else {
+                false
+            };
+        let write_res = self.repo.write_batch(&batch);
+        if staged_mem_dirty {
+            let outcome = if write_res.is_ok() {
+                memory_evidence::DirtyPublication::Persisted
+            } else {
+                memory_evidence::DirtyPublication::Failed
+            };
+            self.memory_identity_metrics.record_dirty(outcome);
+        }
+        write_res?;
         pipe.seq = seq;
         pipe.audit = audit;
         pipe.prev_sig = audit_signature.unwrap_or([0u8; 64]);
@@ -6038,6 +6059,12 @@ impl Kernel {
         let mut batch = WriteBatch::new();
         let mut events: Vec<KnowledgeEvent> = Vec::with_capacity(pending.len());
         let mut results = Vec::with_capacity(pending.len());
+        let mut mem_committed: Vec<memory_evidence::PendingIdentityContribution> =
+            if writer == Writer::MemoryEvidence && self.memory_scope_key.is_some() {
+                Vec::with_capacity(pending.len())
+            } else {
+                Vec::new()
+            };
         let mut prev_audit = pipe.audit;
         let mut prev_sig = pipe.prev_sig;
         let start_seq = pipe.seq;
@@ -6053,6 +6080,18 @@ impl Kernel {
             });
             ko.validate()?;
             let payload = codec::encode_ko(&ko);
+            if writer == Writer::MemoryEvidence {
+                if let Some(cfg) = &self.memory_scope_key {
+                    let contribution = memory_evidence::canonical_contribution_for_ko_with_size(
+                        &ko,
+                        payload.len() as u64,
+                        cfg.key_version(),
+                        cfg.key(),
+                    )?;
+                    mem_committed
+                        .push(memory_evidence::PendingIdentityContribution { koid, contribution });
+                }
+            }
             let payload_hash = sha256(&payload);
             let signature = self.signing_key.map(|key| hmac_sha256(&key, &payload));
             let note_hash = note.as_deref().map(|t| sha256(t.as_bytes()));
@@ -6212,7 +6251,28 @@ impl Kernel {
             self.repo
                 .put_txn_record(&mut batch, tid, &txn::encode_txn_record(body, &results));
         }
-        self.repo.write_batch(&batch)?;
+        let mem_dirty_staged = if !mem_committed.is_empty() {
+            self.stage_memory_identity_commit_locked(
+                &mut batch,
+                &mem_committed,
+                start_seq,
+                final_seq,
+            )?
+        } else {
+            0
+        };
+        let write_res = self.repo.write_batch(&batch);
+        if mem_dirty_staged > 0 {
+            let outcome = if write_res.is_ok() {
+                memory_evidence::DirtyPublication::Persisted
+            } else {
+                memory_evidence::DirtyPublication::Failed
+            };
+            for _ in 0..mem_dirty_staged {
+                self.memory_identity_metrics.record_dirty(outcome);
+            }
+        }
+        write_res?;
         // AG-32: only a landed batch counts — the recorded retry returned
         // above, so a re-applied txn never double-records.
         for t in &created_tenants {
@@ -6794,7 +6854,26 @@ impl Kernel {
                         self.repo.delete_idem_for(&mut batch, koid)?;
                     }
                 }
-                self.repo.write_batch(&batch)?;
+                let staged_mem_dirty = if head.metadata.type_name == MEMORY_EVIDENCE_TYPE {
+                    self.stage_memory_identity_erase_locked(
+                        &mut batch,
+                        &head,
+                        seq.saturating_sub(1),
+                        seq,
+                    )?
+                } else {
+                    false
+                };
+                let write_res = self.repo.write_batch(&batch);
+                if staged_mem_dirty {
+                    let outcome = if write_res.is_ok() {
+                        memory_evidence::DirtyPublication::Persisted
+                    } else {
+                        memory_evidence::DirtyPublication::Failed
+                    };
+                    self.memory_identity_metrics.record_dirty(outcome);
+                }
+                write_res?;
                 // AG-32: legal erasure removes the head — its tenant's
                 // live count follows.
                 self.tenants.record_delete(head.metadata.tenant.as_deref());

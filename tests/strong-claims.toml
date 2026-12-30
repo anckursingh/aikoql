@@ -912,13 +912,13 @@ evidence = "run_warnings_ride_the_record_but_never_its_id"
 
 [[claim]]
 file = "crates/kernel/src/transaction/kernel.rs"
-line = 7058
+line = 7137
 text = "    /// A bounded page of source-table schema revisions. Discovery writes these with one fixed"
 evidence = "source_schema_page_seeks_and_crosses_tombstones"
 
 [[claim]]
 file = "crates/kernel/src/transaction/kernel.rs"
-line = 7580
+line = 7659
 text = "    /// An exact tenant/type page with a KOID cursor, for bounded read-only"
 evidence = "legacy_catalog_pages_past_other_sources_without_cross_tenant_rows"
 
@@ -948,9 +948,27 @@ evidence = "alias_index_rejects_excess_aliases_and_ignores_oversize_labels"
 
 [[claim]]
 file = "crates/kernel/src/transaction/kernel.rs"
-line = 1244
+line = 1248
 text = "    /// Pin the journal state for a bounded read that uses the standby's"
 evidence = "standby_bounded_read_waits_for_replicated_property_policy"
+
+[[claim]]
+file = "crates/kernel/src/transaction/kernel/memory_evidence/activation.rs"
+line = 2
+text = "//! fencing, bounded activation telemetry, and canonical-scan counters for owner-scoped"
+evidence = "active_index_new_event_performs_zero_canonical_scans"
+
+[[claim]]
+file = "crates/kernel/src/transaction/kernel/memory_evidence/activation.rs"
+line = 970
+text = "    /// **R12-02 Integrity Contract:** An `IdentityProbe::Miss` is authoritative in O(1)"
+evidence = "r12_02_deleted_active_forward_detected_by_verify_and_invalidated"
+
+[[claim]]
+file = "crates/kernel/src/transaction/kernel/memory_evidence/activation.rs"
+line = 1421
+text = "    /// atomically only after the bounded sweep completes cleanly without errors."
+evidence = "r14_02_failed_unconfigured_recovery_preserves_obligation"
 
 [[claim]]
 file = "crates/kernel/src/transaction/kernel/history_page.rs"

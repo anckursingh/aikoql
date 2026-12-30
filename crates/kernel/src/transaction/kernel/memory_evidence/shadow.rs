@@ -56,7 +56,7 @@ use std::time::Instant;
 pub const P_MEM_META: &[u8] = b"mm/";
 pub const P_MEM_GEN_HW: &[u8] = b"mg/";
 pub const SHADOW_META_FORMAT_V2: u8 = 2;
-const MAX_DIRTY_REASON_BYTES: usize = 512;
+pub(super) const MAX_DIRTY_REASON_BYTES: usize = 512;
 
 /// Persisted lifecycle state for an owner's derived memory identity index (`mm/`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -112,7 +112,7 @@ impl ShadowParityOutcome {
 }
 
 /// Truncate a UTF-8 string strictly on a char boundary so its byte length is `<= max_bytes`.
-fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> String {
+pub(super) fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> String {
     if s.len() <= max_bytes {
         return s.to_owned();
     }
@@ -283,7 +283,7 @@ pub fn decode_shadow_meta_value(raw: &[u8]) -> KResult<ShadowIndexMeta> {
     })
 }
 
-fn decode_hex_32(hex: &str) -> KResult<[u8; 32]> {
+pub(super) fn decode_hex_32(hex: &str) -> KResult<[u8; 32]> {
     if hex.len() != 64 {
         return Err(KError::Codec(
             "memory digest extension must be 64 hex characters".into(),
@@ -308,10 +308,11 @@ fn hex_nibble(b: u8) -> KResult<u8> {
     }
 }
 
-/// Derive the canonical `ReverseContribution` directly from a stored `KnowledgeObject`.
-/// Never trusts caller-supplied identities, digests, byte sizes, or owner scopes.
-pub fn canonical_contribution_for_ko(
+/// Derive the canonical `ReverseContribution` directly from a stored `KnowledgeObject`,
+/// reusing an already-encoded canonical payload length to avoid redundant serialization.
+pub fn canonical_contribution_for_ko_with_size(
     ko: &KnowledgeObject,
+    charged_bytes: u64,
     key_version: u32,
     domain_key: &[u8],
 ) -> KResult<ReverseContribution> {
@@ -330,7 +331,6 @@ pub fn canonical_contribution_for_ko(
     let digest_hex = text_value(&ko.extensions, DIGEST)
         .ok_or_else(|| invalid("canonical memory object missing digest extension"))?;
     let digest = decode_hex_32(digest_hex)?;
-    let charged_bytes = codec::encode_ko(ko).len() as u64;
     let scope = OwnerScope {
         tenant: ko.metadata.tenant.clone(),
         owner: ko.security.owner.clone(),
@@ -344,6 +344,17 @@ pub fn canonical_contribution_for_ko(
         scope,
         identity,
     })
+}
+
+/// Derive the canonical `ReverseContribution` directly from a stored `KnowledgeObject`.
+/// Never trusts caller-supplied identities, digests, byte sizes, or owner scopes.
+pub fn canonical_contribution_for_ko(
+    ko: &KnowledgeObject,
+    key_version: u32,
+    domain_key: &[u8],
+) -> KResult<ReverseContribution> {
+    let charged_bytes = codec::encode_ko(ko).len() as u64;
+    canonical_contribution_for_ko_with_size(ko, charged_bytes, key_version, domain_key)
 }
 
 /// R8-07: Transaction-local erasure staging helper.
@@ -385,7 +396,7 @@ fn write_shadow_meta(
     engine.write_batch(&batch)
 }
 
-fn read_shadow_meta(
+pub(super) fn read_shadow_meta(
     engine: &dyn StorageEngine,
     scope: &PersistedOwnerScope,
 ) -> KResult<ShadowIndexMeta> {
@@ -432,7 +443,7 @@ type ReverseInventory = HashMap<KOID, ReverseContribution>;
 /// R9-04: Enumerate the complete `mr/ | fmt | generation` reverse inventory for a
 /// globally unique generation allocated through `mg/`. Validates key length, scope,
 /// record class, and duplicate KOIDs so reverse-only orphans cannot escape verification.
-fn reverse_inventory_for_generation(
+pub(super) fn reverse_inventory_for_generation(
     engine: &dyn StorageEngine,
     generation: u64,
     scope: &PersistedOwnerScope,
@@ -552,7 +563,7 @@ impl Kernel {
 
     /// Mark `scope` `Dirty` under `self.pipe`. When `expected` is `Some((gen, rev))`,
     /// refuses to overwrite a newer generation or revision (R8-05).
-    fn mark_scope_dirty_locked(
+    pub(super) fn mark_scope_dirty_locked(
         &self,
         scope: &PersistedOwnerScope,
         expected: Option<(u64, u64)>,
@@ -563,6 +574,8 @@ impl Kernel {
             Ok(m) => {
                 if let Some((exp_gen, exp_rev)) = expected {
                     if m.generation != exp_gen || m.revision != exp_rev {
+                        self.memory_identity_metrics
+                            .record_dirty(super::activation::DirtyPublication::Superseded);
                         return Err(KError::Retryable(
                             "shadow metadata changed before marking dirty".into(),
                         ));
@@ -571,6 +584,8 @@ impl Kernel {
                 m
             }
             Err(err) => {
+                self.memory_identity_metrics
+                    .record_dirty(super::activation::DirtyPublication::Failed);
                 if expected.is_some() {
                     return Err(KError::Retryable(
                         "shadow metadata unreadable; skipping guarded dirty write".into(),
@@ -591,7 +606,13 @@ impl Kernel {
         } else {
             Some(safe_reason)
         };
-        write_shadow_meta(engine, scope, &meta)?;
+        if let Err(err) = write_shadow_meta(engine, scope, &meta) {
+            self.memory_identity_metrics
+                .record_dirty(super::activation::DirtyPublication::Failed);
+            return Err(err);
+        }
+        self.memory_identity_metrics
+            .record_dirty(super::activation::DirtyPublication::Persisted);
         Ok(meta)
     }
 
@@ -655,10 +676,47 @@ impl Kernel {
             }
         }
 
-        // Persist global high-water mark and Build phase atomically.
+        // R15-01: Once a store is bound via mbd/, EVERY handle (including unconfigured handles)
+        // must respect that binding.
+        if let Some(binding) = super::activation::read_activation_binding(engine)? {
+            if !binding.matches_key(key_version, domain_key) {
+                return Err(invalid(
+                    "memory scope key does not match store activation binding",
+                ));
+            }
+        }
+        // R15-01: A configured kernel must never build or persist a binding for a different key.
+        if let Some(cfg) = self.memory_scope_key.as_ref() {
+            if cfg.key_version() != key_version || cfg.key().as_slice() != domain_key {
+                return Err(invalid(
+                    "requested scope key differs from configured memory scope key",
+                ));
+            }
+        }
+
+        // Persist global high-water mark, owner generation entries (R12-01 + R14-03),
+        // centralized mbd/ binding + legacy cleanup flag (R16-01), and Build phase atomically.
         let mut init = WriteBatch::default();
         init.puts
             .push((encode_global_gen_hw_key(), encode_gen_hw_value(next_gen)));
+        if prev_meta.generation > 0 {
+            init.puts.push((
+                super::activation::encode_owner_generation_key(&scope, prev_meta.generation),
+                vec![1],
+            ));
+        }
+        if self.memory_scope_key.is_some() {
+            super::activation::stage_initial_activation_binding(
+                engine,
+                &mut init,
+                key_version,
+                domain_key,
+            )?;
+        }
+        init.puts.push((
+            super::activation::encode_owner_generation_key(&scope, next_gen),
+            vec![1],
+        ));
         init.puts.push((
             encode_shadow_meta_key(&scope),
             encode_shadow_meta_value(&ShadowIndexMeta {
