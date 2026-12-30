@@ -9,10 +9,11 @@
 //! 3. 1,000-record structural metric comparison (20 x 50-record batches):
 //!    canonical scans vs. `Active` zero-scan indexed probes.
 
-use aikoql_kernel::knowledge::kom::{Metadata, Value};
+use aikoql_kernel::knowledge::kom::{LifecycleState, Metadata, Origin, Value};
 use aikoql_kernel::storage::store::MemoryEngine;
 use aikoql_kernel::transaction::kernel::{
-    IndexPhase, MemoryRecordClass, MemoryScopeKeyConfig, MEMORY_EVIDENCE_TYPE,
+    IndexPhase, MemoryRecordClass, MemoryScopeKeyConfig, Remembered, TransactionOp,
+    MEMORY_EVIDENCE_TYPE,
 };
 use aikoql_kernel::{
     Evidence, EvidenceMethod, ForgetMode, Kernel, ManualClock, MemoryEvidenceQuery,
@@ -47,7 +48,11 @@ fn event_identity_key(source: &str, event_id: &str) -> String {
     format!("{:x}", Sha256::digest(payload.as_bytes()))
 }
 
-fn install_deny_policy(k: &Kernel, principal: &str, action: &str, hidden_prop: Option<&str>) {
+fn deny_policy_request(
+    principal: &str,
+    action: &str,
+    hidden_prop: Option<&str>,
+) -> RememberRequest {
     let mut req = RememberRequest::create(
         Subject::with_roles("root", &["admin"]),
         Metadata {
@@ -73,7 +78,17 @@ fn install_deny_policy(k: &Kernel, principal: &str, action: &str, hidden_prop: O
             Value::List(vec![Value::Text(prop.into())]),
         );
     }
-    k.remember(req).unwrap();
+    req
+}
+
+fn install_deny_policy(
+    k: &Kernel,
+    principal: &str,
+    action: &str,
+    hidden_prop: Option<&str>,
+) -> Remembered {
+    k.remember(deny_policy_request(principal, action, hidden_prop))
+        .unwrap()
 }
 
 fn open_active_kernel() -> (Kernel, Subject) {
@@ -492,7 +507,7 @@ fn active_1k_append_avoids_canonical_scans_vs_canonical_baseline() {
 }
 
 // ---------------------------------------------------------------------------
-// R2-01 / R2-02: Deterministic AuthManager::load torn-read & retry regression tests
+// Deterministic authorization snapshot regressions
 // ---------------------------------------------------------------------------
 
 use aikoql_kernel::knowledge::kom::KResult;
@@ -502,13 +517,16 @@ use std::sync::Mutex;
 
 type ScanHook = Arc<dyn Fn(usize, &MemoryEngine) -> Result<(), KError> + Send + Sync>;
 
-/// Deterministic `StorageEngine` wrapper that fires a hook on `scan(b"head/")`
-/// (the exact enumeration step inside `AuthManager::load`).
+/// Run a hook just after capturing a selected prefix scan.
 struct HeadScanHookEngine {
     inner: Arc<MemoryEngine>,
     head_scans: AtomicUsize,
     in_hook: AtomicBool,
-    on_head_scan: Mutex<Option<ScanHook>>,
+    fail_write: AtomicBool,
+    fail_ack: AtomicBool,
+    fail_ack_probe: AtomicBool,
+    fail_journal_read: AtomicBool,
+    on_head_scan: Mutex<Option<(&'static [u8], ScanHook)>>,
 }
 
 impl HeadScanHookEngine {
@@ -517,15 +535,20 @@ impl HeadScanHookEngine {
             inner,
             head_scans: AtomicUsize::new(0),
             in_hook: AtomicBool::new(false),
+            fail_write: AtomicBool::new(false),
+            fail_ack: AtomicBool::new(false),
+            fail_ack_probe: AtomicBool::new(false),
+            fail_journal_read: AtomicBool::new(false),
             on_head_scan: Mutex::new(None),
         }
     }
 
     fn set_hook(
         &self,
+        prefix: &'static [u8],
         hook: impl Fn(usize, &MemoryEngine) -> Result<(), KError> + Send + Sync + 'static,
     ) {
-        *self.on_head_scan.lock().unwrap() = Some(Arc::new(hook));
+        *self.on_head_scan.lock().unwrap() = Some((prefix, Arc::new(hook)));
     }
 
     fn clear_hook(&self) {
@@ -543,28 +566,40 @@ impl HeadScanHookEngine {
 
 impl StorageEngine for HeadScanHookEngine {
     fn get(&self, key: &[u8]) -> KResult<Option<Vec<u8>>> {
+        if key == b"meta/journal" && self.fail_journal_read.swap(false, Ordering::SeqCst) {
+            return Err(KError::Store("injected journal read failure".into()));
+        }
         self.inner.get(key)
     }
 
     fn scan(&self, prefix: &[u8]) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
-        if prefix == b"head/" {
-            let res = self.inner.scan(prefix)?;
-            let hook = self.on_head_scan.lock().unwrap().clone();
-            if let Some(hook) = hook {
-                if !self.in_hook.swap(true, Ordering::SeqCst) {
-                    let n = self.head_scans.fetch_add(1, Ordering::SeqCst) + 1;
-                    let r = hook(n, &self.inner);
-                    self.in_hook.store(false, Ordering::SeqCst);
-                    r?;
-                }
+        let rows = self.inner.scan(prefix)?;
+        let hook = self.on_head_scan.lock().unwrap().clone();
+        if let Some((_, hook)) = hook.filter(|(watched, _)| *watched == prefix) {
+            if !self.in_hook.swap(true, Ordering::SeqCst) {
+                let n = self.head_scans.fetch_add(1, Ordering::SeqCst) + 1;
+                let result = hook(n, &self.inner);
+                self.in_hook.store(false, Ordering::SeqCst);
+                result?;
             }
-            return Ok(res);
         }
-        self.inner.scan(prefix)
+        Ok(rows)
     }
 
     fn write_batch(&self, batch: &WriteBatch) -> KResult<()> {
-        self.inner.write_batch(batch)
+        if self.fail_write.swap(false, Ordering::SeqCst) {
+            return Err(KError::Store("injected policy commit failure".into()));
+        }
+        self.inner.write_batch(batch)?;
+        if self.fail_ack.swap(false, Ordering::SeqCst) {
+            if self.fail_ack_probe.swap(false, Ordering::SeqCst) {
+                self.fail_journal_read.store(true, Ordering::SeqCst);
+            }
+            return Err(KError::Store(
+                "injected replication acknowledgement failure".into(),
+            ));
+        }
+        Ok(())
     }
 
     fn scan_from(&self, prefix: &[u8], start: &[u8]) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
@@ -604,7 +639,7 @@ fn auth_load_enforces_current_policy_without_scanning_all_heads() {
         }
         install_deny_policy(&k, "alice", "write", None);
         let head = k.journal_head().unwrap();
-        hooked.set_hook(|_, _| {
+        hooked.set_hook(b"head/", |_, _| {
             Err(KError::Store("authorization scanned all heads".into()))
         });
 
@@ -618,7 +653,7 @@ fn auth_load_enforces_current_policy_without_scanning_all_heads() {
 }
 
 #[test]
-fn r2_01_concurrent_erase_during_auth_load_retries_and_matches_modes() {
+fn unrelated_erase_during_auth_load_preserves_append_parity() {
     for active in [false, true] {
         let (k, hooked, a) = open_hooked_kernel(active);
         k.append_memory_evidence(
@@ -646,13 +681,11 @@ fn r2_01_concurrent_erase_during_auth_load_retries_and_matches_modes() {
             promote_active(&k, &a);
         }
 
-        // Perform a REAL ForgetMode::Erase inside scan(b"head/") and return Ok(()) so
-        // AuthManager::load receives the pre-erase head list and naturally emits
-        // MISSING_HEAD_VERSION when get_object_version(&victim, ts) returns Ok(None).
+        // Erase an unrelated record after the auth snapshot is captured.
         let k_bg = k.clone_handle();
         let a_bg = a.clone();
         hooked.reset_count();
-        hooked.set_hook(move |n, _engine| {
+        hooked.set_hook(b"auth/head/", move |n, _engine| {
             if n == 1 {
                 k_bg.forget(&a_bg, &victim, ForgetMode::Erase, None, None)?;
             }
@@ -668,7 +701,7 @@ fn r2_01_concurrent_erase_during_auth_load_retries_and_matches_modes() {
                     ev_record("s", "new-ev", "new payload", 30),
                 ],
             )
-            .expect("real concurrent erase during AuthManager::load must retry and succeed");
+            .expect("erasing an unrelated record must preserve append");
         hooked.clear_hook();
         assert_eq!(res.inserted, 1);
         assert_eq!(res.deduplicated, 1);
@@ -676,11 +709,7 @@ fn r2_01_concurrent_erase_during_auth_load_retries_and_matches_modes() {
             matches!(k.get(a.clone(), &victim).unwrap_err(), KError::NotFound(_)),
             "erased victim must remain gone"
         );
-        assert!(
-            hooked.count() >= 2,
-            "mode active={active} must have exercised retry path (head_scans={})",
-            hooked.count()
-        );
+        assert!(hooked.count() > 0, "the erase hook must run");
     }
 }
 
@@ -717,14 +746,11 @@ fn r2_01_same_batch_replay_during_concurrent_erase_is_idempotent() {
             promote_active(&k, &a);
         }
 
-        // Fire the REAL ForgetMode::Erase on the THIRD head/ scan (inside the replay
-        // result lookup: memory_batch_result / memory_batch_result_indexed, after
-        // preparation scans #1 and #2 return None) so both replay-specific retry guards
-        // are directly exercised.
+        // The third auth scan is the replay receipt read.
         let k_bg = k.clone_handle();
         let a_bg = a.clone();
         hooked.reset_count();
-        hooked.set_hook(move |n, _engine| {
+        hooked.set_hook(b"auth/head/", move |n, _engine| {
             if n == 3 {
                 k_bg.forget(&a_bg, &victim, ForgetMode::Erase, None, None)?;
             }
@@ -742,85 +768,321 @@ fn r2_01_same_batch_replay_during_concurrent_erase_is_idempotent() {
             matches!(k.get(a.clone(), &victim).unwrap_err(), KError::NotFound(_)),
             "erased replay victim must remain gone"
         );
-        assert!(
-            hooked.count() >= 4,
-            "mode active={active} must retry after replay-path torn read (head_scans={})",
-            hooked.count()
+        assert!(hooked.count() >= 3, "the replay erase hook must run");
+    }
+}
+
+#[test]
+fn erased_policy_during_auth_load_retries_the_snapshot() {
+    for active in [false, true] {
+        let (k, hooked, a) = open_hooked_kernel(active);
+        k.append_memory_evidence(a.clone(), "seed", vec![ev_record("s", "e1", "ok", 1)])
+            .unwrap();
+        if active {
+            promote_active(&k, &a);
+        }
+        let policy = install_deny_policy(&k, "alice", "write", None);
+        let writer = k.clone_handle();
+        hooked.set_hook(b"auth/head/", move |n, _| {
+            if n == 1 {
+                writer.forget(
+                    Subject::with_roles("root", &["admin"]),
+                    &policy.koid,
+                    ForgetMode::Erase,
+                    None,
+                    None,
+                )?;
+            }
+            Ok(())
+        });
+
+        let written = k
+            .append_memory_evidence(a, "after-erase", vec![ev_record("s", "e2", "accepted", 2)])
+            .unwrap();
+        hooked.clear_hook();
+        assert_eq!(written.inserted, 1);
+        assert!(hooked.count() >= 2);
+    }
+}
+
+#[test]
+fn stable_missing_auth_version_and_scan_errors_fail_closed() {
+    let (k, hooked, a) = open_hooked_kernel(true);
+    k.append_memory_evidence(a.clone(), "seed", vec![ev_record("s", "e1", "ok", 1)])
+        .unwrap();
+    promote_active(&k, &a);
+    let policy = install_deny_policy(&k, "alice", "write", None);
+    let head = k.journal_head().unwrap();
+
+    hooked.set_hook(b"auth/head/", |_, _| {
+        Err(KError::Store("unrelated disk io error".into()))
+    });
+    let err = k
+        .append_memory_evidence(
+            a.clone(),
+            "io-error",
+            vec![ev_record("s", "e2", "blocked", 2)],
+        )
+        .unwrap_err();
+    hooked.clear_hook();
+    assert!(matches!(err, KError::Store(s) if s == "unrelated disk io error"));
+    assert_eq!(hooked.count(), 1);
+    assert_eq!(k.journal_head().unwrap(), head);
+
+    let mut damage = WriteBatch::new();
+    damage.del(
+        [
+            b"ko/".as_slice(),
+            policy.koid.as_bytes(),
+            &policy.commit_ts.to_be_bytes(),
+        ]
+        .concat(),
+    );
+    hooked.write_batch(&damage).unwrap();
+    let err = k
+        .append_memory_evidence(a, "corruption", vec![ev_record("s", "e2", "blocked", 2)])
+        .unwrap_err();
+    assert!(matches!(err, KError::Store(s) if s == "head points at missing version"));
+    assert_eq!(k.journal_head().unwrap(), head);
+}
+
+#[test]
+fn policy_retypes_in_both_write_paths_publish_and_survive_restart() {
+    for transactional in [false, true] {
+        let store = Arc::new(MemoryEngine::new());
+        let clock = Arc::new(ManualClock::new(100_000));
+        let k = Kernel::open(store.clone(), clock.clone(), 42).unwrap();
+        let a = alice();
+        k.append_memory_evidence(a.clone(), "seed", vec![ev_record("s", "e1", "ok", 1)])
+            .unwrap();
+        let policy = install_deny_policy(&k, "alice", "write", None);
+        let admin = Subject::with_roles("root", &["admin"]);
+        let mut retype = RememberRequest::create(
+            admin.clone(),
+            Metadata {
+                type_name: "aikoql:note".into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec![],
+            },
+        );
+        retype.koid = Some(policy.koid);
+        retype.expected_version = Some(policy.version);
+        let err = k
+            .append_memory_evidence(
+                a.clone(),
+                "deny",
+                vec![ev_record("s", "blocked", "blocked", 2)],
+            )
+            .unwrap_err();
+        assert!(matches!(err, KError::AccessDenied { .. }));
+        if transactional {
+            k.transact(vec![TransactionOp::new(admin, retype)]).unwrap();
+        } else {
+            k.remember(retype).unwrap();
+        }
+        assert_eq!(
+            k.append_memory_evidence(a.clone(), "allow", vec![ev_record("s", "e2", "ok", 3)])
+                .unwrap()
+                .inserted,
+            1,
+        );
+        drop(k);
+        let reopened = Kernel::open(store, clock, 43).unwrap();
+        assert_eq!(
+            reopened
+                .append_memory_evidence(a, "after-reopen", vec![ev_record("s", "e3", "ok", 4)])
+                .unwrap()
+                .inserted,
+            1,
         );
     }
 }
 
 #[test]
-fn r2_01_missing_version_unchanged_journal_and_unrelated_errors_fail_immediately() {
-    // 1. Missing version with UNCHANGED journal head MUST fail immediately without retry.
-    let (k, hooked, a) = open_hooked_kernel(true);
-    k.append_memory_evidence(a.clone(), "seed", vec![ev_record("s", "e1", "ok", 1)])
-        .unwrap();
-    promote_active(&k, &a);
-
-    hooked.reset_count();
-    hooked.set_hook(|_n, _engine| Err(KError::Store("head points at missing version".into())));
-    let err = k
-        .append_memory_evidence(a.clone(), "b2", vec![ev_record("s", "e2", "fail", 2)])
-        .unwrap_err();
-    hooked.clear_hook();
-    assert!(
-        matches!(&err, KError::Store(s) if s == "head points at missing version"),
-        "expected immediate MISSING_HEAD_VERSION error, got: {err:?}"
-    );
-    assert_eq!(hooked.count(), 1, "unchanged journal head must NOT retry");
-
-    // 2. Unrelated storage error MUST fail immediately without retry.
-    hooked.reset_count();
-    hooked.set_hook(|_n, _engine| Err(KError::Store("unrelated disk io error".into())));
-    let err = k
-        .append_memory_evidence(a.clone(), "b3", vec![ev_record("s", "e3", "fail", 3)])
-        .unwrap_err();
-    hooked.clear_hook();
-    assert!(
-        matches!(&err, KError::Store(s) if s == "unrelated disk io error"),
-        "expected immediate unrelated Store error, got: {err:?}"
-    );
-    assert_eq!(hooked.count(), 1, "unrelated storage error must NOT retry");
-}
-
-#[test]
-fn r2_02_repeated_missing_version_exhausts_budget_and_preserves_original_error() {
+fn failed_policy_removal_keeps_the_committed_authorization() {
     let (k, hooked, a) = open_hooked_kernel(false);
     k.append_memory_evidence(a.clone(), "seed", vec![ev_record("s", "e1", "ok", 1)])
         .unwrap();
+    let target = k
+        .lookup_memory_identity_with_fallback(
+            &a,
+            MemoryRecordClass::Evidence,
+            &event_identity_key("s", "e1"),
+            1,
+            &KEY_V1,
+        )
+        .unwrap()
+        .koid
+        .unwrap();
+    let policy = install_deny_policy(&k, "alice", "read", None);
+    let admin = Subject::with_roles("root", &["admin"]);
+    // The failed write leaves both the stored policy and the in-memory
+    // policy view intact. The journal must also stay at its old head.
+    let before = k.journal_head().unwrap();
+    hooked.fail_write.store(true, Ordering::SeqCst);
+    let err = k
+        .forget(
+            admin.clone(),
+            &policy.koid,
+            ForgetMode::Tombstone,
+            None,
+            None,
+        )
+        .unwrap_err();
+    assert!(matches!(err, KError::Store(s) if s == "injected policy commit failure"));
+    assert_eq!(k.journal_head().unwrap(), before);
+    assert_eq!(
+        k.get(admin.clone(), &policy.koid).unwrap().version,
+        policy.version
+    );
+    assert!(matches!(
+        k.get(a.clone(), &target),
+        Err(KError::AccessDenied { .. })
+    ));
+    k.forget(admin, &policy.koid, ForgetMode::Tombstone, None, None)
+        .unwrap();
+    assert!(k.get(a, &target).is_ok());
+}
 
-    let k_bg = k.clone_handle();
-    let a_bg = a.clone();
-    hooked.reset_count();
-    hooked.set_hook(move |n, _engine| {
-        let mut req = RememberRequest::create(
-            a_bg.clone(),
+#[test]
+fn lifecycle_delete_removes_a_policy_from_the_live_cache() {
+    let (k, _, a) = open_hooked_kernel(false);
+    k.append_memory_evidence(a.clone(), "seed", vec![ev_record("s", "e1", "ok", 1)])
+        .unwrap();
+    let policy = install_deny_policy(&k, "alice", "write", None);
+    let admin = Subject::with_roles("root", &["admin"]);
+    for to in [
+        LifecycleState::Active,
+        LifecycleState::Verified,
+        LifecycleState::Archived,
+    ] {
+        k.evolve(admin.clone(), &policy.koid, to, Origin::System, None, None)
+            .unwrap();
+    }
+    let err = k
+        .append_memory_evidence(
+            a.clone(),
+            "denied",
+            vec![ev_record("s", "blocked", "blocked", 2)],
+        )
+        .unwrap_err();
+    assert!(matches!(err, KError::AccessDenied { .. }));
+    k.evolve(
+        admin,
+        &policy.koid,
+        LifecycleState::Deleted,
+        Origin::System,
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        k.append_memory_evidence(a, "after-delete", vec![ev_record("s", "e2", "ok", 3)])
+            .unwrap()
+            .inserted,
+        1
+    );
+}
+
+#[test]
+fn writable_open_reconciles_missing_and_stale_auth_pointers() {
+    let store = Arc::new(MemoryEngine::new());
+    let clock = Arc::new(ManualClock::new(100_000));
+    let k = Kernel::open(store.clone(), clock.clone(), 42).unwrap();
+    let policy = install_deny_policy(&k, "alice", "write", None);
+    drop(k);
+
+    // Reopen a store whose previous writer persisted the policy but no auth pointer.
+    let key = [b"auth/head/".as_slice(), policy.koid.as_bytes()].concat();
+    let pin = store.get(&key).unwrap().unwrap();
+    let mut legacy = WriteBatch::new();
+    legacy.del(key.clone());
+    store.write_batch(&legacy).unwrap();
+
+    let k = Kernel::open(store.clone(), clock.clone(), 43).unwrap();
+    let a = alice();
+    let err = k
+        .append_memory_evidence(
+            a.clone(),
+            "denied",
+            vec![ev_record("s", "blocked", "blocked", 1)],
+        )
+        .unwrap_err();
+    assert!(matches!(err, KError::AccessDenied { .. }));
+    k.forget(
+        Subject::with_roles("root", &["admin"]),
+        &policy.koid,
+        ForgetMode::Erase,
+        None,
+        None,
+    )
+    .unwrap();
+    drop(k);
+
+    // Older writers could also leave a pointer behind when they erased a policy.
+    let mut legacy = WriteBatch::new();
+    legacy.put(key, pin);
+    store.write_batch(&legacy).unwrap();
+    let k = Kernel::open(store, clock, 44).unwrap();
+    assert_eq!(
+        k.append_memory_evidence(a, "after-reopen", vec![ev_record("s", "e1", "ok", 2)])
+            .unwrap()
+            .inserted,
+        1
+    );
+}
+
+#[test]
+fn policy_commit_with_failed_ack_publishes_or_fences_authorization() {
+    for probe_fails in [false, true] {
+        let (k, hooked, a) = open_hooked_kernel(false);
+        k.append_memory_evidence(a.clone(), "seed", vec![ev_record("s", "e1", "ok", 1)])
+            .unwrap();
+        let target = k
+            .lookup_memory_identity_with_fallback(
+                &a,
+                MemoryRecordClass::Evidence,
+                &event_identity_key("s", "e1"),
+                1,
+                &KEY_V1,
+            )
+            .unwrap()
+            .koid
+            .unwrap();
+        assert!(k.get(a.clone(), &target).is_ok());
+        let seq = k.journal_head().unwrap().0;
+        hooked.fail_ack.store(true, Ordering::SeqCst);
+        hooked.fail_ack_probe.store(probe_fails, Ordering::SeqCst);
+        let err = k
+            .remember(deny_policy_request("alice", "read", None))
+            .unwrap_err();
+        assert_eq!(k.journal_head().unwrap().0, seq + 1);
+        let read = k.get(a.clone(), &target).unwrap_err();
+        let req = RememberRequest::create(
+            a.clone(),
             Metadata {
                 type_name: "aikoql:note".into(),
-                tenant: a_bg.tenant.clone(),
+                tenant: a.tenant.clone(),
                 schema_version: 1,
                 tags: vec![],
             },
         );
-        req.properties
-            .insert("label".into(), Value::Text(format!("tick-{n}")));
-        k_bg.remember(req)?;
-        Err(KError::Store("head points at missing version".into()))
-    });
-
-    let err = k
-        .append_memory_evidence(a.clone(), "exhaust", vec![ev_record("s", "e2", "nope", 2)])
-        .unwrap_err();
-    hooked.clear_hook();
-
-    assert!(
-        matches!(&err, KError::Store(s) if s == "head points at missing version"),
-        "retry exhaustion MUST preserve original KError::Store, got: {err:?}"
-    );
-    assert_eq!(
-        hooked.count(),
-        8,
-        "must exhaust exactly MAX_ATTEMPTS = 8 before returning original error"
-    );
+        if probe_fails {
+            assert!(
+                matches!(err, KError::Store(s) if s.starts_with("authorization commit outcome is unknown"))
+            );
+            assert!(
+                matches!(read, KError::Store(s) if s == "authorization commit outcome is unknown")
+            );
+            assert!(k.remember(req).is_err());
+            assert_eq!(k.journal_head().unwrap().0, seq + 1);
+        } else {
+            assert!(
+                matches!(err, KError::Store(s) if s == "injected replication acknowledgement failure")
+            );
+            assert!(matches!(read, KError::AccessDenied { .. }));
+            assert_eq!(k.remember(req).unwrap().journal_seq, seq + 2);
+        }
+    }
 }

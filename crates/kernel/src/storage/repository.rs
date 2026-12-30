@@ -34,11 +34,12 @@ use crate::knowledge::notify::{EventFilter, SubscriptionRecord};
 use crate::storage::cache::KnowledgeCache;
 use crate::storage::store::{StorageEngine, WriteBatch};
 use rand::RngCore;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 const P_OBJ: &[u8] = b"ko/";
 const P_HEAD: &[u8] = b"head/";
+const P_AUTH_HEAD: &[u8] = b"auth/head/";
 const P_KE: &[u8] = b"ke/";
 /// AK-7: the content hash of an erased document whose uploaded bytes the server still has to remove.
 const P_ERASED_DOC: &[u8] = b"edoc/";
@@ -310,6 +311,10 @@ fn encode_head(version: u64, commit_ts: u64, state: LifecycleState) -> Vec<u8> {
     e.u8(state.tag());
     e.buf
 }
+fn encode_auth_pin(ko: &KnowledgeObject) -> Vec<u8> {
+    [ko.version.to_be_bytes(), ko.commit_ts.to_be_bytes()].concat()
+}
+
 fn decode_head(b: &[u8]) -> KResult<(u64, u64, LifecycleState)> {
     let mut d = Dec::new(b);
     let v = d.u64()?;
@@ -469,6 +474,7 @@ pub struct DerivedIndexRebuild {
 pub struct KnowledgeRepository {
     engine: Arc<dyn StorageEngine>,
     cache: Option<KnowledgeCache>,
+    auth_heads_ready: bool,
 }
 
 impl KnowledgeRepository {
@@ -476,6 +482,7 @@ impl KnowledgeRepository {
         Self {
             engine,
             cache: None,
+            auth_heads_ready: false,
         }
     }
 
@@ -1302,6 +1309,17 @@ impl KnowledgeRepository {
         batch.put(K_JOURNAL.to_vec(), encode_journal(seq, audit, last_ts));
     }
 
+    pub(crate) fn batch_journal_is_current(&self, batch: &WriteBatch) -> KResult<bool> {
+        let expected = batch
+            .puts
+            .iter()
+            .rev()
+            .find(|(key, _)| key == K_JOURNAL)
+            .map(|(_, value)| value)
+            .ok_or_else(|| KError::Store("authorization commit lacks a journal row".into()))?;
+        Ok(self.engine().get(K_JOURNAL)?.as_ref() == Some(expected))
+    }
+
     // -----------------------------------------------------------------------
     // Objects / heads
     // -----------------------------------------------------------------------
@@ -1518,6 +1536,137 @@ impl KnowledgeRepository {
             out.push((koid, version, ts, state));
         }
         Ok(out)
+    }
+
+    /// Reconcile the current auth heads before admitting a primary. Older
+    /// writers did not maintain these pointers, so no persisted marker can
+    /// certify them after reopening a store.
+    pub(crate) fn prepare_auth_heads(&mut self) -> KResult<()> {
+        let objects = self.authorization_objects()?;
+        let mut current = BTreeMap::new();
+        for ko in objects {
+            current.insert(Self::auth_head_key(&ko.koid), encode_auth_pin(&ko));
+        }
+        let mut batch = WriteBatch::new();
+        for (key, value) in self.engine().scan(P_AUTH_HEAD)? {
+            match current.remove(&key) {
+                Some(ts) if ts != value => batch.put(key, ts),
+                Some(_) => (),
+                None => batch.del(key),
+            }
+        }
+        for (key, ts) in current {
+            batch.put(key, ts);
+        }
+        if !batch.is_empty() {
+            self.write_batch(&batch)?;
+        }
+        self.auth_heads_ready = true;
+        Ok(())
+    }
+
+    fn auth_head_key(koid: &KOID) -> Vec<u8> {
+        [P_AUTH_HEAD, koid.as_bytes()].concat()
+    }
+
+    pub(crate) fn put_auth_head(&self, batch: &mut WriteBatch, ko: &KnowledgeObject) {
+        batch.put(Self::auth_head_key(&ko.koid), encode_auth_pin(ko));
+    }
+
+    pub(crate) fn delete_auth_head(&self, batch: &mut WriteBatch, koid: &KOID) {
+        batch.del(Self::auth_head_key(koid));
+    }
+
+    /// The pointer scan selects one storage view. A later update leaves
+    /// its selected version readable; only a concurrent erase can remove it.
+    pub(crate) fn authorization_objects(&self) -> KResult<Vec<KnowledgeObject>> {
+        use crate::security::auth::{is_auth_type, MISSING_HEAD_VERSION};
+
+        // Uncached reads are required even on a standby whose store advances
+        // independently of the repository cache.
+        let repo = Self::new(Arc::clone(&self.engine));
+        if !self.auth_heads_ready {
+            for _ in 0..8 {
+                let journal = repo.journal_head()?;
+                let mut objects = Vec::new();
+                let mut missing = false;
+                for (id, _, ts, state) in repo.scan_heads()? {
+                    if state == LifecycleState::Deleted {
+                        continue;
+                    }
+                    match repo.get_object_version(&id, ts)? {
+                        Some(ko) if is_auth_type(&ko.metadata.type_name) => objects.push(ko),
+                        Some(_) => (),
+                        None => {
+                            missing = true;
+                            break;
+                        }
+                    }
+                }
+                if repo.journal_head()? == journal {
+                    return if missing {
+                        Err(KError::Store(MISSING_HEAD_VERSION.into()))
+                    } else {
+                        Ok(objects)
+                    };
+                }
+            }
+            return Err(KError::Retryable(
+                "authorization changed during load".into(),
+            ));
+        }
+
+        let mut rows = self.engine().scan(P_AUTH_HEAD)?;
+        let mut failure = MISSING_HEAD_VERSION;
+        for attempt in 1..=8 {
+            let pins = rows
+                .iter()
+                .map(|(key, value)| {
+                    let id = key
+                        .strip_prefix(P_AUTH_HEAD)
+                        .and_then(|id| id.try_into().ok())
+                        .ok_or_else(|| KError::Codec("invalid authorization head key".into()))?;
+                    let ([version, ts], []) = value.as_chunks::<8>() else {
+                        return Err(KError::Codec("invalid authorization head version".into()));
+                    };
+                    Ok((
+                        (KOID(id), u64::from_be_bytes(*ts)),
+                        u64::from_be_bytes(*version),
+                    ))
+                })
+                .collect::<KResult<Vec<_>>>()?;
+            let keys: Vec<_> = pins.iter().map(|(key, _)| *key).collect();
+            let versions = repo.get_object_versions_many(&keys)?;
+            let mut objects = Vec::with_capacity(pins.len());
+            for (((id, ts), expected_version), version) in pins.into_iter().zip(versions) {
+                let Some(ko) = version else {
+                    failure = MISSING_HEAD_VERSION;
+                    break;
+                };
+                if ko.koid != id
+                    || ko.commit_ts != ts
+                    || ko.version != expected_version
+                    || ko.lifecycle.state == LifecycleState::Deleted
+                    || !is_auth_type(&ko.metadata.type_name)
+                {
+                    failure = "invalid authorization head version";
+                    break;
+                }
+                objects.push(ko);
+            }
+            if objects.len() == rows.len() {
+                return Ok(objects);
+            }
+            if attempt == 8 {
+                break;
+            }
+            let next = self.engine().scan(P_AUTH_HEAD)?;
+            if next == rows {
+                break;
+            }
+            rows = next;
+        }
+        Err(KError::Store(failure.into()))
     }
 
     pub fn scan_object_versions(&self, koid: &KOID) -> KResult<Vec<(u64, KnowledgeObject)>> {
