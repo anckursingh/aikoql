@@ -1339,3 +1339,43 @@ fn authorization_review_stale_writer_cannot_reuse_a_durable_predecessor() {
     assert_eq!(event.koid, policy.koid);
     assert_eq!(event.audit_hash, journal.1);
 }
+
+#[test]
+fn authorization_review_locally_committed_schema_stays_active_after_lost_ack() {
+    use aikoql_kernel::{PropertyTransform, Schema, SchemaMigration};
+
+    let (k, hooked, alice) = open_hooked_kernel(false);
+    k.register_schema(Schema::new("Item", 1).required_property("name", "Text"))
+        .unwrap();
+    let mut item = RememberRequest::create(
+        alice.clone(),
+        Metadata {
+            type_name: "Item".into(),
+            tenant: alice.tenant.clone(),
+            schema_version: 1,
+            tags: vec![],
+        },
+    );
+    item.properties
+        .insert("name".into(), Value::Text("sample".into()));
+    let old = k.remember(item.clone()).unwrap();
+    let migration = SchemaMigration {
+        schema: Schema::new("Item", 2)
+            .required_property("name", "Text")
+            .required_property("grade", "Text"),
+        transforms: vec![PropertyTransform::SetDefault {
+            property: "grade".into(),
+            value: Value::Text("standard".into()),
+        }],
+    };
+    hooked.fail_ack.store(true, Ordering::SeqCst);
+    let err = k.apply_schema_migration(&alice, &migration).unwrap_err();
+    assert!(matches!(err, KError::Store(s) if s == "injected replication acknowledgement failure"));
+    assert_eq!(k.get(alice, &old.koid).unwrap().metadata.schema_version, 2);
+
+    item.metadata.schema_version = 2;
+    assert!(k.remember(item.clone()).is_err());
+    item.properties
+        .insert("grade".into(), Value::Text("standard".into()));
+    assert_eq!(k.remember(item).unwrap().journal_seq, old.journal_seq + 2);
+}
