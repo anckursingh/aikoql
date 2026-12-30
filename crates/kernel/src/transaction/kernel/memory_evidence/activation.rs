@@ -3350,6 +3350,198 @@ mod tests {
         assert!(k.has_pending_memory_erases().unwrap());
     }
 
+    fn posting_keys(generation: u64, scope: PersistedOwnerScope, koid: KOID) -> [Vec<u8>; 3] {
+        use super::super::postings::{
+            encode_entity_posting_key, encode_posting_reverse_key, encode_time_posting_key,
+            EntityPostingKey, EntityToken, SourceToken, TemporalPostingKey,
+        };
+
+        [
+            encode_time_posting_key(&TemporalPostingKey {
+                generation,
+                scope,
+                source_token: SourceToken([1; 32]),
+                observed_ms: 1000,
+                koid,
+            }),
+            encode_entity_posting_key(&EntityPostingKey {
+                generation,
+                scope,
+                entity_token: EntityToken([2; 32]),
+                observed_ms: 1000,
+                koid,
+            }),
+            encode_posting_reverse_key(generation, &scope, &koid),
+        ]
+    }
+
+    #[test]
+    fn short_storage_pages_keep_recovery_rows_and_unselected_work_visible() {
+        struct ShortPages(MemoryEngine);
+
+        impl StorageEngine for ShortPages {
+            fn get(&self, key: &[u8]) -> KResult<Option<Vec<u8>>> {
+                self.0.get(key)
+            }
+
+            fn scan(&self, prefix: &[u8]) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
+                self.0.scan(prefix)
+            }
+
+            fn scan_page(
+                &self,
+                prefix: &[u8],
+                after: Option<&[u8]>,
+                limit: usize,
+            ) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
+                self.0.scan_page(prefix, after, limit.min(1))
+            }
+
+            fn write_batch(&self, batch: &WriteBatch) -> KResult<()> {
+                self.0.write_batch(batch)
+            }
+        }
+
+        let store = Arc::new(ShortPages(MemoryEngine::new()));
+        let k = Kernel::open(store.clone(), Arc::new(ManualClock::new(10_000)), 11).unwrap();
+        let owner = alice();
+        let scope = OwnerScope::from_subject(&owner).derive_persisted(1, &KEY_V1);
+        k.append_memory_evidence(
+            owner.clone(),
+            "short-pages",
+            vec![
+                rec("s1", "one", "live"),
+                rec("s1", "two", "first"),
+                rec("s1", "three", "second"),
+            ],
+        )
+        .unwrap();
+        let mut ids: Vec<_> = k
+            .owned_memory(&owner, MEMORY_EVIDENCE_TYPE)
+            .unwrap()
+            .into_iter()
+            .map(|object| object.koid)
+            .collect();
+        ids.sort();
+        let [live, second, first] = ids.try_into().unwrap();
+        let live_keys = posting_keys(1, scope, live);
+        let first_keys = posting_keys(1, scope, first);
+        let second_keys = posting_keys(1, scope, second);
+        let mut fixture = WriteBatch::new();
+        for key in live_keys.iter().chain(&first_keys).chain(&second_keys) {
+            fixture.put(key.clone(), Vec::new());
+        }
+        store.write_batch(&fixture).unwrap();
+
+        k.forget(&owner, &first, ForgetMode::Erase, None, None)
+            .unwrap();
+        let initial = k
+            .reconcile_unconfigured_memory_erases(EraseRecoveryBudget {
+                max_obligations: 1,
+                max_rows: 1,
+            })
+            .unwrap();
+        assert_eq!(initial.completed, 0);
+        // The newer obligation sorts before the target already frozen in the cursor.
+        k.forget(&owner, &second, ForgetMode::Erase, None, None)
+            .unwrap();
+        let budget = EraseRecoveryBudget {
+            max_obligations: 1,
+            max_rows: 16,
+        };
+        let report = k.reconcile_unconfigured_memory_erases(budget).unwrap();
+        assert_eq!(report.completed, 1);
+        for key in first_keys {
+            assert!(
+                store.get(&key).unwrap().is_none(),
+                "short page skipped an erased row"
+            );
+        }
+        assert!(report.has_more, "short obligation page hid pending work");
+        assert!(store
+            .get(&encode_unconfigured_erase_key(&second))
+            .unwrap()
+            .is_some());
+        assert_eq!(
+            k.reconcile_unconfigured_memory_erases(budget)
+                .unwrap()
+                .completed,
+            1
+        );
+        for key in second_keys {
+            assert!(store.get(&key).unwrap().is_none());
+        }
+        for key in live_keys {
+            assert!(store.get(&key).unwrap().is_some());
+        }
+        assert!(!k.has_pending_memory_erases().unwrap());
+    }
+
+    #[test]
+    fn configured_erase_queues_forward_orphans_with_active_or_corrupt_metadata() {
+        for corrupt_meta in [false, true] {
+            let (k, store) = kernel_with_key();
+            let owner = alice();
+            let scope = OwnerScope::from_subject(&owner).derive_persisted(1, &KEY_V1);
+            k.append_memory_evidence(
+                owner.clone(),
+                "configured-orphans",
+                vec![rec("s1", "one", "target"), rec("s1", "two", "live")],
+            )
+            .unwrap();
+            k.build_memory_identity_shadow(&owner, 1, &KEY_V1).unwrap();
+            let verified = k.verify_memory_identity_shadow(&owner, 1, &KEY_V1).unwrap();
+            k.promote_memory_identity_index(
+                &owner,
+                verified.generation,
+                verified.revision,
+                IndexPhase::Active,
+            )
+            .unwrap();
+            let rows = k.owned_memory(&owner, MEMORY_EVIDENCE_TYPE).unwrap();
+            let [target, live] = [rows[0].koid, rows[1].koid];
+            let [target_time, target_entity, _] = posting_keys(verified.generation, scope, target);
+            // Put the control in an unrelated owner scope so it survives scoped cleanup.
+            let other_scope =
+                OwnerScope::from_subject(&Subject::new("other")).derive_persisted(1, &KEY_V1);
+            let [live_time, live_entity, _] = posting_keys(verified.generation, other_scope, live);
+            let mut fixture = WriteBatch::new();
+            for key in [&target_time, &target_entity, &live_time, &live_entity] {
+                fixture.put(key.clone(), Vec::new());
+            }
+            if corrupt_meta {
+                fixture.put(encode_shadow_meta_key(&scope), vec![0xFF]);
+                fixture.del(encode_owner_generation_key(&scope, verified.generation));
+            }
+            store.write_batch(&fixture).unwrap();
+
+            k.forget(&owner, &target, ForgetMode::Erase, None, None)
+                .unwrap();
+            assert!(
+                k.has_pending_memory_erases().unwrap(),
+                "forward orphan has no recovery obligation"
+            );
+            if corrupt_meta {
+                assert!(k.reconcile_memory_identity_cleanup(&owner).unwrap());
+                assert!(
+                    k.has_pending_memory_erases().unwrap(),
+                    "scoped cleanup retired key-independent work"
+                );
+            }
+            let report = k
+                .reconcile_unconfigured_memory_erases(EraseRecoveryBudget::default())
+                .unwrap();
+            assert_eq!(report.completed, 1);
+            assert!(!report.has_more);
+            for key in [target_time, target_entity] {
+                assert!(store.get(&key).unwrap().is_none());
+            }
+            for key in [live_time, live_entity] {
+                assert!(store.get(&key).unwrap().is_some());
+            }
+        }
+    }
+
     #[test]
     fn erasing_posting_only_orphans_queues_key_independent_cleanup() {
         for configured in [false, true] {

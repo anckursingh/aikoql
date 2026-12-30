@@ -11,10 +11,11 @@
 //!   and mark the stale projection `Dirty` rather than re-certifying it,
 //! - rebuild -> verify -> `Active` -> tombstone -> erase -> reopen parity.
 
+use aikoql_kernel::storage::store::{StorageEngine, WriteBatch};
 use aikoql_kernel::transaction::kernel::{IndexPhase, MemoryScopeKeyConfig, MEMORY_EVIDENCE_TYPE};
 use aikoql_kernel::{
     Evidence, EvidenceMethod, ForgetMode, KError, Kernel, ManualClock, MemoryEvidenceRecord,
-    Subject,
+    Subject, KOID,
 };
 use aikoql_storage_v2::db::Config;
 use aikoql_storage_v2::AikoqlStorageEngineV2;
@@ -53,12 +54,16 @@ impl Drop for TempDb {
 }
 
 fn open_v2_kernel(path: &Path, with_key: bool) -> Kernel {
+    let store =
+        Arc::new(AikoqlStorageEngineV2::open_with_config(Config::new(path.to_path_buf())).unwrap());
+    kernel_on_v2(store, with_key)
+}
+
+fn kernel_on_v2(store: Arc<AikoqlStorageEngineV2>, with_key: bool) -> Kernel {
     use std::sync::atomic::{AtomicU64, Ordering};
     static CLOCK_MS: AtomicU64 = AtomicU64::new(10_000);
     let now_ms = CLOCK_MS.fetch_add(10_000, Ordering::SeqCst);
-    let cfg = Config::new(path.to_path_buf());
-    let engine = Arc::new(AikoqlStorageEngineV2::open_with_config(cfg).unwrap());
-    let k = Kernel::open(engine, Arc::new(ManualClock::new(now_ms)), 42).unwrap();
+    let k = Kernel::open(store, Arc::new(ManualClock::new(now_ms)), 42).unwrap();
     if with_key {
         k.with_memory_scope_key(MemoryScopeKeyConfig::new(1, KEY_V1).unwrap())
     } else {
@@ -210,83 +215,156 @@ fn active_memory_identity_index_survives_storage_v2_restart_and_opt_out_gap() {
 
 #[test]
 fn erase_recovery_cursor_survives_storage_v2_restart() {
-    use aikoql_kernel::transaction::kernel::EraseRecoveryBudget;
+    use aikoql_kernel::transaction::kernel::{EraseRecoveryBudget, MemoryRecordClass};
+    use sha2::Digest as _;
+    use std::collections::BTreeSet;
 
-    let dir = TempDb::new("erase-recovery");
-    let a = alice();
+    const CURSOR: &[u8] = b"mup/";
 
-    // 1. Seed multiple records on disk, build, verify, promote to Active, and erase E4
-    //    via an unconfigured handle (creates durable mu/ obligation).
-    {
-        let k = open_v2_kernel(dir.path(), true);
-        let batch: Vec<_> = (0..8)
-            .map(|i| rec("s1", &format!("r-{i}"), &format!("payload-{i}")))
-            .collect();
-        k.append_memory_evidence(a.clone(), "er-seed", batch)
-            .unwrap();
-        k.build_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
-        let ver = k.verify_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
-        assert!(ver.is_clean());
-        k.promote_memory_identity_index(&a, ver.generation, ver.revision, IndexPhase::Active)
-            .unwrap();
+    // Pin the V1 posting key envelope without exposing kernel-private fixture builders.
+    fn posting_keys(scope: &[u8], generation: u64, koid: KOID, time: u64) -> [Vec<u8>; 3] {
+        [b"mt/".as_slice(), b"mte/", b"mp/"].map(|prefix| {
+            let mut key = prefix.to_vec();
+            key.push(1);
+            key.extend_from_slice(&generation.to_be_bytes());
+            key.extend_from_slice(scope);
+            if prefix != b"mp/" {
+                key.extend_from_slice(&[7; 32]);
+                key.extend_from_slice(&time.to_be_bytes());
+            }
+            key.extend_from_slice(koid.as_bytes());
+            key
+        })
     }
 
-    let target_koid = {
-        let k_un = open_v2_kernel(dir.path(), false);
-        use sha2::Digest as _;
-        let ev_payload = serde_json::json!([1, "s1", "r-4"]).to_string();
-        let ev_key = format!("{:x}", sha2::Sha256::digest(ev_payload.as_bytes()));
-        let koid = k_un
-            .lookup_memory_identity_with_fallback(
-                &a,
-                aikoql_kernel::transaction::kernel::MemoryRecordClass::Evidence,
-                &ev_key,
-                1,
-                &KEY_V1,
-            )
-            .unwrap()
-            .koid
-            .unwrap();
-        k_un.forget(&a, &koid, ForgetMode::Erase, None, None)
-            .unwrap();
-        assert!(k_un.has_pending_memory_erases().unwrap());
-        koid
+    let dir = TempDb::new("erase-recovery");
+    let owner = alice();
+    let open = |fail_next| {
+        let mut cfg = Config::new(dir.path().to_path_buf());
+        cfg.wal_fail_next = fail_next;
+        let engine = Arc::new(AikoqlStorageEngineV2::open_with_config(cfg).unwrap());
+        (kernel_on_v2(engine.clone(), false), engine)
     };
-
-    // 2. Drop and reopen the real on-disk AikoqlStorageEngineV2 between every single
-    //    max_rows = 1 recovery page until the obligation completes.
-    let mut completed = false;
-    let mut iterations = 0usize;
-    for _ in 0..100 {
-        iterations += 1;
-        let k = open_v2_kernel(dir.path(), true);
-        let report = k
-            .reconcile_unconfigured_memory_erases(EraseRecoveryBudget {
-                max_obligations: 1,
-                max_rows: 1,
-            })
+    let (target, target_keys, live_keys) = {
+        let (unconfigured, engine) = open(false);
+        let configured = unconfigured
+            .clone_handle()
+            .with_memory_scope_key(MemoryScopeKeyConfig::new(1, KEY_V1).unwrap());
+        configured
+            .append_memory_evidence(
+                owner.clone(),
+                "er-seed",
+                vec![rec("s1", "live", "live"), rec("s1", "erase", "erase")],
+            )
             .unwrap();
+        configured
+            .build_memory_identity_shadow(&owner, 1, &KEY_V1)
+            .unwrap();
+        let ver = configured
+            .verify_memory_identity_shadow(&owner, 1, &KEY_V1)
+            .unwrap();
+        configured
+            .promote_memory_identity_index(&owner, ver.generation, ver.revision, IndexPhase::Active)
+            .unwrap();
+
+        let lookup = |event_id| {
+            let payload = serde_json::json!([1, "s1", event_id]).to_string();
+            let key = format!("{:x}", sha2::Sha256::digest(payload.as_bytes()));
+            configured
+                .lookup_memory_identity_with_fallback(
+                    &owner,
+                    MemoryRecordClass::Evidence,
+                    &key,
+                    1,
+                    &KEY_V1,
+                )
+                .unwrap()
+                .koid
+                .unwrap()
+        };
+        let target = lookup("erase");
+        let live = lookup("live");
+        let meta = engine.scan(b"mm/").unwrap();
+        assert_eq!(meta.len(), 1);
+        let scope = meta[0].0.strip_prefix(b"mm/\x01").unwrap();
+        assert_eq!(scope.len(), 36);
+        let target_keys = posting_keys(scope, ver.generation, target, 2);
+        let live_keys = posting_keys(scope, ver.generation, live, 1);
+        let mut fixtures = WriteBatch::new();
+        for key in target_keys.iter().chain(&live_keys) {
+            fixtures.put(key.clone(), Vec::new());
+        }
+        engine.write_batch(&fixtures).unwrap();
+        unconfigured
+            .forget(&owner, &target, ForgetMode::Erase, None, None)
+            .unwrap();
+        assert!(unconfigured.has_pending_memory_erases().unwrap());
+        (target, target_keys, live_keys)
+    };
+    let obligation = [b"mu/".as_slice(), target.as_bytes()].concat();
+    let budget = EraseRecoveryBudget {
+        max_obligations: 1,
+        max_rows: 1,
+    };
+    let mut phases = BTreeSet::new();
+    let mut completed = false;
+    let mut failed_cursor = None;
+    for _ in 0..100 {
+        // Phase 3 has just consumed the live chronological row, so the next
+        // intermediate batch deletes the erased row and advances the cursor.
+        let inject_failure = phases.contains(&3) && failed_cursor.is_none();
+        let (kernel, engine) = open(inject_failure);
+        if inject_failure {
+            let before = engine.get(CURSOR).unwrap().unwrap();
+            assert!(engine.get(&target_keys[0]).unwrap().is_some());
+            let err = kernel
+                .reconcile_unconfigured_memory_erases(budget)
+                .unwrap_err();
+            assert!(
+                matches!(err, KError::Store(message) if message.contains("injected WAL append failure"))
+            );
+            assert_eq!(engine.get(CURSOR).unwrap().as_ref(), Some(&before));
+            failed_cursor = Some(before);
+            continue;
+        }
+        if let Some(before) = failed_cursor.as_ref().filter(|_| !phases.contains(&4)) {
+            if engine.get(&target_keys[0]).unwrap().is_some() {
+                assert_eq!(engine.get(CURSOR).unwrap().as_ref(), Some(before));
+                assert!(engine.get(&obligation).unwrap().is_some());
+            }
+        }
+        let report = kernel.reconcile_unconfigured_memory_erases(budget).unwrap();
         if report.completed == 1 {
             assert!(!report.has_more);
             completed = true;
             break;
         }
         assert!(report.has_more);
-        assert!(k.has_pending_memory_erases().unwrap());
+        assert!(kernel.has_pending_memory_erases().unwrap());
+        let cursor = engine.get(CURSOR).unwrap().unwrap();
+        assert_eq!(cursor[0], 1);
+        phases.insert(cursor[1]);
     }
     assert!(
-        completed,
-        "disk-backed 1-row budget recovery must complete across reopens"
+        failed_cursor.is_some(),
+        "expected an intermediate WAL failure"
     );
+    assert!([3, 4, 5].into_iter().all(|phase| phases.contains(&phase)));
     assert!(
-        iterations > 1,
-        "recovery must span multiple disk-backed reopen iterations"
+        completed,
+        "posting recovery must finish across disk reopens"
     );
 
-    // 3. Reopen from disk and confirm obligation is cleared and target KOID is gone.
-    let reopened = open_v2_kernel(dir.path(), true);
+    let (reopened, engine) = open(false);
     assert!(!reopened.has_pending_memory_erases().unwrap());
-    assert!(reopened.get(a, &target_koid).is_err());
+    assert!(reopened.get(owner, &target).is_err());
+    assert!(engine.get(CURSOR).unwrap().is_none());
+    for key in target_keys {
+        assert!(engine.get(&key).unwrap().is_none());
+    }
+    for key in live_keys {
+        assert!(engine.get(&key).unwrap().is_some());
+    }
 }
 
 #[test]
