@@ -2786,6 +2786,165 @@ mod tests {
     }
 
     #[test]
+    fn scoped_cleanup_commits_small_pages_and_resumes_after_write_failure() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize};
+
+        #[derive(Default)]
+        struct MeteredCleanup {
+            inner: MemoryEngine,
+            watch: AtomicBool,
+            fail_entity_page: AtomicBool,
+            posting_batches: AtomicUsize,
+        }
+
+        impl StorageEngine for MeteredCleanup {
+            fn get(&self, key: &[u8]) -> KResult<Option<Vec<u8>>> {
+                self.inner.get(key)
+            }
+
+            fn scan(&self, prefix: &[u8]) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
+                if self.watch.load(Ordering::SeqCst)
+                    && [
+                        b"gn/".as_slice(),
+                        b"mr/",
+                        b"me/",
+                        b"mb/",
+                        b"mt/",
+                        b"mte/",
+                        b"mp/",
+                    ]
+                    .iter()
+                    .any(|family| prefix.starts_with(family))
+                {
+                    return Err(KError::Store("full scoped recovery scan".into()));
+                }
+                self.inner.scan(prefix)
+            }
+
+            fn scan_page(
+                &self,
+                prefix: &[u8],
+                after: Option<&[u8]>,
+                limit: usize,
+            ) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
+                self.inner.scan_page(prefix, after, limit.min(97))
+            }
+
+            fn write_batch(&self, batch: &WriteBatch) -> KResult<()> {
+                if self.watch.load(Ordering::SeqCst) {
+                    assert!(batch.dels.len() <= 256, "oversized scoped recovery batch");
+                    if batch.dels.iter().any(|key| key.starts_with(P_MEM_ENTITY))
+                        && self.fail_entity_page.swap(false, Ordering::SeqCst)
+                    {
+                        return Err(KError::Store("injected entity cleanup failure".into()));
+                    }
+                    if batch
+                        .dels
+                        .iter()
+                        .any(|key| POSTING_PREFIXES.iter().any(|p| key.starts_with(p)))
+                    {
+                        self.posting_batches.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+                self.inner.write_batch(batch)
+            }
+        }
+
+        let engine = Arc::new(MeteredCleanup::default());
+        let open = || {
+            Kernel::open(engine.clone(), Arc::new(ManualClock::new(10_000)), 11)
+                .unwrap()
+                .with_memory_scope_key(MemoryScopeKeyConfig::new(1, KEY_V1).unwrap())
+        };
+        let kernel = open();
+        let owner = alice();
+        let scope = OwnerScope::from_subject(&owner).derive_persisted(1, &KEY_V1);
+        let other_scope =
+            OwnerScope::from_subject(&Subject::new("other")).derive_persisted(1, &KEY_V1);
+        kernel
+            .append_memory_evidence(
+                owner.clone(),
+                "scoped-recovery",
+                vec![rec("s1", "erase", "erase")],
+            )
+            .unwrap();
+        let first = kernel
+            .build_memory_identity_shadow(&owner, 1, &KEY_V1)
+            .unwrap()
+            .generation;
+        let second = kernel
+            .build_memory_identity_shadow(&owner, 1, &KEY_V1)
+            .unwrap()
+            .generation;
+        let target = kernel.owned_memory(&owner, MEMORY_EVIDENCE_TYPE).unwrap()[0].koid;
+        let mut fixture = WriteBatch::new();
+        // Keep current-generation metadata valid but omit its registry row to exercise legacy recovery.
+        fixture.del(encode_owner_generation_key(&scope, second));
+        let unrelated = posting_keys(first, other_scope, target);
+        for key in &unrelated {
+            fixture.put(key.clone(), Vec::new());
+        }
+        let mut target_keys = Vec::new();
+        for generation in [first, second] {
+            for id in 0u128..300 {
+                target_keys.extend(posting_keys(generation, scope, KOID(id.to_be_bytes())));
+            }
+        }
+        for key in &target_keys {
+            fixture.put(key.clone(), Vec::new());
+        }
+        // A corrupt historical forward contribution raises mx/ through the real erase entry point.
+        let record = kernel
+            .owned_memory(&owner, MEMORY_EVIDENCE_TYPE)
+            .unwrap()
+            .remove(0);
+        let identity = text_value(&record.extensions, KEY).unwrap();
+        let reverse = encode_reverse_key(first, &target);
+        fixture.del(reverse);
+        fixture.put(
+            encode_identity_key(
+                identity_prefix_for(MemoryRecordClass::Evidence),
+                first,
+                &scope,
+                identity,
+            ),
+            vec![0xFF],
+        );
+        engine.write_batch(&fixture).unwrap();
+        kernel
+            .forget(&owner, &target, ForgetMode::Erase, None, None)
+            .unwrap();
+
+        let marker = encode_cleanup_pending_key(&scope);
+        let registered = encode_owner_generation_key(&scope, first);
+        assert!(engine.get(&marker).unwrap().is_some());
+        engine.fail_entity_page.store(true, Ordering::SeqCst);
+        engine.watch.store(true, Ordering::SeqCst);
+        let err = kernel
+            .reconcile_memory_identity_cleanup(&owner)
+            .unwrap_err();
+        assert!(
+            matches!(err, KError::Store(message) if message == "injected entity cleanup failure")
+        );
+        assert!(engine.posting_batches.load(Ordering::SeqCst) > 0);
+        assert!(engine.get(&marker).unwrap().is_some());
+        assert!(engine.get(&registered).unwrap().is_some());
+        assert!(engine.get(&target_keys[1]).unwrap().is_some());
+
+        drop(kernel);
+        let kernel = open();
+        assert!(kernel.reconcile_memory_identity_cleanup(&owner).unwrap());
+        assert!(!kernel.reconcile_memory_identity_cleanup(&owner).unwrap());
+        for key in target_keys {
+            assert!(engine.get(&key).unwrap().is_none());
+        }
+        for key in unrelated {
+            assert!(engine.get(&key).unwrap().is_some());
+        }
+        assert!(engine.get(&registered).unwrap().is_none());
+    }
+
+    #[test]
     fn r13_01_reconciliation_failure_preserves_cleanup_marker_and_gn() {
         let (k, store) = kernel_with_key();
         let a = alice();

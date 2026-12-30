@@ -1330,6 +1330,43 @@ mod tests {
     }
 
     #[test]
+    fn pending_cleanup_fences_in_flight_build_and_verification() {
+        let (kernel, store) = test_kernel();
+        let alice = test_subject("tenant-a", "alice");
+        let bob = test_subject("tenant-a", "bob");
+        let mark_pending = |subject| {
+            let scope = OwnerScope::from_subject(subject).derive_persisted(TEST_KEY_VER, TEST_KEY);
+            let mut batch = WriteBatch::new();
+            super::super::activation::stage_cleanup_pending(&mut batch, &scope);
+            store.write_batch(&batch).unwrap();
+        };
+
+        kernel
+            .build_memory_identity_shadow(&alice, TEST_KEY_VER, TEST_KEY)
+            .unwrap();
+        let verify =
+            kernel.verify_memory_identity_shadow_with_hook(&alice, TEST_KEY_VER, TEST_KEY, |_| {
+                mark_pending(&alice)
+            });
+        assert!(matches!(verify, Err(KError::Retryable(_))));
+        assert!(kernel
+            .verify_memory_identity_shadow(&alice, TEST_KEY_VER, TEST_KEY)
+            .is_err());
+
+        let build = kernel.build_memory_identity_shadow_inner(
+            &bob,
+            TEST_KEY_VER,
+            TEST_KEY,
+            || {},
+            || mark_pending(&bob),
+        );
+        assert!(matches!(build, Err(KError::Retryable(_))));
+        assert!(kernel
+            .build_memory_identity_shadow(&bob, TEST_KEY_VER, TEST_KEY)
+            .is_err());
+    }
+
+    #[test]
     fn shadow_meta_codec_roundtrips_and_rejects_corruption() {
         let meta = ShadowIndexMeta {
             generation: 7,
