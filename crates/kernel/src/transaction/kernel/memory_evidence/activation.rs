@@ -26,6 +26,10 @@ use super::identity_ops::{
     decode_forward_value, decode_reverse_value, identity_prefix_for, DeleteExpectation,
     IdentityMutationContext, ReverseContribution,
 };
+use super::postings::{
+    decode_entity_posting_key, decode_posting_reverse_key, decode_time_posting_key,
+    posting_scope_prefix, POSTING_PREFIXES, P_MEM_ENTITY, P_MEM_POSTING_REV, P_MEM_TIME,
+};
 use super::shadow::{
     decode_hex_32, encode_shadow_meta_key, encode_shadow_meta_value, read_shadow_meta,
     truncate_utf8_bytes, ShadowIndexMeta, MAX_DIRTY_REASON_BYTES,
@@ -171,14 +175,16 @@ pub(super) fn stage_activation_binding(batch: &mut WriteBatch, key_version: u32,
         .push((ACTIVATION_BINDING_KEY.to_vec(), binding.encode()));
 }
 
-/// R17-01: Bounded check for whether the store contains any derived identity rows
-/// (`mr/`, `me/`, or `mb/`).
+/// R17-01: Bounded check for derived rows left by any key or generation.
 fn has_derived_rows(engine: &dyn StorageEngine) -> KResult<bool> {
     for prefix in [
         super::identity::P_MEM_REVERSE,
         super::identity::P_MEM_EVENT,
         super::identity::P_MEM_BATCH,
-    ] {
+    ]
+    .into_iter()
+    .chain(POSTING_PREFIXES)
+    {
         if !engine.scan_page(prefix, None, 1)?.is_empty() {
             return Ok(true);
         }
@@ -252,6 +258,9 @@ enum EraseRecoveryPhase {
     Reverse = 0,
     EvidenceForward = 1,
     ReceiptForward = 2,
+    PostingTime = 3,
+    PostingEntity = 4,
+    PostingReverse = 5,
 }
 
 impl EraseRecoveryPhase {
@@ -260,6 +269,9 @@ impl EraseRecoveryPhase {
             0 => Ok(Self::Reverse),
             1 => Ok(Self::EvidenceForward),
             2 => Ok(Self::ReceiptForward),
+            3 => Ok(Self::PostingTime),
+            4 => Ok(Self::PostingEntity),
+            5 => Ok(Self::PostingReverse),
             _ => Err(KError::Codec("invalid erase recovery phase byte".into())),
         }
     }
@@ -269,6 +281,9 @@ impl EraseRecoveryPhase {
             Self::Reverse => super::identity::P_MEM_REVERSE,
             Self::EvidenceForward => identity_prefix_for(MemoryRecordClass::Evidence),
             Self::ReceiptForward => identity_prefix_for(MemoryRecordClass::Receipt),
+            Self::PostingTime => P_MEM_TIME,
+            Self::PostingEntity => P_MEM_ENTITY,
+            Self::PostingReverse => P_MEM_POSTING_REV,
         }
     }
 
@@ -276,7 +291,10 @@ impl EraseRecoveryPhase {
         match self {
             Self::Reverse => Some(Self::EvidenceForward),
             Self::EvidenceForward => Some(Self::ReceiptForward),
-            Self::ReceiptForward => None,
+            Self::ReceiptForward => Some(Self::PostingTime),
+            Self::PostingTime => Some(Self::PostingEntity),
+            Self::PostingEntity => Some(Self::PostingReverse),
+            Self::PostingReverse => None,
         }
     }
 }
@@ -1513,8 +1531,8 @@ impl Kernel {
 
     /// R14-02: Bounded administrative recovery for key-independent `mu/` erase obligations.
     ///
-    /// Discovers and physically removes matching reverse (`mr/`) and forward (`me/`/`mb/`)
-    /// entries for up to `budget.max_obligations` pending erased KOIDs across **all**
+    /// Discovers and physically removes matching identity and temporal posting rows
+    /// for up to `budget.max_obligations` pending erased KOIDs across **all**
     /// generations and key versions (without needing the original plaintext owner or old key),
     /// invalidates any affected `mm/` projections to `Dirty`, and retires the `mu/` markers
     /// atomically only after the bounded sweep completes cleanly without errors.
@@ -1620,6 +1638,30 @@ impl Kernel {
                         }
                     }
                 }
+                phase => {
+                    // Forward-only rows can survive a missing or corrupt locator.
+                    for (key, _) in page {
+                        let (generation, scope, koid) = match phase {
+                            EraseRecoveryPhase::PostingTime => {
+                                let row = decode_time_posting_key(&key)?;
+                                (row.generation, row.scope, row.koid)
+                            }
+                            EraseRecoveryPhase::PostingEntity => {
+                                let row = decode_entity_posting_key(&key)?;
+                                (row.generation, row.scope, row.koid)
+                            }
+                            EraseRecoveryPhase::PostingReverse => decode_posting_reverse_key(&key)?,
+                            _ => unreachable!("identity phases handled above"),
+                        };
+                        if target_set.contains(&koid.0) {
+                            batch.dels.push(key);
+                            cursor.cleaned_gens.insert(generation);
+                            cursor
+                                .affected_scopes
+                                .insert((scope.key_version, scope.owner_token), scope);
+                        }
+                    }
+                }
             }
 
             if !full_page {
@@ -1687,8 +1729,8 @@ impl Kernel {
     }
 
     /// R12-04 / R13-01: Reconcile and clear a durable `mx/` cleanup-pending marker for `subject`.
-    /// Removes **all** derived forward (`me/`/`mb/`), reverse (`mr/`), capacity (`mc/`), and
-    /// generation (`gn/`) rows across every registered generation before clearing `mx/` atomically
+    /// Removes identity, capacity, and posting rows for every registered generation before
+    /// clearing the generation registry (`gn/`) and cleanup marker (`mx/`) atomically
     /// under `self.pipe`. Preserves `mx/` and `gn/` on any storage or reverse-inventory error.
     /// Returns `Ok(true)` if a pending marker was cleared, `Ok(false)` if none existed.
     pub fn reconcile_memory_identity_cleanup(&self, subject: &Subject) -> KResult<bool> {
@@ -1735,6 +1777,11 @@ impl Kernel {
             }
             for class in [MemoryRecordClass::Evidence, MemoryRecordClass::Receipt] {
                 batch.dels.push(encode_capacity_key(gen, &scope, class));
+            }
+            for family in POSTING_PREFIXES {
+                for (key, _) in engine.scan(&posting_scope_prefix(family, gen, &scope))? {
+                    batch.dels.push(key);
+                }
             }
             batch.dels.push(encode_owner_generation_key(&scope, gen));
         }
