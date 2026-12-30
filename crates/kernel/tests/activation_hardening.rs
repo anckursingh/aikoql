@@ -685,14 +685,15 @@ fn r2_01_same_batch_replay_during_concurrent_erase_is_idempotent() {
             promote_active(&k, &a);
         }
 
-        // Fire the REAL ForgetMode::Erase on the SECOND head/ scan (inside the replay
-        // result lookup: memory_batch_result / memory_batch_result_indexed) so both
-        // replay-specific retry guards are directly exercised.
+        // Fire the REAL ForgetMode::Erase on the THIRD head/ scan (inside the replay
+        // result lookup: memory_batch_result / memory_batch_result_indexed, after
+        // preparation scans #1 and #2 return None) so both replay-specific retry guards
+        // are directly exercised.
         let k_bg = k.clone_handle();
         let a_bg = a.clone();
         hooked.reset_count();
         hooked.set_hook(move |n, _engine| {
-            if n == 2 {
+            if n == 3 {
                 k_bg.forget(&a_bg, &victim, ForgetMode::Erase, None, None)?;
             }
             Ok(())
@@ -710,7 +711,7 @@ fn r2_01_same_batch_replay_during_concurrent_erase_is_idempotent() {
             "erased replay victim must remain gone"
         );
         assert!(
-            hooked.count() >= 3,
+            hooked.count() >= 4,
             "mode active={active} must retry after replay-path torn read (head_scans={})",
             hooked.count()
         );
