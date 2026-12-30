@@ -326,7 +326,16 @@ fn active_protected_mode_acl_and_masking_match_canonical() {
             promote_active(&k, &bob);
             let live_bob = k.memory_identity_shadow_meta(&bob, 1, &KEY_V1).unwrap();
             assert_eq!(live_bob.phase, IndexPhase::Active);
-            assert_eq!(live_bob.verified_at_head, k.journal_head().unwrap().0);
+            // Under owner-local memory watermarks, verified_at_head tracks the owner's
+            // memory mutation watermark rather than the global journal head (policy
+            // writes advance journal_head without advancing mw/<scope>).
+            assert!(
+                live_bob.verified_at_head > 0
+                    && live_bob.verified_at_head <= k.journal_head().unwrap().0,
+                "expected positive owner-local watermark <= journal head {}, got {}",
+                k.journal_head().unwrap().0,
+                live_bob.verified_at_head
+            );
         }
         let h2 = k.journal_head().unwrap();
         let before_bob = k.memory_identity_metrics();
