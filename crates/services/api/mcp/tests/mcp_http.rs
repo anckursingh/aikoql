@@ -1046,13 +1046,8 @@ fn h019_http_sampling_capability_does_not_leak_to_the_stdio_transport() {
 
 #[test]
 fn h020_the_studio_page_is_served_with_framing_and_referrer_hardening() {
-    // Studio puts the session token in some URLs (`?token=`), is a plain
-    // page with no forms/<base>/frames/objects, and is never meant to be
-    // framed: clickjacking, <base> hijack, plugin content and a leaking
-    // Referer are all closed at the header. (A script-src policy is not here:
-    // the page's inline script and handlers need 'unsafe-inline'.)
     let srv = serve("020", &[]);
-    for path in ["/studio", "/"] {
+    for path in ["/studio", "/", "/studio-next", "/studio-next/"] {
         let mut s = TcpStream::connect(("127.0.0.1", srv.port)).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
         s.write_all(format!("GET {path} HTTP/1.0\r\nHost: x\r\n\r\n").as_bytes())
@@ -1094,7 +1089,7 @@ fn h020_the_studio_page_is_served_with_framing_and_referrer_hardening() {
 }
 
 #[test]
-fn h021_the_vendored_studio_scripts_are_served_from_the_binary() {
+fn h021_the_vendored_studio_next_assets_are_served_from_the_binary() {
     let srv = serve("021", &[]);
     let get = |path: &str| {
         let mut s = TcpStream::connect(("127.0.0.1", srv.port)).unwrap();
@@ -1105,16 +1100,28 @@ fn h021_the_vendored_studio_scripts_are_served_from_the_binary() {
         let _ = s.read_to_end(&mut raw);
         parse(&raw)
     };
-    for (path, marker) in [
-        ("/studio/assets/editor.js", "__initCodeMirror"),
-        ("/studio/assets/vis-network.js", "vis"),
-        ("/studio/assets/app.js", "const ACTIONS"),
+    for (path, content_type, marker) in [
+        (
+            "/studio-next/assets/app.js",
+            "application/javascript",
+            "aikoql.studio.theme",
+        ),
+        (
+            "/studio-next/assets/app.css",
+            "text/css",
+            "prefers-color-scheme:light",
+        ),
+        (
+            "/studio-next/vis-network.js",
+            "application/javascript",
+            "vis",
+        ),
     ] {
         let r = get(path);
         assert_eq!(r.status, 200, "{path}");
         assert!(
             r.header("content-type")
-                .is_some_and(|c| c.starts_with("application/javascript")),
+                .is_some_and(|c| c.starts_with(content_type)),
             "{path}: {:?}",
             r.header("content-type")
         );
@@ -1124,7 +1131,14 @@ fn h021_the_vendored_studio_scripts_are_served_from_the_binary() {
             r.body.len()
         );
     }
-    assert_eq!(get("/studio/assets/nope.js").status, 404);
+    for path in [
+        "/studio/assets/editor.js",
+        "/studio/assets/vis-network.js",
+        "/studio/assets/app.js",
+        "/studio-next/assets/nope.js",
+    ] {
+        assert_eq!(get(path).status, 404, "{path}");
+    }
 }
 
 /// MEM-AGENT over Streamable HTTP (Codex review of #49): a `--tcp-token`

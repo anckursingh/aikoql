@@ -566,6 +566,7 @@ export function App() {
           {activePanel === "graph" && (
             <GraphPreviewPanel
               tenant={tenant}
+              theme={theme}
               title="Knowledge Graph"
               description="Inspect graph nodes and edges, or open the classic vis-network canvas."
               onInspectKoid={handleInspectKoid}

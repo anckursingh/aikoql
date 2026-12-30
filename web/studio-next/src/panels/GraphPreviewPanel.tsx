@@ -3,6 +3,7 @@ import { Network, Table2, ArrowRight, ArrowLeft, X, Route } from "lucide-react";
 import { apiGet, apiPost, normalizeRows } from "@/lib/api";
 import { DataTable } from "@/components/DataTable";
 import { cn } from "@/lib/utils";
+import type { ThemeMode } from "@/types";
 
 declare global {
   interface Window {
@@ -21,6 +22,7 @@ declare global {
 
 interface GraphPreviewPanelProps {
   tenant: string;
+  theme: ThemeMode;
   title: string;
   description: string;
   onInspectKoid: (koid: string) => void;
@@ -77,6 +79,7 @@ function loadVisNetwork(): Promise<boolean> {
 
 export function GraphPreviewPanel({
   tenant,
+  theme,
   title,
   description,
   onInspectKoid,
@@ -92,6 +95,17 @@ export function GraphPreviewPanel({
   const [canvasError, setCanvasError] = useState<string | null>(null);
   const [highlight, setHighlight] = useState<PathHighlight | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const [systemLight, setSystemLight] = useState(
+    () => window.matchMedia("(prefers-color-scheme: light)").matches
+  );
+  const isLight = theme === "light" || (theme === "auto" && systemLight);
+
+  useEffect(() => {
+    const preference = window.matchMedia("(prefers-color-scheme: light)");
+    const update = () => setSystemLight(preference.matches);
+    preference.addEventListener("change", update);
+    return () => preference.removeEventListener("change", update);
+  }, []);
 
   useEffect(() => {
     setHighlight(null);
@@ -353,7 +367,6 @@ export function GraphPreviewPanel({
       const mutedColor = styles.getPropertyValue("--muted").trim() || "#929292";
       const borderColor = styles.getPropertyValue("--border-strong").trim() || "#3b3b3b";
 
-      const isLight = styles.colorScheme === "light";
       const accentColor = styles.getPropertyValue("--accent").trim() || "#3ecf8e";
       const surfaceColor = styles.getPropertyValue("--surface").trim() || "#161616";
       const hitFontColor = isLight ? "#78350f" : "#fef3c7";
@@ -528,6 +541,7 @@ export function GraphPreviewPanel({
     edges,
     highlightClassSet,
     highlightEdgeSet,
+    isLight,
     nodes,
     onInspectKoid,
     schemaOverlay,
