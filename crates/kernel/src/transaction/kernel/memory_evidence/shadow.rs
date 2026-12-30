@@ -643,6 +643,17 @@ impl Kernel {
         key_version: u32,
         domain_key: &[u8],
     ) -> KResult<(ShadowIndexMeta, u64)> {
+        self.build_memory_identity_shadow_inner(subject, key_version, domain_key, || {}, || {})
+    }
+
+    fn build_memory_identity_shadow_inner<F: FnOnce(), G: FnOnce()>(
+        &self,
+        subject: &Subject,
+        key_version: u32,
+        domain_key: &[u8],
+        during_unlocked_scan: F,
+        before_reacquire: G,
+    ) -> KResult<(ShadowIndexMeta, u64)> {
         let _pipe = self.pipe.lock().unwrap();
         let lock_start = Instant::now();
         let engine = self.repo.engine();
@@ -729,6 +740,12 @@ impl Kernel {
             })?,
         ));
         engine.write_batch(&init)?;
+        let wm_start = super::activation::effective_owner_watermark(engine, &scope)?;
+        let phase1_us = lock_start.elapsed().as_micros() as u64;
+        // P0·3G / R8-08: Release the global writer lock during canonical scanning and
+        // SHA-256 contribution derivation so unrelated writers proceed unimpeded.
+        drop(_pipe);
+        during_unlocked_scan();
 
         let build_result: KResult<WriteBatch> = (|| {
             let mut ctx = IdentityMutationContext::new(next_gen);
@@ -783,16 +800,46 @@ impl Kernel {
             Ok(batch)
         })();
 
+        // Hook runs AFTER constructing the derived WriteBatch and BEFORE reacquiring self.pipe.
+        before_reacquire();
+
+        // Phase 3: Re-acquire global writer lock briefly to validate Build fence,
+        // store activation binding (PR #126 P0), and owner watermark before publishing.
+        let _pipe = self.pipe.lock().unwrap();
+        let phase3_start = Instant::now();
+        let _ = head;
+        let current = read_shadow_meta(engine, &scope)?;
+        if current.generation != next_gen
+            || current.revision != build_rev
+            || current.phase != IndexPhase::Build
+        {
+            return Err(KError::Retryable(
+                "shadow build generation superseded before publish".into(),
+            ));
+        }
+        if let Some(binding) = super::activation::read_activation_binding(engine)? {
+            if !binding.matches_key(key_version, domain_key) {
+                self.mark_scope_dirty_locked(
+                    &scope,
+                    Some((next_gen, build_rev)),
+                    "store binding changed during shadow build",
+                )?;
+                return Err(KError::Retryable(
+                    "store binding changed during shadow build".into(),
+                ));
+            }
+        }
         let res = match build_result {
             Ok(batch) => {
-                if self.journal_head()? != head {
+                let wm_now = super::activation::effective_owner_watermark(engine, &scope)?;
+                if wm_now != wm_start {
                     self.mark_scope_dirty_locked(
                         &scope,
                         Some((next_gen, build_rev)),
-                        "concurrent write during shadow build",
+                        "concurrent owner write during unlocked shadow build",
                     )?;
                     return Err(KError::Retryable(
-                        "journal head changed during memory shadow build".into(),
+                        "owner watermark changed during memory shadow build".into(),
                     ));
                 }
                 engine.write_batch(&batch)?;
@@ -808,7 +855,7 @@ impl Kernel {
                 Err(err)
             }
         };
-        let elapsed_us = lock_start.elapsed().as_micros() as u64;
+        let elapsed_us = phase1_us.saturating_add(phase3_start.elapsed().as_micros() as u64);
         res.map(|m| (m, elapsed_us))
     }
 
@@ -850,6 +897,7 @@ impl Kernel {
         let engine = self.repo.engine();
         let scope = OwnerScope::from_subject(subject).derive_persisted(key_version, domain_key);
         let head_before = self.journal_head()?;
+        let wm_before = super::activation::effective_owner_watermark(engine, &scope)?;
         let meta = read_shadow_meta(engine, &scope)?;
         if meta.generation == 0
             || meta.key_version != key_version
@@ -1009,15 +1057,23 @@ impl Kernel {
         ev_cap.verified = true;
         let mut rc_cap = cap_rc.unwrap();
         rc_cap.verified = true;
+        let verified_wm = if wm_before == 0 {
+            head_before.0
+        } else {
+            wm_before
+        };
         let updated_meta = ShadowIndexMeta {
             generation: current.generation,
             revision: next_rev,
             phase: current.phase,
             key_version: current.key_version,
-            verified_at_head: head_before.0,
+            verified_at_head: verified_wm,
             dirty_reason: None,
         };
         let mut batch = WriteBatch::default();
+        if wm_before == 0 {
+            super::activation::stage_owner_watermark(&mut batch, &scope, verified_wm);
+        }
         batch.puts.push((
             encode_capacity_key(current.generation, &scope, MemoryRecordClass::Evidence),
             encode_capacity_value(&ev_cap),
@@ -2412,5 +2468,298 @@ mod tests {
             insert_canonical_contribution(&mut inv, "dup-id".into(), c2),
             Err(KError::Codec(_))
         ));
+    }
+
+    fn p0_3g_cfg() -> super::super::activation::MemoryScopeKeyConfig {
+        let key: [u8; 32] = TEST_KEY.try_into().unwrap();
+        super::super::activation::MemoryScopeKeyConfig::new(TEST_KEY_VER, key).unwrap()
+    }
+
+    fn p0_3g_subject(name: &str) -> Subject {
+        let mut s = Subject::new(name);
+        s.roles = vec!["agent".into()];
+        s.tenant = Some(format!("tenant-{name}"));
+        s
+    }
+
+    fn p0_3g_rec(source: &str, event_id: &str, content: &str) -> MemoryEvidenceRecord {
+        MemoryEvidenceRecord {
+            source_id: source.into(),
+            event_id: Some(event_id.into()),
+            content: content.into(),
+            modality: "text".into(),
+            observed_at_ms: Some(1_000),
+            evidence: vec![Evidence::new(source, EvidenceMethod::HumanProvided)],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn p0_3g_unrelated_owner_commits_during_unlocked_scan() {
+        let store = Arc::new(MemoryEngine::new());
+        let k = Kernel::open(store, Arc::new(ManualClock::new(10_000)), 7)
+            .unwrap()
+            .with_memory_scope_key(p0_3g_cfg());
+        let alice = p0_3g_subject("alice");
+        let bob = p0_3g_subject("bob");
+        k.append_memory_evidence(
+            alice.clone(),
+            "a-seed",
+            vec![p0_3g_rec("s1", "a1", "alpha")],
+        )
+        .unwrap();
+
+        let k_bob = k.clone_handle();
+        let bob_committed = std::sync::atomic::AtomicBool::new(false);
+        let flag = &bob_committed;
+        // Runs synchronously INSIDE Phase 2 after drop(_pipe); would deadlock if self.pipe were held.
+        let (built, _lock_us) = k
+            .build_memory_identity_shadow_inner(
+                &alice,
+                TEST_KEY_VER,
+                TEST_KEY,
+                || {
+                    k_bob
+                        .append_memory_evidence(
+                            bob.clone(),
+                            "b-mid",
+                            vec![p0_3g_rec("sb", "b1", "beta")],
+                        )
+                        .unwrap();
+                    flag.store(true, Ordering::SeqCst);
+                },
+                || {},
+            )
+            .expect("unrelated owner write during unlocked scan must not block or abort Alice");
+        assert!(bob_committed.load(Ordering::SeqCst));
+        assert_eq!(built.phase, IndexPhase::Shadow);
+        let ver = k
+            .verify_memory_identity_shadow(&alice, TEST_KEY_VER, TEST_KEY)
+            .unwrap();
+        assert!(ver.is_clean());
+        assert_eq!(ver.evidence.canonical_count, 1);
+    }
+
+    #[test]
+    fn p0_3g_same_owner_mutation_during_unlocked_scan_prevents_stale_publish() {
+        let store = Arc::new(MemoryEngine::new());
+        let k = Kernel::open(store, Arc::new(ManualClock::new(10_000)), 7)
+            .unwrap()
+            .with_memory_scope_key(p0_3g_cfg());
+        let alice = p0_3g_subject("alice");
+        k.append_memory_evidence(
+            alice.clone(),
+            "a-seed",
+            vec![p0_3g_rec("s1", "a1", "alpha")],
+        )
+        .unwrap();
+
+        let k_mid = k.clone_handle();
+        let a_mid = alice.clone();
+        let err = k
+            .build_memory_identity_shadow_inner(
+                &alice,
+                TEST_KEY_VER,
+                TEST_KEY,
+                || {
+                    k_mid
+                        .append_memory_evidence(a_mid, "a-mid", vec![p0_3g_rec("s1", "a2", "beta")])
+                        .unwrap();
+                },
+                || {},
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, KError::Retryable(_)),
+            "same-owner mutation during unlocked scan must reject stale publish, got: {err:?}"
+        );
+        let meta = k
+            .memory_identity_shadow_meta(&alice, TEST_KEY_VER, TEST_KEY)
+            .unwrap();
+        assert_eq!(meta.phase, IndexPhase::Dirty);
+        assert_eq!(meta.verified_at_head, 0);
+    }
+
+    #[test]
+    fn p0_3g_intervening_erase_during_unlocked_scan_cannot_resurrect_identity() {
+        let store = Arc::new(MemoryEngine::new());
+        let k = Kernel::open(store.clone(), Arc::new(ManualClock::new(10_000)), 7)
+            .unwrap()
+            .with_memory_scope_key(p0_3g_cfg());
+        let alice = p0_3g_subject("alice");
+        k.append_memory_evidence(
+            alice.clone(),
+            "a-seed",
+            vec![
+                p0_3g_rec("s1", "keep", "keep"),
+                p0_3g_rec("s1", "victim", "erase"),
+            ],
+        )
+        .unwrap();
+        let victim_koid = k
+            .owned_memory(&alice, MEMORY_EVIDENCE_TYPE)
+            .unwrap()
+            .remove(0)
+            .koid;
+
+        let k_mid = k.clone_handle();
+        let a_mid = alice.clone();
+        // Run the erase in `before_reacquire` (AFTER the derived WriteBatch containing
+        // the victim has already been constructed) to prove publication never resurrects it.
+        let err = k
+            .build_memory_identity_shadow_inner(
+                &alice,
+                TEST_KEY_VER,
+                TEST_KEY,
+                || {},
+                || {
+                    k_mid
+                        .forget(&a_mid, &victim_koid, ForgetMode::Erase, None, None)
+                        .unwrap();
+                },
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, KError::Retryable(_)),
+            "intervening erase after batch staging must abort stale publish, got: {err:?}"
+        );
+        assert!(matches!(
+            k.get(alice.clone(), &victim_koid),
+            Err(KError::NotFound(_))
+        ));
+        let meta = k
+            .memory_identity_shadow_meta(&alice, TEST_KEY_VER, TEST_KEY)
+            .unwrap();
+        assert_eq!(meta.phase, IndexPhase::Dirty);
+        // No reverse entry for victim may exist in the aborted generation.
+        assert!(store
+            .scan(b"mr/")
+            .unwrap()
+            .iter()
+            .all(|(key, _)| !key.ends_with(victim_koid.as_bytes())));
+    }
+
+    #[test]
+    fn p0_3g_superseded_build_cannot_overwrite_newer_generation() {
+        let store = Arc::new(MemoryEngine::new());
+        let k = Kernel::open(store, Arc::new(ManualClock::new(10_000)), 7)
+            .unwrap()
+            .with_memory_scope_key(p0_3g_cfg());
+        let alice = p0_3g_subject("alice");
+        k.append_memory_evidence(
+            alice.clone(),
+            "a-seed",
+            vec![p0_3g_rec("s1", "a1", "alpha")],
+        )
+        .unwrap();
+
+        let k_mid = k.clone_handle();
+        let a_mid = alice.clone();
+        let newer_meta = std::sync::Mutex::new(None);
+        let err = k
+            .build_memory_identity_shadow_inner(
+                &alice,
+                TEST_KEY_VER,
+                TEST_KEY,
+                || {
+                    let g2 = k_mid
+                        .build_memory_identity_shadow(&a_mid, TEST_KEY_VER, TEST_KEY)
+                        .unwrap();
+                    *newer_meta.lock().unwrap() = Some(g2);
+                },
+                || {},
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, KError::Retryable(_)),
+            "superseded build must reject overwriting newer generation, got: {err:?}"
+        );
+        let g2 = newer_meta.lock().unwrap().clone().unwrap();
+        let current = k
+            .memory_identity_shadow_meta(&alice, TEST_KEY_VER, TEST_KEY)
+            .unwrap();
+        assert_eq!(current.generation, g2.generation);
+        assert_eq!(current.revision, g2.revision);
+        assert_eq!(current.phase, IndexPhase::Shadow);
+    }
+
+    fn assert_binding_change_rejected(k2_ver: u32, k2_bytes: [u8; 32]) {
+        let store = Arc::new(MemoryEngine::new());
+        // Start with an UNBOUND store (no mbd/ binding yet).
+        let k_un = Kernel::open(store.clone(), Arc::new(ManualClock::new(10_000)), 7).unwrap();
+        let alice = p0_3g_subject("alice");
+        k_un.append_memory_evidence(
+            alice.clone(),
+            "a-seed",
+            vec![p0_3g_rec("s1", "a1", "alpha")],
+        )
+        .unwrap();
+        let victim_koid = k_un
+            .owned_memory(&alice, MEMORY_EVIDENCE_TYPE)
+            .unwrap()
+            .remove(0)
+            .koid;
+
+        let k1 = k_un.clone_handle().with_memory_scope_key(p0_3g_cfg());
+        let k2_scope = OwnerScope::from_subject(&alice).derive_persisted(k2_ver, &k2_bytes);
+        let k1_meta = std::sync::Mutex::new(None);
+        let err = k_un
+            .build_memory_identity_shadow_inner(
+                &alice,
+                k2_ver,
+                &k2_bytes,
+                || {
+                    // During the unlocked K2 build, configured K1 establishes mbd/ = K1.
+                    let m1 = k1
+                        .build_memory_identity_shadow(&alice, TEST_KEY_VER, TEST_KEY)
+                        .unwrap();
+                    *k1_meta.lock().unwrap() = Some(m1);
+                },
+                || {},
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&err, KError::Retryable(s) if s == "store binding changed during shadow build"),
+            "expected binding-change Retryable, got: {err:?}"
+        );
+
+        let k2_meta = read_shadow_meta(store.as_ref(), &k2_scope).unwrap();
+        assert_eq!(k2_meta.phase, IndexPhase::Dirty);
+        let m1 = k1_meta.lock().unwrap().clone().unwrap();
+        // No incompatible K2 generation reverse or forward entries may be published.
+        assert!(store.scan(b"mr/").unwrap().iter().all(|(key, _)| {
+            let gen = u64::from_be_bytes(key[4..12].try_into().unwrap());
+            gen == m1.generation
+        }));
+        assert!(store.scan(b"me/").unwrap().iter().all(|(key, _)| {
+            let gen = u64::from_be_bytes(key[4..12].try_into().unwrap());
+            gen == m1.generation
+        }));
+
+        // K1 remains completely operational and erasing Alice leaves zero orphaned identities.
+        let ver = k1
+            .verify_memory_identity_shadow(&alice, TEST_KEY_VER, TEST_KEY)
+            .unwrap();
+        assert!(ver.is_clean());
+        k1.promote_memory_identity_index(&alice, ver.generation, ver.revision, IndexPhase::Active)
+            .unwrap();
+        k1.forget(&alice, &victim_koid, ForgetMode::Erase, None, None)
+            .unwrap();
+        assert!(store
+            .scan(b"mr/")
+            .unwrap()
+            .iter()
+            .all(|(key, _)| !key.ends_with(victim_koid.as_bytes())));
+        assert!(store.scan(b"me/").unwrap().is_empty());
+    }
+
+    #[test]
+    fn p0_3g_store_binding_change_different_key_version_rejected() {
+        assert_binding_change_rejected(TEST_KEY_VER + 1, [0x88; 32]);
+    }
+
+    #[test]
+    fn p0_3g_store_binding_change_same_version_different_key_rejected() {
+        assert_binding_change_rejected(TEST_KEY_VER, [0x77; 32]);
     }
 }

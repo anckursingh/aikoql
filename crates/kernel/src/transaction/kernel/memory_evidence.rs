@@ -13,7 +13,9 @@ mod postings;
 mod postings_ops;
 mod scope;
 mod shadow;
-pub(crate) use activation::{DirtyPublication, PendingIdentityContribution};
+pub(crate) use activation::{
+    stage_opt_out_watermark, DirtyPublication, PendingIdentityContribution,
+};
 pub use activation::{
     EraseRecoveryBudget, EraseRecoveryReport, MemoryIdentityMetrics, MemoryIdentityMetricsSnapshot,
     MemoryScopeKeyConfig,
