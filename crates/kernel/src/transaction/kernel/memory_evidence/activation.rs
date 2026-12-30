@@ -1532,10 +1532,11 @@ impl Kernel {
 
     /// R14-02: Bounded administrative recovery for key-independent `mu/` erase obligations.
     ///
-    /// A new sweep selects up to `budget.max_obligations` erased KOIDs and keeps that set
-    /// across restarts. Each call inspects up to `budget.max_rows` identity and temporal posting
+    /// A new sweep selects erased KOIDs up to the obligation limit and keeps that set
+    /// across restarts. Each call performs a bounded sweep of identity and temporal posting
     /// rows across generations and key versions without needing the original owner or key.
-    /// The final batch marks affected projections Dirty and retires the selected obligations.
+    /// Zero budgets are rounded up to one. The final batch marks affected projections
+    /// Dirty and retires the selected obligations.
     pub fn reconcile_unconfigured_memory_erases(
         &self,
         budget: EraseRecoveryBudget,
