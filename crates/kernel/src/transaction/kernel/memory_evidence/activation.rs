@@ -53,6 +53,56 @@ const ACTIVATION_BINDING_LEN: usize = 1 + 4 + 32;
 /// Protects every subsequent erasure across all owners and key versions with a `mu/`
 /// obligation until legacy cleanup is completed.
 const LEGACY_CLEANUP_REQUIRED: &[u8] = b"memory/identity/legacy-cleanup-required/v1";
+/// P0·3G: Per-owner durable watermark tracking the latest journal sequence that
+/// mutated canonical `MEMORY_EVIDENCE_TYPE` / `MEMORY_BATCH_TYPE` state for `scope`.
+pub(crate) const P_OWNER_WATERMARK: &[u8] = b"mw/";
+/// P0·3G: Store-wide durable watermark bumped whenever an **unconfigured** (opt-out)
+/// handle mutates canonical memory evidence state without a scope key (R11-01).
+pub(crate) const OPT_OUT_WATERMARK_KEY: &[u8] = b"mwo/";
+
+pub(crate) fn encode_owner_watermark_key(scope: &PersistedOwnerScope) -> Vec<u8> {
+    let mut out = Vec::with_capacity(P_OWNER_WATERMARK.len() + 4 + 32);
+    out.extend_from_slice(P_OWNER_WATERMARK);
+    out.extend_from_slice(&scope.key_version.to_be_bytes());
+    out.extend_from_slice(&scope.owner_token);
+    out
+}
+
+pub(crate) fn read_u64_watermark(engine: &dyn StorageEngine, key: &[u8]) -> KResult<u64> {
+    match engine.get(key)? {
+        None => Ok(0),
+        Some(raw) if raw.len() == 8 => Ok(u64::from_be_bytes(raw.try_into().unwrap())),
+        Some(_) => Err(KError::Codec("malformed memory owner watermark".into())),
+    }
+}
+
+/// P0·3G: Authoritative owner-local watermark for `scope`. Advances on:
+/// - any configured memory mutation touching `scope` (`mw/<scope>`), OR
+/// - any unconfigured/opt-out memory mutation anywhere in the store (`mwo/`).
+///
+/// Unrelated non-memory writes and other owners' configured memory writes
+/// do NOT advance this watermark.
+pub(crate) fn effective_owner_watermark(
+    engine: &dyn StorageEngine,
+    scope: &PersistedOwnerScope,
+) -> KResult<u64> {
+    let own = read_u64_watermark(engine, &encode_owner_watermark_key(scope))?;
+    let opt_out = read_u64_watermark(engine, OPT_OUT_WATERMARK_KEY)?;
+    Ok(own.max(opt_out))
+}
+
+pub(crate) fn stage_owner_watermark(batch: &mut WriteBatch, scope: &PersistedOwnerScope, seq: u64) {
+    batch.puts.push((
+        encode_owner_watermark_key(scope),
+        seq.to_be_bytes().to_vec(),
+    ));
+}
+
+pub(crate) fn stage_opt_out_watermark(batch: &mut WriteBatch, seq: u64) {
+    batch
+        .puts
+        .push((OPT_OUT_WATERMARK_KEY.to_vec(), seq.to_be_bytes().to_vec()));
+}
 
 /// R14-01: Store-level activation binding tying live `mm/` projections to one scope key
 /// identity without ever persisting raw key bytes.
@@ -816,11 +866,21 @@ impl Kernel {
                 return Ok(MemoryInventoryStrategy::Canonical);
             }
         };
+        let owner_wm = match effective_owner_watermark(engine, &scope) {
+            Ok(w) => w,
+            Err(_) => {
+                self.memory_identity_metrics
+                    .fallback_count
+                    .fetch_add(1, Ordering::Relaxed);
+                return Ok(MemoryInventoryStrategy::Canonical);
+            }
+        };
+        let _ = current_head;
         if meta.generation == 0
             || meta.key_version != cfg.key_version
             || !meta.phase.permits_authoritative_negative()
             || meta.verified_at_head == 0
-            || meta.verified_at_head != current_head
+            || meta.verified_at_head != owner_wm
         {
             return Ok(MemoryInventoryStrategy::Canonical);
         }
@@ -830,7 +890,7 @@ impl Kernel {
         ) else {
             return Ok(MemoryInventoryStrategy::Canonical);
         };
-        if !projection_is_current(&meta, current_head, cfg.key_version, &ev_cap, &rc_cap) {
+        if !projection_is_current(&meta, owner_wm, cfg.key_version, &ev_cap, &rc_cap) {
             return Ok(MemoryInventoryStrategy::Canonical);
         }
         Ok(MemoryInventoryStrategy::Indexed {
@@ -907,8 +967,8 @@ impl Kernel {
                     "cannot promote unverified memory identity projection; run verification first",
                 ));
             }
-            let current_head = self.repo.journal_head()?.map(|h| h.0).unwrap_or(0);
-            if current.verified_at_head != current_head {
+            let owner_wm = effective_owner_watermark(engine, &scope)?;
+            if current.verified_at_head != owner_wm {
                 return Err(KError::Retryable(
                     "projection requires fresh verification".into(),
                 ));
@@ -1084,10 +1144,16 @@ impl Kernel {
                 || meta.key_version != cfg.key_version
                 || !meta.phase.maintains_identity_index()
             {
+                stage_owner_watermark(batch, &scope, final_seq);
                 continue;
             }
-            // R11-01: Never advance or re-certify a previously stale projection.
-            if meta.verified_at_head != 0 && meta.verified_at_head != previous_seq {
+            // P0·3G / R11-01: Never advance or re-certify a previously stale projection.
+            // Compare against the owner-local watermark (max(mw/<scope>, mwo/)) so
+            // unrelated non-memory writes and other owners' writes never dirty this scope.
+            let _ = previous_seq;
+            let owner_wm = effective_owner_watermark(engine, &scope)?;
+            if meta.verified_at_head != 0 && meta.verified_at_head != owner_wm {
+                stage_owner_watermark(batch, &scope, final_seq);
                 let _ = stage_identity_dirty_locked(
                     batch,
                     &scope,
@@ -1111,6 +1177,7 @@ impl Kernel {
                         return Err(err);
                     }
                     Err(err) => {
+                        stage_owner_watermark(batch, &scope, final_seq);
                         let _ =
                             stage_identity_dirty_locked(batch, &scope, &meta, &err.to_string())?;
                         dirty_staged += 1;
@@ -1146,6 +1213,7 @@ impl Kernel {
                     encode_shadow_meta_key(&scope),
                     encode_shadow_meta_value(&next_meta)?,
                 ));
+                stage_owner_watermark(&mut local, &scope, final_seq);
                 Ok(local)
             })();
             match stage_res {
@@ -1159,6 +1227,7 @@ impl Kernel {
                     if meta.phase == IndexPhase::Active {
                         return Err(err);
                     }
+                    stage_owner_watermark(batch, &scope, final_seq);
                     let _ = stage_identity_dirty_locked(batch, &scope, &meta, &err.to_string())?;
                     dirty_staged += 1;
                 }
@@ -1175,18 +1244,21 @@ impl Kernel {
         &self,
         batch: &mut WriteBatch,
         head: &KnowledgeObject,
+        final_seq: u64,
     ) -> KResult<bool> {
-        let Some(cfg) = &self.memory_scope_key else {
-            return Ok(false);
-        };
         if head.metadata.type_name != MEMORY_EVIDENCE_TYPE {
             return Ok(false);
         }
+        let Some(cfg) = &self.memory_scope_key else {
+            stage_opt_out_watermark(batch, final_seq);
+            return Ok(false);
+        };
         let scope = OwnerScope {
             tenant: head.metadata.tenant.clone(),
             owner: head.security.owner.clone(),
         }
         .derive_persisted(cfg.key_version, cfg.key());
+        stage_owner_watermark(batch, &scope, final_seq);
         // Fail closed on real store/codec errors so Active cannot keep serving a tombstone.
         let meta = read_shadow_meta(self.repo.engine(), &scope)?;
         if meta.generation == 0
@@ -1226,6 +1298,9 @@ impl Kernel {
             stage_mu_once(batch, &head.koid, final_seq);
         }
         let Some(cfg) = &self.memory_scope_key else {
+            // P0·3G / R11-01: Advance the store-wide opt-out watermark so every
+            // Active projection falls back canonically until re-verified.
+            stage_opt_out_watermark(batch, final_seq);
             // R13-03: If any mm/ projection metadata exists on disk, record a durable
             // key-independent mu/ erase obligation so unconfigured erases cannot silently
             // abandon derived identity records.
@@ -1364,7 +1439,10 @@ impl Kernel {
         if !current_ok {
             return Ok(false);
         }
-        let is_stale = meta.verified_at_head != 0 && meta.verified_at_head != previous_seq;
+        let _ = previous_seq;
+        let owner_wm = effective_owner_watermark(engine, &scope)?;
+        let is_stale = meta.verified_at_head != 0 && meta.verified_at_head != owner_wm;
+        stage_owner_watermark(batch, &scope, final_seq);
         if is_stale {
             stage_identity_dirty_locked(
                 batch,

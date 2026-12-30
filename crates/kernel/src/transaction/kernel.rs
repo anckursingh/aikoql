@@ -2748,7 +2748,7 @@ impl Kernel {
         }
         let staged_mem_dirty =
             if kind == EventKind::Forgotten && ko.metadata.type_name == MEMORY_EVIDENCE_TYPE {
-                self.stage_memory_identity_tombstone_locked(&mut batch, &ko)?
+                self.stage_memory_identity_tombstone_locked(&mut batch, &ko, seq)?
             } else {
                 false
             };
@@ -6259,6 +6259,9 @@ impl Kernel {
                 final_seq,
             )?
         } else {
+            if writer == Writer::MemoryEvidence && self.memory_scope_key.is_none() {
+                memory_evidence::stage_opt_out_watermark(&mut batch, final_seq);
+            }
             0
         };
         let write_res = self.repo.write_batch(&batch);

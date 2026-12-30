@@ -729,6 +729,11 @@ impl Kernel {
             })?,
         ));
         engine.write_batch(&init)?;
+        let wm_start = super::activation::effective_owner_watermark(engine, &scope)?;
+        let phase1_us = lock_start.elapsed().as_micros() as u64;
+        // P0·3G / R8-08: Release the global writer lock during canonical scanning and
+        // SHA-256 contribution derivation so unrelated writers proceed unimpeded.
+        drop(_pipe);
 
         let build_result: KResult<WriteBatch> = (|| {
             let mut ctx = IdentityMutationContext::new(next_gen);
@@ -783,16 +788,31 @@ impl Kernel {
             Ok(batch)
         })();
 
+        // Phase 3: Re-acquire global writer lock briefly to validate owner watermark
+        // and Build fence before publishing Shadow state.
+        let _pipe = self.pipe.lock().unwrap();
+        let phase3_start = Instant::now();
+        let _ = head;
+        let current = read_shadow_meta(engine, &scope)?;
+        if current.generation != next_gen
+            || current.revision != build_rev
+            || current.phase != IndexPhase::Build
+        {
+            return Err(KError::Retryable(
+                "shadow build generation superseded before publish".into(),
+            ));
+        }
         let res = match build_result {
             Ok(batch) => {
-                if self.journal_head()? != head {
+                let wm_now = super::activation::effective_owner_watermark(engine, &scope)?;
+                if wm_now != wm_start {
                     self.mark_scope_dirty_locked(
                         &scope,
                         Some((next_gen, build_rev)),
-                        "concurrent write during shadow build",
+                        "concurrent owner write during unlocked shadow build",
                     )?;
                     return Err(KError::Retryable(
-                        "journal head changed during memory shadow build".into(),
+                        "owner watermark changed during memory shadow build".into(),
                     ));
                 }
                 engine.write_batch(&batch)?;
@@ -808,7 +828,7 @@ impl Kernel {
                 Err(err)
             }
         };
-        let elapsed_us = lock_start.elapsed().as_micros() as u64;
+        let elapsed_us = phase1_us.saturating_add(phase3_start.elapsed().as_micros() as u64);
         res.map(|m| (m, elapsed_us))
     }
 
@@ -850,6 +870,7 @@ impl Kernel {
         let engine = self.repo.engine();
         let scope = OwnerScope::from_subject(subject).derive_persisted(key_version, domain_key);
         let head_before = self.journal_head()?;
+        let wm_before = super::activation::effective_owner_watermark(engine, &scope)?;
         let meta = read_shadow_meta(engine, &scope)?;
         if meta.generation == 0
             || meta.key_version != key_version
@@ -1009,15 +1030,23 @@ impl Kernel {
         ev_cap.verified = true;
         let mut rc_cap = cap_rc.unwrap();
         rc_cap.verified = true;
+        let verified_wm = if wm_before == 0 {
+            head_before.0
+        } else {
+            wm_before
+        };
         let updated_meta = ShadowIndexMeta {
             generation: current.generation,
             revision: next_rev,
             phase: current.phase,
             key_version: current.key_version,
-            verified_at_head: head_before.0,
+            verified_at_head: verified_wm,
             dirty_reason: None,
         };
         let mut batch = WriteBatch::default();
+        if wm_before == 0 {
+            super::activation::stage_owner_watermark(&mut batch, &scope, verified_wm);
+        }
         batch.puts.push((
             encode_capacity_key(current.generation, &scope, MemoryRecordClass::Evidence),
             encode_capacity_value(&ev_cap),
