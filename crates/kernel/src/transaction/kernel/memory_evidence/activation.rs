@@ -3087,6 +3087,10 @@ mod tests {
                 target_keys.extend(posting_keys(generation, scope, KOID(id.to_be_bytes())));
             }
         }
+        // The exact scoped prefix proves ownership even if a posting key's suffix is corrupt.
+        let mut malformed_row = posting_keys(first, scope, KOID(300u128.to_be_bytes()))[0].clone();
+        malformed_row.push(0xFF);
+        target_keys.push(malformed_row);
         for key in &target_keys {
             fixture.put(key.clone(), Vec::new());
         }
