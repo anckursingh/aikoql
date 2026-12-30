@@ -591,7 +591,9 @@ impl StorageEngine for HeadScanHookEngine {
             return Err(KError::Store("injected policy commit failure".into()));
         }
         self.inner.write_batch(batch)?;
-        if self.fail_ack.swap(false, Ordering::SeqCst) {
+        if batch.puts.iter().any(|(key, _)| key == b"meta/journal")
+            && self.fail_ack.swap(false, Ordering::SeqCst)
+        {
             if self.fail_ack_probe.swap(false, Ordering::SeqCst) {
                 self.fail_journal_read.store(true, Ordering::SeqCst);
             }
@@ -1106,5 +1108,118 @@ fn policy_commit_with_failed_ack_publishes_or_fences_authorization() {
             assert!(matches!(read, KError::AccessDenied { .. }));
             assert_eq!(k.remember(req).unwrap().journal_seq, seq + 2);
         }
+    }
+}
+
+#[test]
+fn authorization_review_journal_preserves_locally_committed_events_after_lost_ack() {
+    use aikoql_kernel::knowledge::kom::EventKind;
+
+    for (operation, expected) in [
+        ("remember", EventKind::Created),
+        ("transaction", EventKind::Created),
+        ("erase", EventKind::Forgotten),
+        ("audit", EventKind::Audit),
+    ] {
+        let (k, hooked, alice) = open_hooked_kernel(false);
+        let note = || {
+            RememberRequest::create(
+                alice.clone(),
+                Metadata {
+                    type_name: "aikoql:note".into(),
+                    tenant: alice.tenant.clone(),
+                    schema_version: 1,
+                    tags: vec![],
+                },
+            )
+        };
+        let victim = (operation == "erase").then(|| k.remember(note()).unwrap().koid);
+        let previous = k.journal_head().unwrap();
+        hooked.fail_ack.store(true, Ordering::SeqCst);
+        let err = match operation {
+            "remember" => k.remember(note()).map(|_| ()),
+            "transaction" => k
+                .transact(vec![
+                    TransactionOp::new(alice.clone(), note()),
+                    TransactionOp::new(alice.clone(), note()),
+                ])
+                .map(|_| ()),
+            "erase" => k
+                .forget(
+                    alice.clone(),
+                    &victim.unwrap(),
+                    ForgetMode::Erase,
+                    None,
+                    None,
+                )
+                .map(|_| ()),
+            "audit" => k
+                .reason(&alice, "aikoql:note", Default::default())
+                .map(|_| ()),
+            _ => unreachable!(),
+        }
+        .unwrap_err();
+        assert!(
+            matches!(err, KError::Store(s) if s == "injected replication acknowledgement failure"),
+            "{operation}",
+        );
+        let proof = k.prove_export().unwrap();
+        let delta = if operation == "transaction" { 2 } else { 1 };
+        assert_eq!(proof.journal_seq, previous.0 + delta, "{operation}");
+        let acknowledged_late = &proof.events[(previous.0 as usize)..];
+        assert_eq!(acknowledged_late.len() as u64, delta);
+        assert!(acknowledged_late.iter().all(|event| event.kind == expected));
+        assert_eq!(acknowledged_late[0].prev_audit_hash, previous.1);
+        let last = acknowledged_late.last().unwrap();
+
+        let policy = install_deny_policy(&k, "alice", "write", None);
+        assert_eq!(policy.journal_seq, last.seq + 1, "{operation}");
+        let events = k.prove_export().unwrap().events;
+        assert_eq!(
+            events[previous.0 as usize].audit_hash,
+            acknowledged_late[0].audit_hash
+        );
+        assert_eq!(events[(last.seq - 1) as usize].audit_hash, last.audit_hash);
+        assert_eq!(
+            events[(policy.journal_seq - 1) as usize].prev_audit_hash,
+            last.audit_hash
+        );
+    }
+}
+
+#[test]
+fn authorization_review_rejects_missing_and_stale_policy_pointers() {
+    for stale in [false, true] {
+        let (k, hooked, alice) = open_hooked_kernel(false);
+        let previous = install_deny_policy(&k, "bob", "write", None);
+        let key = [b"auth/head/".as_slice(), previous.koid.as_bytes()].concat();
+        let old_pin = hooked.get(&key).unwrap().unwrap();
+        let mut current = deny_policy_request("alice", "write", None);
+        current.koid = Some(previous.koid);
+        current.expected_version = Some(previous.version);
+        k.remember(current).unwrap();
+        let journal = k.journal_head().unwrap();
+
+        let mut damage = WriteBatch::new();
+        if stale {
+            damage.put(key, old_pin);
+        } else {
+            damage.del(key);
+        }
+        hooked.write_batch(&damage).unwrap();
+
+        let err = k
+            .append_memory_evidence(
+                alice.clone(),
+                "policy-from-damaged-index",
+                vec![ev_record("s", "e1", "blocked", 1)],
+            )
+            .unwrap_err();
+        assert!(matches!(err, KError::Store(s) if s == "authorization pin inventory mismatch"));
+        let err = k
+            .remember(deny_policy_request("carol", "write", None))
+            .unwrap_err();
+        assert!(matches!(err, KError::Store(s) if s == "authorization pin inventory mismatch"));
+        assert_eq!(k.journal_head().unwrap(), journal);
     }
 }
