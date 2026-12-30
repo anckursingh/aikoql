@@ -516,6 +516,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 type ScanHook = Arc<dyn Fn(usize, &MemoryEngine) -> Result<(), KError> + Send + Sync>;
+type AckHook = Box<dyn FnOnce(&MemoryEngine) -> KResult<()> + Send>;
 
 /// Run a hook just after capturing a selected prefix scan.
 struct HeadScanHookEngine {
@@ -526,6 +527,7 @@ struct HeadScanHookEngine {
     fail_ack: AtomicBool,
     fail_ack_probe: AtomicBool,
     fail_journal_read: AtomicBool,
+    after_failed_ack: Mutex<Option<AckHook>>,
     on_head_scan: Mutex<Option<(&'static [u8], ScanHook)>>,
 }
 
@@ -539,6 +541,7 @@ impl HeadScanHookEngine {
             fail_ack: AtomicBool::new(false),
             fail_ack_probe: AtomicBool::new(false),
             fail_journal_read: AtomicBool::new(false),
+            after_failed_ack: Mutex::new(None),
             on_head_scan: Mutex::new(None),
         }
     }
@@ -594,6 +597,9 @@ impl StorageEngine for HeadScanHookEngine {
         if batch.puts.iter().any(|(key, _)| key == b"meta/journal")
             && self.fail_ack.swap(false, Ordering::SeqCst)
         {
+            if let Some(hook) = self.after_failed_ack.lock().unwrap().take() {
+                hook(&self.inner)?;
+            }
             if self.fail_ack_probe.swap(false, Ordering::SeqCst) {
                 self.fail_journal_read.store(true, Ordering::SeqCst);
             }
@@ -1342,40 +1348,69 @@ fn authorization_review_stale_writer_cannot_reuse_a_durable_predecessor() {
 
 #[test]
 fn authorization_review_locally_committed_schema_stays_active_after_lost_ack() {
+    use aikoql_kernel::knowledge::codec::encode_schema;
     use aikoql_kernel::{PropertyTransform, Schema, SchemaMigration};
 
-    let (k, hooked, alice) = open_hooked_kernel(false);
-    k.register_schema(Schema::new("Item", 1).required_property("name", "Text"))
-        .unwrap();
-    let mut item = RememberRequest::create(
-        alice.clone(),
-        Metadata {
-            type_name: "Item".into(),
-            tenant: alice.tenant.clone(),
-            schema_version: 1,
-            tags: vec![],
-        },
-    );
-    item.properties
-        .insert("name".into(), Value::Text("sample".into()));
-    let old = k.remember(item.clone()).unwrap();
-    let migration = SchemaMigration {
-        schema: Schema::new("Item", 2)
-            .required_property("name", "Text")
-            .required_property("grade", "Text"),
-        transforms: vec![PropertyTransform::SetDefault {
-            property: "grade".into(),
-            value: Value::Text("standard".into()),
-        }],
-    };
-    hooked.fail_ack.store(true, Ordering::SeqCst);
-    let err = k.apply_schema_migration(&alice, &migration).unwrap_err();
-    assert!(matches!(err, KError::Store(s) if s == "injected replication acknowledgement failure"));
-    assert_eq!(k.get(alice, &old.koid).unwrap().metadata.schema_version, 2);
+    for damage in [None, Some("missing"), Some("wrong type")] {
+        let (k, hooked, alice) = open_hooked_kernel(false);
+        k.register_schema(Schema::new("Item", 1).required_property("name", "Text"))
+            .unwrap();
+        let mut item = RememberRequest::create(
+            alice.clone(),
+            Metadata {
+                type_name: "Item".into(),
+                tenant: alice.tenant.clone(),
+                schema_version: 1,
+                tags: vec![],
+            },
+        );
+        item.properties
+            .insert("name".into(), Value::Text("sample".into()));
+        let old = k.remember(item.clone()).unwrap();
+        let migration = SchemaMigration {
+            schema: Schema::new("Item", 2)
+                .required_property("name", "Text")
+                .required_property("grade", "Text"),
+            transforms: vec![PropertyTransform::SetDefault {
+                property: "grade".into(),
+                value: Value::Text("standard".into()),
+            }],
+        };
+        if let Some(damage) = damage {
+            *hooked.after_failed_ack.lock().unwrap() = Some(Box::new(move |engine| {
+                let mut batch = WriteBatch::new();
+                if damage == "missing" {
+                    batch.del(b"sys/schema/Item".to_vec());
+                } else {
+                    batch.put(
+                        b"sys/schema/Item".to_vec(),
+                        encode_schema(&Schema::new("Other", 2)),
+                    );
+                }
+                engine.write_batch(&batch)
+            }));
+        }
+        hooked.fail_ack.store(true, Ordering::SeqCst);
+        let err = k.apply_schema_migration(&alice, &migration).unwrap_err();
+        if damage.is_some() {
+            assert!(
+                matches!(err, KError::Store(s) if s.starts_with("schema migration outcome is unknown"))
+            );
+            assert!(
+                matches!(k.get(alice, &old.koid), Err(KError::Store(s)) if s == "journal commit outcome is unknown")
+            );
+            continue;
+        }
 
-    item.metadata.schema_version = 2;
-    assert!(k.remember(item.clone()).is_err());
-    item.properties
-        .insert("grade".into(), Value::Text("standard".into()));
-    assert_eq!(k.remember(item).unwrap().journal_seq, old.journal_seq + 2);
+        assert!(
+            matches!(err, KError::Store(s) if s == "injected replication acknowledgement failure")
+        );
+        assert_eq!(k.get(alice, &old.koid).unwrap().metadata.schema_version, 2);
+
+        item.metadata.schema_version = 2;
+        assert!(k.remember(item.clone()).is_err());
+        item.properties
+            .insert("grade".into(), Value::Text("standard".into()));
+        assert_eq!(k.remember(item).unwrap().journal_seq, old.journal_seq + 2);
+    }
 }
