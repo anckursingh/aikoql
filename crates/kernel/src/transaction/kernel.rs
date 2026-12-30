@@ -2251,22 +2251,26 @@ impl Kernel {
         self.schemas.write().unwrap().register(new_schema.clone());
         if let Err(error) = self.transact_with_schema_row(ops, Some(new_schema)) {
             let _pipe = self.pipe.lock().unwrap();
-            let durable = self
-                .repo
-                .schema_row(&new_schema.type_name)
-                .and_then(|row| row.map(|bytes| codec::decode_schema(&bytes)).transpose());
-            match durable {
-                Ok(schema) => self
-                    .schemas
-                    .write()
-                    .unwrap()
-                    .register(schema.unwrap_or(prev)),
-                Err(probe_error) => {
-                    self.fence_unconfirmed_commit(&mut self.auth.write().unwrap());
-                    return Err(KError::Store(format!(
-                        "schema migration outcome is unknown: {probe_error}"
-                    )));
-                }
+            let recovery = {
+                let mut schemas = self.schemas.write().unwrap();
+                self.repo.schema_row(&new_schema.type_name).and_then(|row| {
+                    let bytes = row
+                        .ok_or_else(|| KError::Store("the durable schema row is missing".into()))?;
+                    let schema = codec::decode_schema(&bytes)?;
+                    if schema.type_name != new_schema.type_name {
+                        return Err(KError::Codec(
+                            "the durable schema names a different type".into(),
+                        ));
+                    }
+                    schemas.register(schema);
+                    Ok(())
+                })
+            };
+            if let Err(probe_error) = recovery {
+                self.fence_unconfirmed_commit(&mut self.auth.write().unwrap());
+                return Err(KError::Store(format!(
+                    "schema migration outcome is unknown: {probe_error}"
+                )));
             }
             return Err(error);
         }
