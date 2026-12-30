@@ -11,9 +11,10 @@
 //!   and mark the stale projection `Dirty` rather than re-certifying it,
 //! - rebuild -> verify -> `Active` -> tombstone -> erase -> reopen parity.
 
-use aikoql_kernel::transaction::kernel::{IndexPhase, MemoryScopeKeyConfig};
+use aikoql_kernel::transaction::kernel::{IndexPhase, MemoryScopeKeyConfig, MEMORY_EVIDENCE_TYPE};
 use aikoql_kernel::{
-    Evidence, EvidenceMethod, ForgetMode, Kernel, ManualClock, MemoryEvidenceRecord, Subject,
+    Evidence, EvidenceMethod, ForgetMode, KError, Kernel, ManualClock, MemoryEvidenceRecord,
+    Subject,
 };
 use aikoql_storage_v2::db::Config;
 use aikoql_storage_v2::AikoqlStorageEngineV2;
@@ -286,4 +287,48 @@ fn erase_recovery_cursor_survives_storage_v2_restart() {
     let reopened = open_v2_kernel(dir.path(), true);
     assert!(!reopened.has_pending_memory_erases().unwrap());
     assert!(reopened.get(a, &target_koid).is_err());
+}
+
+#[test]
+fn storage_v2_reopens_policy_committed_without_replication_ack() {
+    let dir = TempDb::new("auth-without-ack");
+    let store = Arc::new(
+        AikoqlStorageEngineV2::open_with_config(Config::new(dir.path().to_path_buf())).unwrap(),
+    );
+    let k = Kernel::open(store.clone(), Arc::new(ManualClock::new(10_000)), 42).unwrap();
+    let alice = alice();
+    k.append_memory_evidence(alice.clone(), "seed", vec![rec("s", "e1", "ok")])
+        .unwrap();
+    let before = k.journal_head().unwrap().0;
+    store
+        .db()
+        .set_commit_gate(Box::new(|_| Err("replica did not acknowledge".into())));
+
+    let err = k
+        .deploy_policy(
+            "deny-alice",
+            "deny",
+            "alice",
+            "write",
+            MEMORY_EVIDENCE_TYPE,
+            None,
+            &Subject::with_roles("root", &["admin"]),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, KError::Store(s) if s.contains("not replicated: replica did not acknowledge"))
+    );
+    let committed = k.journal_head().unwrap();
+    assert_eq!(committed.0, before + 1);
+    let attempt = |kernel: &Kernel| {
+        let err = kernel
+            .append_memory_evidence(alice.clone(), "deny", vec![rec("s", "e2", "blocked")])
+            .unwrap_err();
+        assert!(matches!(err, KError::AccessDenied { .. }));
+        assert_eq!(kernel.journal_head().unwrap(), committed);
+    };
+    attempt(&k);
+    drop(k);
+    drop(store);
+    attempt(&open_v2_kernel(dir.path(), false));
 }

@@ -6,13 +6,18 @@
 
 use crate::knowledge::kom::*;
 use crate::storage::repository::KnowledgeRepository;
+use crate::storage::store::WriteBatch;
 use crate::transaction::kernel::Subject;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 pub const ROLE_TYPE: &str = "aikoql:role";
 pub const POLICY_TYPE: &str = "aikoql:policy";
+
+pub(crate) fn is_auth_type(ty: &str) -> bool {
+    matches!(ty, ROLE_TYPE | POLICY_TYPE)
+}
 
 fn value_text(v: &Value) -> Option<&str> {
     match v {
@@ -378,25 +383,40 @@ pub struct AuthManager {
     property_rules: Arc<Vec<PropertyRule>>,
     /// Objects served masked; kept across reloads (see `refresh`).
     masked_served: Arc<AtomicU64>,
+    unavailable: bool,
 }
 
-/// Shared diagnostic emitted when an object head outlives its version row during
-/// `AuthManager::load` (either real corruption or a torn read racing `ForgetMode::Erase`).
+/// A stored authorization head references a version that could not be read.
 pub(crate) const MISSING_HEAD_VERSION: &str = "head points at missing version";
 
 impl AuthManager {
-    /// Load role and policy objects from the repository.
+    /// Load role and policy objects from one repository view.
     pub fn load(repo: &KnowledgeRepository) -> KResult<Self> {
+        Ok(Self::from_objects(repo.authorization_objects()?.iter()))
+    }
+
+    pub(crate) fn load_replacing(
+        repo: &KnowledgeRepository,
+        changes: &BTreeMap<KOID, Option<KnowledgeObject>>,
+        batch: &mut WriteBatch,
+    ) -> KResult<Self> {
+        let objects = repo.authorization_objects()?;
+        let mut heads: BTreeMap<_, _> = objects.iter().map(|ko| (ko.koid, ko)).collect();
+        for (id, object) in changes {
+            if let Some(ko) = object {
+                heads.insert(*id, ko);
+            } else {
+                heads.remove(id);
+            }
+        }
+        repo.put_auth_manifest(batch, heads.values().copied());
+        Ok(Self::from_objects(heads.into_values()))
+    }
+
+    fn from_objects<'a>(objects: impl IntoIterator<Item = &'a KnowledgeObject>) -> Self {
         let mut auth = AuthManager::default();
         let mut property_rules = Vec::new();
-        for (koid, _version, ts, state) in repo.scan_heads()? {
-            // a forgotten role or policy no longer binds anyone
-            if state == LifecycleState::Deleted {
-                continue;
-            }
-            let Some(ko) = repo.get_object_version(&koid, ts)? else {
-                return Err(KError::Store(MISSING_HEAD_VERSION.into()));
-            };
+        for ko in objects {
             if ko.metadata.type_name == ROLE_TYPE {
                 if let Some(name) = text_prop(&ko.properties, "name") {
                     auth.role_parents
@@ -406,15 +426,15 @@ impl AuthManager {
                 if let Some(target) = text_prop(&ko.properties, "target_type") {
                     auth.policies
                         .insert(target, parse_acl_rules(&ko.properties, "rules"));
-                } else if let Some(rule) = property_rule(&ko) {
+                } else if let Some(rule) = property_rule(ko) {
                     property_rules.push(rule);
-                } else if let Some(rule) = deny_rule(&ko) {
+                } else if let Some(rule) = deny_rule(ko) {
                     auth.denies.push(rule);
                 }
             }
         }
         auth.property_rules = Arc::new(property_rules);
-        Ok(auth)
+        auth
     }
 
     /// Reload from the repository, replacing the cached graph.
@@ -429,6 +449,23 @@ impl AuthManager {
     }
 
     /// Decide whether `subject` may perform `action` on `ko`.
+    pub(crate) fn mark_unavailable(&mut self) {
+        self.unavailable = true;
+        self.property_rules = Arc::new(vec![PropertyRule {
+            tenant: None,
+            principal: None,
+            resource_type: None,
+            hide: PropertyHide::AllExcept(BTreeSet::new()),
+        }]);
+    }
+
+    pub(crate) fn require_available(&self) -> KResult<()> {
+        if self.unavailable {
+            return Err(KError::Store("journal commit outcome is unknown".into()));
+        }
+        Ok(())
+    }
+
     pub fn authorize(
         &self,
         subject: &Subject,
@@ -581,6 +618,7 @@ impl AuthManager {
         koid: KOID,
         type_name: &str,
     ) -> KResult<()> {
+        self.require_available()?;
         if self.denies.is_empty() {
             return Ok(());
         }
@@ -597,6 +635,7 @@ impl AuthManager {
         type_name: &str,
         action: Action,
     ) -> KResult<()> {
+        self.require_available()?;
         // the process's own services are held to no deployed policy, as the masker holds
         // them to no property rule: a tenant deny cannot reach the operator's migration
         if subject.is_internal() {
@@ -628,7 +667,7 @@ impl AuthManager {
 
     /// Whether `subject` holds the admin role, directly or inherited (a role, never a name).
     pub fn holds_admin(&self, subject: &Subject) -> bool {
-        subject.is_admin() || self.effective_roles(subject).contains("admin")
+        !self.unavailable && (subject.is_admin() || self.effective_roles(subject).contains("admin"))
     }
 
     fn effective_roles(&self, subject: &Subject) -> HashSet<String> {

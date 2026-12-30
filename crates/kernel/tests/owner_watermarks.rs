@@ -117,9 +117,14 @@ fn p0_3g_other_owner_and_unrelated_writes_do_not_invalidate_active_owner() {
 
 #[test]
 fn p0_3g_opt_out_memory_write_still_invalidates_active_owner() {
-    let store = Arc::new(MemoryEngine::new());
-    let k_cfg = Kernel::open(store.clone(), Arc::new(ManualClock::new(10_000)), 7)
-        .unwrap()
+    let k_un = Kernel::open(
+        Arc::new(MemoryEngine::new()),
+        Arc::new(ManualClock::new(10_000)),
+        7,
+    )
+    .unwrap();
+    let k_cfg = k_un
+        .clone_handle()
         .with_memory_scope_key(MemoryScopeKeyConfig::new(1, KEY_V1).unwrap());
     let alice = owner("alice", "tenant-a");
 
@@ -133,7 +138,6 @@ fn p0_3g_opt_out_memory_write_still_invalidates_active_owner() {
     promote_active(&k_cfg, &alice);
 
     // Unconfigured (opt-out) handle writes a memory record -> bumps mwo/!
-    let k_un = Kernel::open(store, Arc::new(ManualClock::new(20_000)), 7).unwrap();
     k_un.append_memory_evidence(
         alice.clone(),
         "opt-out-write",
@@ -226,12 +230,15 @@ fn p0_3g_mismatched_key_append_tombstone_erase_invalidate_active_owner() {
     const KEY_V2: [u8; 32] = *b"p03g-other-wm-key-v2-98765432101";
 
     // Helper: Alice promotes Active under K1 (establishes store binding mbd/ = K1),
-    // then a separate handle opens WITH mismatched key K2 (simulating restart with wrong key).
+    // then a handle with mismatched key K2 writes through the same pipeline.
     let setup = || {
-        let store = Arc::new(MemoryEngine::new());
-        let k1 = Kernel::open(store.clone(), Arc::new(ManualClock::new(10_000)), 7)
-            .unwrap()
-            .with_memory_scope_key(MemoryScopeKeyConfig::new(1, KEY_V1).unwrap());
+        let k1 = Kernel::open(
+            Arc::new(MemoryEngine::new()),
+            Arc::new(ManualClock::new(10_000)),
+            7,
+        )
+        .unwrap()
+        .with_memory_scope_key(MemoryScopeKeyConfig::new(1, KEY_V1).unwrap());
         let alice = owner("alice", "tenant-a");
         k1.append_memory_evidence(
             alice.clone(),
@@ -240,8 +247,8 @@ fn p0_3g_mismatched_key_append_tombstone_erase_invalidate_active_owner() {
         )
         .unwrap();
         promote_active(&k1, &alice);
-        let k2 = Kernel::open(store, Arc::new(ManualClock::new(20_000)), 7)
-            .unwrap()
+        let k2 = k1
+            .clone_handle()
             .with_memory_scope_key(MemoryScopeKeyConfig::new(2, KEY_V2).unwrap());
         (k1, k2, alice)
     };

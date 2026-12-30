@@ -34,7 +34,9 @@ use crate::lifecycle::constraint::{ConstraintEvalStats, ConstraintEvaluator, Inf
 use crate::lifecycle::schema::SchemaRegistry;
 use crate::object::ObjectManager;
 use crate::relationship::RelationshipManager;
-use crate::security::auth::{AuthManager, Masker, PropertyMask, POLICY_TYPE, ROLE_TYPE};
+use crate::security::auth::{is_auth_type, AuthManager, Masker, PropertyMask};
+#[cfg(test)]
+use crate::security::auth::{POLICY_TYPE, ROLE_TYPE};
 use crate::security::crypto::Crypto;
 use crate::security::envelope::{
     Envelope, WrappedDek, CRYPTO_META_KEY, CRYPTO_META_V1, DEKS_NEXT_KEY, DEKS_PREV_KEY,
@@ -973,7 +975,7 @@ impl Kernel {
         standby: bool,
         signer: Option<Arc<Signer>>,
     ) -> KResult<Self> {
-        let repo = Arc::new(KnowledgeRepository::new(store.clone()));
+        let mut repo = KnowledgeRepository::new(store.clone());
         repo.ensure_source_table_secret(standby)?;
         // R9: one-time backfill of the type index for databases created before
         // it existed. Marker makes it a no-op on every subsequent open.
@@ -1106,6 +1108,10 @@ impl Kernel {
         };
         let mut events = EventManager::load(&repo)?;
         events.ephemeral = standby;
+        if !standby {
+            repo.prepare_auth_heads()?;
+        }
+        let repo = Arc::new(repo);
         let auth = AuthManager::load(&repo)?;
         let relationships = Arc::new(RelationshipManager::new(repo.clone()));
         let objects = Arc::new(ObjectManager::new(repo.clone()));
@@ -1231,6 +1237,7 @@ impl Kernel {
         let schemas = load_schemas(&self.repo)?;
         {
             let mut current = self.auth.write().unwrap();
+            current.require_available()?;
             current.install_loaded(auth);
             self.memory_auth_generation.fetch_add(1, Ordering::AcqRel);
         }
@@ -1597,8 +1604,11 @@ impl Kernel {
             }
             // justified: Mutex poison is unrecoverable
             let mut pipe = self.pipe.lock().unwrap();
+            // The walk prepared this row unlocked. A newer head has its own encryption state.
+            if self.repo.get_head(&koid)? != Some((ko.version, ts, state)) {
+                continue;
+            }
             ko.version += 1;
-            let rels = ko.relationships.clone(); // untouched by the walk
             self.commit_version(
                 &mut pipe,
                 ko,
@@ -1607,7 +1617,7 @@ impl Kernel {
                 "system",
                 Some("ag-31 dek re-encryption".into()),
                 None,
-                Some(&rels),
+                None,
                 None,
                 SourceCommit::None,
             )?;
@@ -2123,8 +2133,8 @@ impl Kernel {
     /// `transact` (per-object authz via the existing write path, OCC on every
     /// head, schema + constraint validation against the NEW schema). The
     /// target schema row commits in the SAME engine batch as the data rows
-    /// (SCHEMA-006: no hybrid window); on any failure only the in-memory
-    /// registration is rolled back and nothing persists.
+    /// (SCHEMA-006: no hybrid window). After a write error the durable
+    /// schema row determines the registry version.
     ///
     /// Deterministic version gate: the new version must be prev+1, or — for an
     /// identical re-apply (idempotent retry) — equal to prev with the exact
@@ -2236,17 +2246,33 @@ impl Kernel {
         }
         let migrated = ops.len();
 
-        // Register the target schema in-memory first so `transact` validates
-        // the stamped KOs against it. The persisted row commits in the SAME
-        // engine batch as the data rows (SCHEMA-006): a kill mid-migration
-        // leaves valid pre OR post state, never a hybrid. On failure only
-        // the in-memory registry is restored — the persisted row was never
-        // written, so nothing to roll back. Transact's OCC re-check makes
-        // the pre-transact scan race-safe.
+        // Validate against the staged schema. OCC rechecks the transformed heads
+        // before persisting the schema row and data in the same commit.
         self.schemas.write().unwrap().register(new_schema.clone());
-        if let Err(e) = self.transact_with_schema_row(ops, Some(new_schema)) {
-            self.schemas.write().unwrap().register(prev);
-            return Err(e);
+        if let Err(error) = self.transact_with_schema_row(ops, Some(new_schema)) {
+            let _pipe = self.pipe.lock().unwrap();
+            let recovery = {
+                let mut schemas = self.schemas.write().unwrap();
+                self.repo.schema_row(&new_schema.type_name).and_then(|row| {
+                    let bytes = row
+                        .ok_or_else(|| KError::Store("the durable schema row is missing".into()))?;
+                    let schema = codec::decode_schema(&bytes)?;
+                    if schema.type_name != new_schema.type_name {
+                        return Err(KError::Codec(
+                            "the durable schema names a different type".into(),
+                        ));
+                    }
+                    schemas.register(schema);
+                    Ok(())
+                })
+            };
+            if let Err(probe_error) = recovery {
+                self.fence_unconfirmed_commit(&mut self.auth.write().unwrap());
+                return Err(KError::Store(format!(
+                    "schema migration outcome is unknown: {probe_error}"
+                )));
+            }
+            return Err(error);
         }
         Ok(MigrationReport {
             scanned,
@@ -2551,11 +2577,67 @@ impl Kernel {
 
     // ---- verify (MRFC-0011 §6.8) ------------------------------------------
 
-    fn refresh_auth_cache(&self) -> KResult<()> {
-        let mut auth = self.auth.write().unwrap();
-        auth.refresh(&self.repo)?;
+    fn stage_auth_change(
+        &self,
+        batch: &mut WriteBatch,
+        changes: &mut BTreeMap<KOID, Option<KnowledgeObject>>,
+        ko: &KnowledgeObject,
+        previous: Option<&KnowledgeObject>,
+    ) {
+        if is_auth_type(&ko.metadata.type_name) && ko.lifecycle.state != LifecycleState::Deleted {
+            self.repo.put_auth_head(batch, ko);
+            changes.insert(ko.koid, Some(ko.clone()));
+        } else if previous.is_some_and(|head| is_auth_type(&head.metadata.type_name)) {
+            self.repo.delete_auth_head(batch, &ko.koid);
+            changes.insert(ko.koid, None);
+        }
+    }
+
+    fn fence_unconfirmed_commit(&self, auth: &mut AuthManager) {
+        auth.mark_unavailable();
         self.memory_auth_generation.fetch_add(1, Ordering::AcqRel);
-        Ok(())
+    }
+
+    /// The writer lock covers the predecessor check, local write, and outcome probe.
+    /// A returned acknowledgement error still requires the caller to publish the commit.
+    fn write_journal_batch(
+        &self,
+        pipe: &Pipeline,
+        batch: &mut WriteBatch,
+        changes: &BTreeMap<KOID, Option<KnowledgeObject>>,
+    ) -> KResult<Option<KError>> {
+        self.auth.read().unwrap().require_available()?;
+        let loaded = if changes.is_empty() {
+            None
+        } else {
+            Some(AuthManager::load_replacing(&self.repo, changes, batch)?)
+        };
+        let previous = self.repo.journal_predecessor(pipe.seq, pipe.audit)?;
+        let current = loaded.as_ref().map(|_| self.auth.write().unwrap());
+        let acknowledgement_error = match self.repo.write_batch(batch) {
+            Ok(()) => None,
+            Err(error) => {
+                match self
+                    .repo
+                    .batch_journal_committed(batch, previous.as_deref())
+                {
+                    Ok(true) => Some(error),
+                    Ok(false) => return Err(error),
+                    Err(probe_error) => {
+                        let mut auth = current.unwrap_or_else(|| self.auth.write().unwrap());
+                        self.fence_unconfirmed_commit(&mut auth);
+                        return Err(KError::Store(format!(
+                            "journal commit outcome is unknown: {probe_error}"
+                        )));
+                    }
+                }
+            }
+        };
+        if let (Some(mut auth), Some(loaded)) = (current, loaded) {
+            auth.install_loaded(loaded);
+            self.memory_auth_generation.fetch_add(1, Ordering::AcqRel);
+        }
+        Ok(acknowledgement_error)
     }
 
     pub fn verify(
@@ -2593,7 +2675,7 @@ impl Kernel {
         actor: &str,
         note: Option<String>,
         idem: Option<(&str, [u8; 32])>,
-        prev_rels: Option<&[RelationshipRef]>,
+        previous: Option<&KnowledgeObject>,
         // AG-32b — a count-changing commit passes the tenant and its
         // post-change count; the row rides this batch (atomic with the
         // watermark and the event).
@@ -2676,8 +2758,8 @@ impl Kernel {
         // removals land in the same batch as the commit, so the index and
         // the head can never drift — across a crash or otherwise. The diff
         // is a multiset subtraction: a removed-and-readded edge stays.
-        if let Some(prev) = prev_rels {
-            let mut removed: Vec<RelationshipRef> = prev.to_vec();
+        if let Some(prev) = previous {
+            let mut removed = prev.relationships.clone();
             for rel in &ko.relationships {
                 if let Some(i) = removed.iter().position(|p| p == rel) {
                     removed.swap_remove(i);
@@ -2752,7 +2834,9 @@ impl Kernel {
             } else {
                 false
             };
-        let write_res = self.repo.write_batch(&batch);
+        let mut auth_changes = BTreeMap::new();
+        self.stage_auth_change(&mut batch, &mut auth_changes, &ko, previous);
+        let write_res = self.write_journal_batch(pipe, &mut batch, &auth_changes);
         if staged_mem_dirty {
             let outcome = if write_res.is_ok() {
                 memory_evidence::DirtyPublication::Persisted
@@ -2761,11 +2845,21 @@ impl Kernel {
             };
             self.memory_identity_metrics.record_dirty(outcome);
         }
-        write_res?;
+        let acknowledgement_error = write_res?;
         pipe.seq = seq;
         pipe.audit = audit;
         pipe.prev_sig = audit_signature.unwrap_or([0u8; 64]);
         self.broadcast(&ke);
+        if let Some(error) = acknowledgement_error {
+            if usage.is_some() {
+                if ko.lifecycle.state == LifecycleState::Deleted {
+                    self.tenants.record_delete(ko.metadata.tenant.as_deref());
+                } else {
+                    self.tenants.record_create(ko.metadata.tenant.as_deref());
+                }
+            }
+            return Err(error);
+        }
         Ok((commit_ts, seq))
     }
 
@@ -3206,7 +3300,7 @@ impl Kernel {
             &ctx.subject.name,
             Some("ag-13 salience refresh".into()),
             None,
-            Some(&head.relationships),
+            Some(&head),
             None,
             SourceCommit::None,
         )?;
@@ -3271,7 +3365,7 @@ impl Kernel {
             &ctx.subject.name,
             Some("semantic enrichment".into()),
             None,
-            Some(&head.relationships),
+            Some(&head),
             None,
             SourceCommit::None,
         )?;
@@ -3950,8 +4044,6 @@ impl Kernel {
             (_, true) => EventKind::Created,
             (_, false) => EventKind::Updated,
         };
-        let is_auth_meta =
-            req.metadata.type_name == ROLE_TYPE || req.metadata.type_name == POLICY_TYPE;
         // AG-32b: the create's post-count rides the commit batch (computed
         // under pipe — the same value record_create adds below).
         let usage_row = if creating {
@@ -3972,7 +4064,7 @@ impl Kernel {
             &req.context.subject.name,
             req.note.clone(),
             scoped_idem.as_deref().map(|k| (k, fingerprint)),
-            head.as_ref().map(|h| h.relationships.as_slice()),
+            head.as_ref(),
             usage_row.as_ref().map(|(t, n)| (t.as_str(), *n)),
             if source_grant && req.metadata.type_name == "aikoql:source-table" {
                 match req.properties.get("source") {
@@ -3991,9 +4083,6 @@ impl Kernel {
             // replay path returned above, so a retried create never
             // double-counts.
             self.tenants.record_create(req.metadata.tenant.as_deref());
-        }
-        if is_auth_meta {
-            self.refresh_auth_cache()?;
         }
         Ok(Remembered {
             koid,
@@ -6068,6 +6157,7 @@ impl Kernel {
         let mut prev_audit = pipe.audit;
         let mut prev_sig = pipe.prev_sig;
         let start_seq = pipe.seq;
+        let mut auth_changes = BTreeMap::new();
         for (idx, (koid, cur_v, mut ko, kind, origin, actor, note, prev_rels)) in
             pending.into_iter().enumerate()
         {
@@ -6213,6 +6303,12 @@ impl Kernel {
                     None,
                 );
             }
+            self.stage_auth_change(
+                &mut batch,
+                &mut auth_changes,
+                &ko,
+                resolved[idx].head.as_ref(),
+            );
             self.repo.put_event(&mut batch, seq, &ke);
             events.push(ke);
             prev_audit = audit;
@@ -6264,7 +6360,7 @@ impl Kernel {
             }
             0
         };
-        let write_res = self.repo.write_batch(&batch);
+        let write_res = self.write_journal_batch(&pipe, &mut batch, &auth_changes);
         if mem_dirty_staged > 0 {
             let outcome = if write_res.is_ok() {
                 memory_evidence::DirtyPublication::Persisted
@@ -6275,7 +6371,7 @@ impl Kernel {
                 self.memory_identity_metrics.record_dirty(outcome);
             }
         }
-        write_res?;
+        let acknowledgement_error = write_res?;
         // AG-32: only a landed batch counts — the recorded retry returned
         // above, so a re-applied txn never double-records.
         for t in &created_tenants {
@@ -6291,12 +6387,8 @@ impl Kernel {
             self.broadcast(&ke);
         }
         drop(pipe);
-        if results.iter().any(|r| {
-            let h = self.head_object(&r.koid).ok().flatten();
-            h.map(|h| h.metadata.type_name == ROLE_TYPE || h.metadata.type_name == POLICY_TYPE)
-                .unwrap_or(false)
-        }) {
-            self.refresh_auth_cache()?;
+        if let Some(error) = acknowledgement_error {
+            return Err(error);
         }
         if replayed.is_empty() {
             Ok((results, false))
@@ -6372,7 +6464,7 @@ impl Kernel {
             &ctx.subject.name,
             note,
             None,
-            Some(&head.relationships),
+            Some(&head),
             None,
             SourceCommit::None,
         )?;
@@ -6513,7 +6605,7 @@ impl Kernel {
             &ctx.subject.name,
             reason,
             None,
-            Some(&head.relationships),
+            Some(&head),
             None,
             SourceCommit::None,
         )?;
@@ -6576,15 +6668,7 @@ impl Kernel {
         expected_version: Option<u64>,
         note: Option<String>,
     ) -> KResult<Forgotten> {
-        let is_auth_meta = self.head_object(koid)?.is_some_and(|h| {
-            h.metadata.type_name == ROLE_TYPE || h.metadata.type_name == POLICY_TYPE
-        });
-        let out = self.forget_locked(ctx, koid, mode, expected_version, note, None, false)?;
-        // POLICY-ENF: forgetting a policy or role lifts it at once
-        if is_auth_meta {
-            self.refresh_auth_cache()?;
-        }
-        Ok(out)
+        self.forget_locked(ctx, koid, mode, expected_version, note, None, false)
     }
 
     /// Tombstone or erase a recorded source table from the connector path.
@@ -6616,10 +6700,7 @@ impl Kernel {
         koids
             .iter()
             .map(|k| {
-                let auth_meta = self.head_object(k).ok().flatten().is_some_and(|h| {
-                    h.metadata.type_name == ROLE_TYPE || h.metadata.type_name == POLICY_TYPE
-                });
-                let r = self.forget_locked(
+                let result = self.forget_locked(
                     ctx.clone(),
                     k,
                     ForgetMode::Erase,
@@ -6628,10 +6709,7 @@ impl Kernel {
                     Some(&idem),
                     false,
                 );
-                if r.is_ok() && auth_meta {
-                    let _ = self.refresh_auth_cache();
-                }
-                (*k, r)
+                (*k, result)
             })
             .collect()
     }
@@ -6705,7 +6783,7 @@ impl Kernel {
                     &ctx.subject.name,
                     note,
                     None,
-                    Some(&head.relationships),
+                    Some(&head),
                     usage_row.as_ref().map(|(t, n)| (t.as_str(), *n)),
                     if source_grant {
                         SourceCommit::NoIndex
@@ -6867,7 +6945,12 @@ impl Kernel {
                 } else {
                     false
                 };
-                let write_res = self.repo.write_batch(&batch);
+                let mut auth_changes = BTreeMap::new();
+                if is_auth_type(&head.metadata.type_name) {
+                    self.repo.delete_auth_head(&mut batch, koid);
+                    auth_changes.insert(*koid, None);
+                }
+                let write_res = self.write_journal_batch(&pipe, &mut batch, &auth_changes);
                 if staged_mem_dirty {
                     let outcome = if write_res.is_ok() {
                         memory_evidence::DirtyPublication::Persisted
@@ -6876,7 +6959,7 @@ impl Kernel {
                     };
                     self.memory_identity_metrics.record_dirty(outcome);
                 }
-                write_res?;
+                let acknowledgement_error = write_res?;
                 // AG-32: legal erasure removes the head — its tenant's
                 // live count follows.
                 self.tenants.record_delete(head.metadata.tenant.as_deref());
@@ -6884,6 +6967,9 @@ impl Kernel {
                 pipe.audit = audit;
                 pipe.prev_sig = audit_signature.unwrap_or([0u8; 64]);
                 self.broadcast(&ke);
+                if let Some(error) = acknowledgement_error {
+                    return Err(error);
+                }
                 Ok(Forgotten {
                     koid: *koid,
                     version: cur_v,
@@ -9049,12 +9135,13 @@ impl Kernel {
         self.repo.put_journal(&mut batch, seq, audit, commit_ts);
         // AG-32b: the watermark rides this batch too — every head advance.
         batch.put(USAGE_HEAD_KEY.to_vec(), usage_head(seq, commit_ts));
-        self.repo.write_batch(&batch)?;
+        let acknowledgement_error =
+            self.write_journal_batch(&pipe, &mut batch, &BTreeMap::new())?;
         pipe.seq = seq;
         pipe.audit = audit;
         pipe.prev_sig = audit_signature.unwrap_or([0u8; 64]);
         self.broadcast(&ke);
-        Ok(())
+        acknowledgement_error.map_or(Ok(()), Err)
     }
 
     /// M7a — submit a reasoning job (MRFC-0011 §6.10). Returns the handle

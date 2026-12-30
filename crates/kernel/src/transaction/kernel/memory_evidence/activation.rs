@@ -3025,14 +3025,19 @@ mod tests {
 
     #[test]
     fn r14_02_unrelated_owner_can_promote_after_recovery() {
-        let store = Arc::new(MemoryEngine::new());
         let a = alice();
         let mut c = Subject::new("charlie");
         c.roles = vec!["agent".into()];
         c.tenant = Some("tenant-c".into());
 
-        let k = Kernel::open(store.clone(), Arc::new(ManualClock::new(10_000)), 11)
-            .unwrap()
+        let k_un = Kernel::open(
+            Arc::new(MemoryEngine::new()),
+            Arc::new(ManualClock::new(10_000)),
+            11,
+        )
+        .unwrap();
+        let k = k_un
+            .clone_handle()
             .with_memory_scope_key(MemoryScopeKeyConfig::new(1, KEY_V1).unwrap());
         k.append_memory_evidence(a.clone(), "uo-a1", vec![rec("s1", "uo-e1", "a")])
             .unwrap();
@@ -3042,7 +3047,6 @@ mod tests {
             .unwrap();
         let ko_a = k.owned_memory(&a, MEMORY_EVIDENCE_TYPE).unwrap().remove(0);
 
-        let k_un = Kernel::open(store, Arc::new(ManualClock::new(20_000)), 11).unwrap();
         k_un.forget(&a, &ko_a.koid, ForgetMode::Erase, None, None)
             .unwrap();
         k.append_memory_evidence(c.clone(), "uo-c1", vec![rec("s1", "uo-c-e1", "c")])
