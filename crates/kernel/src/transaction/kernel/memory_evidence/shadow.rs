@@ -308,10 +308,11 @@ fn hex_nibble(b: u8) -> KResult<u8> {
     }
 }
 
-/// Derive the canonical `ReverseContribution` directly from a stored `KnowledgeObject`.
-/// Never trusts caller-supplied identities, digests, byte sizes, or owner scopes.
-pub fn canonical_contribution_for_ko(
+/// Derive the canonical `ReverseContribution` directly from a stored `KnowledgeObject`,
+/// reusing an already-encoded canonical payload length to avoid redundant serialization.
+pub fn canonical_contribution_for_ko_with_size(
     ko: &KnowledgeObject,
+    charged_bytes: u64,
     key_version: u32,
     domain_key: &[u8],
 ) -> KResult<ReverseContribution> {
@@ -330,7 +331,6 @@ pub fn canonical_contribution_for_ko(
     let digest_hex = text_value(&ko.extensions, DIGEST)
         .ok_or_else(|| invalid("canonical memory object missing digest extension"))?;
     let digest = decode_hex_32(digest_hex)?;
-    let charged_bytes = codec::encode_ko(ko).len() as u64;
     let scope = OwnerScope {
         tenant: ko.metadata.tenant.clone(),
         owner: ko.security.owner.clone(),
@@ -344,6 +344,17 @@ pub fn canonical_contribution_for_ko(
         scope,
         identity,
     })
+}
+
+/// Derive the canonical `ReverseContribution` directly from a stored `KnowledgeObject`.
+/// Never trusts caller-supplied identities, digests, byte sizes, or owner scopes.
+pub fn canonical_contribution_for_ko(
+    ko: &KnowledgeObject,
+    key_version: u32,
+    domain_key: &[u8],
+) -> KResult<ReverseContribution> {
+    let charged_bytes = codec::encode_ko(ko).len() as u64;
+    canonical_contribution_for_ko_with_size(ko, charged_bytes, key_version, domain_key)
 }
 
 /// R8-07: Transaction-local erasure staging helper.
@@ -563,6 +574,8 @@ impl Kernel {
             Ok(m) => {
                 if let Some((exp_gen, exp_rev)) = expected {
                     if m.generation != exp_gen || m.revision != exp_rev {
+                        self.memory_identity_metrics
+                            .record_dirty(super::activation::DirtyPublication::Superseded);
                         return Err(KError::Retryable(
                             "shadow metadata changed before marking dirty".into(),
                         ));
@@ -571,6 +584,8 @@ impl Kernel {
                 m
             }
             Err(err) => {
+                self.memory_identity_metrics
+                    .record_dirty(super::activation::DirtyPublication::Failed);
                 if expected.is_some() {
                     return Err(KError::Retryable(
                         "shadow metadata unreadable; skipping guarded dirty write".into(),
@@ -591,7 +606,13 @@ impl Kernel {
         } else {
             Some(safe_reason)
         };
-        write_shadow_meta(engine, scope, &meta)?;
+        if let Err(err) = write_shadow_meta(engine, scope, &meta) {
+            self.memory_identity_metrics
+                .record_dirty(super::activation::DirtyPublication::Failed);
+            return Err(err);
+        }
+        self.memory_identity_metrics
+            .record_dirty(super::activation::DirtyPublication::Persisted);
         Ok(meta)
     }
 

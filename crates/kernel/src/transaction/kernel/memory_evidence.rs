@@ -13,6 +13,7 @@ mod postings;
 mod postings_ops;
 mod scope;
 mod shadow;
+pub(crate) use activation::DirtyPublication;
 pub use activation::{MemoryIdentityMetrics, MemoryIdentityMetricsSnapshot, MemoryScopeKeyConfig};
 pub use assessment::{
     MemoryAssessmentPolicy, MemoryAssessmentQuery, MemoryAssessmentReference,
@@ -336,29 +337,63 @@ impl Kernel {
         let batch_key = digest(&serde_json::json!([1, batch_id]));
         for _ in 0..8 {
             let head = self.journal_head()?;
-            let prepared = self.prepare_memory_batch(
-                &subject,
-                &batch_key,
-                &batch_digest,
-                &records,
-                &fingerprints,
-            )?;
+            let strategy = self.resolve_memory_inventory_strategy(&subject)?;
+            let fence = match &strategy {
+                activation::MemoryInventoryStrategy::Indexed { fence, .. } => Some(*fence),
+                activation::MemoryInventoryStrategy::Canonical => None,
+            };
+            let prepared = match &strategy {
+                activation::MemoryInventoryStrategy::Canonical => self.prepare_memory_batch(
+                    &subject,
+                    &batch_key,
+                    &batch_digest,
+                    &records,
+                    &fingerprints,
+                )?,
+                activation::MemoryInventoryStrategy::Indexed {
+                    fence,
+                    evidence_capacity,
+                    receipt_capacity,
+                } => self.prepare_memory_batch_indexed(
+                    &subject,
+                    &batch_key,
+                    &batch_digest,
+                    &records,
+                    &fingerprints,
+                    fence,
+                    evidence_capacity,
+                    receipt_capacity,
+                )?,
+            };
             let Some((ops, result)) = prepared else {
                 // The replay manifest is immutable. Re-read the original result, with current ACL.
-                return self
-                    .memory_batch_result(&subject, &batch_key, &batch_digest)?
-                    .ok_or_else(|| invalid("memory batch no longer available"));
+                let replayed = match &strategy {
+                    activation::MemoryInventoryStrategy::Indexed { fence, .. } => self
+                        .memory_batch_result_indexed(&subject, fence, &batch_key, &batch_digest)?,
+                    activation::MemoryInventoryStrategy::Canonical => {
+                        self.memory_batch_result(&subject, &batch_key, &batch_digest)?
+                    }
+                };
+                return replayed.ok_or_else(|| invalid("memory batch no longer available"));
             };
             let guard = || {
-                if self.journal_head()? == head {
-                    Ok(())
-                } else {
-                    Err(invalid("memory batch concurrent write"))
+                if self.journal_head()? != head {
+                    return Err(invalid("memory batch concurrent write"));
                 }
+                if let Some(ref f) = fence {
+                    self.check_projection_fence(f)?;
+                }
+                Ok(())
             };
             match self.transact_guarded(ops, None, None, Writer::MemoryEvidence, Some(&guard)) {
                 Ok(_) => return Ok(result),
                 Err(KError::InvalidObject(s)) if s == "memory batch concurrent write" => continue,
+                Err(KError::Retryable(s)) if s == "memory identity projection changed" => {
+                    self.memory_identity_metrics
+                        .fence_retries
+                        .fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
                 Err(err) => return Err(err),
             }
         }
@@ -366,6 +401,9 @@ impl Kernel {
     }
 
     fn owned_memory(&self, subject: &Subject, ty: &str) -> KResult<Vec<KnowledgeObject>> {
+        self.memory_identity_metrics
+            .canonical_scans
+            .fetch_add(1, Ordering::Relaxed);
         let ids = self.repo.scan_tenant_type(subject.tenant.as_deref(), ty)?;
         let mut result = Vec::new();
         let mut bytes = 0usize;
@@ -394,6 +432,110 @@ impl Kernel {
             }
         }
         Ok(result)
+    }
+
+    fn memory_batch_result_indexed(
+        &self,
+        subject: &Subject,
+        fence: &activation::MemoryProjectionFence,
+        key: &str,
+        fingerprint: &str,
+    ) -> KResult<Option<MemoryAppendResult>> {
+        let Some(ko) =
+            self.indexed_point_lookup_ko(subject, fence, MemoryRecordClass::Receipt, key)?
+        else {
+            return Ok(None);
+        };
+        if text_value(&ko.extensions, DIGEST) != Some(fingerprint) {
+            return Err(invalid(
+                "batch identity already used with different content",
+            ));
+        }
+        let mut ko = self.get(subject.clone(), &ko.koid)?;
+        let fresh = AuthManager::load(&self.repo)?;
+        fresh.authorize(subject, &ko, Action::Read)?;
+        fresh.masker(subject).apply(&mut ko);
+        let inserted = int_value(&ko.properties, "inserted")
+            .ok_or_else(|| invalid("batch result unavailable"))?;
+        let deduplicated = int_value(&ko.properties, "deduplicated")
+            .ok_or_else(|| invalid("batch result unavailable"))?;
+        Ok(Some(MemoryAppendResult {
+            inserted: inserted as usize,
+            deduplicated: deduplicated as usize,
+        }))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_memory_batch_indexed(
+        &self,
+        subject: &Subject,
+        batch_key: &str,
+        batch_digest: &str,
+        records: &[MemoryEvidenceRecord],
+        fingerprints: &[String],
+        fence: &activation::MemoryProjectionFence,
+        evidence_capacity: &OwnerCapacity,
+        receipt_capacity: &OwnerCapacity,
+    ) -> KResult<Option<(Vec<TransactionOp>, MemoryAppendResult)>> {
+        if self
+            .memory_batch_result_indexed(subject, fence, batch_key, batch_digest)?
+            .is_some()
+        {
+            return Ok(None);
+        }
+        let mut seen_in_batch: HashMap<String, String> = HashMap::new();
+        let mut ops = Vec::new();
+        for (index, (record, fp)) in records.iter().zip(fingerprints).enumerate() {
+            let key = match &record.event_id {
+                Some(id) => digest(&serde_json::json!([1, record.source_id, id])),
+                None => digest(&serde_json::json!([2, batch_key, index])),
+            };
+            if let Some(prev) = seen_in_batch.get(&key) {
+                if prev != fp {
+                    return Err(invalid(
+                        "event identity already used with different content",
+                    ));
+                }
+                continue;
+            }
+            if let Some(existing_ko) =
+                self.indexed_point_lookup_ko(subject, fence, MemoryRecordClass::Evidence, &key)?
+            {
+                let old_fp = text_value(&existing_ko.extensions, DIGEST)
+                    .ok_or_else(|| invalid("indexed event missing digest"))?;
+                if old_fp != fp {
+                    return Err(invalid(
+                        "event identity already used with different content",
+                    ));
+                }
+                seen_in_batch.insert(key, fp.clone());
+                continue;
+            }
+            seen_in_batch.insert(key.clone(), fp.clone());
+            ops.push(operation(record.clone().request(subject, key, fp.clone())));
+        }
+        activation::check_indexed_capacity(evidence_capacity, &ops)?;
+        let result = MemoryAppendResult {
+            inserted: ops.len(),
+            deduplicated: records.len() - ops.len(),
+        };
+        let mut manifest = new_request(
+            subject,
+            MEMORY_BATCH_TYPE,
+            batch_key.into(),
+            batch_digest.into(),
+        );
+        manifest
+            .properties
+            .insert("inserted".into(), Value::Int(result.inserted as i64));
+        manifest.properties.insert(
+            "deduplicated".into(),
+            Value::Int(result.deduplicated as i64),
+        );
+        let manifest = operation(manifest);
+        activation::check_indexed_capacity(receipt_capacity, std::slice::from_ref(&manifest))?;
+        ops.push(manifest);
+        Ok(Some((ops, result)))
     }
 
     fn memory_batch_result(
