@@ -598,31 +598,31 @@ fn r2_01_concurrent_erase_during_auth_load_retries_and_matches_modes() {
             ],
         )
         .unwrap();
+        let victim_key = event_identity_key("s", "erase-me");
+        let victim = k
+            .lookup_memory_identity_with_fallback(
+                &a,
+                MemoryRecordClass::Evidence,
+                &victim_key,
+                1,
+                &KEY_V1,
+            )
+            .unwrap()
+            .koid
+            .expect("seeded victim must exist");
         if active {
             promote_active(&k, &a);
         }
 
-        // Advance journal head atomically on the FIRST head/ scan and simulate
-        // the exact torn-read error emitted by AuthManager::load when ForgetMode::Erase
-        // removes an unrelated object version between scan_heads() and get_object_version().
+        // Perform a REAL ForgetMode::Erase inside scan(b"head/") and return Ok(()) so
+        // AuthManager::load receives the pre-erase head list and naturally emits
+        // MISSING_HEAD_VERSION when get_object_version(&victim, ts) returns Ok(None).
         let k_bg = k.clone_handle();
         let a_bg = a.clone();
         hooked.reset_count();
         hooked.set_hook(move |n, _engine| {
             if n == 1 {
-                let mut req = RememberRequest::create(
-                    a_bg.clone(),
-                    Metadata {
-                        type_name: "aikoql:note".into(),
-                        tenant: a_bg.tenant.clone(),
-                        schema_version: 1,
-                        tags: vec![],
-                    },
-                );
-                req.properties
-                    .insert("label".into(), Value::Text("concurrent-write".into()));
-                k_bg.remember(req)?;
-                return Err(KError::Store("head points at missing version".into()));
+                k_bg.forget(&a_bg, &victim, ForgetMode::Erase, None, None)?;
             }
             Ok(())
         });
@@ -636,10 +636,14 @@ fn r2_01_concurrent_erase_during_auth_load_retries_and_matches_modes() {
                     ev_record("s", "new-ev", "new payload", 30),
                 ],
             )
-            .expect("torn AuthManager::load with advancing journal head must retry and succeed");
+            .expect("real concurrent erase during AuthManager::load must retry and succeed");
         hooked.clear_hook();
         assert_eq!(res.inserted, 1);
         assert_eq!(res.deduplicated, 1);
+        assert!(
+            matches!(k.get(a.clone(), &victim).unwrap_err(), KError::NotFound(_)),
+            "erased victim must remain gone"
+        );
         assert!(
             hooked.count() >= 2,
             "mode active={active} must have exercised retry path (head_scans={})",
@@ -657,40 +661,59 @@ fn r2_01_same_batch_replay_during_concurrent_erase_is_idempotent() {
             .append_memory_evidence(a.clone(), "same-batch", batch.clone())
             .unwrap();
         assert_eq!(first.inserted, 1);
+
+        // Seed a separate victim so erasing it leaves the replayed batch receipt intact.
+        k.append_memory_evidence(
+            a.clone(),
+            "victim-batch",
+            vec![ev_record("s", "replay-victim", "erase during replay", 20)],
+        )
+        .unwrap();
+        let victim_key = event_identity_key("s", "replay-victim");
+        let victim = k
+            .lookup_memory_identity_with_fallback(
+                &a,
+                MemoryRecordClass::Evidence,
+                &victim_key,
+                1,
+                &KEY_V1,
+            )
+            .unwrap()
+            .koid
+            .expect("seeded replay victim must exist");
         if active {
             promote_active(&k, &a);
         }
 
+        // Fire the REAL ForgetMode::Erase on the SECOND head/ scan (inside the replay
+        // result lookup: memory_batch_result / memory_batch_result_indexed) so both
+        // replay-specific retry guards are directly exercised.
         let k_bg = k.clone_handle();
         let a_bg = a.clone();
         hooked.reset_count();
         hooked.set_hook(move |n, _engine| {
-            if n == 1 {
-                let mut req = RememberRequest::create(
-                    a_bg.clone(),
-                    Metadata {
-                        type_name: "aikoql:note".into(),
-                        tenant: a_bg.tenant.clone(),
-                        schema_version: 1,
-                        tags: vec![],
-                    },
-                );
-                req.properties
-                    .insert("label".into(), Value::Text("concurrent-erase".into()));
-                k_bg.remember(req)?;
-                return Err(KError::Store("head points at missing version".into()));
+            if n == 2 {
+                k_bg.forget(&a_bg, &victim, ForgetMode::Erase, None, None)?;
             }
             Ok(())
         });
 
         let replay = k
             .append_memory_evidence(a.clone(), "same-batch", batch)
-            .expect("same-batch replay during torn AuthManager::load must succeed idempotently");
+            .expect("same-batch replay during real concurrent erase must succeed idempotently");
         hooked.clear_hook();
         // Same-batch replay returns the immutable receipt from the first execution.
         assert_eq!(replay.inserted, first.inserted);
         assert_eq!(replay.deduplicated, first.deduplicated);
-        assert!(hooked.count() >= 2);
+        assert!(
+            matches!(k.get(a.clone(), &victim).unwrap_err(), KError::NotFound(_)),
+            "erased replay victim must remain gone"
+        );
+        assert!(
+            hooked.count() >= 3,
+            "mode active={active} must retry after replay-path torn read (head_scans={})",
+            hooked.count()
+        );
     }
 }
 
