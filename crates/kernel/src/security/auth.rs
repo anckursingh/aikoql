@@ -380,6 +380,10 @@ pub struct AuthManager {
     masked_served: Arc<AtomicU64>,
 }
 
+/// Shared diagnostic emitted when an object head outlives its version row during
+/// `AuthManager::load` (either real corruption or a torn read racing `ForgetMode::Erase`).
+pub(crate) const MISSING_HEAD_VERSION: &str = "head points at missing version";
+
 impl AuthManager {
     /// Load role and policy objects from the repository.
     pub fn load(repo: &KnowledgeRepository) -> KResult<Self> {
@@ -391,7 +395,7 @@ impl AuthManager {
                 continue;
             }
             let Some(ko) = repo.get_object_version(&koid, ts)? else {
-                return Err(KError::Store("head points at missing version".into()));
+                return Err(KError::Store(MISSING_HEAD_VERSION.into()));
             };
             if ko.metadata.type_name == ROLE_TYPE {
                 if let Some(name) = text_prop(&ko.properties, "name") {
