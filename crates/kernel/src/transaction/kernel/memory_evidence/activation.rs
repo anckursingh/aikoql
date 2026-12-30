@@ -3109,6 +3109,24 @@ mod tests {
         assert!(engine.get(&registered).unwrap().is_some());
         assert!(engine.get(&target_keys[1]).unwrap().is_some());
 
+        let saved = engine.get(&marker).unwrap().unwrap();
+        let mut malformed = ScopedCleanupCursor::decode(&saved).unwrap();
+        malformed.after.push(0xFF);
+        let malformed = malformed.encode().unwrap();
+        let mut fixture = WriteBatch::new();
+        fixture.put(marker.clone(), malformed.clone());
+        engine.write_batch(&fixture).unwrap();
+        assert!(matches!(
+            kernel.reconcile_memory_identity_cleanup(&owner),
+            Err(KError::Codec(_))
+        ));
+        assert_eq!(engine.get(&marker).unwrap(), Some(malformed));
+        assert!(engine.get(&registered).unwrap().is_some());
+        assert!(engine.get(&target_keys[1]).unwrap().is_some());
+        let mut fixture = WriteBatch::new();
+        fixture.put(marker.clone(), saved);
+        engine.write_batch(&fixture).unwrap();
+
         drop(kernel);
         let kernel = open();
         let other = Subject::new("other");
