@@ -22,7 +22,7 @@ pub(crate) fn print_usage() {
         "  audit [--export-jsonl PATH] [DB]  Compliance report; --export-jsonl streams the audit log (licensed)\n",
         "  keygen [PATH]          Generate an encryption master key\n",
         "  status [DB]            Health, metrics, and ABI version of a knowledge base\n",
-        "  query <AIKOQL> [DB]    Run one aikoql statement (MATCH/CREATE/UPDATE/DELETE), e.g. CREATE Vacancy title == \"Analyst\", openings == 2\n",
+        "  query [--tenant NAME] [--shared] <AIKOQL> [DB]    Run one aikoql statement (MATCH/CREATE/UPDATE/DELETE), e.g. CREATE Vacancy title == \"Analyst\", openings == 2\n",
         "  explain <KOID> [DB]    Explain an object (provenance + evidence)\n",
         "  index [DB]             Storage/index statistics\n",
         "  schema [DB]            List types in the knowledge base\n",
@@ -967,13 +967,42 @@ pub(crate) fn dispatch(args: &[String], subcmd: Option<&str>, subcmd_idx: Option
             true
         }
         Some("query") => {
-            let Some(query) = arg_after else {
-                eprintln!("Usage: aikoql query <AIKOQL> [DB]");
-                std::process::exit(2);
+            let mut query_args = args[subcmd_idx.expect("query command index") + 2..]
+                .iter()
+                .map(String::as_str)
+                .peekable();
+            let usage = || -> ! {
+                eprintln!("Usage: aikoql query [--tenant NAME] [--shared] <AIKOQL> [DB]");
+                std::process::exit(2)
             };
-            let db = arg_after2.unwrap_or(DEFAULT_DB_PATH);
+            let mut tenant = None;
+            let mut shared = false;
+            while let Some(flag) = query_args.next_if(|arg| arg.starts_with("--")) {
+                match flag {
+                    "--tenant" if tenant.is_none() => {
+                        tenant =
+                            query_args.next_if(|arg| !arg.is_empty() && !arg.starts_with("--"));
+                        if tenant.is_none() {
+                            usage();
+                        }
+                    }
+                    "--shared" if !shared => shared = true,
+                    _ => usage(),
+                }
+            }
+            let Some(query) = query_args.next() else {
+                usage();
+            };
+            let db = query_args.next().unwrap_or(DEFAULT_DB_PATH);
+            if query_args.next().is_some() || (shared && tenant.is_none()) {
+                usage();
+            }
             run_verb(db, |k, _admin| {
-                crate::tools::query::tool_aikoql(k, &json!({"query": query, "subject": "cli"}))
+                crate::tools::query::execute_statement(
+                    k,
+                    &json!({"query": query, "subject": "cli", "tenant": tenant}),
+                    shared,
+                )
             });
             true
         }

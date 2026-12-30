@@ -10,6 +10,11 @@ use crate::{
 };
 use std::time::Duration;
 pub(crate) fn tool_aikoql(k: &Kernel, args: &J) -> Result<J, String> {
+    execute_statement(k, args, false)
+}
+
+/// The offline CLI can publish starter objects readable within its tenant.
+pub(crate) fn execute_statement(k: &Kernel, args: &J, shared_create: bool) -> Result<J, String> {
     args.get("query")
         .and_then(|q| q.as_str())
         .ok_or("missing argument: query")?;
@@ -22,6 +27,13 @@ pub(crate) fn tool_aikoql(k: &Kernel, args: &J) -> Result<J, String> {
     // R9: full caller identity (roles + tenant) from the session-injected args.
     let caller = subject_of(args);
     let stmt = aikoql_compiler::parser::parse(source).map_err(|e| e.to_string())?;
+
+    if shared_create
+        && (caller.tenant.is_none()
+            || !matches!(stmt, aikoql_compiler::parser::ast::Statement::Create(_)))
+    {
+        return Err("--shared requires a tenant-scoped CREATE".into());
+    }
 
     // CREATE/UPDATE/DELETE are executed directly, not via IR.
     if let aikoql_compiler::parser::ast::Statement::Create(create) = &stmt {
@@ -45,7 +57,15 @@ pub(crate) fn tool_aikoql(k: &Kernel, args: &J) -> Result<J, String> {
                 properties: props,
                 semantic: None,
                 relationships: vec![],
-                security: None,
+                security: shared_create.then(|| aikoql_kernel::SecurityDescriptor {
+                    owner: caller.name.clone(),
+                    acl: vec![aikoql_kernel::AclEntry {
+                        principal: "*".into(),
+                        action: aikoql_kernel::Action::Read,
+                        effect: aikoql_kernel::Effect::Allow,
+                    }],
+                    classification: None,
+                }),
                 extensions: ExtensionMap::new(),
                 origin: Origin::Human,
                 note: None,
@@ -1407,6 +1427,40 @@ mod tests {
             std::thread::sleep(timeout);
             Ok(())
         }
+    }
+
+    #[test]
+    fn cli_shared_create_is_readable_only_in_its_tenant() {
+        let k = Kernel::open(
+            Arc::new(MemoryEngine::new()),
+            Arc::new(ManualClock::new(10_000)),
+            0xBEEF,
+        )
+        .unwrap();
+        let create = json!({
+            "query": "CREATE StarterService name == \"Event Collector\"",
+            "subject": "cli",
+            "tenant": "acme",
+        });
+        execute_statement(&k, &create, true).unwrap();
+
+        let read = |tenant: &str| {
+            tool_aikoql(
+                &k,
+                &json!({
+                    "query": "MATCH StarterService RETURN *",
+                    "subject": "reader",
+                    "tenant": tenant,
+                }),
+            )
+            .unwrap()
+        };
+        assert_eq!(read("acme")["results"].as_array().unwrap().len(), 1);
+        assert!(read("outside")["results"].as_array().unwrap().is_empty());
+
+        let mut unscoped = create.clone();
+        unscoped["tenant"] = J::Null;
+        assert!(execute_statement(&k, &unscoped, true).is_err());
     }
 
     /// T-32 (DI-006 re-verification): the interpreter computes GROUP BY
