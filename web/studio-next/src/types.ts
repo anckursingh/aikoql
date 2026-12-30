@@ -21,6 +21,7 @@ export interface SessionInfo {
   roles?: string[];
   tenants?: string[];
   project_org?: string | null;
+  cloud_account_url?: string | null;
 }
 
 export interface TenantOption {

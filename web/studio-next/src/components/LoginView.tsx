@@ -1,6 +1,6 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Database, Lock, AlertCircle } from "lucide-react";
-import { apiPost } from "@/lib/api";
+import { apiGet, apiPost } from "@/lib/api";
 
 interface LoginViewProps {
   initialError?: string;
@@ -12,6 +12,15 @@ export function LoginView({ initialError, onSuccess }: LoginViewProps) {
   const [password, setPassword] = useState("");
   const [error, setError] = useState(initialError ?? "");
   const [submitting, setSubmitting] = useState(false);
+  const [options, setOptions] = useState<{ sso?: boolean; cloud_url?: string }>();
+  useEffect(() => {
+    let active = true;
+    apiGet<{ sso?: boolean; cloud_url?: string }>("/api/login/options", { skipAuthRedirect: true })
+      .then(value => { if (active) setOptions(value); })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
+
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -112,11 +121,12 @@ export function LoginView({ initialError, onSuccess }: LoginViewProps) {
           </button>
         </form>
 
-        <div className="mt-5 flex items-center justify-end border-t border-[var(--border)] pt-4 text-xs text-[var(--muted)]">
-          <a href="/api/login/sso" className="hover:text-[var(--text-strong)]">
-            Sign in with SSO
-          </a>
-        </div>
+        {(options?.cloud_url || options?.sso) && (
+          <div className="mt-5 flex items-center justify-end gap-3 border-t border-[var(--border)] pt-4 text-xs text-[var(--muted)]">
+            {options.cloud_url && <a href={options.cloud_url}>Open Cloud Console</a>}
+            {options.sso && <a href="/api/login/sso">Sign in with SSO</a>}
+          </div>
+        )}
       </div>
     </div>
   );

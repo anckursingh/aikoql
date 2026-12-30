@@ -20,13 +20,13 @@ interface AdminPanelProps {
 export function AdminPanel({ onNotify }: AdminPanelProps) {
   const [users, setUsers] = useState<Record<string, unknown>[]>([]);
   const [auditRows, setAuditRows] = useState<Record<string, unknown>[]>([]);
-  const [license, setLicense] = useState<unknown>(null);
+  const [license, setLicense] = useState<{ features?: string[] } | null>(null);
+  const multiUser = license?.features?.includes("multi-user") ?? false;
   const [loading, setLoading] = useState(false);
   const [usersError, setUsersError] = useState<string | null>(null);
   const reqVerRef = useRef(0);
 
   const [newUser, setNewUser] = useState("");
-  const [newPass, setNewPass] = useState("");
   const [newRoles, setNewRoles] = useState("viewer");
   const [newTenants, setNewTenants] = useState("");
   const [creating, setCreating] = useState(false);
@@ -36,50 +36,32 @@ export function AdminPanel({ onNotify }: AdminPanelProps) {
     setLoading(true);
     setUsersError(null);
     try {
-      const [uRes, aRes, lRes] = await Promise.allSettled([
-        apiGet<unknown>("/api/users"),
+      const [licenseResult, auditResult] = await Promise.allSettled([
+        apiGet<{ features?: string[] }>("/api/license"),
         apiGet<unknown>("/api/v1/audit"),
-        apiGet<unknown>("/api/license"),
       ]);
       if (ver !== reqVerRef.current) return;
-      if (uRes.status === "fulfilled") {
-        const norm = normalizeRows(
-          (uRes.value as Record<string, unknown>)?.users ?? uRes.value
-        );
-        setUsers(norm.rows);
-      } else {
+      const details = licenseResult.status === "fulfilled" ? licenseResult.value : null;
+      setLicense(details);
+      setAuditRows(auditResult.status === "fulfilled" ? normalizeRows(auditResult.value).rows : []);
+      if (!details?.features?.includes("multi-user")) {
         setUsers([]);
-        const isNotFound =
-          uRes.reason instanceof Error &&
-          (uRes.reason as { status?: number }).status === 404;
-        const msg = uRes.reason instanceof Error ? uRes.reason.message : "";
-        setUsersError(
-          isNotFound && msg.toLowerCase().includes("not found")
-            ? "Community mode: multi-user RBAC endpoint is unavailable (requires enterprise license)."
-            : msg || "User admin unavailable (requires admin role or license)."
-        );
+        setUsersError(details ? "User management requires the multi-user license feature." : "Could not load license status.");
+        return;
       }
-      if (aRes.status === "fulfilled") {
-        const norm = normalizeRows(aRes.value);
-        setAuditRows(norm.rows);
-      } else {
-        setAuditRows([]);
-        onNotify(
-          "error",
-          aRes.reason instanceof Error
-            ? `Audit log load failed: ${aRes.reason.message}`
-            : "Audit log load failed"
-        );
-      }
-      if (lRes.status === "fulfilled") {
-        setLicense(lRes.value);
-      } else {
-        setLicense(null);
+      try {
+        const response = await apiGet<unknown>("/api/users");
+        if (ver !== reqVerRef.current) return;
+        setUsers(normalizeRows((response as Record<string, unknown>)?.users ?? response).rows);
+      } catch (error) {
+        if (ver !== reqVerRef.current) return;
+        setUsers([]);
+        setUsersError(error instanceof Error ? error.message : "Could not load users.");
       }
     } finally {
       if (ver === reqVerRef.current) setLoading(false);
     }
-  }, [onNotify]);
+  }, []);
 
   useEffect(() => {
     load();
@@ -90,12 +72,11 @@ export function AdminPanel({ onNotify }: AdminPanelProps) {
 
   const createUser = async (e: FormEvent) => {
     e.preventDefault();
-    if (!newUser.trim() || !newPass.trim()) return;
+    if (!newUser.trim()) return;
     setCreating(true);
     try {
       const body: Record<string, unknown> = {
-        username: newUser.trim(),
-        password: newPass,
+        sub: newUser.trim(),
         roles: newRoles
           .split(",")
           .map((s) => s.trim())
@@ -108,9 +89,8 @@ export function AdminPanel({ onNotify }: AdminPanelProps) {
       if (tenants.length > 0) body.tenants = tenants;
       await apiPost("/api/users", body);
       setNewUser("");
-      setNewPass("");
       setNewTenants("");
-      onNotify("success", `Created user "${body.username}"`);
+      onNotify("success", `Added identity "${body.sub}"`);
       load();
     } catch (err) {
       onNotify(
@@ -177,22 +157,14 @@ export function AdminPanel({ onNotify }: AdminPanelProps) {
             </div>
           )}
 
-          <form
+          {multiUser && <form
             onSubmit={createUser}
             className="grid grid-cols-1 gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:grid-cols-2 lg:grid-cols-5"
           >
             <input
               value={newUser}
               onChange={(e) => setNewUser(e.target.value)}
-              placeholder="Username"
-              required
-              className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-xs text-[var(--text-strong)]"
-            />
-            <input
-              type="password"
-              value={newPass}
-              onChange={(e) => setNewPass(e.target.value)}
-              placeholder="Password"
+              placeholder="Identity provider subject"
               required
               className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-xs text-[var(--text-strong)]"
             />
@@ -214,9 +186,9 @@ export function AdminPanel({ onNotify }: AdminPanelProps) {
               className="inline-flex items-center justify-center gap-1.5 rounded-md bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--on-accent)] hover:bg-[var(--accent-hover)] cursor-pointer disabled:opacity-50"
             >
               <UserPlus className="h-3.5 w-3.5" />
-              {creating ? "Creating..." : "Add user"}
+              {creating ? "Adding..." : "Add identity"}
             </button>
-          </form>
+          </form>}
 
           <DataTable
             rows={users}

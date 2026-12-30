@@ -1777,6 +1777,9 @@ fn tenant_access(
     token: Option<&str>,
     sessions: &Mutex<HashMap<String, crate::HttpSession>>,
 ) -> Option<TenantAccess> {
+    if let Some(tenant) = crate::http::validate_token(token, sessions)?.tenant {
+        return Some(TenantAccess::Only(vec![tenant]));
+    }
     let roles = crate::http::live_roles(token, sessions)?;
     if roles.iter().any(|r| r == "admin") {
         return Some(TenantAccess::Any);
@@ -2940,6 +2943,7 @@ models:
             let sessions = Mutex::new(HashMap::from([(
                 "tok".to_owned(),
                 crate::HttpSession {
+                    cloud_tenant: None,
                     username: "admin".into(),
                     roles: vec!["admin".into()],
                     created: std::time::Instant::now(),
@@ -4951,6 +4955,7 @@ models:
         sessions.lock().unwrap().insert(
             "tok".into(),
             crate::HttpSession {
+                cloud_tenant: None,
                 username: roles.join("-"),
                 roles: roles.iter().map(|r| r.to_string()).collect(),
                 created: std::time::Instant::now(),
@@ -5994,6 +5999,7 @@ models:
         sessions.lock().unwrap().insert(
             "tok".into(),
             crate::HttpSession {
+                cloud_tenant: None,
                 username: "admin".into(),
                 roles: vec!["admin".into()],
                 created: std::time::Instant::now(),
@@ -6031,6 +6037,7 @@ models:
         sessions.lock().unwrap().insert(
             "tok".into(),
             crate::HttpSession {
+                cloud_tenant: None,
                 username: "admin".into(),
                 roles: vec!["admin".into()],
                 created: std::time::Instant::now(),
@@ -6050,6 +6057,7 @@ models:
         sessions.lock().unwrap().insert(
             "old".into(),
             crate::HttpSession {
+                cloud_tenant: None,
                 username: "admin".into(),
                 roles: vec!["admin".into()],
                 created: std::time::Instant::now(),
@@ -6659,6 +6667,7 @@ models:
             sessions.lock().unwrap().insert(
                 tok.into(),
                 crate::HttpSession {
+                    cloud_tenant: None,
                     username: tok.into(),
                     roles: vec![role.into()],
                     created: std::time::Instant::now(),
@@ -7192,6 +7201,7 @@ models:
             sessions.lock().unwrap().insert(
                 "tok".into(),
                 crate::HttpSession {
+                    cloud_tenant: None,
                     username: "user".into(),
                     roles: roles.iter().map(|r| r.to_string()).collect(),
                     created: std::time::Instant::now(),

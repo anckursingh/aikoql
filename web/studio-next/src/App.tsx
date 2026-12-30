@@ -221,6 +221,13 @@ export function App() {
     []
   );
 
+  useEffect(() => {
+    if (session && activePanel === "admin" && !session.roles?.includes("admin")) {
+      setActivePanel("query");
+      window.history.replaceState(null, "", "#/query");
+    }
+  }, [activePanel, session]);
+
   const navigate = useCallback((panel: PanelId) => {
     setActivePanel(panel);
     setMobileNavOpen(false);
@@ -291,6 +298,10 @@ export function App() {
             // ignore
           }
         }
+      } else if (window.location.hash === "#cloud") {
+        setBearerToken(null);
+        window.sessionStorage.removeItem("aikoql.studio-next.bearer");
+        window.history.replaceState(null, "", window.location.pathname);
       } else {
         try {
           const saved = window.sessionStorage.getItem("aikoql.studio-next.bearer");
@@ -425,7 +436,7 @@ export function App() {
                 {group}
               </div>
               <div className="space-y-0.5">
-                {NAV_ITEMS.filter((item) => item.group === group).map(
+                {NAV_ITEMS.filter((item) => item.group === group && (item.id !== "admin" || session?.roles?.includes("admin"))).map(
                   (item) => {
                     const Icon = item.icon;
                     const active = activePanel === item.id;
@@ -510,6 +521,9 @@ export function App() {
               </select>
             </label>
 
+            {session?.cloud_account_url && (
+              <a className="text-xs text-[var(--accent)]" href={session.cloud_account_url}>Cloud account</a>
+            )}
             <button
               type="button"
               onClick={cycleTheme}
@@ -603,7 +617,7 @@ export function App() {
           {activePanel === "fabric" && (
             <FabricPanel tenant={tenant} onNotify={notify} />
           )}
-          {activePanel === "admin" && <AdminPanel onNotify={notify} />}
+          {activePanel === "admin" && session?.roles?.includes("admin") && <AdminPanel onNotify={notify} />}
           {activePanel === "health" && <HealthPanel tenant={tenant} />}
         </main>
       </div>
@@ -611,7 +625,7 @@ export function App() {
       <CommandPalette
         open={paletteOpen}
         onOpenChange={setPaletteOpen}
-        navItems={NAV_ITEMS}
+        navItems={NAV_ITEMS.filter(item => item.id !== "admin" || session?.roles?.includes("admin"))}
         tenantOptions={tenantOptions}
         theme={theme}
         onNavigate={navigate}

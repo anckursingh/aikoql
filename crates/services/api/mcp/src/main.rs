@@ -73,6 +73,7 @@ mod users;
 pub(crate) struct HttpSession {
     pub username: String,
     pub roles: Vec<String>,
+    pub cloud_tenant: Option<String>,
     pub created: Instant,
     /// P3-M1 (§53): session TTL from [auth].session_ttl_seconds (default
     /// 24h). validate_token enforces `elapsed < ttl`.

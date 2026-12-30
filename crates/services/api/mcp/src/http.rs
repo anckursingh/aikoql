@@ -1350,15 +1350,33 @@ fn mint_session(
     roles: Vec<String>,
     ttl_secs: u64,
 ) -> Result<String, String> {
+    mint_scoped_session(sessions, username, roles, ttl_secs, None)
+}
+
+fn mint_scoped_session(
+    sessions: &Mutex<HashMap<String, HttpSession>>,
+    username: &str,
+    roles: Vec<String>,
+    ttl_secs: u64,
+    cloud_tenant: Option<String>,
+) -> Result<String, String> {
     let mut raw = [0u8; 32];
     getrandom::getrandom(&mut raw).map_err(|e| format!("session token: {e}"))?;
     let token: String = raw.iter().map(|b| format!("{b:02x}")).collect();
     // justified: Mutex poison is unrecoverable
-    sessions.lock().unwrap().insert(
+    let mut records = sessions.lock().unwrap();
+    if cloud_tenant.is_some() {
+        records.retain(|_, session| session.created.elapsed().as_secs() < session.ttl_secs);
+        if records.len() >= 4096 {
+            return Err("Studio session capacity reached".into());
+        }
+    }
+    records.insert(
         token.clone(),
         HttpSession {
             username: username.to_string(),
             roles,
+            cloud_tenant,
             created: Instant::now(),
             ttl_secs,
         },
@@ -1382,8 +1400,11 @@ pub(crate) fn validate_token(
     let mut subject = Subject::scoped(
         sess.username.clone(),
         sess.roles.clone(),
-        None, // REST sessions carry no tenant claim; callers scope via query param
+        sess.cloud_tenant.clone(),
     );
+    if sess.cloud_tenant.is_some() {
+        return Some(subject);
+    }
     // Enterprise (Task 5): the store's roles are authoritative, per request
     // — a revocation takes effect on the next call. Users not in the store
     // (config-file logins) keep their session snapshot.
@@ -1416,6 +1437,12 @@ fn fabric_subject(
         .collect();
     if selections.len() > 1 || selections.first().is_some_and(|s| s.is_empty()) {
         return Err(("400 Bad Request", "select one valid tenant"));
+    }
+    if let Some(tenant) = &subject.tenant {
+        if selections.first().is_some_and(|selected| *selected != tenant.as_str()) {
+            return Err(("403 Forbidden", "tenant is not assigned to this user"));
+        }
+        return Ok(subject);
     }
     let mut grants = Vec::new();
     let mut community = true;
@@ -1463,6 +1490,9 @@ pub(crate) fn live_roles(
     let guard = sessions.lock().unwrap();
     let sess = guard.get(token)?;
     let mut roles = sess.roles.clone();
+    if sess.cloud_tenant.is_some() {
+        return Some(roles);
+    }
     if let Some(store) = crate::session::users() {
         // justified: Mutex poison is unrecoverable
         if let Ok(Some(store_roles)) = store.lock().unwrap().roles_of(&sess.username) {
@@ -1917,6 +1947,11 @@ pub(crate) fn handle_http(
         return;
     }
 
+    if method == "POST" && route == "/api/login/cloud" {
+        crate::mcp_http::write_reply(stream, cloud_studio_login(hdr_part, &body_str, sessions));
+        return;
+    }
+
     // Extract token from query string or Authorization header.
     let token = extract_token(path, &req);
 
@@ -2156,6 +2191,14 @@ pub(crate) fn handle_http(
             "application/json",
             status_report(admin).to_string(),
         ),
+        "/api/login/options" if method == "GET" => (
+            "200 OK",
+            "application/json",
+            json!({
+                "sso": crate::oidc::gate().is_some(),
+                "cloud_url": cloud_studio_config().map(|(_, _, origin)| format!("{origin}/console")),
+            }).to_string(),
+        ),
         "/api/login" if method == "POST" => {
             match handle_login(&body_str, sessions, auth, client_ip) {
                 Ok(token) => {
@@ -2177,6 +2220,8 @@ pub(crate) fn handle_http(
                 json!({
                     "username": s.name,
                     "roles": s.roles,
+                    "cloud_account_url": s.tenant.as_ref().and_then(|_| cloud_studio_config())
+                        .map(|(_, _, origin)| format!("{origin}/console#account")),
                     "project_org": std::env::var("AIKOQL_PROJECT_ORG").ok().filter(|org| !org.is_empty())
                 }).to_string(),
             ),
@@ -2363,6 +2408,125 @@ fn sso_routes(
         ("GET", "/oidc/callback") => Some(callback(path, sessions, auth, mcp)),
         _ => None,
     }
+}
+
+#[cfg(test)]
+mod cloud_studio_tests {
+    use super::*;
+
+    #[test]
+    fn hosted_session_keeps_project_tenant_and_cannot_switch_fabric_workspace() {
+        let sessions = Mutex::new(HashMap::new());
+        let token = mint_scoped_session(
+            &sessions, "cloud:fixture", vec!["editor".into()], 90, Some("acme".into()),
+        ).unwrap();
+        let token = Some(token.as_str());
+        let subject = validate_token(token, &sessions).unwrap();
+        assert_eq!(subject.tenant.as_deref(), Some("acme"));
+        assert_eq!(live_roles(token, &sessions).unwrap(), vec!["editor"]);
+
+        let auth = AuthResolver::new(Vec::new(), None, 90);
+        assert!(fabric_subject(token, "X-Aikoql-Tenant: other", &sessions, &auth).is_err());
+        assert_eq!(
+            fabric_subject(token, "", &sessions, &auth).unwrap().tenant.as_deref(),
+            Some("acme"),
+        );
+    }
+}
+
+fn cloud_studio_config() -> Option<(String, String, String)> {
+    let url = std::env::var("AIKOQL_CLOUD_STUDIO_URL").ok()?;
+    let token = std::env::var("AIKOQL_CLOUD_STUDIO_TOKEN").ok()?;
+    let parsed = url::Url::parse(&url).ok()?;
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.path().is_empty()
+        || !parsed.path().ends_with("/studio/redeem")
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || token.is_empty()
+    {
+        return None;
+    }
+    Some((url, token, parsed.origin().ascii_serialization()))
+}
+
+#[derive(serde::Deserialize)]
+struct CloudStudioGrant {
+    subject: String,
+    org: String,
+    role: String,
+    ttl: u64,
+}
+
+fn cloud_studio_login(
+    headers: &str,
+    body: &str,
+    sessions: &Mutex<HashMap<String, HttpSession>>,
+) -> crate::mcp_http::Reply {
+    let failed = |status| (
+        status,
+        vec![("Cache-Control", "no-store".into())],
+        "text/plain; charset=utf-8",
+        "Studio sign-in could not be completed. Open the project again in AIKOQL Cloud.".into(),
+    );
+    let Some((url, secret, origin)) = cloud_studio_config() else {
+        return failed("404 Not Found");
+    };
+    let origins: Vec<&str> = headers.lines().filter_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        key.eq_ignore_ascii_case("origin").then_some(value.trim())
+    }).collect();
+    if origins.as_slice() != [origin.as_str()] {
+        return failed("403 Forbidden");
+    }
+    let Some(code) = body.strip_prefix("code=").filter(|code| {
+        code.len() == 43 && code.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+    }) else {
+        return failed("400 Bad Request");
+    };
+    let agent = ureq::AgentBuilder::new().redirects(0)
+        .timeout_connect(Duration::from_secs(3)).timeout(Duration::from_secs(6)).build();
+    let result = agent.post(&url)
+        .set("Authorization", &format!("Bearer {secret}"))
+        .set("Content-Type", "application/json")
+        .send_string(&json!({"code": code}).to_string());
+    let Ok(result) = result else {
+        return failed("401 Unauthorized");
+    };
+    if result.status() != 200 {
+        return failed("401 Unauthorized");
+    }
+    let Ok(grant) = serde_json::from_reader::<_, CloudStudioGrant>(result.into_reader().take(8192)) else {
+        return failed("502 Bad Gateway");
+    };
+    if !matches!(grant.role.as_str(), "viewer" | "editor")
+        || grant.subject.is_empty()
+        || grant.subject.len() > 256
+        || !crate::users::valid_tenant(&grant.org)
+        || std::env::var("AIKOQL_PROJECT_ORG").as_deref().ok() != Some(grant.org.as_str())
+        || !(1..=900).contains(&grant.ttl)
+    {
+        return failed("403 Forbidden");
+    }
+    let Ok(token) = mint_scoped_session(
+        sessions, &format!("cloud:{}", grant.subject), vec![grant.role], grant.ttl, Some(grant.org),
+    ) else {
+        return failed("500 Internal Server Error");
+    };
+    (
+        "303 See Other",
+        vec![
+            ("Location", "/studio-next/#cloud".into()),
+            ("Cache-Control", "no-store".into()),
+            ("Set-Cookie", format!(
+                "{SESSION_COOKIE}={token}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age={}", grant.ttl
+            )),
+        ],
+        "text/plain; charset=utf-8",
+        String::new(),
+    )
 }
 
 /// /oidc/callback — the IdP sends the browser back here with code+state.
