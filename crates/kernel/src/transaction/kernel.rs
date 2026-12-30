@@ -2133,8 +2133,8 @@ impl Kernel {
     /// `transact` (per-object authz via the existing write path, OCC on every
     /// head, schema + constraint validation against the NEW schema). The
     /// target schema row commits in the SAME engine batch as the data rows
-    /// (SCHEMA-006: no hybrid window); on any failure only the in-memory
-    /// registration is rolled back and nothing persists.
+    /// (SCHEMA-006: no hybrid window). After a write error the durable
+    /// schema row determines the registry version.
     ///
     /// Deterministic version gate: the new version must be prev+1, or — for an
     /// identical re-apply (idempotent retry) — equal to prev with the exact
@@ -2246,17 +2246,29 @@ impl Kernel {
         }
         let migrated = ops.len();
 
-        // Register the target schema in-memory first so `transact` validates
-        // the stamped KOs against it. The persisted row commits in the SAME
-        // engine batch as the data rows (SCHEMA-006): a kill mid-migration
-        // leaves valid pre OR post state, never a hybrid. On failure only
-        // the in-memory registry is restored — the persisted row was never
-        // written, so nothing to roll back. Transact's OCC re-check makes
-        // the pre-transact scan race-safe.
+        // Validate against the staged schema. OCC rechecks the transformed heads
+        // before persisting the schema row and data in the same commit.
         self.schemas.write().unwrap().register(new_schema.clone());
-        if let Err(e) = self.transact_with_schema_row(ops, Some(new_schema)) {
-            self.schemas.write().unwrap().register(prev);
-            return Err(e);
+        if let Err(error) = self.transact_with_schema_row(ops, Some(new_schema)) {
+            let _pipe = self.pipe.lock().unwrap();
+            let durable = self
+                .repo
+                .schema_row(&new_schema.type_name)
+                .and_then(|row| row.map(|bytes| codec::decode_schema(&bytes)).transpose());
+            match durable {
+                Ok(schema) => self
+                    .schemas
+                    .write()
+                    .unwrap()
+                    .register(schema.unwrap_or(prev)),
+                Err(probe_error) => {
+                    self.fence_unconfirmed_commit(&mut self.auth.write().unwrap());
+                    return Err(KError::Store(format!(
+                        "schema migration outcome is unknown: {probe_error}"
+                    )));
+                }
+            }
+            return Err(error);
         }
         Ok(MigrationReport {
             scanned,
@@ -2577,6 +2589,11 @@ impl Kernel {
         }
     }
 
+    fn fence_unconfirmed_commit(&self, auth: &mut AuthManager) {
+        auth.mark_unavailable();
+        self.memory_auth_generation.fetch_add(1, Ordering::AcqRel);
+    }
+
     /// The writer lock covers the predecessor check, local write, and outcome probe.
     /// A returned acknowledgement error still requires the caller to publish the commit.
     fn write_journal_batch(
@@ -2604,8 +2621,7 @@ impl Kernel {
                     Ok(false) => return Err(error),
                     Err(probe_error) => {
                         let mut auth = current.unwrap_or_else(|| self.auth.write().unwrap());
-                        auth.mark_unavailable();
-                        self.memory_auth_generation.fetch_add(1, Ordering::AcqRel);
+                        self.fence_unconfirmed_commit(&mut auth);
                         return Err(KError::Store(format!(
                             "journal commit outcome is unknown: {probe_error}"
                         )));

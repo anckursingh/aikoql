@@ -98,6 +98,8 @@ replication fails to acknowledge a local write, the kernel checks the exact
 stored journal row. It advances the live journal and publishes the committed
 events when the batch landed, then returns the acknowledgement error. An
 indeterminate outcome fences journal writes and authorization until restart.
+Schema migrations keep the live registry aligned with the durable schema row
+even when the acknowledgement fails.
 
 On writable open, the kernel reconciles an authorization-only index against
 canonical role and policy heads. A primary reload scans the authorization pins

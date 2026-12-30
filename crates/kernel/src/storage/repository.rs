@@ -1252,10 +1252,15 @@ impl KnowledgeRepository {
     pub const K_SCHEMA_PREFIX: &[u8] = b"sys/schema/";
 
     pub fn put_schema_row(&self, batch: &mut WriteBatch, type_name: &str, bytes: &[u8]) {
-        let mut key = Vec::with_capacity(Self::K_SCHEMA_PREFIX.len() + type_name.len());
-        key.extend_from_slice(Self::K_SCHEMA_PREFIX);
-        key.extend_from_slice(type_name.as_bytes());
-        batch.put(key, bytes.to_vec());
+        batch.put(
+            [Self::K_SCHEMA_PREFIX, type_name.as_bytes()].concat(),
+            bytes.to_vec(),
+        );
+    }
+
+    pub(crate) fn schema_row(&self, type_name: &str) -> KResult<Option<Vec<u8>>> {
+        self.engine()
+            .get(&[Self::K_SCHEMA_PREFIX, type_name.as_bytes()].concat())
     }
 
     /// All persisted schema rows as (type_name, encoded bytes), key order.
