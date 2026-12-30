@@ -443,7 +443,7 @@ type ReverseInventory = HashMap<KOID, ReverseContribution>;
 /// R9-04: Enumerate the complete `mr/ | fmt | generation` reverse inventory for a
 /// globally unique generation allocated through `mg/`. Validates key length, scope,
 /// record class, and duplicate KOIDs so reverse-only orphans cannot escape verification.
-fn reverse_inventory_for_generation(
+pub(super) fn reverse_inventory_for_generation(
     engine: &dyn StorageEngine,
     generation: u64,
     scope: &PersistedOwnerScope,

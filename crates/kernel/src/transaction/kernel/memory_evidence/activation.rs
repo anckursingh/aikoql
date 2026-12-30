@@ -39,6 +39,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// authoritative status until rebuilt/verified.
 const CLEANUP_PENDING_PREFIX: &[u8] = b"mx/";
 const OWNER_GEN_PREFIX: &[u8] = b"gn/";
+/// R13-03: Key-independent durable erase obligation written when `ForgetMode::Erase` runs
+/// without `memory_scope_key` configured on a store that has derived `mm/` projections.
+const UNCONFIGURED_ERASE_PREFIX: &[u8] = b"mu/";
 
 pub(crate) fn encode_cleanup_pending_key(scope: &PersistedOwnerScope) -> Vec<u8> {
     let mut out = Vec::with_capacity(CLEANUP_PENDING_PREFIX.len() + 4 + 32);
@@ -46,6 +49,21 @@ pub(crate) fn encode_cleanup_pending_key(scope: &PersistedOwnerScope) -> Vec<u8>
     out.extend_from_slice(&scope.key_version.to_be_bytes());
     out.extend_from_slice(&scope.owner_token);
     out
+}
+
+pub(crate) fn encode_unconfigured_erase_key(koid: &KOID) -> Vec<u8> {
+    let mut out = Vec::with_capacity(UNCONFIGURED_ERASE_PREFIX.len() + koid.0.len());
+    out.extend_from_slice(UNCONFIGURED_ERASE_PREFIX);
+    out.extend_from_slice(&koid.0);
+    out
+}
+
+/// R13-02: Stage exactly one `mx/` cleanup-pending marker per scope in `batch`.
+pub(crate) fn stage_cleanup_pending(batch: &mut WriteBatch, scope: &PersistedOwnerScope) {
+    let key = encode_cleanup_pending_key(scope);
+    if !batch.puts.iter().any(|(k, _)| k == &key) {
+        batch.puts.push((key, vec![1]));
+    }
 }
 
 /// R12-01: Durable owner-scoped generation inventory prefix: `gn/ | key_version BE32 | owner_token(32)`.
@@ -528,7 +546,15 @@ impl Kernel {
         if matches!(target, IndexPhase::Canary | IndexPhase::Active) {
             if engine.get(&encode_cleanup_pending_key(&scope))?.is_some() {
                 return Err(invalid(
-                    "cannot promote projection while cleanup is pending; rebuild and verify",
+                    "cannot promote projection while cleanup is pending; reconcile and verify",
+                ));
+            }
+            if !engine
+                .scan_page(UNCONFIGURED_ERASE_PREFIX, None, 1)?
+                .is_empty()
+            {
+                return Err(invalid(
+                    "cannot promote projection while unconfigured erase obligations exist",
                 ));
             }
             if current.verified_at_head == 0 {
@@ -842,13 +868,22 @@ impl Kernel {
         previous_seq: u64,
         final_seq: u64,
     ) -> KResult<bool> {
-        let Some(cfg) = &self.memory_scope_key else {
-            return Ok(false);
-        };
         if head.metadata.type_name != MEMORY_EVIDENCE_TYPE {
             return Ok(false);
         }
         let engine = self.repo.engine();
+        let Some(cfg) = &self.memory_scope_key else {
+            // R13-03: If any mm/ projection metadata exists on disk, record a durable
+            // key-independent mu/ erase obligation so unconfigured erases cannot silently
+            // abandon derived identity records.
+            if !engine.scan_page(b"mm/", None, 1)?.is_empty() {
+                batch.puts.push((
+                    encode_unconfigured_erase_key(&head.koid),
+                    final_seq.to_be_bytes().to_vec(),
+                ));
+            }
+            return Ok(false);
+        };
         let scope = OwnerScope {
             tenant: head.metadata.tenant.clone(),
             owner: head.security.owner.clone(),
@@ -858,10 +893,8 @@ impl Kernel {
             Ok(m) => m,
             Err(_) => {
                 // Legal erasure must not be blocked; persist a durable cleanup-pending marker
-                // so this scope cannot regain authority until rebuilt/verified.
-                batch
-                    .puts
-                    .push((encode_cleanup_pending_key(&scope), vec![1]));
+                // so this scope cannot regain authority until reconciled/rebuilt/verified.
+                stage_cleanup_pending(batch, &scope);
                 self.memory_identity_metrics
                     .record_dirty(DirtyPublication::Failed);
                 return Ok(false);
@@ -874,6 +907,7 @@ impl Kernel {
             return Ok(false);
         }
         let Some(identity) = text_value(&head.extensions, KEY) else {
+            stage_cleanup_pending(batch, &scope);
             stage_identity_dirty_locked(
                 batch,
                 &scope,
@@ -891,8 +925,29 @@ impl Kernel {
             let is_current = gen == meta.generation;
             let rev_key = encode_reverse_key(gen, &head.koid);
             if !is_current && engine.get(&rev_key)?.is_none() {
-                // Historical generation legitimately never contained (or already cleaned) this KOID.
-                continue;
+                // R13-02: Absence of reverse record does not prove the forward key is absent.
+                let fwd_key = encode_identity_key(
+                    identity_prefix_for(MemoryRecordClass::Evidence),
+                    gen,
+                    &scope,
+                    identity,
+                );
+                match engine.get(&fwd_key)? {
+                    None => continue,
+                    Some(raw) => match decode_forward_value(&raw) {
+                        Ok(fwd) if fwd.koid == head.koid => {
+                            batch.dels.push(fwd_key);
+                            continue;
+                        }
+                        Ok(_) => continue,
+                        Err(_) => {
+                            stage_cleanup_pending(batch, &scope);
+                            self.memory_identity_metrics
+                                .record_dirty(DirtyPublication::Failed);
+                            continue;
+                        }
+                    },
+                }
             }
             let allow_historical = !is_current || meta.phase == IndexPhase::Dirty;
             let mut ctx = IdentityMutationContext::new(gen);
@@ -917,10 +972,8 @@ impl Kernel {
                     if is_current {
                         current_err = Some(err);
                     } else {
-                        // Record durable cleanup obligation if a historical generation could not be cleaned.
-                        batch
-                            .puts
-                            .push((encode_cleanup_pending_key(&scope), vec![1]));
+                        // R13-02: Deduplicated durable cleanup obligation on historical failure.
+                        stage_cleanup_pending(batch, &scope);
                         self.memory_identity_metrics
                             .record_dirty(DirtyPublication::Failed);
                     }
@@ -928,6 +981,9 @@ impl Kernel {
             }
         }
         if let Some(err) = current_err {
+            // R13-02: Current-generation cleanup failure MUST also persist mx/ so
+            // reconcile_memory_identity_cleanup() can recover it later.
+            stage_cleanup_pending(batch, &scope);
             stage_identity_dirty_locked(batch, &scope, &meta, &err.to_string())?;
             return Ok(true);
         }
@@ -967,9 +1023,16 @@ impl Kernel {
         Ok(false)
     }
 
-    /// R12-04: Reconcile and clear a durable `mx/` cleanup-pending marker for `subject`.
-    /// Removes stale derived rows belonging to any erased/missing canonical objects across
-    /// all registered `gn/` generations before clearing `mx/` atomically under `self.pipe`.
+    /// R13-03: Count durable key-independent `mu/` erase obligations created by erases
+    /// performed without `memory_scope_key` configured.
+    pub fn pending_memory_erase_obligations(&self) -> KResult<usize> {
+        Ok(self.repo.engine().scan(UNCONFIGURED_ERASE_PREFIX)?.len())
+    }
+
+    /// R12-04 / R13-01: Reconcile and clear a durable `mx/` cleanup-pending marker for `subject`.
+    /// Removes **all** derived forward (`me/`/`mb/`), reverse (`mr/`), capacity (`mc/`), and
+    /// generation (`gn/`) rows across every registered generation before clearing `mx/` atomically
+    /// under `self.pipe`. Preserves `mx/` and `gn/` on any storage or reverse-inventory error.
     /// Returns `Ok(true)` if a pending marker was cleared, `Ok(false)` if none existed.
     pub fn reconcile_memory_identity_cleanup(&self, subject: &Subject) -> KResult<bool> {
         let cfg = self
@@ -983,14 +1046,22 @@ impl Kernel {
         if engine.get(&mx_key)?.is_none() {
             return Ok(false);
         }
-        let current_gen = read_shadow_meta(engine, &scope)
-            .map(|m| m.generation)
-            .unwrap_or(0);
+        // R13-01: Only treat Codec errors as corrupt mm/; propagate genuine Store/IO errors.
+        let current_gen = match read_shadow_meta(engine, &scope) {
+            Ok(meta) => meta.generation,
+            Err(KError::Codec(_)) => 0,
+            Err(err) => return Err(err),
+        };
         let generations = list_owner_generations(engine, &scope, current_gen)?;
         let mut batch = WriteBatch::default();
         for gen in generations {
-            // Drop every derived forward, reverse, capacity, and generation row for this owner
-            // generation so a fresh build/verify starts clean with zero surviving erased identities.
+            // R13-01: Delete ALL reverse (mr/) records for this generation atomically before
+            // removing gn/ and mx/. Propagate errors so mx/ and gn/ stay intact on failure.
+            let (events, receipts) =
+                super::shadow::reverse_inventory_for_generation(engine, gen, &scope)?;
+            for koid in events.keys().chain(receipts.keys()) {
+                batch.dels.push(encode_reverse_key(gen, koid));
+            }
             for prefix in [
                 identity_prefix_for(MemoryRecordClass::Evidence),
                 identity_prefix_for(MemoryRecordClass::Receipt),
@@ -1913,14 +1984,29 @@ mod tests {
         store.write_batch(&corrupt).unwrap();
 
         // Legal erasure succeeds, AND the independent canonical check invalidates the projection
-        // to Dirty instead of silently subtracting the corrupted byte charge and staying Active.
+        // to Dirty AND persists a durable mx/ cleanup obligation so reconciliation can recover it.
         k.forget(&a, &target.koid, ForgetMode::Erase, None, None)
             .unwrap();
         assert_eq!(
             k.memory_identity_shadow_meta(&a, 1, &KEY_V1).unwrap().phase,
             IndexPhase::Dirty
         );
-        let _ = scope;
+        assert!(
+            store
+                .get(&encode_cleanup_pending_key(&scope))
+                .unwrap()
+                .is_some(),
+            "R13-02: failed current-generation cleanup must persist mx/ obligation"
+        );
+        // Reconciling clears mx/ and physically removes the old reverse record.
+        let old_rev = encode_reverse_key(active.generation, &target.koid);
+        assert!(store.get(&old_rev).unwrap().is_some());
+        assert!(k.reconcile_memory_identity_cleanup(&a).unwrap());
+        assert!(store.get(&old_rev).unwrap().is_none());
+        assert!(store
+            .get(&encode_cleanup_pending_key(&scope))
+            .unwrap()
+            .is_none());
     }
 
     #[test]
@@ -1936,6 +2022,8 @@ mod tests {
         k.promote_memory_identity_index(&a, ver.generation, ver.revision, IndexPhase::Active)
             .unwrap();
         let ko = k.owned_memory(&a, MEMORY_EVIDENCE_TYPE).unwrap().remove(0);
+        let old_reverse = encode_reverse_key(ver.generation, &ko.koid);
+        assert!(store.get(&old_reverse).unwrap().is_some());
 
         // Corrupt mm/ metadata before erase -> writes durable mx/ marker.
         let mut corrupt = WriteBatch::default();
@@ -1950,8 +2038,13 @@ mod tests {
             .unwrap()
             .is_some());
 
-        // Reconcile clears mx/ and resets mm/ to Dirty so a clean rebuild/verify/promote succeeds.
+        // Reconcile clears mx/, deletes old reverse (mr/) records BEFORE any rebuild,
+        // and resets mm/ to Dirty so a clean rebuild/verify/promote succeeds.
         assert!(k.reconcile_memory_identity_cleanup(&a).unwrap());
+        assert!(
+            store.get(&old_reverse).unwrap().is_none(),
+            "R13-01: reconciliation left an erased reverse record"
+        );
         assert!(store
             .get(&encode_cleanup_pending_key(&scope))
             .unwrap()
@@ -1965,5 +2058,123 @@ mod tests {
             .promote_memory_identity_index(&a, v2.generation, v2.revision, IndexPhase::Active)
             .unwrap();
         assert_eq!(promoted.phase, IndexPhase::Active);
+    }
+
+    #[test]
+    fn r13_01_reconciliation_failure_preserves_cleanup_marker_and_gn() {
+        let (k, store) = kernel_with_key();
+        let a = alice();
+        let scope = OwnerScope::from_subject(&a).derive_persisted(1, &KEY_V1);
+
+        k.append_memory_evidence(a.clone(), "rf-b1", vec![rec("s1", "rf-e1", "bye")])
+            .unwrap();
+        let built = k.build_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
+        let ver = k.verify_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
+        k.promote_memory_identity_index(&a, ver.generation, ver.revision, IndexPhase::Active)
+            .unwrap();
+        let ko = k.owned_memory(&a, MEMORY_EVIDENCE_TYPE).unwrap().remove(0);
+
+        // Corrupt reverse record so reverse_inventory_for_generation fails during reconciliation.
+        let rev_key = encode_reverse_key(built.generation, &ko.koid);
+        let mut corrupt = WriteBatch::default();
+        corrupt.puts.push((rev_key.clone(), vec![0xDE, 0xAD]));
+        store.write_batch(&corrupt).unwrap();
+        k.forget(&a, &ko.koid, ForgetMode::Erase, None, None)
+            .unwrap();
+        assert!(store
+            .get(&encode_cleanup_pending_key(&scope))
+            .unwrap()
+            .is_some());
+
+        // Reconciliation MUST fail and preserve BOTH mx/ and gn/.
+        assert!(k.reconcile_memory_identity_cleanup(&a).is_err());
+        assert!(store
+            .get(&encode_cleanup_pending_key(&scope))
+            .unwrap()
+            .is_some());
+        assert!(store
+            .get(&encode_owner_generation_key(&scope, built.generation))
+            .unwrap()
+            .is_some());
+    }
+
+    #[test]
+    fn r13_02_historical_missing_reverse_checks_and_deletes_forward_identity() {
+        let (k, store) = kernel_with_key();
+        let a = alice();
+        let scope = OwnerScope::from_subject(&a).derive_persisted(1, &KEY_V1);
+
+        k.append_memory_evidence(a.clone(), "hm-b1", vec![rec("s1", "hm-e1", "secret")])
+            .unwrap();
+        let g1 = k.build_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
+        let _g2 = k.build_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
+        let ver = k.verify_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
+        k.promote_memory_identity_index(&a, ver.generation, ver.revision, IndexPhase::Active)
+            .unwrap();
+        let ko = k.owned_memory(&a, MEMORY_EVIDENCE_TYPE).unwrap().remove(0);
+        let identity = text_value(&ko.extensions, KEY).unwrap();
+
+        // Remove ONLY G1's reverse key, leaving G1's forward key pointing to ko.koid.
+        let g1_rev = encode_reverse_key(g1.generation, &ko.koid);
+        let g1_fwd = encode_identity_key(
+            identity_prefix_for(MemoryRecordClass::Evidence),
+            g1.generation,
+            &scope,
+            identity,
+        );
+        let mut del = WriteBatch::default();
+        del.dels.push(g1_rev);
+        store.write_batch(&del).unwrap();
+        assert!(store.get(&g1_fwd).unwrap().is_some());
+
+        k.forget(&a, &ko.koid, ForgetMode::Erase, None, None)
+            .unwrap();
+        assert!(
+            store.get(&g1_fwd).unwrap().is_none(),
+            "historical forward key must be deleted even when historical reverse key is absent"
+        );
+    }
+
+    #[test]
+    fn r13_03_erase_without_config_preserves_obligation_and_blocks_promotion() {
+        let store = Arc::new(MemoryEngine::new());
+        let a = alice();
+
+        // Build, verify, and promote with key configured.
+        let k_cfg = Kernel::open(store.clone(), Arc::new(ManualClock::new(10_000)), 11)
+            .unwrap()
+            .with_memory_scope_key(MemoryScopeKeyConfig::new(1, KEY_V1).unwrap());
+        k_cfg
+            .append_memory_evidence(a.clone(), "uc-b1", vec![rec("s1", "uc-e1", "secret")])
+            .unwrap();
+        k_cfg.build_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
+        let ver = k_cfg.verify_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
+        k_cfg
+            .promote_memory_identity_index(&a, ver.generation, ver.revision, IndexPhase::Active)
+            .unwrap();
+        let ko = k_cfg
+            .owned_memory(&a, MEMORY_EVIDENCE_TYPE)
+            .unwrap()
+            .remove(0);
+
+        // Erase via unconfigured kernel handle -> MUST record durable mu/ obligation.
+        let k_un = Kernel::open(store.clone(), Arc::new(ManualClock::new(20_000)), 11).unwrap();
+        k_un.forget(&a, &ko.koid, ForgetMode::Erase, None, None)
+            .unwrap();
+        assert!(store
+            .get(&encode_unconfigured_erase_key(&ko.koid))
+            .unwrap()
+            .is_some());
+        assert_eq!(k_cfg.pending_memory_erase_obligations().unwrap(), 1);
+
+        // Promotion MUST be rejected while unconfigured erase obligations remain unresolved.
+        let k2 = Kernel::open(store, Arc::new(ManualClock::new(30_000)), 11)
+            .unwrap()
+            .with_memory_scope_key(MemoryScopeKeyConfig::new(1, KEY_V1).unwrap());
+        k2.build_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
+        let v2 = k2.verify_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
+        assert!(k2
+            .promote_memory_identity_index(&a, v2.generation, v2.revision, IndexPhase::Active)
+            .is_err());
     }
 }
