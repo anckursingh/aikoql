@@ -423,3 +423,153 @@ fn r08_compact_recall_keeps_both_conflicting_sources_under_duplicate_pressure() 
         "distinct sources still backfill spare result slots: {result}"
     );
 }
+
+#[test]
+fn r09_compact_recall_preserves_complete_technical_values() {
+    let mut m = Mcp::serve("technical-values", &[]);
+    for (index, value) in [
+        "1.85.1",
+        "0.95",
+        "config.toml",
+        "10.20.30.40",
+        "crate::memory::activate",
+        "東京::構成.toml",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let workstream = format!("value-{index}");
+        let record = m.tool("observe", json!({
+            "subject": "admin", "type_name": "note",
+            "properties": {"workstream": workstream, "body": format!("Approved technical value is {value}. Unrelated note.")},
+            "evidence": [{"source_artifact": "values.md", "method": "human_provided"}]
+        }));
+        let response = m.recall(json!({
+            "query": "approved technical value", "format": "compact",
+            "workstream": workstream, "k": 1, "max_tokens": 384
+        }));
+        let item = find(&response, record["koid"].as_str().unwrap()).unwrap();
+        let snippet = item["snippet"].as_str().unwrap();
+        assert!(
+            snippet.contains(value) && snippet.contains(" | values.md"),
+            "{item}"
+        );
+        assert!(snippet.starts_with(response["fence"]["open"].as_str().unwrap()));
+        assert!(snippet.ends_with(response["fence"]["close"].as_str().unwrap()));
+        assert_eq!(item["version"], 1);
+    }
+    let long_value = format!("artifact-{}.toml", "界".repeat(115));
+    let koid = m.note(&format!(
+        "Approved technical value is {long_value}. Recovery procedure follows."
+    ));
+    let response = m.recall(
+        json!({"query": "approved technical value", "format": "compact", "max_tokens": 384}),
+    );
+    let snippet = find(&response, &koid).unwrap()["snippet"].as_str().unwrap();
+    assert!(
+        snippet.contains('…') && !snippet.contains("artifact-"),
+        "{response}"
+    );
+}
+
+#[test]
+fn r10_compact_recall_reports_a_saturated_pool_before_filtering() {
+    let mut m = Mcp::serve("saturated", &[]);
+    let recall = |m: &mut Mcp| {
+        m.recall(json!({
+            "query": "inventory forecast", "format": "compact", "workstream": "ledger",
+            "trust": "user", "k": 1, "max_tokens": 384
+        }))
+    };
+    let empty = recall(&mut m);
+    assert_eq!(empty["truncated"], false, "{empty}");
+    assert!(empty.get("candidate_limit_reached").is_none(), "{empty}");
+    for _ in 0..24 {
+        let seeded = m.tool(
+            "remember",
+            json!({"subject": "admin", "type_name": "note",
+                "properties": {"body": "inventory forecast", "workstream": "ledger"},
+                "trust": "document"
+            }),
+        );
+        assert!(seeded["koid"].is_string(), "{seeded}");
+    }
+    let eligible = m.tool(
+        "remember",
+        json!({"subject": "admin", "type_name": "note",
+            "properties": {"body": "inventory", "workstream": "ledger"}, "trust": "user"
+        }),
+    );
+    assert!(eligible["koid"].is_string(), "{eligible}");
+    let capped = recall(&mut m);
+    assert!(items(&capped).is_empty(), "{capped}");
+    assert_eq!(capped["candidate_limit_reached"], true, "{capped}");
+    assert_eq!(capped["truncated"], true, "{capped}");
+}
+
+#[test]
+fn r11_coding_profiles_list_and_run_their_tools() {
+    for (profile, mut expected) in [
+        (
+            "code",
+            vec!["compile_context", "memory_search", "memory_store", "health"],
+        ),
+        (
+            "code-memory",
+            vec![
+                "compile_context",
+                "recall",
+                "agent_memory",
+                "memory_store",
+                "memory_update",
+                "get",
+                "health",
+            ],
+        ),
+    ] {
+        let mut m = Mcp::serve(profile, &["--tool-profile", profile]);
+        let listed = m.call("tools/list", json!({}));
+        let mut names: Vec<_> = listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect();
+        expected.sort_unstable();
+        names.sort_unstable();
+        assert_eq!(names, expected);
+        assert!(m.tool("health", json!({})).is_object());
+        let stored = m.tool(
+            "memory_store",
+            json!({
+                "name": "coding-profile-note", "description": "backup deadline",
+                "content": "The backup deadline is Thursday.", "trust": "user"
+            }),
+        );
+        assert_eq!(stored["stored"], true, "{stored}");
+        if profile == "code" {
+            let result = m.tool("memory_search", json!({"query": "backup deadline"}));
+            assert_eq!(result["count"], 1, "{result}");
+        } else {
+            let moved = m.tool(
+                "memory_update",
+                json!({"name": "coding-profile-note", "workstream": "release"}),
+            );
+            assert_eq!(moved["version"], 2, "{moved}");
+            let recalled = m.tool(
+                "recall",
+                json!({"query": "backup deadline", "workstream": "release", "format": "compact"}),
+            );
+            assert_eq!(items(&recalled).len(), 1, "{recalled}");
+            let fetched = m.tool("get", json!({"koid": stored["koid"]}));
+            assert_eq!(fetched["version"], moved["version"], "{fetched}");
+            let checkpoint = m.tool(
+                "agent_memory",
+                json!({"workstream":"release", "key":"position",
+                    "revision":"abc", "expected_version":0, "value":"backup complete", "ttl":60
+                }),
+            );
+            assert_eq!(checkpoint["version"], 1, "{checkpoint}");
+        }
+    }
+}

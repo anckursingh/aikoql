@@ -456,3 +456,43 @@ fn s08_rewriting_an_agent_memory_key_updates_it_and_restarts_its_ttl() {
         "the new value replaced the old: {read}"
     );
 }
+
+#[test]
+fn s_workstream_store_refuses_an_implicit_move() {
+    let root = tmp("workstream-store");
+    let mut m = Mcp::serve(&root);
+    let mut note = json!({"name": "deployment", "description": "release deployment", "content": "kernel runbook", "workstream": "kernel", "trust": "user"});
+    let first = m.tool("admin", "release", "memory_store", note.clone());
+    assert_eq!(first["version"], 1, "{first}");
+    let file = std::fs::read_to_string(first["path"].as_str().unwrap()).unwrap();
+    note["workstream"] = json!("studio");
+    note["content"] = json!("studio runbook");
+    let refused = m.tool("admin", "release", "memory_store", note.clone());
+    assert!(refused.to_string().contains("memory_update"), "{refused}");
+    let current = m.tool("admin", "release", "get", json!({"koid": first["koid"]}));
+    assert_eq!(current["version"], 1, "{current}");
+    assert_eq!(current["properties"]["workstream"], "kernel", "{current}");
+    assert_eq!(
+        std::fs::read_to_string(first["path"].as_str().unwrap()).unwrap(),
+        file
+    );
+
+    let moved = m.tool(
+        "admin",
+        "release",
+        "memory_update",
+        json!({"name": "deployment", "workstream": "studio"}),
+    );
+    assert_eq!(moved["version"], 2, "{moved}");
+    note.as_object_mut().unwrap().remove("workstream");
+    let stored = m.tool("admin", "release", "memory_store", note);
+    assert_eq!(stored["koid"], first["koid"], "{stored}");
+    let current = m.tool("admin", "release", "get", json!({"koid": first["koid"]}));
+    assert_eq!(current["properties"]["workstream"], "studio", "{current}");
+    assert_eq!(
+        current["properties"]["content"], "studio runbook",
+        "{current}"
+    );
+    drop(m);
+    std::fs::remove_dir_all(&root).unwrap();
+}

@@ -1010,12 +1010,23 @@ pub(crate) fn tool_memory_store(k: &Kernel, args: &J) -> Result<J, String> {
 pub(crate) fn tool_memory_update(k: &Kernel, args: &J) -> Result<J, String> {
     let name = slug(args)?;
     let dir = memory_dir_for(args)?;
-    let filepath = std::path::PathBuf::from(&dir).join(format!("{name}.md"));
-    let (cur_desc, cur_content, cur_type, cur_trust) = match memory_ko(k, args, name)? {
+    let existing = memory_ko(k, args, name)?;
+    update_from_snapshot(k, args, name, &dir, existing.as_ref())
+}
+
+fn update_from_snapshot(
+    k: &Kernel,
+    args: &J,
+    name: &str,
+    dir: &str,
+    existing: Option<&crate::KnowledgeObject>,
+) -> Result<J, String> {
+    let filepath = std::path::Path::new(dir).join(format!("{name}.md"));
+    let (cur_desc, cur_content, cur_type, cur_trust) = match existing {
         Some(ko) => (
-            text_prop(&ko, "description"),
-            text_prop(&ko, "content"),
-            text_prop(&ko, "memory_type"),
+            text_prop(ko, "description"),
+            text_prop(ko, "content"),
+            text_prop(ko, "memory_type"),
             args.get("trust").and_then(|v| v.as_str()).map(String::from),
         ),
         // the file fallback is for a local user's own hand-edited files; for a network caller a file of that name is some agent's mirror, and `someone_elses`
@@ -1062,7 +1073,7 @@ pub(crate) fn tool_memory_update(k: &Kernel, args: &J) -> Result<J, String> {
         cur_trust.as_deref(),
     )?;
     let trust = ko["trust"].as_str().unwrap_or("undeclared");
-    write_memory_file(&dir, name, &desc, &mtype, &content, trust)?;
+    write_memory_file(dir, name, &desc, &mtype, &content, trust)?;
     Ok(json!({
         "updated": true,
         "name": name,
@@ -1235,6 +1246,54 @@ mod tests {
     use super::*;
     use aikoql_kernel::{ManualClock, MemoryEngine, KOID};
     use std::sync::Arc;
+
+    #[test]
+    fn stale_partial_update_cannot_replay_older_content() {
+        let clock = Arc::new(ManualClock::new(10_000));
+        let k = Kernel::open(Arc::new(MemoryEngine::new()), clock, 0xBEEF).unwrap();
+        let dir = std::env::temp_dir().join(format!("stale-memory-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.to_str().unwrap();
+        let name = "deployment";
+        let initial = json!({
+            "subject": "admin", "name": name, "description": "deployment",
+            "content": "original runbook", "workstream": "kernel", "memory_dir": path
+        });
+        let first = tool_memory_store(&k, &initial).unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        let stale_result = std::thread::scope(|scope| {
+            let stale = scope.spawn(|| {
+                let snapshot = memory_ko(&k, &initial, name);
+                barrier.wait();
+                barrier.wait();
+                let snapshot = snapshot.unwrap().unwrap();
+                let mut move_request = initial.clone();
+                move_request.as_object_mut().unwrap().remove("content");
+                move_request["workstream"] = json!("studio");
+                update_from_snapshot(&k, &move_request, name, path, Some(&snapshot))
+            });
+            barrier.wait();
+            let winner = tool_memory_update(
+                &k,
+                &json!({
+                    "subject": "admin", "name": name, "memory_dir": path, "content": "revised runbook"
+                }),
+            );
+            barrier.wait();
+            assert_eq!(winner.unwrap()["version"], 2);
+            stale.join().unwrap()
+        });
+        let error = stale_result.unwrap_err();
+        assert!(error.to_lowercase().contains("version conflict"), "{error}");
+        let head = memory_ko(&k, &initial, name).unwrap().unwrap();
+        assert_eq!(head.version, 2);
+        assert_eq!(text_prop(&head, "content"), "revised runbook");
+        assert_eq!(text_prop(&head, "workstream"), "kernel");
+        assert!(std::fs::read_to_string(first["path"].as_str().unwrap())
+            .unwrap()
+            .contains("revised runbook"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     /// MEM-TTL (C1 CHAT-MEM-005): an agent memory's TTL runs from when it
     /// was stored. A later commit of the same object (a background writer
