@@ -3,7 +3,7 @@
  "api_major": 1,
  "minimum_server_version": "0.5.2",
  "server_version": "0.5.2",
- "digest": "sha256:91e651eaa9cf574ff376ffc2e00394832911398661c5c06ba6196f5d5891df99",
+ "digest": "sha256:5628287c54c757cd5a8fe7e0db5726725705658c4937f0f74d4ae533a94a7c0f",
  "tools": [
   {
    "name": "abi_version",
@@ -94,7 +94,7 @@
   },
   {
    "name": "aikoql",
-   "description": "Query or write knowledge. Supports MATCH, WHERE, SIMILAR TO, TRAVERSE, AS_OF, BETWEEN, HISTORICAL, EPISTEMIC, RETURN, CREATE, UPDATE, DELETE. Rows include provenance.",
+   "description": "Query or write knowledge. Supports MATCH, WHERE, SIMILAR TO, TRAVERSE, AS_OF, BETWEEN, HISTORICAL, EPISTEMIC, RETURN, CREATE, UPDATE, DELETE. Rows include provenance. CREATE <Type> <property> == <value>, e.g. CREATE Vacancy title == \"Analyst\".",
    "inputSchema": {
     "properties": {
      "explain": {
