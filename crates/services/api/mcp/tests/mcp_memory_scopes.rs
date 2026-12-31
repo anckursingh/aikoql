@@ -806,6 +806,19 @@ fn startup_rebuilds_managed_owner_projection_from_the_committed_head() {
     assert_eq!(current["version"], 2, "{current}");
     let file = PathBuf::from(current["path"].as_str().unwrap());
     let index = file.with_file_name("MEMORY.md");
+    let rename = m.tool(
+        "alice",
+        "acme",
+        "remember",
+        json!({"koid":note["koid"],"type_name":"Memory","properties":{"name":"new-name"}}),
+    );
+    assert!(
+        rename
+            .to_string()
+            .contains("managed memory identity is immutable"),
+        "{rename}"
+    );
+    assert!(!file.with_file_name("new-name.md").exists());
     drop(m);
     std::fs::remove_file(&file).unwrap();
     std::fs::remove_file(&index).unwrap();
@@ -839,6 +852,92 @@ fn startup_rebuilds_managed_owner_projection_from_the_committed_head() {
     drop(m);
     let m = Mcp::serve(&root);
     assert!(!file.exists());
+    drop(m);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn managed_projection_is_repaired_without_restarting() {
+    let root = tmp("projection-online");
+    let mut m = Mcp::serve(&root);
+    for ordinal in 0..65 {
+        let unmarked = m.tool(
+            "alice",
+            "acme",
+            "remember",
+            json!({"type_name":"Memory", "properties":{"name":format!("unmarked-{ordinal}")}}),
+        );
+        assert!(unmarked["koid"].is_string(), "{unmarked}");
+    }
+    let note = m.store("alice", "acme", "handoff", "Committed decision.", None);
+    let path = PathBuf::from(note["path"].as_str().expect("named memory path"));
+    std::fs::remove_file(&path).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
+    loop {
+        if let Ok(actual) = std::fs::read_to_string(&path) {
+            assert!(actual.contains("Committed decision."), "{actual}");
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "projection was not repaired online"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    drop(m);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn engineering_handoff_is_visible_only_to_its_participants() {
+    let root = tmp("engineering-handoff");
+    let mut m = Mcp::serve(&root);
+    let task = m.tool(
+        "alice",
+        "acme",
+        "remember",
+        json!({
+            "type_name":"aikoql:task", "properties":{"task":"Review the patch"}
+        }),
+    );
+    assert!(task["koid"].is_string(), "{task}");
+    let claim = m.tool("alice", "acme", "claim_task", json!({"task":task["koid"]}));
+    assert_eq!(claim["holder"], "alice", "{claim}");
+    let handoff = m.tool(
+        "alice",
+        "acme",
+        "handoff_task",
+        json!({
+            "task":task["koid"], "to":"bob",
+            "evidence":[{"source_artifact":"cargo test", "method":"agent_analysis"}],
+            "engineering":{"repository":"team/project", "branch":"memory-repair",
+                "revision":"abcdef", "failed_attempts":["First run timed out"]}
+        }),
+    );
+    assert!(handoff["handoff_koid"].is_string(), "{handoff}");
+    let receipt_args = json!({"koid":handoff["handoff_koid"]});
+    let receipt = m.tool("bob", "acme", "get", receipt_args.clone());
+    assert!(receipt["fence"].is_object(), "{receipt}");
+    let engineering = &receipt["properties"]["engineering"];
+    assert!(
+        engineering["revision"]
+            .as_str()
+            .unwrap_or("")
+            .contains("abcdef"),
+        "{receipt}"
+    );
+    assert!(
+        engineering["failed_attempts"][0]
+            .as_str()
+            .unwrap_or("")
+            .contains("First run timed out"),
+        "{receipt}"
+    );
+    let outsider = m.tool("charlie", "acme", "get", receipt_args);
+    assert!(
+        !outsider.to_string().contains("First run timed out"),
+        "{outsider}"
+    );
     drop(m);
     std::fs::remove_dir_all(&root).unwrap();
 }

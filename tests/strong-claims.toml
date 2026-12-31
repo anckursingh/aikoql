@@ -95,7 +95,7 @@ evidence = "comp001_physical_type_index_answers_in_one_probe"
 
 [[claim]]
 file = "crates/kernel/src/storage/repository.rs"
-line = 519
+line = 545
 text = "    /// the first index layout removes its keys in bounded pages. Historical actor names are"
 evidence = "encrypted_source_identity_requires_rediscovery_after_index_upgrade"
 
@@ -912,13 +912,13 @@ evidence = "run_warnings_ride_the_record_but_never_its_id"
 
 [[claim]]
 file = "crates/kernel/src/transaction/kernel.rs"
-line = 7287
+line = 7346
 text = "    /// A bounded page of source-table schema revisions. Discovery writes these with one fixed"
 evidence = "source_schema_page_seeks_and_crosses_tombstones"
 
 [[claim]]
 file = "crates/kernel/src/transaction/kernel.rs"
-line = 7809
+line = 7925
 text = "    /// An exact tenant/type page with a KOID cursor, for bounded read-only"
 evidence = "legacy_catalog_pages_past_other_sources_without_cross_tenant_rows"
 
@@ -948,7 +948,7 @@ evidence = "alias_index_rejects_excess_aliases_and_ignores_oversize_labels"
 
 [[claim]]
 file = "crates/kernel/src/transaction/kernel.rs"
-line = 1262
+line = 1264
 text = "    /// Pin the journal state for a bounded read that uses the standby's"
 evidence = "standby_bounded_read_waits_for_replicated_property_policy"
 

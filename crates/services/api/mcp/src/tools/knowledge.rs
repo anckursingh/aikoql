@@ -1037,6 +1037,13 @@ pub(crate) fn tool_get(k: &Kernel, args: &J) -> Result<J, String> {
             }
             result["fence"] = fence.json();
         }
+    } else if ko.metadata.type_name == "aikoql:handoff" {
+        if let Some(engineering) = result["properties"].get_mut("engineering") {
+            mask_credentials(engineering);
+            let fence = Fence::new();
+            fence_text_values(engineering, &fence);
+            result["fence"] = fence.json();
+        }
     }
     Ok(result)
 }

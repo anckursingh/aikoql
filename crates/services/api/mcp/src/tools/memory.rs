@@ -612,31 +612,20 @@ fn search_memory_files(k: &Kernel, args: &J) -> Result<J, String> {
 pub(crate) const MEMORY_TYPE: &str = "Memory";
 const MANAGED_PROJECTION: &str = crate::KnowledgeObject::EXT_MANAGED_MEMORY_PROJECTION;
 
-/// The caller's own current Memory KO named `name` (type scans skip
-/// deleted objects; another principal's shared memory is readable, never
-/// the caller's to write).
-// shortcut: a scan of the Memory KOs per call, add a name index when a store
-// holds tens of thousands of memories
 fn memory_ko(k: &Kernel, args: &J, name: &str) -> Result<Option<crate::KnowledgeObject>, String> {
     let subject = subject_of(args);
-    Ok(k.scan_by_type(&subject, MEMORY_TYPE)
-        .map_err(|e| e.to_string())?
+    Ok(k.named_memories(&subject, name, Some(&subject.name))
+        .map_err(|error| error.to_string())?
         .into_iter()
-        .find(|ko| {
-            ko.security.owner == subject.name
-                && ko.metadata.tenant == subject.tenant
-                && text_prop(ko, "name") == name
-        }))
+        .next())
 }
 
-/// Whether `name` is a memory the caller can read but does not own (a shared
-/// one) — the caller may not edit it, not even through its file.
 fn someone_elses(k: &Kernel, args: &J, name: &str) -> Result<bool, String> {
     let subject = subject_of(args);
-    Ok(k.scan_by_type(&subject, MEMORY_TYPE)
-        .map_err(|e| e.to_string())?
+    Ok(k.named_memories(&subject, name, None)
+        .map_err(|error| error.to_string())?
         .iter()
-        .any(|ko| ko.security.owner != subject.name && text_prop(ko, "name") == name))
+        .any(|ko| ko.security.owner != subject.name))
 }
 
 /// AG-11: a session-scoped memory is seen only from its own session
@@ -748,10 +737,14 @@ fn lock_memory_writer(args: &J) -> Result<MemoryWriteGuard, String> {
         });
     }
     let subject = subject_of(args);
+    lock_projection_owner(subject.tenant.as_deref(), &subject.name)
+}
+
+fn lock_projection_owner(tenant: Option<&str>, name: &str) -> Result<MemoryWriteGuard, String> {
     let maintenance = MEMORY_MAINTENANCE
         .read()
         .map_err(|error| error.to_string())?;
-    let owner = MEMORY_WRITES[memory_writer_slot(subject.tenant.as_deref(), &subject.name)]
+    let owner = MEMORY_WRITES[memory_writer_slot(tenant, name)]
         .lock()
         .map_err(|error| error.to_string())?;
     Ok(MemoryWriteGuard::Managed {
@@ -1703,6 +1696,95 @@ fn reconcile_managed_projection(
     Ok(true)
 }
 
+const PROJECTION_PAGE_SIZE: usize = 64;
+
+fn is_managed_projection(ko: &crate::KnowledgeObject) -> bool {
+    ko.metadata.type_name == MEMORY_TYPE
+        && ko.lifecycle.state != aikoql_kernel::LifecycleState::Deleted
+        && ko.extensions.get(MANAGED_PROJECTION) == Some(&Value::Bool(true))
+        && valid_slug(&text_prop(ko, "name"))
+}
+
+fn projection_operator() -> crate::Subject {
+    crate::Subject::with_roles("memory-migration", &["admin"]).internal()
+}
+
+pub(crate) fn reconcile_projection_page(
+    k: &Kernel,
+    root: &std::path::Path,
+    cursor: &mut Option<Vec<u8>>,
+) -> Result<usize, String> {
+    let page = k
+        .type_koids_page(MEMORY_TYPE, cursor.as_deref(), PROJECTION_PAGE_SIZE)
+        .map_err(|error| error.to_string())?;
+    let operator = projection_operator();
+    let mut repaired = 0;
+    for id in page.koids {
+        let ko = match k.get(operator.clone(), &id) {
+            Ok(ko) if is_managed_projection(&ko) => ko,
+            Ok(_)
+            | Err(
+                aikoql_kernel::KError::NotFound(_) | aikoql_kernel::KError::AccessDenied { .. },
+            ) => continue,
+            Err(error) => {
+                tracing::warn!(koid = %id, %error, "managed memory projection could not read candidate");
+                continue;
+            }
+        };
+        let _guard = lock_projection_owner(ko.metadata.tenant.as_deref(), &ko.security.owner)?;
+        let current = match k.get(operator.clone(), &ko.koid) {
+            Ok(current) => current,
+            Err(
+                aikoql_kernel::KError::NotFound(_) | aikoql_kernel::KError::AccessDenied { .. },
+            ) => {
+                continue;
+            }
+            Err(error) => {
+                tracing::warn!(koid = %ko.koid, %error, "managed memory projection could not read current record");
+                continue;
+            }
+        };
+        if !is_managed_projection(&current)
+            || current.security.owner != ko.security.owner
+            || current.metadata.tenant != ko.metadata.tenant
+            || !crate::node::state().write_ready()
+        {
+            continue;
+        }
+        match reconcile_managed_projection(root, &current) {
+            Ok(changed) => repaired += usize::from(changed),
+            Err(error) => {
+                tracing::warn!(koid = %ko.koid, %error, "managed memory projection did not reconcile")
+            }
+        }
+    }
+    *cursor = page.last;
+    Ok(repaired)
+}
+
+pub(crate) fn run_projection_worker(
+    k: &Kernel,
+    root: &std::path::Path,
+    mut cursor: Option<Vec<u8>>,
+) {
+    use std::time::Duration;
+    // The durable marker is the work list. Restart may replay a page safely.
+    while crate::node::state().write_ready() {
+        std::thread::sleep(if cursor.is_some() {
+            Duration::from_millis(250)
+        } else {
+            Duration::from_secs(5)
+        });
+        if !crate::node::state().write_ready() {
+            break;
+        }
+        if let Err(error) = reconcile_projection_page(k, root, &mut cursor) {
+            tracing::warn!(%error, "managed memory projection page could not reconcile");
+            std::thread::sleep(Duration::from_secs(5));
+        }
+    }
+}
+
 /// Reconcile older flat mirrors at startup. Owner-scoped files are projections of database records.
 pub(crate) fn import_memory_dir(
     k: &Kernel,
@@ -1720,7 +1802,26 @@ pub(crate) fn import_memory_dir(
             files.extend(legacy_markdown(&entry.path()));
         }
     }
-    let operator = crate::Subject::with_roles("memory-migration", &["admin"]).internal();
+    let operator = projection_operator();
+    files.retain(|file| {
+        let managed = read_projection(file)
+            .ok()
+            .flatten()
+            .as_deref()
+            .and_then(mirror_id)
+            .and_then(|id| crate::KOID::from_hex(id).ok())
+            .and_then(|id| k.get(operator.clone(), &id).ok())
+            .filter(is_managed_projection)
+            .is_some_and(|ko| {
+                *file
+                    == owner_root(root, ko.metadata.tenant.as_deref(), &ko.security.owner)
+                        .join(format!("{}.md", text_prop(&ko, "name")))
+            });
+        !managed
+    });
+    if files.is_empty() {
+        return Ok(0);
+    }
     let mut by_path = std::collections::BTreeMap::<_, Vec<_>>::new();
     for ko in k
         .scan_by_type_temporal(&operator, MEMORY_TYPE)
@@ -1818,18 +1919,6 @@ pub(crate) fn import_memory_dir(
                 },
             )?;
             changed += 1;
-        }
-    }
-    for ko in by_path.values().flatten().filter(|ko| {
-        ko.lifecycle.state != aikoql_kernel::LifecycleState::Deleted
-            && ko.extensions.get(MANAGED_PROJECTION) == Some(&Value::Bool(true))
-    }) {
-        match reconcile_managed_projection(root, ko) {
-            Ok(true) => changed += 1,
-            Ok(false) => {}
-            Err(error) => {
-                tracing::warn!(koid = %ko.koid, %error, "managed memory projection did not reconcile")
-            }
         }
     }
     Ok(changed)

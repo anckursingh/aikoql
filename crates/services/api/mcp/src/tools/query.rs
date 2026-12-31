@@ -1158,29 +1158,33 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
             hits
         }
     };
-    // shortcut: open conflicts by a scan of the conflict records (no claim →
-    // conflict index), add one when conflicts number in the thousands
-    let open: Vec<(String, String, String)> = if as_of.is_some() {
-        Vec::new()
-    } else {
-        k.scan_by_type(&subject, "aikoql:conflict")
+    let open_for = |hits: &[crate::ScoredKO]| -> Result<Vec<(String, String, String)>, String> {
+        if as_of.is_some() {
+            return Ok(Vec::new());
+        }
+        let claims: Vec<_> = hits
+            .iter()
+            .filter(|hit| hit.score > 0.0 && eligible(hit))
+            .map(|hit| hit.ko.koid)
+            .collect();
+        Ok(k.open_conflicts_for(&subject, &claims)
             .map_err(|error| error.to_string())?
-    }
-    .into_iter()
-    .filter(|c| matches!(c.extensions.get("resolution"), Some(Value::Text(r)) if r == "unresolved"))
-    .map(|c| {
-        let side = |n: &str| match c.properties.get(n) {
-            Some(Value::Text(t)) => t.clone(),
-            _ => String::new(),
-        };
-        (c.koid.to_hex(), side("claim_a"), side("claim_b"))
-    })
-    .collect();
-    let protected: std::collections::BTreeSet<_> = open
-        .iter()
-        .flat_map(|(_, a, b)| [a.as_str(), b.as_str()])
-        .collect();
-    let prepare = |hits| {
+            .into_iter()
+            .map(|c| {
+                let side = |n: &str| match c.properties.get(n) {
+                    Some(Value::Text(t)) => t.clone(),
+                    _ => String::new(),
+                };
+                (c.koid.to_hex(), side("claim_a"), side("claim_b"))
+            })
+            .collect())
+    };
+    let mut open = open_for(&hits)?;
+    let prepare = |hits, open: &[(String, String, String)]| {
+        let protected = open
+            .iter()
+            .flat_map(|(_, a, b)| [a.as_str(), b.as_str()])
+            .collect();
         let hits = rank(hits);
         if diversify {
             prefer_distinct_compact_hits(
@@ -1202,7 +1206,7 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
         .iter()
         .filter(|hit| hit.score > 0.0 && eligible(hit))
         .count();
-    let (mut hits, distinct) = prepare(hits);
+    let (mut hits, distinct) = prepare(hits, &open);
     let mut pool_counts = (candidates, distinct);
     let mut expanded = false;
     let expanded_limit = (candidate_limit * 2).min(256);
@@ -1237,7 +1241,8 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
                 .iter()
                 .filter(|hit| hit.score > 0.0 && eligible(hit))
                 .count();
-            let (ranked, distinct) = prepare(wider);
+            open = open_for(&wider)?;
+            let (ranked, distinct) = prepare(wider, &open);
             expanded = ranked
                 .iter()
                 .any(|hit| !recovered.contains(&hit.ko.koid.to_hex()));
@@ -1275,10 +1280,7 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
     if let Some(required) = &requirements {
         hits.sort_by_key(|hit| !eligible(hit) || !required.contains(&hit.ko.koid));
     }
-    let conflict_candidate = !protected.is_empty()
-        && hits
-            .iter()
-            .any(|hit| protected.contains(hit.ko.koid.to_hex().as_str()));
+    let conflict_candidate = !open.is_empty();
     let budget = max_tokens;
     // AG-33: agents may filter by trust class; untrusted content is fenced
     let fence = Fence::new();

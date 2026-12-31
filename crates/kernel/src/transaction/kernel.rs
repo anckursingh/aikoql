@@ -496,6 +496,7 @@ impl crate::knowledge::governance::SealReads for SealView<'_> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Writer {
     Plain,
+    Coordination,
     /// Discovery: proposal, evidence and discovery run records.
     Discovery,
     /// Publication: ontology versions with their impact reports and decisions.
@@ -1016,6 +1017,7 @@ impl Kernel {
             if indexed > 0 {
                 eprintln!("tenant type index: backfilled {indexed} objects");
             }
+            repo.backfill_mcp_lookup()?;
         }
         // Prior releases found review state by scanning every DECIDES edge.
         // Backfill the ordered decision index once, in fixed pages, before any
@@ -2620,6 +2622,7 @@ impl Kernel {
             Some(AuthManager::load_replacing(&self.repo, changes, batch)?)
         };
         let previous = self.repo.journal_predecessor(pipe.seq, pipe.audit)?;
+        self.repo.advance_mcp_lookup(batch, previous.as_deref())?;
         let current = loaded.as_ref().map(|_| self.auth.write().unwrap());
         let acknowledgement_error = match self.repo.write_batch(batch) {
             Ok(()) => None,
@@ -2672,6 +2675,45 @@ impl Kernel {
 
     // ---- shared commit machinery -------------------------------------------
 
+    fn check_managed_memory_identity(
+        &self,
+        previous: Option<&KnowledgeObject>,
+        next: &KnowledgeObject,
+    ) -> KResult<()> {
+        let marker = KnowledgeObject::EXT_MANAGED_MEMORY_PROJECTION;
+        let Some(previous) =
+            previous.filter(|ko| ko.extensions.get(marker) == Some(&Value::Bool(true)))
+        else {
+            return Ok(());
+        };
+        let invalid = || KError::InvalidObject("managed memory identity is immutable".into());
+        if previous.metadata.type_name != next.metadata.type_name
+            || previous.metadata.tenant != next.metadata.tenant
+            || previous.security.owner != next.security.owner
+            || next.extensions.get(marker) != Some(&Value::Bool(true))
+        {
+            return Err(invalid());
+        }
+        if previous.properties.get("name") == next.properties.get("name") {
+            return Ok(());
+        }
+        let Some(field_crypto) = &self.field_crypto else {
+            return Err(invalid());
+        };
+        let name = |ko: &KnowledgeObject| -> KResult<String> {
+            let mut decoded = ko.clone();
+            self.decrypt_read(field_crypto, ko.metadata.tenant.as_deref(), &mut decoded)?;
+            match decoded.properties.remove("name") {
+                Some(Value::Text(name)) => Ok(name),
+                _ => Err(invalid()),
+            }
+        };
+        if name(previous)? != name(next)? {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
     /// Append one version + one KE atomically. Caller holds `pipe` lock.
     fn commit_version(
         &self,
@@ -2689,6 +2731,7 @@ impl Kernel {
         usage: Option<(&str, usize)>,
         source_commit: SourceCommit<'_>,
     ) -> KResult<(u64, u64)> {
+        self.check_managed_memory_identity(previous, &ko)?;
         let protected = is_recorded_source_type(&ko.metadata.type_name);
         let authorized = !matches!(source_commit, SourceCommit::None);
         if protected != authorized {
@@ -2796,6 +2839,8 @@ impl Kernel {
             &ko.metadata.type_name,
             &ko.koid,
         );
+        self.repo
+            .update_mcp_lookup(&mut batch, previous, Some(&ko))?;
         match source_commit {
             SourceCommit::Record(source) => {
                 self.repo
@@ -5812,6 +5857,16 @@ impl Kernel {
                         koid: r.koid,
                     });
                 }
+                if writer == Writer::Coordination {
+                    self.refuse_hidden_request(req)?;
+                    self.auth.read().unwrap().check_create(
+                        &r.op.context.subject,
+                        &req.metadata.tenant,
+                        r.koid,
+                        &req.metadata.type_name,
+                    )?;
+                    self.tenants.check_create(req.context.tenant.as_deref())?;
+                }
                 if let Some(fresh) = &memory_auth {
                     self.refuse_hidden_request(req)?;
                     fresh.check_create(
@@ -6198,6 +6253,7 @@ impl Kernel {
                 commit_ts,
             });
             ko.validate()?;
+            self.check_managed_memory_identity(resolved[idx].head.as_ref(), &ko)?;
             let payload = codec::encode_ko(&ko);
             if writer == Writer::MemoryEvidence {
                 if let Some(cfg) = &self.memory_scope_key {
@@ -6292,6 +6348,8 @@ impl Kernel {
                 &ko.metadata.type_name,
                 &koid,
             );
+            self.repo
+                .update_mcp_lookup(&mut batch, resolved[idx].head.as_ref(), Some(&ko))?;
             if writer == Writer::MemoryEvidence {
                 self.repo.record_memory_evidence_writer(&mut batch, &koid);
                 if self.field_crypto.is_none() && ko.metadata.type_name == MEMORY_EVIDENCE_TYPE {
@@ -6908,6 +6966,7 @@ impl Kernel {
                 for r in &head.event_refs {
                     self.repo.delete_note(&mut batch, r.seq);
                 }
+                self.repo.update_mcp_lookup(&mut batch, Some(&head), None)?;
                 self.repo.delete_head(&mut batch, koid);
                 if reserved_memory_type(&head.metadata.type_name) {
                     self.repo.delete_memory_evidence_writer(&mut batch, koid);
@@ -7724,6 +7783,63 @@ impl Kernel {
             out.push(ko);
         }
         Ok(out)
+    }
+
+    /// Look up current named memories, preserving the normal Read policy and field masking.
+    pub fn named_memories(
+        &self,
+        subject: &Subject,
+        name: &str,
+        owner: Option<&str>,
+    ) -> KResult<Vec<KnowledgeObject>> {
+        let global = subject.tenant.is_none() && self.auth.read().unwrap().holds_admin(subject);
+        let candidates = if self.field_crypto.is_none() && (!global || owner.is_some()) {
+            self.repo
+                .memory_name_candidates(subject.tenant.as_deref(), name, owner)?
+        } else {
+            None
+        };
+        let mut records = match candidates {
+            Some(ids) => self.scan_by_type_range(subject, "Memory", &ids)?,
+            None => self.scan_by_type(subject, "Memory")?,
+        };
+        records.retain(|ko| {
+            matches!(ko.properties.get("name"), Some(Value::Text(value)) if value == name)
+                && owner.is_none_or(|owner| {
+                    ko.security.owner == owner && ko.metadata.tenant == subject.tenant
+                })
+        });
+        Ok(records)
+    }
+
+    /// Find visible unresolved conflicts for the supplied set of claim IDs.
+    pub fn open_conflicts_for(
+        &self,
+        subject: &Subject,
+        claims: &[KOID],
+    ) -> KResult<Vec<KnowledgeObject>> {
+        if claims.is_empty() {
+            return Ok(Vec::new());
+        }
+        let candidates = if self.field_crypto.is_none() {
+            self.repo.conflict_candidates(claims)?
+        } else {
+            None
+        };
+        let mut records = match candidates {
+            Some(ids) => self.scan_by_type_range(subject, "aikoql:conflict", &ids)?,
+            None => self.scan_by_type(subject, "aikoql:conflict")?,
+        };
+        let global = subject.tenant.is_none() && self.auth.read().unwrap().holds_admin(subject);
+        let claims: std::collections::BTreeSet<_> = claims.iter().map(KOID::to_hex).collect();
+        records.retain(|ko| {
+            (global || ko.metadata.tenant == subject.tenant)
+                && matches!(ko.extensions.get("resolution"), Some(Value::Text(r)) if r == "unresolved")
+                && ["claim_a", "claim_b"].iter().any(|field| {
+                    matches!(ko.properties.get(*field), Some(Value::Text(id)) if claims.contains(id))
+                })
+        });
+        Ok(records)
     }
 
     /// P5-M7: canonical scan for catalog metadata — walks ko/ heads (the

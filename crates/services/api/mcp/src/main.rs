@@ -1053,6 +1053,19 @@ fn main() {
                     warn!(dir = %dir, error = %e, "memory directory import failed — the files stay as they are")
                 }
             }
+            let root = std::path::PathBuf::from(dir);
+            let mut cursor = None;
+            if let Err(error) = crate::tools::reconcile_projection_page(&kernel, &root, &mut cursor)
+            {
+                warn!(%error, "initial managed memory projection page could not reconcile");
+            }
+            let worker_kernel = Arc::clone(&kernel);
+            if let Err(error) = thread::Builder::new()
+                .name("memory-projection".into())
+                .spawn(move || crate::tools::run_projection_worker(&worker_kernel, &root, cursor))
+            {
+                warn!(%error, "managed memory projection worker did not start");
+            }
         }
     }
     if let Some(ha) = ha_standby {

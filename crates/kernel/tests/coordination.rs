@@ -245,3 +245,108 @@ fn ag41_handoff_transfers_the_claim_and_records_provenance() {
         Err(KError::InvalidObject(_))
     ));
 }
+
+#[test]
+fn engineering_handoff_checks_context_and_the_live_lease_before_transfer() {
+    let (k, clock, _) = mk_kernel();
+    let task = mk_task(&k, "repository handoff", &["alice", "bob"]);
+    let alice = Subject::new("alice");
+    k.claim_task(ClaimRequest::new(alice.clone(), task, 5))
+        .unwrap();
+    let request = || {
+        let mut req = HandoffRequest::new(alice.clone(), task, "bob".into());
+        req.evidence = vec![Evidence::new("test log", EvidenceMethod::AgentAnalysis)];
+        req
+    };
+    let mut context = PropertyMap::new();
+    context.insert("repository".into(), Value::Text("team/project".into()));
+    assert!(matches!(
+        k.handoff_task_with_context(request(), Some(context.clone())),
+        Err(KError::InvalidObject(_))
+    ));
+    assert_eq!(
+        k.get(alice.clone(), &task)
+            .unwrap()
+            .extensions
+            .get("claim_holder"),
+        Some(&Value::Text("alice".into()))
+    );
+
+    context.insert("revision".into(), Value::Text("a13f2".into()));
+    context.insert(
+        "failed_attempts".into(),
+        Value::List(vec![Value::Text("Local cache was stale".into())]),
+    );
+    clock.tick(5_001);
+    assert!(matches!(
+        k.handoff_task_with_context(request(), Some(context.clone())),
+        Err(KError::InvalidObject(_))
+    ));
+    k.claim_task(ClaimRequest::new(alice.clone(), task, 5))
+        .unwrap();
+    let receipt = k
+        .handoff_task_with_context(request(), Some(context.clone()))
+        .unwrap();
+    assert_eq!(
+        k.get(Subject::new("bob"), &receipt.koid)
+            .unwrap()
+            .properties
+            .get("engineering"),
+        Some(&Value::Map(context))
+    );
+    assert!(matches!(
+        k.get(Subject::new("charlie"), &receipt.koid),
+        Err(KError::AccessDenied { .. })
+    ));
+}
+
+#[test]
+fn rejected_handoff_receipt_leaves_the_original_claim() {
+    let (k, _, _) = mk_kernel();
+    let task = mk_task(&k, "receipt validation", &["alice", "bob"]);
+    let alice = Subject::new("alice");
+    k.claim_task(ClaimRequest::new(alice.clone(), task, 60))
+        .unwrap();
+    k.register_schema(Schema::new("aikoql:handoff", 1).require("mandatory_field"))
+        .unwrap();
+    let mut req = HandoffRequest::new(alice.clone(), task, "bob".into());
+    req.evidence = vec![Evidence::new("review", EvidenceMethod::AgentAnalysis)];
+    let before = k.journal_head().unwrap();
+    assert!(k.handoff_task(req).is_err());
+    assert_eq!(k.journal_head().unwrap(), before);
+    assert_eq!(
+        k.get(alice, &task).unwrap().extensions.get("claim_holder"),
+        Some(&Value::Text("alice".into()))
+    );
+}
+
+#[test]
+fn denied_receipt_creation_cannot_transfer_the_lease() {
+    let (k, _, _) = mk_kernel();
+    let task = mk_task(&k, "receipt policy", &["alice", "bob"]);
+    let alice = Subject::new("alice");
+    k.claim_task(ClaimRequest::new(alice.clone(), task, 60))
+        .unwrap();
+    k.deploy_policy(
+        "deny_receipts",
+        "deny",
+        "alice",
+        "write",
+        "aikoql:handoff",
+        None,
+        &Subject::with_roles("operator", &["admin"]),
+    )
+    .unwrap();
+    let mut req = HandoffRequest::new(alice.clone(), task, "bob".into());
+    req.evidence = vec![Evidence::new("review", EvidenceMethod::AgentAnalysis)];
+    let before = k.journal_head().unwrap();
+    assert!(matches!(
+        k.handoff_task(req),
+        Err(KError::AccessDenied { .. })
+    ));
+    assert_eq!(k.journal_head().unwrap(), before);
+    assert_eq!(
+        k.get(alice, &task).unwrap().extensions.get("claim_holder"),
+        Some(&Value::Text("alice".into()))
+    );
+}

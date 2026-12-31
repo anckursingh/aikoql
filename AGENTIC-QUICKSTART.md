@@ -196,6 +196,24 @@ timestamp in milliseconds together with `required_koids`. The current
 and historical versions must both be visible to the caller. The result
 describes those record versions at the requested time.
 
+**Hand off repository work.** With a live task claim, call `handoff_task`
+with the receiving principal and evidence. The optional `engineering`
+object takes a repository and exact revision, plus an optional branch,
+objective, completed and pending work, failed attempts, test results and
+next action. The receiver can use `get` with the returned handoff KOID
+and version to read the receipt under its existing access rules. Evidence
+and linked records keep their own authorization. The recipient needs task
+write access to renew or release it. An expired claim must be renewed or
+reclaimed before transfer. Structured engineering context is available
+for task and receipt types without field-level encryption policies.
+
+Managed Markdown follows the committed memory record. The writable server
+repairs missing or stale same-record files in bounded background pages.
+Startup also runs an initial repair page. A managed record keeps its
+original name, tenant, and owner so erasure can locate its projection.
+Legacy flat-file attribution
+still runs at startup when an older file needs migration.
+
 **Resume from a small checkpoint**. With the same authenticated project
 and agent, use `agent_memory` with a workflow key and source revision.
 For example, write:

@@ -3,7 +3,7 @@
  "api_major": 1,
  "minimum_server_version": "0.5.2",
  "server_version": "0.5.2",
- "digest": "sha256:760675975a9917acb0bb828b0d65c971e44c6a097fc22690b31f28f9ca3b2b6b",
+ "digest": "sha256:92156ba812aa9165bff4a2a61d90f5643c3115ad4bfb83d79ac1af284ed72c5f",
  "tools": [
   {
    "name": "abi_version",
@@ -1790,6 +1790,68 @@
    "description": "Hand a claimed task to another agent (AG-41): the claim moves to `to` with the same lease end and an aikoql:handoff KO records who/what/why with evidence. Only the live holder hands off.",
    "inputSchema": {
     "properties": {
+     "engineering": {
+      "additionalProperties": false,
+      "properties": {
+       "branch": {
+        "maxLength": 200,
+        "type": "string"
+       },
+       "completed": {
+        "items": {
+         "maxLength": 256,
+         "type": "string"
+        },
+        "maxItems": 16,
+        "type": "array"
+       },
+       "failed_attempts": {
+        "items": {
+         "maxLength": 256,
+         "type": "string"
+        },
+        "maxItems": 16,
+        "type": "array"
+       },
+       "next_action": {
+        "maxLength": 1024,
+        "type": "string"
+       },
+       "objective": {
+        "maxLength": 1024,
+        "type": "string"
+       },
+       "pending": {
+        "items": {
+         "maxLength": 256,
+         "type": "string"
+        },
+        "maxItems": 16,
+        "type": "array"
+       },
+       "repository": {
+        "maxLength": 200,
+        "type": "string"
+       },
+       "revision": {
+        "maxLength": 200,
+        "type": "string"
+       },
+       "test_results": {
+        "items": {
+         "maxLength": 256,
+         "type": "string"
+        },
+        "maxItems": 16,
+        "type": "array"
+       }
+      },
+      "required": [
+       "repository",
+       "revision"
+      ],
+      "type": "object"
+     },
      "evidence": {
       "items": {
        "properties": {

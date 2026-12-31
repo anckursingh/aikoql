@@ -53,6 +53,8 @@ const P_REL_IN: &[u8] = b"reli/";
 /// Valid governed decisions by target and the review-state ordering key.
 const P_REVIEW_DECISION: &[u8] = b"gdec/";
 const P_TYPE: &[u8] = b"type/";
+const P_MCP_LOOKUP: &[u8] = b"mcp-lookup/";
+const K_MCP_LOOKUP: &[u8] = b"meta/mcp_lookup_journal";
 const K_JOURNAL: &[u8] = b"meta/journal";
 const K_TYPE_INDEX: &[u8] = b"meta/type_index";
 const K_REVIEW_DECISION_INDEX: &[u8] = b"meta/review_decision_index";
@@ -239,6 +241,30 @@ fn source_table_key(secret: &[u8; 32], tenant: Option<&str>, source: &str, koid:
     v.extend_from_slice(koid.as_bytes());
     v
 }
+fn memory_name_prefix(
+    secret: &[u8; 32],
+    tenant: Option<&str>,
+    name: &str,
+    owner: Option<&str>,
+) -> Vec<u8> {
+    let kind = if owner.is_some() { b"o" } else { b"n" };
+    let owner = owner.unwrap_or_default();
+    let message = [
+        b"mcp-memory-name\0".as_slice(),
+        kind,
+        &tenant_tag(tenant),
+        &(owner.len() as u64).to_be_bytes(),
+        owner.as_bytes(),
+        name.as_bytes(),
+    ]
+    .concat();
+    [P_MCP_LOOKUP, kind, &hmac_sha256(secret, &message)].concat()
+}
+
+fn conflict_claim_prefix(claim: &KOID) -> Vec<u8> {
+    [P_MCP_LOOKUP, b"c", claim.as_bytes()].concat()
+}
+
 fn page_koids(prefix: &[u8], rows: Vec<(Vec<u8>, Vec<u8>)>) -> TypePage {
     let mut page = TypePage {
         koids: Vec::with_capacity(rows.len()),
@@ -552,6 +578,7 @@ impl KnowledgeRepository {
             }
         };
         let mut batch = WriteBatch::new();
+        batch.del(K_MCP_LOOKUP.to_vec());
         batch.del(b"meta/source_table_index".to_vec());
         batch.put(K_SOURCE_TABLE_SECRET.to_vec(), secret.to_vec());
         batch.put(K_SOURCE_TABLE_INDEX.to_vec(), vec![]);
@@ -925,6 +952,165 @@ impl KnowledgeRepository {
     ) {
         batch.del(type_key(type_name, koid));
         batch.del(ttype_key(tenant, type_name, koid));
+    }
+
+    fn mcp_lookup_keys(&self, ko: &KnowledgeObject) -> KResult<Vec<Vec<u8>>> {
+        if ko.lifecycle.state == LifecycleState::Deleted {
+            return Ok(Vec::new());
+        }
+        let prefixes = match ko.metadata.type_name.as_str() {
+            "Memory" => {
+                let Some(Value::Text(name)) = ko.properties.get("name") else {
+                    return Ok(Vec::new());
+                };
+                let secret = self.source_table_secret()?;
+                let tenant = ko.metadata.tenant.as_deref();
+                vec![
+                    memory_name_prefix(&secret, tenant, name, None),
+                    memory_name_prefix(&secret, tenant, name, Some(&ko.security.owner)),
+                ]
+            }
+            "aikoql:conflict" if matches!(ko.extensions.get("resolution"), Some(Value::Text(r)) if r == "unresolved") => {
+                ["claim_a", "claim_b"]
+                    .into_iter()
+                    .filter_map(|field| match ko.properties.get(field) {
+                        Some(Value::Text(claim)) => KOID::from_hex(claim)
+                            .ok()
+                            .map(|id| conflict_claim_prefix(&id)),
+                        _ => None,
+                    })
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
+        Ok(prefixes
+            .into_iter()
+            .map(|mut p| {
+                p.extend_from_slice(ko.koid.as_bytes());
+                p
+            })
+            .collect())
+    }
+
+    pub(crate) fn update_mcp_lookup(
+        &self,
+        batch: &mut WriteBatch,
+        previous: Option<&KnowledgeObject>,
+        next: Option<&KnowledgeObject>,
+    ) -> KResult<()> {
+        let keys = |head| match head {
+            Some(ko) => self.mcp_lookup_keys(ko),
+            None => Ok(Vec::new()),
+        };
+        let old = keys(previous)?;
+        let new = keys(next)?;
+        for key in old.iter().filter(|key| !new.contains(key)) {
+            batch.del(key.clone());
+        }
+        for key in new.into_iter().filter(|key| !old.contains(key)) {
+            batch.put(key, vec![]);
+        }
+        Ok(())
+    }
+
+    fn mcp_lookup_is_current(&self, journal: Option<&[u8]>) -> KResult<bool> {
+        Ok(self.engine().get(K_MCP_LOOKUP)?.as_deref() == Some(journal.unwrap_or_default()))
+    }
+
+    pub(crate) fn advance_mcp_lookup(
+        &self,
+        batch: &mut WriteBatch,
+        previous: Option<&[u8]>,
+    ) -> KResult<()> {
+        if self.mcp_lookup_is_current(previous)? {
+            if let Some((_, journal)) = batch.puts.iter().rev().find(|(key, _)| key == K_JOURNAL) {
+                batch.put(K_MCP_LOOKUP.to_vec(), journal.clone());
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn backfill_mcp_lookup(&self) -> KResult<()> {
+        let journal = self.engine().get(K_JOURNAL)?;
+        if self.mcp_lookup_is_current(journal.as_deref())? {
+            return Ok(());
+        }
+        let mut batch = WriteBatch::new();
+        batch.del(K_MCP_LOOKUP.to_vec());
+        self.write_batch(&batch)?;
+        loop {
+            let entries = self.engine().scan_limit(P_MCP_LOOKUP, BACKFILL_PAGE)?;
+            if entries.is_empty() {
+                break;
+            }
+            let mut batch = WriteBatch::new();
+            for (key, _) in entries {
+                batch.del(key);
+            }
+            self.write_batch(&batch)?;
+        }
+        for kind in ["Memory", "aikoql:conflict"] {
+            let mut cursor = None;
+            loop {
+                let page = self.scan_type_page(kind, cursor.as_deref(), BACKFILL_PAGE)?;
+                if page.examined == 0 {
+                    break;
+                }
+                let mut batch = WriteBatch::new();
+                for id in page.koids {
+                    if let Some((_, ts, _)) = self.get_head(&id)? {
+                        if let Some(ko) = self.get_object_version(&id, ts)? {
+                            self.update_mcp_lookup(&mut batch, None, Some(&ko))?;
+                        }
+                    }
+                }
+                self.write_batch(&batch)?;
+                cursor = page.last;
+            }
+        }
+        let mut batch = WriteBatch::new();
+        batch.put(K_MCP_LOOKUP.to_vec(), journal.unwrap_or_default());
+        self.write_batch(&batch)
+    }
+
+    fn scan_mcp_lookup(
+        &self,
+        prefixes: impl FnOnce() -> KResult<Vec<Vec<u8>>>,
+    ) -> KResult<Option<Vec<KOID>>> {
+        let journal = self.engine().get(K_JOURNAL)?;
+        if !self.mcp_lookup_is_current(journal.as_deref())? {
+            return Ok(None);
+        }
+        let mut ids = Vec::new();
+        for prefix in prefixes()? {
+            ids.extend(Self::type_scan_koids(&prefix, self.engine().scan(&prefix)?));
+        }
+        if self.engine().get(K_JOURNAL)? != journal {
+            return Ok(None);
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        Ok(Some(ids))
+    }
+
+    pub(crate) fn memory_name_candidates(
+        &self,
+        tenant: Option<&str>,
+        name: &str,
+        owner: Option<&str>,
+    ) -> KResult<Option<Vec<KOID>>> {
+        self.scan_mcp_lookup(|| {
+            Ok(vec![memory_name_prefix(
+                &self.source_table_secret()?,
+                tenant,
+                name,
+                owner,
+            )])
+        })
+    }
+
+    pub(crate) fn conflict_candidates(&self, claims: &[KOID]) -> KResult<Option<Vec<KOID>>> {
+        self.scan_mcp_lookup(|| Ok(claims.iter().map(conflict_claim_prefix).collect()))
     }
 
     /// KOIDs indexed under `type_name`, in koid order.

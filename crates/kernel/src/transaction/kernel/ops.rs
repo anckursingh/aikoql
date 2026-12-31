@@ -2778,8 +2778,34 @@ impl Kernel {
     /// `aikoql:handoff` KO with who/what/why provenance — the recipient
     /// can read it and renew or release from there.
     pub fn handoff_task(&self, req: HandoffRequest) -> KResult<Remembered> {
+        self.handoff_task_with_context(req, None)
+    }
+
+    /// Hand off a task with caller-reported repository coordinates and work status.
+    pub fn handoff_task_with_context(
+        &self,
+        req: HandoffRequest,
+        engineering: Option<PropertyMap>,
+    ) -> KResult<Remembered> {
+        if let Some(fields) = &engineering {
+            let text_ok = |value: &Value, limit| matches!(value, Value::Text(text) if !text.trim().is_empty() && text.len() <= limit);
+            let valid = fields.contains_key("repository")
+                && fields.contains_key("revision")
+                && fields.iter().all(|(field, value)| match field.as_str() {
+                    "repository" | "branch" | "revision" => text_ok(value, 200),
+                    "objective" | "next_action" => text_ok(value, 1_024),
+                    "completed" | "pending" | "failed_attempts" | "test_results" => {
+                        matches!(value, Value::List(items) if items.len() <= 16 && items.iter().all(|item| text_ok(item, 256)))
+                    }
+                    _ => false,
+                });
+            if !valid {
+                return Err(KError::InvalidObject(
+                    "invalid engineering handoff context".into(),
+                ));
+            }
+        }
         require_evidence(&req.evidence)?;
-        let mut pipe = self.pipe.lock().unwrap();
         let head = self
             .head_object(&req.task)?
             .ok_or(KError::NotFound(req.task))?;
@@ -2787,8 +2813,20 @@ impl Kernel {
             .read()
             .unwrap()
             .authorize(&req.context.subject, &head, Action::Write)?;
+        let protected = self.field_crypto.is_some() && {
+            let policies = self.encryption_policies.read().unwrap();
+            policies.contains_key(&head.metadata.type_name)
+                || policies.contains_key("aikoql:handoff")
+        };
+        if protected && engineering.is_some() {
+            return Err(KError::UnsupportedOperation(
+                "engineering handoff is unavailable for field-encrypted task or receipt types"
+                    .into(),
+            ));
+        }
         let (holder, until) = claim_of(&head);
-        if holder.as_deref() != Some(req.context.subject.name.as_str()) {
+        if until <= self.clock_now() || holder.as_deref() != Some(req.context.subject.name.as_str())
+        {
             return match holder {
                 Some(h) if until > self.clock_now() => Err(KError::ClaimConflict {
                     koid: req.task,
@@ -2819,12 +2857,14 @@ impl Kernel {
             note: Some(format!("handoff to {}", req.to)),
             referential_policy: ReferentialPolicy::default(),
         };
-        self.remember_locked(&mut pipe, &rr)?;
         // The handoff record: who handed what to whom, with evidence.
         let mut props = PropertyMap::new();
         props.insert("task".into(), Value::Text(req.task.to_hex()));
         props.insert("from".into(), Value::Text(req.context.subject.name.clone()));
         props.insert("to".into(), Value::Text(req.to.clone()));
+        if let Some(engineering) = engineering {
+            props.insert("engineering".into(), Value::Map(engineering));
+        }
         let mut h_ext = ExtensionMap::new();
         append_evidence(&mut h_ext, &req.evidence);
         let hr = RememberRequest {
@@ -2855,7 +2895,35 @@ impl Kernel {
             note: req.note,
             referential_policy: ReferentialPolicy::default(),
         };
-        self.remember_locked(&mut pipe, &hr)
+        let require_live_lease = || {
+            if until <= self.clock_now() {
+                return Err(KError::InvalidObject(
+                    "task claim expired before handoff".into(),
+                ));
+            }
+            Ok(())
+        };
+        if protected {
+            // The transaction pipeline does not apply field-encryption policies.
+            let mut pipe = self.pipe.lock().unwrap();
+            require_live_lease()?;
+            self.remember_locked(&mut pipe, &rr)?;
+            return self.remember_locked(&mut pipe, &hr);
+        }
+        let ops = vec![
+            TransactionOp::new(rr.context.clone(), rr),
+            TransactionOp::new(hr.context.clone(), hr),
+        ];
+        let (mut committed, _) = self.transact_guarded(
+            ops,
+            None,
+            None,
+            Writer::Coordination,
+            Some(&require_live_lease),
+        )?;
+        committed
+            .pop()
+            .ok_or_else(|| KError::Store("handoff receipt missing after commit".into()))
     }
 }
 

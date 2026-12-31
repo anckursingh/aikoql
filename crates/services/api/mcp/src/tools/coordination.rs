@@ -58,7 +58,19 @@ pub(crate) fn tool_handoff_task(k: &Kernel, args: &J) -> Result<J, String> {
     let mut req = HandoffRequest::new(subject_of(args), task, to.to_string());
     req.evidence = parse_evidence(args)?;
     req.note = args.get("note").and_then(|n| n.as_str()).map(String::from);
-    let h = k.handoff_task(req).map_err(|e| e.to_string())?;
+    let engineering = args
+        .get("engineering")
+        .map(|value| {
+            if let crate::Value::Map(fields) = json_to_value(value)? {
+                Ok(fields)
+            } else {
+                Err("engineering must be an object".to_string())
+            }
+        })
+        .transpose()?;
+    let h = k
+        .handoff_task_with_context(req, engineering)
+        .map_err(|e| e.to_string())?;
     Ok(json!({
         "handoff_koid": h.koid.to_hex(),
         "task": task.to_hex(),
