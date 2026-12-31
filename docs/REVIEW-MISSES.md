@@ -160,3 +160,5 @@ miss only, not design detail.
 | 2026-12-31 | #129 (strict architecture review) | Structurally valid progress could hide unprocessed records at finalization | Independent completeness proof | Item 5 and valid-cursor recovery regressions |
 | 2026-12-31 | #129 (strict architecture review) | Stale plans were counted as progress and retried without a limit | Bounded retry and writer concurrency | Item 5 and build-churn and held-scan regressions |
 | 2026-12-31 | #129 (CI) | Process-wide resource checks raced sibling fixtures and asynchronous worker shutdown | Resource-test isolation and teardown | Item 17 and a dedicated embedded index resource test |
+| 2026-12-31 | #131 (strict architecture review) | Opening a store classified unavailable root metadata as fresh initialization | Fail-closed root recovery | Item 4 and storage reopen tests with missing and unreadable CURRENT |
+| 2026-12-31 | #131 (strict architecture review) | Generation verification trusted derived membership and capacity that could both omit canonical records | Independent completeness proof | Item 7 and matching inventory/capacity corruption and proof-reuse tests |

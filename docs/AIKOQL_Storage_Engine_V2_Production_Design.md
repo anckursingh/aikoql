@@ -222,21 +222,39 @@ fenced store uses a version 2 snapshot marker, so older restore tools
 refuse it before materializing the image. Ordinary stores still start
 with CURRENT version 1 and ordinary WAL batches still use frame version 1.
 
+The storage engine checks CURRENT and its manifest under the directory
+lock before sweeping staging files. Its direct opener can resume an
+interrupted empty genesis with an intact initial manifest when the WAL
+has yet to be created. The CLI continues to require CURRENT when opening a
+pre-existing directory. A missing root in an existing store or a read
+error requires recovery of the original metadata. The engine leaves the
+existing data files available for that recovery.
+
 ### Checking temporal posting completeness
 
-The kernel's read-only maintenance verifier takes the owner's subject and
-the expected identity generation and revision. It uses the owner's verified
-evidence inventory, checks each identity against its canonical head, and
-compares the expected posting keys and values. Counts over the three scoped
-posting prefixes rule out extra rows, including unreferenced rows. Deleted
-heads and undated evidence contribute no postings. Time validity and access
-checks for individual query results belong to the query path.
+The kernel first issues an opaque proof through
+`verify_memory_identity_for_temporal_postings`. This runs independent canonical
+identity verification and captures its evidence count and bytes, owner scope,
+generation revision, owner watermark, and runtime. The read-only
+`verify_temporal_posting_generation` requires that proof on the issuing kernel
+or one of its shared handles. It rejects a change to the revision or a
+capacity row that disagrees with the canonical totals, even when the derived
+identity and posting rows agree with the changed capacity.
 
-The verifier uses the configured primary's current owner watermark and
-authorization state before and after the paged scan. It requires readable,
-clear posting inputs, and rejects a generation when the owner has scoped
-cleanup pending. Its result describes the checked snapshot. Activation and
-live posting maintenance are separate transitions.
+The posting pass checks each scoped identity against its canonical head and
+compares exact posting keys and values. Counts over the three scoped posting
+prefixes rule out extra rows. Deleted heads and undated evidence contribute
+no postings. The verifier checks the configured primary's owner watermark
+and authorization before and after the paged pass and requires readable,
+clear posting inputs. Time validity and access checks on individual query
+results belong to the query path.
+
+Before introducing concurrent posting writes or activating a posting
+generation, tie all posting mutations and verification to the same storage
+snapshot or an atomically updated generation-local posting revision.
+The regression for that transition should stage an extra posting and remove
+an expected posting between the point-read and count phases. Verification
+must reject or retry even when the final count matches.
 
 
 ## Manifest
