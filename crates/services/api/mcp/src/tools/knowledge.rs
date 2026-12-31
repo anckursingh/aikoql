@@ -506,12 +506,13 @@ pub(crate) fn tool_forget_at(k: &Kernel, args: &J, db_path: Option<&str>) -> Res
     }
     if let Some((dir, name, legacy)) = memory_file {
         let mut errors = Vec::new();
-        if let Err(error) = crate::tools::memory::remove_memory_file(&dir, &name) {
+        if let Err(error) = crate::tools::memory::remove_record_mirror(&dir, &name, koid) {
             errors.push(format!("{dir}/{name}.md: {error}"));
         }
         match legacy {
             Ok(Some(legacy)) => {
-                if let Err(error) = crate::tools::memory::remove_memory_file(&legacy, &name) {
+                if let Err(error) = crate::tools::memory::remove_record_mirror(&legacy, &name, koid)
+                {
                     errors.push(format!("{legacy}/{name}.md: {error}"));
                 }
             }

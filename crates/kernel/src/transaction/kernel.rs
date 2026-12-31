@@ -7112,19 +7112,27 @@ impl Kernel {
         koid: &KOID,
     ) -> KResult<Option<MemoryMirrorIdentity>> {
         let ctx = ctx.into();
-        let ko = self.head_object(koid)?.ok_or(KError::NotFound(*koid))?;
+        let mut ko = self.head_object(koid)?.ok_or(KError::NotFound(*koid))?;
         self.auth
             .read()
             .unwrap()
             .authorize(&ctx.subject, &ko, Action::Delete)?;
+        if ko.metadata.type_name != "Memory" {
+            return Ok(None);
+        }
+        if let (Some(crypto), Some(name @ Value::Bytes(_))) =
+            (&self.field_crypto, ko.properties.get("name").cloned())
+        {
+            ko.properties.clear();
+            ko.properties.insert("name".into(), name);
+            self.decrypt_read(crypto, ctx.tenant.as_deref(), &mut ko)?;
+        }
         match ko.properties.get("name") {
-            Some(Value::Text(name)) if ko.metadata.type_name == "Memory" => {
-                Ok(Some(MemoryMirrorIdentity {
-                    tenant: ko.metadata.tenant,
-                    owner: ko.security.owner,
-                    name: name.clone(),
-                }))
-            }
+            Some(Value::Text(name)) => Ok(Some(MemoryMirrorIdentity {
+                tenant: ko.metadata.tenant,
+                owner: ko.security.owner,
+                name: name.clone(),
+            })),
             _ => Ok(None),
         }
     }

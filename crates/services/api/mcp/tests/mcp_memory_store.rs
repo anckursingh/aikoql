@@ -273,3 +273,30 @@ fn m06_updating_only_the_description_keeps_the_body() {
         "{s}"
     );
 }
+
+#[test]
+fn m07_restart_repairs_a_stale_generated_mirror_without_replaying_it() {
+    let root = tmp("db-ahead");
+    let mut m = Mcp::serve(&root);
+    let initial = m.store("handoff", "handoff notes", "Original checklist");
+    let path = root.join("memory/handoff.md");
+    let prior = std::fs::read_to_string(&path).unwrap();
+    let result = m.tool(
+        "memory_update",
+        json!({"name":"handoff","content":"Revised checklist"}),
+    );
+    assert_eq!(result["version"], 2, "{result}");
+    std::fs::write(&path, prior).unwrap();
+    drop(m);
+
+    let mut m = Mcp::serve(&root);
+    let current = m.tool("get", json!({"koid":initial["koid"]}));
+    assert_eq!(current["version"], 2, "{current}");
+    assert_eq!(
+        current["properties"]["content"], "Revised checklist",
+        "{current}"
+    );
+    assert!(std::fs::read_to_string(&path)
+        .unwrap()
+        .contains("Revised checklist"));
+}

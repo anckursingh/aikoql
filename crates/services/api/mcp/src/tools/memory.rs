@@ -573,8 +573,12 @@ pub(crate) fn in_this_session(ko: &crate::KnowledgeObject, args: &J) -> bool {
     if ko.metadata.type_name != MEMORY_TYPE {
         return true;
     }
-    let scoped = text_prop(ko, "scope") == "session"
-        || matches!(ko.extensions.get("scope"), Some(Value::Text(scope)) if scope == "session");
+    let scoped = match ko.properties.get("scope") {
+        Some(Value::Text(scope)) if matches!(scope.as_str(), "private" | "shared" | "session") => {
+            scope == "session"
+        }
+        _ => matches!(ko.extensions.get("scope"), Some(Value::Text(scope)) if scope == "session"),
+    };
     if !scoped {
         return true;
     }
@@ -1038,7 +1042,7 @@ pub(crate) fn tool_memory_store(k: &Kernel, args: &J) -> Result<J, String> {
     let _guard = MEMORY_WRITES.lock().map_err(|e| e.to_string())?;
     let existing = memory_ko(k, args, name)?;
     check_memory_write(existing.as_ref(), args, name)?;
-    check_flat_mirror(args, &dir, name, existing.as_ref())?;
+    check_memory_mirror(args, &dir, name, existing.as_ref())?;
     if let (Some(ko), Some(workstream)) = (&existing, workstream_arg(args)?) {
         let current = text_prop(ko, "workstream");
         if !current.is_empty() && current != workstream {
@@ -1080,9 +1084,7 @@ pub(crate) fn tool_memory_update(k: &Kernel, args: &J) -> Result<J, String> {
     let _guard = MEMORY_WRITES.lock().map_err(|e| e.to_string())?;
     let existing = memory_ko(k, args, name)?;
     check_memory_write(existing.as_ref(), args, name)?;
-    if existing.is_some() {
-        check_flat_mirror(args, &dir, name, existing.as_ref())?;
-    }
+    check_memory_mirror(args, &dir, name, existing.as_ref())?;
     update_from_snapshot(k, args, name, &dir, existing.as_ref())
 }
 
@@ -1166,9 +1168,6 @@ pub(crate) fn tool_memory_delete(k: &Kernel, args: &J) -> Result<J, String> {
     let filepath = std::path::PathBuf::from(&dir).join(&filename);
     let ko = memory_ko(k, args, name)?;
     check_memory_write(ko.as_ref(), args, name)?;
-    if ko.is_some() {
-        check_flat_mirror(args, &dir, name, ko.as_ref())?;
-    }
     if ko.is_none() && !can_use_file_fallback(args) {
         // a network caller deletes only a memory it owns: a file of that name may be another agent's mirror, and removing it is not this caller's to do
         return Err(format!("memory '{name}' not found among your memories"));
@@ -1180,6 +1179,7 @@ pub(crate) fn tool_memory_delete(k: &Kernel, args: &J) -> Result<J, String> {
             filepath.display()
         ));
     }
+    check_memory_mirror(args, &dir, name, ko.as_ref())?;
     let mut description = String::new();
     if let Some(ko) = &ko {
         description = text_prop(ko, "description");
@@ -1331,32 +1331,56 @@ pub(crate) fn legacy_mirror_for_erase(
     Ok((owner.koid == *koid).then(|| dir.to_string_lossy().into_owned()))
 }
 
-fn check_flat_mirror(
+fn check_memory_mirror(
     args: &J,
     dir: &str,
     name: &str,
     existing: Option<&crate::KnowledgeObject>,
 ) -> Result<(), String> {
-    if flat_default(args) {
-        let path = std::path::Path::new(dir).join(format!("{name}.md"));
-        match std::fs::read_to_string(&path) {
-            Ok(raw)
-                if !existing.is_some_and(|ko| {
-                    mirror_id(&raw).is_some_and(|id| id == ko.koid.to_hex())
-                        || matches_legacy_file(ko, &raw)
-                }) =>
+    let path = std::path::Path::new(dir).join(format!("{name}.md"));
+    match std::fs::read_to_string(&path) {
+        Ok(raw) => {
+            verify_mirror_identity(&raw, name, existing.map(|ko| ko.koid))?;
+            if flat_default(args)
+                && mirror_id(&raw).is_none()
+                && !existing.is_some_and(|ko| matches_legacy_file(ko, &raw))
+                && !can_use_file_fallback(args)
             {
                 return Err(format!(
                     "legacy memory file '{}' needs an owner before it can be replaced",
                     path.display()
                 ));
             }
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("cannot read '{}': {error}", path.display())),
+            Ok(())
         }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("cannot read '{}': {error}", path.display())),
+    }
+}
+
+fn verify_mirror_identity(raw: &str, name: &str, koid: Option<crate::KOID>) -> Result<(), String> {
+    if !parse_memory_frontmatter(raw).is_some_and(|(stored_name, ..)| stored_name == name)
+        || mirror_id(raw).is_some_and(|id| koid.is_none_or(|koid| koid.to_hex() != id))
+    {
+        return Err(format!(
+            "Markdown mirror identity does not match memory '{name}'"
+        ));
     }
     Ok(())
+}
+
+pub(crate) fn remove_record_mirror(
+    dir: &str,
+    name: &str,
+    koid: crate::KOID,
+) -> Result<String, String> {
+    let path = std::path::Path::new(dir).join(format!("{name}.md"));
+    match std::fs::read_to_string(&path) {
+        Ok(raw) => verify_mirror_identity(&raw, name, Some(koid))?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("cannot read '{}': {error}", path.display())),
+    }
+    remove_memory_file(dir, name)
 }
 
 fn legacy_markdown(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
@@ -1447,11 +1471,27 @@ pub(crate) fn import_memory_dir(
                 }
             }
         }
-        // A generated mirror can update its original record, but cannot recreate an erased record.
+        // A generated mirror follows the committed record even after an interrupted file write.
         if let Some(id) = mirror_id(&raw) {
-            if !matches!(stored, [ko] if id == ko.koid.to_hex()) {
-                continue;
+            if let [ko] = stored {
+                if id == ko.koid.to_hex()
+                    && path.parent() == Some(root)
+                    && ko.security.owner == DEFAULT_LOCAL_OWNER
+                    && !matches_legacy_file(ko, &raw)
+                {
+                    write_memory_file(
+                        dir,
+                        &name,
+                        &text_prop(ko, "description"),
+                        &text_prop(ko, "memory_type"),
+                        &text_prop(ko, "content"),
+                        ko.trust_class(),
+                        id,
+                    )?;
+                    changed += 1;
+                }
             }
+            continue;
         }
         let belongs_to_default =
             stored.is_empty() || matches!(stored, [ko] if ko.security.owner == DEFAULT_LOCAL_OWNER);
