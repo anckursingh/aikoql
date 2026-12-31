@@ -207,6 +207,20 @@ write temp
 → fsync directory where supported
 ```
 
+For temporal postings, the first write to a reserved `mt/`, `mte/`, or
+`mp/` key durably publishes CURRENT version 2 before appending the WAL
+batch. The same rule covers replicated writes. If the fence cannot be
+published, the write fails before its posting frame is appended. Once
+published, the fence survives restart, compaction, snapshot and restore,
+including after all postings have been removed. Opening a version 1 store
+with existing raw posting rows upgrades its CURRENT before serving traffic.
+
+Older binaries refuse CURRENT version 2. Upgrade followers before sending
+posting batches, which use WAL frame version 2. A native snapshot from a
+fenced store uses a version 2 snapshot marker, so older restore tools
+refuse it before materializing the image. Ordinary stores still start
+with CURRENT version 1 and ordinary WAL batches still use frame version 1.
+
 ## Manifest
 
 Tracks:
