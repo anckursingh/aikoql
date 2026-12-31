@@ -1,0 +1,530 @@
+{
+  "heldout-v1": {
+    "binary_sha256": "64ba09c1129dc0afc779ecda7d90055330d459d8f785d24365fea573917ade89",
+    "dataset_sha256": "fbee7fead967b4250b4c7a6ffa898e0d1d0af0d48bc4c53939f0d7ebf4985fae",
+    "handoff_sources_found": {
+      "access-37": [
+        "access-37-beta"
+      ],
+      "access-38": [
+        "access-38-alpha"
+      ],
+      "access-39": [
+        "access-39-handoff",
+        "access-39-registry"
+      ],
+      "access-40": [
+        "access-40-east",
+        "access-40-west"
+      ],
+      "access-41": [],
+      "access-42": [
+        "access-42-rev2"
+      ],
+      "archive-55": [
+        "archive-55-beta"
+      ],
+      "archive-56": [
+        "archive-56-alpha"
+      ],
+      "archive-57": [
+        "archive-57-handoff",
+        "archive-57-registry"
+      ],
+      "archive-58": [
+        "archive-58-east",
+        "archive-58-west"
+      ],
+      "archive-59": [],
+      "archive-60": [
+        "archive-60-rev2"
+      ],
+      "artifact-07": [
+        "artifact-07-beta"
+      ],
+      "artifact-08": [
+        "artifact-08-alpha"
+      ],
+      "artifact-09": [
+        "artifact-09-handoff",
+        "artifact-09-registry"
+      ],
+      "artifact-10": [
+        "artifact-10-east",
+        "artifact-10-west"
+      ],
+      "artifact-11": [],
+      "artifact-12": [
+        "artifact-12-rev2"
+      ],
+      "build-43": [
+        "build-43-beta"
+      ],
+      "build-44": [
+        "build-44-alpha"
+      ],
+      "build-45": [
+        "build-45-handoff",
+        "build-45-registry"
+      ],
+      "build-46": [
+        "build-46-east",
+        "build-46-west"
+      ],
+      "build-47": [],
+      "build-48": [
+        "build-48-rev2"
+      ],
+      "cache-49": [
+        "cache-49-beta"
+      ],
+      "cache-50": [
+        "cache-50-alpha"
+      ],
+      "cache-51": [
+        "cache-51-handoff",
+        "cache-51-registry"
+      ],
+      "cache-52": [
+        "cache-52-east",
+        "cache-52-west"
+      ],
+      "cache-53": [],
+      "cache-54": [
+        "cache-54-rev2"
+      ],
+      "invoice-13": [
+        "invoice-13-beta"
+      ],
+      "invoice-14": [
+        "invoice-14-alpha"
+      ],
+      "invoice-15": [
+        "invoice-15-handoff",
+        "invoice-15-registry"
+      ],
+      "invoice-16": [
+        "invoice-16-east",
+        "invoice-16-west"
+      ],
+      "invoice-17": [],
+      "invoice-18": [
+        "invoice-18-rev2"
+      ],
+      "release-19": [
+        "release-19-beta"
+      ],
+      "release-20": [
+        "release-20-alpha"
+      ],
+      "release-21": [
+        "release-21-handoff",
+        "release-21-registry"
+      ],
+      "release-22": [
+        "release-22-east",
+        "release-22-west"
+      ],
+      "release-23": [],
+      "release-24": [
+        "release-24-rev2"
+      ],
+      "routing-01": [
+        "routing-01-beta"
+      ],
+      "routing-02": [
+        "routing-02-alpha"
+      ],
+      "routing-03": [
+        "routing-03-handoff",
+        "routing-03-registry"
+      ],
+      "routing-04": [
+        "routing-04-east",
+        "routing-04-west"
+      ],
+      "routing-05": [],
+      "routing-06": [
+        "routing-06-rev2"
+      ],
+      "schema-31": [
+        "schema-31-beta"
+      ],
+      "schema-32": [
+        "schema-32-alpha"
+      ],
+      "schema-33": [
+        "schema-33-handoff",
+        "schema-33-registry"
+      ],
+      "schema-34": [
+        "schema-34-east",
+        "schema-34-west"
+      ],
+      "schema-35": [],
+      "schema-36": [
+        "schema-36-rev2"
+      ],
+      "search-25": [
+        "search-25-beta"
+      ],
+      "search-26": [
+        "search-26-alpha"
+      ],
+      "search-27": [
+        "search-27-handoff",
+        "search-27-registry"
+      ],
+      "search-28": [
+        "search-28-east",
+        "search-28-west"
+      ],
+      "search-29": [],
+      "search-30": [
+        "search-30-rev2"
+      ]
+    },
+    "required_sources_found": {
+      "access-37": [
+        "access-37-beta"
+      ],
+      "access-38": [
+        "access-38-alpha"
+      ],
+      "access-39": [
+        "access-39-handoff",
+        "access-39-registry"
+      ],
+      "access-40": [
+        "access-40-east",
+        "access-40-west"
+      ],
+      "access-41": [],
+      "access-42": [
+        "access-42-rev2"
+      ],
+      "archive-55": [
+        "archive-55-beta"
+      ],
+      "archive-56": [
+        "archive-56-alpha"
+      ],
+      "archive-57": [
+        "archive-57-handoff",
+        "archive-57-registry"
+      ],
+      "archive-58": [
+        "archive-58-east",
+        "archive-58-west"
+      ],
+      "archive-59": [],
+      "archive-60": [
+        "archive-60-rev2"
+      ],
+      "artifact-07": [
+        "artifact-07-beta"
+      ],
+      "artifact-08": [
+        "artifact-08-alpha"
+      ],
+      "artifact-09": [
+        "artifact-09-handoff",
+        "artifact-09-registry"
+      ],
+      "artifact-10": [
+        "artifact-10-east",
+        "artifact-10-west"
+      ],
+      "artifact-11": [],
+      "artifact-12": [
+        "artifact-12-rev2"
+      ],
+      "build-43": [
+        "build-43-beta"
+      ],
+      "build-44": [
+        "build-44-alpha"
+      ],
+      "build-45": [
+        "build-45-handoff",
+        "build-45-registry"
+      ],
+      "build-46": [
+        "build-46-east",
+        "build-46-west"
+      ],
+      "build-47": [],
+      "build-48": [
+        "build-48-rev2"
+      ],
+      "cache-49": [
+        "cache-49-beta"
+      ],
+      "cache-50": [
+        "cache-50-alpha"
+      ],
+      "cache-51": [
+        "cache-51-handoff",
+        "cache-51-registry"
+      ],
+      "cache-52": [
+        "cache-52-east",
+        "cache-52-west"
+      ],
+      "cache-53": [],
+      "cache-54": [
+        "cache-54-rev2"
+      ],
+      "invoice-13": [
+        "invoice-13-beta"
+      ],
+      "invoice-14": [
+        "invoice-14-alpha"
+      ],
+      "invoice-15": [
+        "invoice-15-handoff",
+        "invoice-15-registry"
+      ],
+      "invoice-16": [
+        "invoice-16-east",
+        "invoice-16-west"
+      ],
+      "invoice-17": [],
+      "invoice-18": [
+        "invoice-18-rev2"
+      ],
+      "release-19": [
+        "release-19-beta"
+      ],
+      "release-20": [
+        "release-20-alpha"
+      ],
+      "release-21": [
+        "release-21-handoff",
+        "release-21-registry"
+      ],
+      "release-22": [
+        "release-22-east",
+        "release-22-west"
+      ],
+      "release-23": [],
+      "release-24": [
+        "release-24-rev2"
+      ],
+      "routing-01": [
+        "routing-01-beta"
+      ],
+      "routing-02": [
+        "routing-02-alpha"
+      ],
+      "routing-03": [
+        "routing-03-handoff",
+        "routing-03-registry"
+      ],
+      "routing-04": [
+        "routing-04-east",
+        "routing-04-west"
+      ],
+      "routing-05": [],
+      "routing-06": [
+        "routing-06-rev2"
+      ],
+      "schema-31": [
+        "schema-31-beta"
+      ],
+      "schema-32": [
+        "schema-32-alpha"
+      ],
+      "schema-33": [
+        "schema-33-handoff",
+        "schema-33-registry"
+      ],
+      "schema-34": [
+        "schema-34-east",
+        "schema-34-west"
+      ],
+      "schema-35": [],
+      "schema-36": [
+        "schema-36-rev2"
+      ],
+      "search-25": [
+        "search-25-beta"
+      ],
+      "search-26": [
+        "search-26-alpha"
+      ],
+      "search-27": [
+        "search-27-handoff",
+        "search-27-registry"
+      ],
+      "search-28": [
+        "search-28-east",
+        "search-28-west"
+      ],
+      "search-29": [],
+      "search-30": [
+        "search-30-rev2"
+      ]
+    }
+  },
+  "near-duplicate-v1": {
+    "binary_sha256": "64ba09c1129dc0afc779ecda7d90055330d459d8f785d24365fea573917ade89",
+    "dataset_sha256": "ad4c3f2a4f5eafed18fb778923bb90337c1cfabac2c9e9082655e9cf462c84ea",
+    "handoff_sources_found": {
+      "invoice-13": [
+        "invoice-13-beta"
+      ],
+      "invoice-14": [
+        "invoice-14-alpha"
+      ],
+      "invoice-15": [
+        "invoice-15-handoff",
+        "invoice-15-registry"
+      ],
+      "invoice-16": [
+        "invoice-16-east",
+        "invoice-16-west"
+      ],
+      "invoice-17": [],
+      "invoice-18": [
+        "invoice-18-rev2"
+      ],
+      "release-19": [
+        "release-19-beta"
+      ],
+      "release-20": [
+        "release-20-alpha"
+      ],
+      "release-21": [
+        "release-21-handoff",
+        "release-21-registry"
+      ],
+      "release-22": [
+        "release-22-east",
+        "release-22-west"
+      ],
+      "release-23": [],
+      "release-24": [
+        "release-24-rev2"
+      ]
+    },
+    "required_sources_found": {
+      "invoice-13": [
+        "invoice-13-beta"
+      ],
+      "invoice-14": [
+        "invoice-14-alpha"
+      ],
+      "invoice-15": [
+        "invoice-15-handoff",
+        "invoice-15-registry"
+      ],
+      "invoice-16": [
+        "invoice-16-east",
+        "invoice-16-west"
+      ],
+      "invoice-17": [],
+      "invoice-18": [
+        "invoice-18-rev2"
+      ],
+      "release-19": [
+        "release-19-beta"
+      ],
+      "release-20": [
+        "release-20-alpha"
+      ],
+      "release-21": [
+        "release-21-handoff",
+        "release-21-registry"
+      ],
+      "release-22": [
+        "release-22-east",
+        "release-22-west"
+      ],
+      "release-23": [],
+      "release-24": [
+        "release-24-rev2"
+      ]
+    }
+  },
+  "stress-v1": {
+    "binary_sha256": "64ba09c1129dc0afc779ecda7d90055330d459d8f785d24365fea573917ade89",
+    "dataset_sha256": "4f3f9803c4169b0c1c3706a46c377b98ef1d232ee872c5dec8f243813a9d6f43",
+    "handoff_sources_found": {
+      "invoice-13": [
+        "invoice-13-beta"
+      ],
+      "invoice-14": [
+        "invoice-14-alpha"
+      ],
+      "invoice-15": [
+        "invoice-15-handoff",
+        "invoice-15-registry"
+      ],
+      "invoice-16": [
+        "invoice-16-east",
+        "invoice-16-west"
+      ],
+      "invoice-17": [],
+      "invoice-18": [
+        "invoice-18-rev2"
+      ],
+      "release-19": [
+        "release-19-beta"
+      ],
+      "release-20": [
+        "release-20-alpha"
+      ],
+      "release-21": [
+        "release-21-handoff",
+        "release-21-registry"
+      ],
+      "release-22": [
+        "release-22-east",
+        "release-22-west"
+      ],
+      "release-23": [],
+      "release-24": [
+        "release-24-rev2"
+      ]
+    },
+    "required_sources_found": {
+      "invoice-13": [
+        "invoice-13-beta"
+      ],
+      "invoice-14": [
+        "invoice-14-alpha"
+      ],
+      "invoice-15": [
+        "invoice-15-handoff",
+        "invoice-15-registry"
+      ],
+      "invoice-16": [
+        "invoice-16-east",
+        "invoice-16-west"
+      ],
+      "invoice-17": [],
+      "invoice-18": [
+        "invoice-18-rev2"
+      ],
+      "release-19": [
+        "release-19-beta"
+      ],
+      "release-20": [
+        "release-20-alpha"
+      ],
+      "release-21": [
+        "release-21-handoff",
+        "release-21-registry"
+      ],
+      "release-22": [
+        "release-22-east",
+        "release-22-west"
+      ],
+      "release-23": [],
+      "release-24": [
+        "release-24-rev2"
+      ]
+    }
+  }
+}
