@@ -269,11 +269,21 @@ fn s04_a_session_memory_stays_in_its_session() {
         vec!["scratch"],
         "its own session"
     );
+    let head = json!({"koid": stored["koid"]});
+    let exact = json!({"koid": stored["koid"], "version": 1});
+    for request in [&head, &exact] {
+        let own = m.tool("alice", "acme", "get", request.clone());
+        assert_eq!(own["version"], 1, "{own}");
+    }
     m.session("run-2");
     assert!(
         m.search("alice", "acme", "q3 forecast").is_empty(),
         "another session of the same writer"
     );
+    for request in [&head, &exact] {
+        let other_run = m.tool("alice", "acme", "get", request.clone());
+        assert!(other_run.to_string().contains("not found"), "{other_run}");
+    }
     m.session("run-1");
     assert_eq!(
         m.search("alice", "acme", "q3 forecast"),
@@ -513,6 +523,119 @@ fn s_workstream_store_refuses_an_implicit_move() {
         current["properties"]["content"], "studio runbook",
         "{current}"
     );
+    drop(m);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn same_tenant_owners_have_independent_memory_files_and_indexes() {
+    let root = tmp("owner-files");
+    let mut m = Mcp::serve(&root);
+    let alice = m.store(
+        "alice",
+        "acme",
+        "deployment",
+        "Alice's original checklist.",
+        None,
+    );
+    let bob = m.store(
+        "bob",
+        "acme",
+        "deployment",
+        "Bob's original checklist.",
+        None,
+    );
+    let alice_path = Path::new(alice["path"].as_str().unwrap());
+    let bob_path = Path::new(bob["path"].as_str().unwrap());
+    assert_ne!(alice_path.parent(), bob_path.parent());
+    assert_ne!(alice["koid"], bob["koid"]);
+    let update = m.tool(
+        "alice",
+        "acme",
+        "memory_update",
+        json!({
+            "name": "deployment", "content": "Alice's revised checklist."
+        }),
+    );
+    assert_eq!(update["path"], alice["path"], "{update}");
+    assert!(std::fs::read_to_string(alice_path)
+        .unwrap()
+        .contains("Alice's revised"));
+    assert!(std::fs::read_to_string(bob_path)
+        .unwrap()
+        .contains("Bob's original"));
+    let file_search = m.tool(
+        "alice",
+        "acme",
+        "memory_search",
+        json!({
+            "query": "deployment", "memory_dir": root.join("memory")
+        }),
+    );
+    assert_eq!(file_search["count"], 1, "{file_search}");
+    assert!(
+        file_search.to_string().contains("Alice's revised"),
+        "{file_search}"
+    );
+    let removed = m.tool(
+        "alice",
+        "acme",
+        "memory_delete",
+        json!({"name":"deployment"}),
+    );
+    assert_eq!(removed["deleted"], true, "{removed}");
+    assert!(!alice_path.exists());
+    assert!(bob_path.exists());
+    let bob_index = bob_path.with_file_name("MEMORY.md");
+    assert!(std::fs::read_to_string(&bob_index)
+        .unwrap()
+        .contains("deployment.md"));
+    let erase = m.tool(
+        "operator",
+        "acme",
+        "forget",
+        json!({
+            "roles": ["admin"], "koid": bob["koid"], "mode": "erase"
+        }),
+    );
+    assert_eq!(erase["koid"], bob["koid"], "{erase}");
+    assert!(!bob_path.exists());
+    assert!(!std::fs::read_to_string(bob_index)
+        .unwrap()
+        .contains("deployment.md"));
+    drop(m);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn restart_migrates_an_unambiguous_legacy_tenant_file_and_preserves_ambiguous_files() {
+    let root = tmp("legacy-owner-files");
+    let tenant = root.join("memory/tenants/t-acme");
+    let mut m = Mcp::serve(&root);
+    let clean = m.store("alice", "acme", "handoff", "Only one author.", None);
+    let uncertain = m.store("alice", "acme", "plan", "Alice's plan.", None);
+    let bob = m.store("bob", "acme", "plan", "Bob's plan.", None);
+    let clean_path = PathBuf::from(clean["path"].as_str().unwrap());
+    let flat_clean = tenant.join("handoff.md");
+    let flat_uncertain = tenant.join("plan.md");
+    if clean_path != flat_clean {
+        std::fs::rename(&clean_path, &flat_clean).unwrap();
+        std::fs::copy(bob["path"].as_str().unwrap(), &flat_uncertain).unwrap();
+    }
+    drop(m);
+    let mut m = Mcp::serve(&root);
+    let reread = m.tool("alice", "acme", "get", json!({"koid":clean["koid"]}));
+    assert_eq!(reread["version"], 1, "{reread}");
+    assert!(!flat_clean.exists());
+    assert!(clean_path.exists());
+    assert!(
+        flat_uncertain.exists(),
+        "an ambiguous flat file must stay in place"
+    );
+    let alice_state = m.tool("alice", "acme", "get", json!({"koid":uncertain["koid"]}));
+    assert_eq!(alice_state["properties"]["content"], "Alice's plan.");
+    let bob_state = m.tool("bob", "acme", "get", json!({"koid":bob["koid"]}));
+    assert_eq!(bob_state["properties"]["content"], "Bob's plan.");
     drop(m);
     std::fs::remove_dir_all(&root).unwrap();
 }
