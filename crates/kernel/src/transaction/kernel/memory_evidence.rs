@@ -11,6 +11,7 @@ mod identity;
 mod identity_ops;
 mod postings;
 mod postings_ops;
+mod postings_verify;
 mod scope;
 mod shadow;
 pub(crate) use activation::{
@@ -29,7 +30,7 @@ pub use identity::{IndexPhase, MemoryRecordClass, OwnerCapacity, OwnerScope, Par
 pub use shadow::{
     canonical_contribution_for_ko, canonical_contribution_for_ko_with_size,
     stage_memory_identity_erase_with_ctx, IdentityLookupResult, ShadowIndexMeta,
-    ShadowParityOutcome,
+    ShadowParityOutcome, TemporalIdentityProof,
 };
 mod index;
 pub use context::{
@@ -44,6 +45,7 @@ pub const MEMORY_BATCH_TYPE: &str = "aikoql:memory_evidence_batch";
 const KEY: &str = "memory_evidence_key";
 const DIGEST: &str = "memory_evidence_digest";
 const MAX_RECORDS: usize = 100_000;
+const MAX_ENTITIES_PER_RECORD: usize = 256;
 const MAX_SCAN_BYTES: usize = 64 * 1024 * 1024;
 
 pub(super) fn reserved_memory_type(name: &str) -> bool {
@@ -143,7 +145,7 @@ impl MemoryEvidenceRecord {
                 )
             })
             || self.observed_at_ms.is_some_and(|at| at > i64::MAX as u64)
-            || self.entities.len() > 256
+            || self.entities.len() > MAX_ENTITIES_PER_RECORD
             || self.entities.iter().any(|e| !bounded(e, 1024))
             || self.asset_sha256.as_ref().is_some_and(|s| {
                 s.len() != 64

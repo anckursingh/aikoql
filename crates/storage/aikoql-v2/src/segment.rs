@@ -2001,7 +2001,18 @@ impl SegmentReader {
             last: None,
             v3: false,
             done: false,
+            include_objects: false,
         }
+    }
+
+    pub(crate) fn has_stored_key(
+        &self,
+        start: &[u8],
+        end: Option<&[u8]>,
+    ) -> Result<bool, FormatError> {
+        let mut scan = self.scan_iter(start, end);
+        scan.include_objects = true;
+        Ok(scan.next().transpose()?.is_some())
     }
 }
 
@@ -2025,6 +2036,7 @@ pub struct SegmentScan<'a> {
     /// SE2-M34 — the loaded block is v3 (entries carry the rid).
     v3: bool,
     done: bool,
+    include_objects: bool,
 }
 
 impl<'a> SegmentScan<'a> {
@@ -2147,7 +2159,7 @@ impl<'a> Iterator for SegmentScan<'a> {
             // (stor006's semantic — the memtable prefix_heads filter has
             // it, the segment path didn't). Only yielded heads allocate;
             // skipped rows ride the borrowed value slice.
-            if replica_id != ReplicaId(0) {
+            if replica_id != ReplicaId(0) && !self.include_objects {
                 continue;
             }
             let key = self.scratch.clone();

@@ -114,6 +114,14 @@ fn version(bytes: &[u8]) -> String {
 
 impl LeaseStore for FileLease {
     fn read(&self) -> Result<Option<(Lease, String)>, String> {
+        // An absent lease is claimed through write's CAS; a read need not create its lock file.
+        if !self
+            .path
+            .try_exists()
+            .map_err(|e| format!("read the lease: {e}"))?
+        {
+            return Ok(None);
+        }
         let _g = self.lock().map_err(|e| format!("lock the lease: {e}"))?;
         let Some(b) = self.bytes().map_err(|e| format!("read the lease: {e}"))? else {
             return Ok(None);
@@ -1185,6 +1193,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_fresh_node_can_place_its_file_lease_inside_its_database() {
+        let dir = tmp("nested-lease-db");
+        let store: Arc<dyn LeaseStore> = Arc::new(FileLease::new(dir.join("lease.json")));
+        assert!(store.read().unwrap().is_none());
+        assert!(!dir.exists());
+        let Begun::Lead(held) = begin(ha_cfg(store.clone(), dir.clone())).unwrap() else {
+            panic!("the fresh node must claim the lease");
+        };
+        assert_eq!(Db::open(Config::new(dir)).unwrap().last_seq(), 0);
+        assert_eq!(store.read().unwrap().unwrap().0.holder, "a");
+        assert!(held.release(Duration::from_secs(2)));
+    }
+
     /// Resuming its own lease after a restart, a leader renews it at once
     /// (a CAS): the fence timer must start from a renewal that landed, not
     /// from the restart — a lease last renewed long ago could lapse while
@@ -1214,8 +1236,10 @@ mod tests {
     #[test]
     fn a_lease_won_before_a_restart_is_claimed_and_led() {
         let dir = tmp("won-db");
-        std::fs::create_dir_all(&dir).unwrap();
+        let replica = Db::open(Config::new(dir.clone())).unwrap();
+        let last = replica.put(b"replicated", b"value").unwrap();
         crate::replication::store_term(&dir, 1, Role::Standby).unwrap();
+        drop(replica);
         let store: Arc<dyn LeaseStore> = Arc::new(FileLease::new(tmp("won").join("lease.json")));
         store.write(&lease("a", 2, 0), None).unwrap();
         assert!(matches!(
@@ -1225,6 +1249,10 @@ mod tests {
         assert_eq!(
             crate::replication::load_term(&dir).unwrap(),
             (2, Role::Leader)
+        );
+        assert_eq!(
+            crate::replication::load_history(&dir).unwrap().last(),
+            Some(&(2, last + 1))
         );
         assert_eq!(store.read().unwrap().unwrap().0.beat, 1);
     }

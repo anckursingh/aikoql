@@ -30,6 +30,7 @@ use std::path::{Path, PathBuf};
 
 pub const CURRENT_LEN: usize = 22;
 pub const FORMAT_VERSION: u16 = 1;
+pub(crate) const TEMPORAL_WRITER_VERSION: u16 = 2;
 
 const CURRENT_MAGIC: &[u8; 4] = b"AKCV";
 const MANIFEST_MAGIC: &[u8; 4] = b"AKMV";
@@ -134,9 +135,9 @@ impl Current {
             return Err(FormatError::Corrupt("CURRENT bad magic".into()));
         }
         let format_version = u16::from_le_bytes(bytes[4..6].try_into().unwrap());
-        if format_version != FORMAT_VERSION {
+        if !matches!(format_version, FORMAT_VERSION | TEMPORAL_WRITER_VERSION) {
             return Err(FormatError::Unsupported(format!(
-                "CURRENT format version {format_version} (this build: {FORMAT_VERSION})"
+                "CURRENT format version {format_version} (this build supports 1 and 2)"
             )));
         }
         if checksum8(&bytes[..14]) != bytes[14..22] {
@@ -156,6 +157,17 @@ impl Current {
 
     pub fn publish(path: &Path, current: &Self) -> Result<(), FormatError> {
         publish_atomic(path, &current.encode())
+    }
+
+    pub(crate) fn publish_with_writer_fence(
+        path: &Path,
+        current: &Self,
+    ) -> Result<(), FormatError> {
+        if current.format_version == TEMPORAL_WRITER_VERSION {
+            publish_atomic_writer_impl(path, None, true, |f| f.write_all(&current.encode()))
+        } else {
+            Self::publish(path, current)
+        }
     }
 }
 
@@ -441,6 +453,15 @@ pub(crate) fn publish_atomic_writer_staged<T>(
     stage: Option<&str>,
     write: impl FnOnce(&mut File) -> std::io::Result<T>,
 ) -> Result<T, FormatError> {
+    publish_atomic_writer_impl(path, stage, false, write)
+}
+
+fn publish_atomic_writer_impl<T>(
+    path: &Path,
+    stage: Option<&str>,
+    durable_rename: bool,
+    write: impl FnOnce(&mut File) -> std::io::Result<T>,
+) -> Result<T, FormatError> {
     let dir = path.parent().ok_or_else(|| {
         FormatError::Io(format!("publish {}: no parent directory", path.display()))
     })?;
@@ -468,7 +489,11 @@ pub(crate) fn publish_atomic_writer_staged<T>(
             );
         }
         drop(f);
-        std::fs::rename(&tmp, path)?;
+        if durable_rename {
+            replace_durable(&tmp, path, dir)?;
+        } else {
+            std::fs::rename(&tmp, path)?;
+        }
         Ok(v)
     })();
     match written {
@@ -476,8 +501,10 @@ pub(crate) fn publish_atomic_writer_staged<T>(
             // Best-effort: flush the directory entry so the rename itself is
             // durable. On Windows std cannot open a directory handle (NTFS
             // rename metadata is journaled anyway) — ignore that failure.
-            if let Ok(d) = File::open(dir) {
-                let _ = d.sync_all();
+            if !durable_rename {
+                if let Ok(d) = File::open(dir) {
+                    let _ = d.sync_all();
+                }
             }
             Ok(v)
         }
@@ -486,6 +513,43 @@ pub(crate) fn publish_atomic_writer_staged<T>(
             Err(FormatError::Io(format!("publish {}: {e}", path.display())))
         }
     }
+}
+
+#[cfg(not(windows))]
+fn replace_durable(tmp: &Path, path: &Path, dir: &Path) -> std::io::Result<()> {
+    std::fs::rename(tmp, path)?;
+    File::open(dir)?.sync_all()
+}
+
+#[cfg(windows)]
+fn replace_durable(tmp: &Path, path: &Path, dir: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+    };
+
+    let dir = dir.canonicalize()?;
+    let wide = |name: &std::ffi::OsStr| -> Vec<u16> {
+        dir.join(name)
+            .as_os_str()
+            .encode_wide()
+            .chain([0])
+            .collect()
+    };
+    let from = wide(tmp.file_name().unwrap());
+    let to = wide(path.file_name().unwrap());
+    // SAFETY: both paths are NUL-terminated and live through the call.
+    if unsafe {
+        MoveFileExW(
+            from.as_ptr(),
+            to.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 pub(crate) fn publish_atomic(path: &Path, bytes: &[u8]) -> Result<(), FormatError> {

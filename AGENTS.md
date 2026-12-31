@@ -122,7 +122,11 @@ Answer each item for the change, with the test that pins the answer:
    with the supported new configuration, read them through the normal path, then restart and repeat
    any rotation or migration. If a trust migration removes old objects from operational indexes,
    test the historical read path after restart, label unverified data as such, and prove it cannot
-   re-enter trusted operations. A read-only catalog must advance past stale index entries left by
+   re-enter trusted operations. A database opener must distinguish missing metadata from an
+   interrupted empty initialization before publishing or cleaning up files. Test missing and
+   unreadable root metadata against flushed and WAL-only stores, compare the durable files
+   after refusal, then restore the original metadata and reopen.
+   A read-only catalog must advance past stale index entries left by
    pre-upgrade retypes without making its page unavailable. When adding a field to an idempotency
    record, retry an unchanged
    previous-release record through its normal entry point; missing new fields must not break that
@@ -197,6 +201,10 @@ Answer each item for the change, with the test that pins the answer:
    Every journal writer must reconcile a failed acknowledgement after local durability before
    accepting another write. Inject the failure through ordinary writes, transactions, erasure,
    and audit-only admission, then verify the next event's sequence and predecessor hash.
+   When proving a derived generation complete, anchor membership to an independent canonical
+   inventory at the exact revision. Test an omitted derived entry and a matching reduction in
+   its derived count or capacity in the same fixture. If canonical verification issues a proof,
+   reject proof reuse across revisions, scopes, or opened runtimes.
 8. **Error classification.** Can a failed lookup or a permission error silently become a different
    action (skip, fallback, retry, default)? When a new guard also matches an older invalid record,
    keep the documented error precedence; run the previous-release record tests. If an operation

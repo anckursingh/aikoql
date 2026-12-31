@@ -36,7 +36,7 @@ use crate::checkpoint::{
 use crate::compaction::{merge, CompactStats, KeepAll, RetentionPolicy};
 use crate::format::{
     chain_extend, crash_park, publish_atomic, validate_manifest, verify_pair, Current, FormatError,
-    Manifest, SegmentRecord, FORMAT_VERSION,
+    Manifest, SegmentRecord, FORMAT_VERSION, TEMPORAL_WRITER_VERSION,
 };
 use crate::identity::directory::{
     identity_log_path, load_identity_logs, load_replica_logs, orphan_identity_logs,
@@ -59,8 +59,9 @@ use crate::stats::{
     record_latency_us, ControlStats, DbStats, ObjectLookupStats, ReadPathStats, ReadTraceRecord,
     SegmentStats, Stats, WriteStats,
 };
-use crate::wal::{encode_frame, replay_frames, replay_reader, Op, WalFrame};
+use crate::wal::{encode_frame, frame_version, replay_frames, replay_reader, Op, WalFrame};
 use aikoql_kernel::knowledge::kom::sha256;
+use aikoql_kernel::storage::store::TEMPORAL_POSTING_PREFIXES;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
@@ -237,6 +238,7 @@ impl Config {
 
 #[derive(Debug)]
 pub(crate) struct State {
+    current_version: u16,
     active: Memtable,
     /// Shared with a running flush: a flushed memtable stays here, readable, until phase C attaches its segment and
     /// drops it in the same lock (a read never falls between the two).
@@ -526,41 +528,15 @@ impl Db {
             return Err(FormatError::Invalid("target block size must be > 0".into()));
         }
         let lock = lock_directory(&config.dir)?;
-        // P5-M39 — a crash between a merge and its publication can leave
-        // a staging directory behind; sweep it at open (the manifest
-        // never references staged files).
-        sweep_compact_staging(&config.dir);
         let current_path = config.dir.join("CURRENT");
-        let current = match Current::read(&current_path) {
-            Ok(c) => c,
-            Err(FormatError::Io(_)) => {
-                // Fresh database: publish the empty pair FIRST, so the
-                // manifest always exists before the WAL can record a batch.
-                let manifest = Manifest {
-                    format_version: FORMAT_VERSION,
-                    generation: 1,
-                    segments: vec![],
-                    wal_ids: vec![],
-                    // PR6-002 — nothing has published at the fresh open.
-                    identity_floor: 0,
-                    replica_floor: 0,
-                    placement_floor: 0,
-                    identity_chain: 0,
-                    replica_chain: 0,
-                    placement_chain: 0,
-                };
-                Manifest::publish(&manifest_path(&config.dir, 1), &manifest)?;
-                let current = Current::new(FORMAT_VERSION, 1);
-                Current::publish(&current_path, &current)?;
-                current
-            }
-            Err(e) => return Err(e),
-        };
+        let mut current = open_current(&config.dir, &current_path)?;
         let manifest = Manifest::read(&manifest_path(&config.dir, current.manifest_generation))?;
         verify_pair(&current, &manifest)?;
         // P4-M3 — manifest invariants (TDD-STOR-005): impossible metadata
         // fails closed before any reader opens.
         validate_manifest(&manifest, &config.dir)?;
+        // A crash before compaction publication may leave unreferenced staging files.
+        sweep_compact_staging(&config.dir);
         // Orphan segments (a crash between segment publication and
         // manifest/CURRENT, or compaction leftovers): reported and ignored.
         // They are unreferenced data — a later flush may reuse the id,
@@ -778,7 +754,11 @@ impl Db {
         // decodes into this apply closure (no per-frame Vec<Op>). The ops
         // are owned here, so keys and values move into the memtable
         // instead of being cloned out of a materialized frame.
+        let mut legacy_postings = false;
         let (consumed, wal_end) = replay_reader(&mut wal, |seq, op| {
+            legacy_postings = legacy_postings
+                || (current.format_version == FORMAT_VERSION
+                    && frame_version(std::slice::from_ref(&op)) == TEMPORAL_WRITER_VERSION);
             match op {
                 Op::Put(k, v) => active.apply(k, seq, Some(v)),
                 Op::Delete(k) => active.apply(k, seq, None),
@@ -833,6 +813,25 @@ impl Db {
             replay_max = replay_max.max(seq);
             Ok(())
         })?;
+        if current.format_version == FORMAT_VERSION {
+            // Raw scans hide object rows and versions shadowed by tombstones.
+            'prefixes: for prefix in TEMPORAL_POSTING_PREFIXES {
+                if legacy_postings {
+                    break;
+                }
+                let end = prefix_end(prefix);
+                for segment in &segments {
+                    if segment.has_stored_key(prefix, end.as_deref())? {
+                        legacy_postings = true;
+                        break 'prefixes;
+                    }
+                }
+            }
+            if legacy_postings {
+                current.format_version = TEMPORAL_WRITER_VERSION;
+                Current::publish_with_writer_fence(&current_path, &current)?;
+            }
+        }
         if consumed != wal_end {
             // torn tail: drop the partial final frame (it was never acked)
             wal.set_len(consumed)
@@ -886,6 +885,7 @@ impl Db {
         // over the manifest (O(segments) once per open, never per write).
         let (l0_count, l0_bytes, l1_bytes) = scan_l0(&manifest.segments);
         let state = Arc::new(RwLock::new(State {
+            current_version: current.format_version,
             active,
             immutables: vec![],
             flush_broken: None,
@@ -1002,6 +1002,10 @@ impl Db {
             admit: RwLock::new(()),
             commit_gate: std::sync::OnceLock::new(),
         })
+    }
+
+    pub(crate) fn require_temporal_writer(&self) -> Result<(), FormatError> {
+        require_temporal_writer(&mut self.state.write().unwrap(), &self.config.dir)
     }
 
     /// P3-M2 (design §21) — the whole observable surface in one snapshot:
@@ -1335,6 +1339,10 @@ impl Db {
             _ => {}
         }
         let frame = encode_frame(seq, ops)?;
+        if state.current_version == FORMAT_VERSION && frame_version(ops) == TEMPORAL_WRITER_VERSION
+        {
+            require_temporal_writer(&mut state, &self.config.dir)?;
+        }
         {
             let mut wal = self.wal.lock().unwrap();
             let end = wal
@@ -2704,7 +2712,7 @@ impl Db {
         Manifest::publish(&manifest_path(&config.dir, state.generation), &manifest)?;
         Current::publish(
             &config.dir.join("CURRENT"),
-            &Current::new(FORMAT_VERSION, state.generation),
+            &Current::new(state.current_version, state.generation),
         )?;
         {
             let mut wal = wal.lock().unwrap();
@@ -3349,7 +3357,7 @@ fn compact_impl(
     crash_park("AIKOQL_V2_COMPACT_PARK", &config.dir, "after_manifest");
     Current::publish(
         &config.dir.join("CURRENT"),
-        &Current::new(FORMAT_VERSION, st.generation),
+        &Current::new(st.current_version, st.generation),
     )?;
     attempt.outcome = CompactOutcome::Committed;
     crash_park("AIKOQL_V2_PLACE_PARK", &config.dir, "FAIL_AFTER_PUBLISH");
@@ -3929,6 +3937,18 @@ fn committer_loop(
     }
 }
 
+fn require_temporal_writer(state: &mut State, dir: &Path) -> Result<(), FormatError> {
+    if state.current_version == FORMAT_VERSION {
+        let path = dir.join("CURRENT");
+        let mut current = Current::read(&path)?;
+        current.format_version = TEMPORAL_WRITER_VERSION;
+        // An older binary must refuse the store before a posting frame can reach the WAL.
+        Current::publish_with_writer_fence(&path, &current)?;
+        state.current_version = current.format_version;
+    }
+    Ok(())
+}
+
 /// Commit one group: assign seqs, append every frame, ONE fsync, apply,
 /// ack. The append-and-apply window runs under one state write-lock,
 /// exactly like Sync's write() (SE-05), so a flush can never interleave
@@ -3995,6 +4015,13 @@ fn commit_group(
                     break;
                 }
             };
+            if st.current_version == FORMAT_VERSION && frame_version(ops) == TEMPORAL_WRITER_VERSION
+            {
+                if let Err(e) = require_temporal_writer(&mut st, &config.dir) {
+                    outcome = Err(e);
+                    break;
+                }
+            }
             if std::mem::take(fail_next) {
                 outcome = Err(FormatError::Io(
                     "injected WAL append failure (wal_fail_next)".into(),
@@ -4200,6 +4227,95 @@ pub fn orphan_segments(dir: &Path, manifest: &Manifest) -> Vec<u64> {
     }
     orphans.sort_unstable();
     orphans
+}
+
+fn open_current(dir: &Path, path: &Path) -> Result<Current, FormatError> {
+    match std::fs::read(path) {
+        Ok(bytes) => return Current::decode(&bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(FormatError::Io(format!(
+                "read CURRENT {}: {e}",
+                path.display()
+            )))
+        }
+    }
+
+    // Only the files written before the first WAL is opened can prove an interrupted
+    // initialization. A previously open store always has a WAL, even when it is empty.
+    let current = Current::new(FORMAT_VERSION, 1);
+    let genesis = Manifest {
+        format_version: FORMAT_VERSION,
+        generation: 1,
+        segments: vec![],
+        wal_ids: vec![],
+        identity_floor: 0,
+        replica_floor: 0,
+        placement_floor: 0,
+        identity_chain: 0,
+        replica_chain: 0,
+        placement_chain: 0,
+    };
+    let genesis_path = manifest_path(dir, 1);
+    let genesis_name = genesis_path.file_name().unwrap().to_string_lossy();
+    let genesis_staging = format!(".{genesis_name}.tmp.");
+    let genesis_bytes = genesis.encode();
+    let current_bytes = current.encode();
+    let mut has_genesis = false;
+    let mut has_staged_current = false;
+    let io = |e| FormatError::Io(format!("inspect database root {}: {e}", dir.display()));
+    for entry in std::fs::read_dir(dir).map_err(io)? {
+        let entry = entry.map_err(io)?;
+        let name = entry.file_name();
+        if name == LOCK_FILE {
+            continue;
+        }
+        let name = name.to_string_lossy();
+        let (expected, allow_prefix) = if name == genesis_name {
+            has_genesis = true;
+            (&genesis_bytes, false)
+        } else if name
+            .strip_prefix(&genesis_staging)
+            .is_some_and(|pid| pid.parse::<u32>().is_ok())
+        {
+            (&genesis_bytes, true)
+        } else if name
+            .strip_prefix(".CURRENT.tmp.")
+            .is_some_and(|pid| pid.parse::<u32>().is_ok())
+        {
+            has_staged_current = true;
+            (&current_bytes, true)
+        } else {
+            return Err(FormatError::Corrupt(format!(
+                "missing CURRENT in existing database {}",
+                dir.display()
+            )));
+        };
+        if !entry.file_type().map_err(io)?.is_file()
+            || entry.metadata().map_err(io)?.len() > expected.len() as u64
+        {
+            return Err(FormatError::Corrupt(format!(
+                "invalid initialization file {name}"
+            )));
+        }
+        let bytes = std::fs::read(entry.path()).map_err(io)?;
+        if bytes != *expected && !(allow_prefix && expected.starts_with(&bytes)) {
+            return Err(FormatError::Corrupt(format!(
+                "invalid initialization file {name}"
+            )));
+        }
+    }
+
+    if !has_genesis {
+        if has_staged_current {
+            return Err(FormatError::Corrupt(
+                "initial CURRENT has no genesis manifest".into(),
+            ));
+        }
+        Manifest::publish(&genesis_path, &genesis)?;
+    }
+    Current::publish(path, &current)?;
+    Ok(current)
 }
 
 fn lock_directory(dir: &Path) -> Result<File, FormatError> {

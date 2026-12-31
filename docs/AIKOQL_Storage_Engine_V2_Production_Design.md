@@ -207,6 +207,56 @@ write temp
 → fsync directory where supported
 ```
 
+For temporal postings, the first write to a reserved `mt/`, `mte/`, or
+`mp/` key durably publishes CURRENT version 2 before appending the WAL
+batch. The same rule covers replicated writes. If the fence cannot be
+published, the write fails before its posting frame is appended. Once
+published, the fence survives restart, compaction, snapshot and restore,
+including after all postings have been removed. Opening a version 1 store
+with reserved keys in its active WAL or referenced segments upgrades
+CURRENT before serving traffic, including keys shadowed by tombstones.
+
+Older binaries refuse CURRENT version 2. Upgrade followers before sending
+posting batches, which use WAL frame version 2. A native snapshot from a
+fenced store uses a version 2 snapshot marker, so older restore tools
+refuse it before materializing the image. Ordinary stores still start
+with CURRENT version 1 and ordinary WAL batches still use frame version 1.
+
+The storage engine checks CURRENT and its manifest under the directory
+lock before sweeping staging files. Its direct opener can resume an
+interrupted empty genesis with an intact initial manifest when the WAL
+has yet to be created. The standalone CLI opener requires CURRENT when
+opening a pre-existing directory. A missing root in an existing store or a read
+error requires recovery of the original metadata. The engine leaves the
+existing data files available for that recovery.
+
+### Checking temporal posting completeness
+
+The kernel first issues an opaque proof through
+`verify_memory_identity_for_temporal_postings`. This runs independent canonical
+identity verification and captures its evidence count and bytes, owner scope,
+generation revision, owner watermark, and runtime. The read-only
+`verify_temporal_posting_generation` requires that proof on the issuing kernel
+or one of its shared handles. It rejects a change to the revision or a
+capacity row that disagrees with the canonical totals, even when the derived
+identity and posting rows agree with the changed capacity.
+
+The posting pass checks each scoped identity against its canonical head and
+compares exact posting keys and values. Counts over the three scoped posting
+prefixes rule out extra rows. Deleted heads and undated evidence contribute
+no postings. The verifier checks the configured primary's owner watermark
+and authorization before and after the paged pass and requires readable,
+clear posting inputs. Time validity and access checks on individual query
+results belong to the query path.
+
+Before introducing concurrent posting writes or activating a posting
+generation, tie all posting mutations and verification to the same storage
+snapshot or an atomically updated generation-local posting revision.
+The regression for that transition should stage an extra posting and remove
+an expected posting between the point-read and count phases. Verification
+must reject or retry even when the final count matches.
+
+
 ## Manifest
 
 Tracks:
