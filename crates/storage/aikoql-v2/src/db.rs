@@ -3950,15 +3950,6 @@ fn committer_loop(
     }
 }
 
-/// Commit one group: assign seqs, append every frame, ONE fsync, apply,
-/// ack. The append-and-apply window runs under one state write-lock,
-/// exactly like Sync's write() (SE-05), so a flush can never interleave
-/// it — the wal lock is never held across it either. The flush itself
-/// (P5-M38) runs OUTSIDE the state lock through the flush pipe: the group
-/// captures whether its apply crossed the memtable trigger, drops the
-/// lock, and flushes before the acks (acked == durable AND visible).
-/// Lock order is always state → wal.
-#[allow(clippy::too_many_arguments)] // same handle-set mirror as committer_loop
 fn require_temporal_writer(state: &mut State, dir: &Path) -> Result<(), FormatError> {
     if state.current_version == FORMAT_VERSION {
         let path = dir.join("CURRENT");
@@ -3971,6 +3962,15 @@ fn require_temporal_writer(state: &mut State, dir: &Path) -> Result<(), FormatEr
     Ok(())
 }
 
+/// Commit one group: assign seqs, append every frame, ONE fsync, apply,
+/// ack. The append-and-apply window runs under one state write-lock,
+/// exactly like Sync's write() (SE-05), so a flush can never interleave
+/// it — the wal lock is never held across it either. The flush itself
+/// (P5-M38) runs OUTSIDE the state lock through the flush pipe: the group
+/// captures whether its apply crossed the memtable trigger, drops the
+/// lock, and flushes before the acks (acked == durable AND visible).
+/// Lock order is always state → wal.
+#[allow(clippy::too_many_arguments)] // same handle-set mirror as committer_loop
 fn commit_group(
     group: &[Batch],
     wal: &Arc<Mutex<File>>,
