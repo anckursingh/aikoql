@@ -2984,6 +2984,223 @@ mod tests {
     }
 
     #[test]
+    fn scoped_cleanup_rejects_well_formed_cursors_that_skip_live_rows() {
+        for case in ["seek", "family", "registry", "legacy metadata"] {
+            let (kernel, store) = kernel_with_key();
+            let owner = alice();
+            let scope = OwnerScope::from_subject(&owner).derive_persisted(1, &KEY_V1);
+            let generation = kernel
+                .build_memory_identity_shadow(&owner, 1, &KEY_V1)
+                .unwrap()
+                .generation;
+            let first = posting_keys(generation, scope, KOID(1u128.to_be_bytes()))[0].clone();
+            let last = posting_keys(generation, scope, KOID(2u128.to_be_bytes()))[0].clone();
+            let marker = encode_cleanup_pending_key(&scope);
+            let registration = encode_owner_generation_key(&scope, generation);
+            let capacity = encode_capacity_key(generation, &scope, MemoryRecordClass::Evidence);
+            let cursor = match case {
+                "seek" => ScopedCleanupCursor {
+                    generation,
+                    registered: true,
+                    family: 3,
+                    after: last.clone(),
+                    ..Default::default()
+                },
+                "family" => ScopedCleanupCursor {
+                    generation,
+                    registered: true,
+                    family: 4,
+                    ..Default::default()
+                },
+                "registry" => ScopedCleanupCursor {
+                    registry_after: generation,
+                    ..Default::default()
+                },
+                _ => ScopedCleanupCursor::default(),
+            }
+            .encode()
+            .unwrap();
+            let mut fixtures = WriteBatch::new();
+            fixtures.put(marker.clone(), cursor.clone());
+            fixtures.put(first.clone(), Vec::new());
+            if case == "legacy metadata" {
+                fixtures.del(registration.clone());
+            }
+            store.write_batch(&fixtures).unwrap();
+
+            let result = kernel.reconcile_memory_identity_cleanup(&owner);
+            assert!(
+                matches!(result, Err(KError::Codec(_))),
+                "{case}: {result:?}"
+            );
+            drop(kernel);
+            let reopened = Kernel::open(store.clone(), Arc::new(ManualClock::new(20_000)), 11)
+                .unwrap()
+                .with_memory_scope_key(MemoryScopeKeyConfig::new(1, KEY_V1).unwrap());
+            assert_eq!(store.get(&marker).unwrap(), Some(cursor));
+            assert!(store.get(&first).unwrap().is_some(), "{case}");
+            assert!(store.get(&capacity).unwrap().is_some(), "{case}");
+            assert_eq!(
+                store.get(&registration).unwrap().is_some(),
+                case != "legacy metadata"
+            );
+
+            let mut reset = WriteBatch::new();
+            reset.put(marker.clone(), vec![1]);
+            store.write_batch(&reset).unwrap();
+            assert!(reopened.reconcile_memory_identity_cleanup(&owner).unwrap());
+            assert!(store.get(&first).unwrap().is_none());
+            assert!(store.get(&capacity).unwrap().is_none());
+            assert!(store.get(&marker).unwrap().is_none());
+        }
+    }
+
+    type CleanupScanHook = Box<dyn Fn(&[u8]) -> KResult<()> + Send + Sync>;
+
+    #[derive(Default)]
+    struct CleanupHookEngine {
+        inner: MemoryEngine,
+        before_page: Option<CleanupScanHook>,
+    }
+
+    impl StorageEngine for CleanupHookEngine {
+        fn get(&self, key: &[u8]) -> KResult<Option<Vec<u8>>> {
+            self.inner.get(key)
+        }
+        fn scan(&self, prefix: &[u8]) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
+            self.inner.scan(prefix)
+        }
+        fn scan_page(
+            &self,
+            prefix: &[u8],
+            after: Option<&[u8]>,
+            limit: usize,
+        ) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
+            if let Some(hook) = &self.before_page {
+                hook(prefix)?;
+            }
+            self.inner.scan_page(prefix, after, limit)
+        }
+        fn write_batch(&self, batch: &WriteBatch) -> KResult<()> {
+            self.inner.write_batch(batch)
+        }
+    }
+
+    fn register_cleanup_fixture(
+        engine: Arc<CleanupHookEngine>,
+    ) -> (Kernel, Subject, Vec<u8>, Vec<u8>) {
+        let kernel = Kernel::open(engine.clone(), Arc::new(ManualClock::new(10_000)), 11)
+            .unwrap()
+            .with_memory_scope_key(MemoryScopeKeyConfig::new(1, KEY_V1).unwrap());
+        let owner = alice();
+        let scope = OwnerScope::from_subject(&owner).derive_persisted(1, &KEY_V1);
+        let gen = kernel
+            .build_memory_identity_shadow(&owner, 1, &KEY_V1)
+            .unwrap()
+            .generation;
+        let marker = encode_cleanup_pending_key(&scope);
+        let row = posting_keys(gen, scope, KOID(1u128.to_be_bytes()))[0].clone();
+        let mut fixture = WriteBatch::new();
+        fixture.put(marker.clone(), vec![1]);
+        fixture.put(row.clone(), Vec::new());
+        engine.write_batch(&fixture).unwrap();
+        (kernel, owner, marker, row)
+    }
+
+    #[test]
+    fn scoped_cleanup_stops_after_repeated_unrelated_builds() {
+        use std::sync::{atomic::AtomicUsize, Mutex};
+
+        let driver = Arc::new(Mutex::new(None::<Kernel>));
+        let allocations = Arc::new(AtomicUsize::new(0));
+        let driver_hook = driver.clone();
+        let allocations_hook = allocations.clone();
+        let engine = Arc::new(CleanupHookEngine {
+            inner: MemoryEngine::new(),
+            before_page: Some(Box::new(move |prefix| {
+                if prefix.starts_with(P_MEM_TIME) {
+                    let driver = driver_hook.lock().unwrap();
+                    if let Some(kernel) = driver
+                        .as_ref()
+                        .filter(|_| allocations_hook.load(Ordering::SeqCst) < 10)
+                    {
+                        let n = allocations_hook.fetch_add(1, Ordering::SeqCst);
+                        let other = Subject::new(&format!("other-{n}"));
+                        kernel.build_memory_identity_shadow(&other, 1, &KEY_V1)?;
+                    }
+                }
+                Ok(())
+            })),
+        });
+        let (kernel, owner, marker, row) = register_cleanup_fixture(engine.clone());
+        *driver.lock().unwrap() = Some(kernel.clone_handle());
+        let result = kernel.reconcile_memory_identity_cleanup(&owner);
+        driver.lock().unwrap().take();
+        assert!(matches!(result, Err(KError::Retryable(_))), "{result:?}");
+        assert_eq!(allocations.load(Ordering::SeqCst), 8);
+        assert_eq!(engine.get(&marker).unwrap(), Some(vec![1]));
+        assert!(engine.get(&row).unwrap().is_some());
+        assert!(kernel.reconcile_memory_identity_cleanup(&owner).unwrap());
+        assert!(engine.get(&row).unwrap().is_none());
+    }
+
+    #[test]
+    fn scoped_cleanup_scan_allows_a_cloned_writer_to_finish() {
+        use std::sync::{mpsc, Mutex};
+        use std::time::Duration;
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let pause = Arc::new(Mutex::new(None::<(mpsc::Sender<()>, mpsc::Receiver<()>)>));
+        let pause_hook = pause.clone();
+        let engine = Arc::new(CleanupHookEngine {
+            inner: MemoryEngine::new(),
+            before_page: Some(Box::new(move |prefix| {
+                if prefix.starts_with(P_MEM_TIME) {
+                    let pause = pause_hook.lock().unwrap().take();
+                    if let Some((entered, release)) = pause {
+                        entered.send(()).unwrap();
+                        release.recv().unwrap();
+                    }
+                }
+                Ok(())
+            })),
+        });
+        let (kernel, owner, marker, row) = register_cleanup_fixture(engine.clone());
+        *pause.lock().unwrap() = Some((entered_tx, release_rx));
+        let cleaner = kernel.clone_handle();
+        let cleanup = std::thread::spawn(move || cleaner.reconcile_memory_identity_cleanup(&owner));
+        let timeout = Duration::from_secs(10);
+        entered_rx
+            .recv_timeout(timeout)
+            .expect("cleanup did not reach the held scan");
+        let (done_tx, done_rx) = mpsc::channel();
+        let writer = kernel.clone_handle();
+        let writer_thread = std::thread::spawn(move || {
+            let result = writer.append_memory_evidence(
+                Subject::new("other-writer"),
+                "while-paused",
+                vec![rec("source", "new", "new")],
+            );
+            done_tx.send(result).unwrap();
+        });
+
+        let written_while_paused = done_rx.recv_timeout(timeout);
+        release_tx.send(()).unwrap();
+        writer_thread.join().unwrap();
+        assert!(cleanup.join().unwrap().unwrap());
+        assert_eq!(
+            written_while_paused
+                .expect("writer blocked behind scan")
+                .unwrap()
+                .inserted,
+            1
+        );
+        assert!(engine.get(&marker).unwrap().is_none());
+        assert!(engine.get(&row).unwrap().is_none());
+    }
+
+    #[test]
     fn scoped_cleanup_commits_small_pages_and_resumes_after_write_failure() {
         use std::sync::atomic::{AtomicBool, AtomicUsize};
 
