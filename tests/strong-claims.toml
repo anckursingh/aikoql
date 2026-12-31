@@ -288,6 +288,12 @@ evidence = "merge_chunks_respect_chunk_cap"
 [[claim]]
 file = "crates/storage/aikoql-v2/src/db.rs"
 line = 256
+text = "/// lock as the reader vector. Direct object reads avoid an O(segments) scan."
+evidence = "direct_segment_lookup_survives_flush_reopen_and_compaction"
+
+[[claim]]
+file = "crates/storage/aikoql-v2/src/db.rs"
+line = 262
 text = "/// compaction; the write trigger reads these in O(1) instead of"
 evidence = "lba001_write_trigger_never_rescans_l0"
 
