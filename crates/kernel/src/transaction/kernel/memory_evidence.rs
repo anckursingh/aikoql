@@ -30,7 +30,7 @@ pub use identity::{IndexPhase, MemoryRecordClass, OwnerCapacity, OwnerScope, Par
 pub use shadow::{
     canonical_contribution_for_ko, canonical_contribution_for_ko_with_size,
     stage_memory_identity_erase_with_ctx, IdentityLookupResult, ShadowIndexMeta,
-    ShadowParityOutcome,
+    ShadowParityOutcome, TemporalIdentityProof,
 };
 mod index;
 pub use context::{

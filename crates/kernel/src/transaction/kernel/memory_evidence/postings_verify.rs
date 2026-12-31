@@ -12,54 +12,64 @@ use super::*;
 const VERIFY_PAGE: usize = 256;
 
 impl Kernel {
-    /// Verify the exact temporal posting rows for a verified owner identity generation.
-    /// This read-only maintenance check certifies parity at the checked revision.
-    pub fn verify_temporal_posting_generation(
-        &self,
-        subject: &Subject,
-        expected_generation: u64,
-        expected_revision: u64,
-    ) -> KResult<()> {
+    pub(super) fn temporal_posting_config(&self) -> KResult<&MemoryScopeKeyConfig> {
         if self.standby_catch_up.is_some() || self.field_crypto.is_some() {
             return Err(KError::UnsupportedOperation(
                 "temporal posting verification requires a primary with clear posting inputs".into(),
             ));
         }
-        let cfg = self
-            .memory_scope_key
-            .as_ref()
-            .ok_or_else(|| invalid("memory scope key is not configured"))?;
+        self.memory_scope_key
+            .as_deref()
+            .ok_or_else(|| invalid("memory scope key is not configured"))
+    }
+
+    pub(super) fn temporal_posting_auth_epoch(&self, subject: &Subject) -> KResult<u64> {
+        let auth = self.auth.read().unwrap();
+        auth.require_available()?;
+        auth.authorize_parts(
+            subject,
+            &subject.tenant,
+            KOID::ZERO,
+            &SecurityDescriptor {
+                owner: subject.name.clone(),
+                acl: vec![],
+                classification: None,
+            },
+            MEMORY_EVIDENCE_TYPE,
+            Action::Read,
+        )?;
+        let mask = auth.property_mask(subject, subject.tenant.as_deref(), MEMORY_EVIDENCE_TYPE);
+        if ["source_id", "content", "observed_at_ms", "entities"]
+            .iter()
+            .any(|property| mask.hides(property))
+        {
+            return Err(KError::UnsupportedOperation(
+                "temporal posting verification requires readable posting inputs".into(),
+            ));
+        }
+        Ok(self.memory_auth_generation.load(Ordering::Acquire))
+    }
+
+    /// Verify exact posting parity against a fresh canonical identity proof.
+    /// The proof is valid only on the kernel that issued it or one of its shared handles.
+    pub fn verify_temporal_posting_generation(
+        &self,
+        subject: &Subject,
+        proof: &TemporalIdentityProof,
+    ) -> KResult<()> {
+        let cfg = self.temporal_posting_config()?;
         let scope =
             OwnerScope::from_subject(subject).derive_persisted(cfg.key_version(), cfg.key());
         let engine = self.repo.engine();
         let checkpoint = || {
-            let auth_generation = {
-                let auth = self.auth.read().unwrap();
-                auth.require_available()?;
-                auth.authorize_parts(
-                    subject,
-                    &subject.tenant,
-                    KOID::ZERO,
-                    &SecurityDescriptor {
-                        owner: subject.name.clone(),
-                        acl: vec![],
-                        classification: None,
-                    },
-                    MEMORY_EVIDENCE_TYPE,
-                    Action::Read,
-                )?;
-                let mask =
-                    auth.property_mask(subject, subject.tenant.as_deref(), MEMORY_EVIDENCE_TYPE);
-                if ["source_id", "content", "observed_at_ms", "entities"]
-                    .iter()
-                    .any(|property| mask.hides(property))
-                {
-                    return Err(KError::UnsupportedOperation(
-                        "temporal posting verification requires readable posting inputs".into(),
-                    ));
-                }
-                self.memory_auth_generation.load(Ordering::Acquire)
-            };
+            let auth_generation = self.temporal_posting_auth_epoch(subject)?;
+            if proof.scope != scope
+                || !std::ptr::eq(proof.pipeline.as_ptr(), Arc::as_ptr(&self.pipe))
+            {
+                return Err(invalid(
+                    "temporal identity proof belongs to another owner or kernel",
+                ));
+            }
             let _pipe = self.pipe.lock().unwrap();
             if self.memory_auth_generation.load(Ordering::Acquire) != auth_generation {
                 return Err(KError::Retryable(
@@ -78,8 +88,7 @@ impl Kernel {
             }
             let meta = read_shadow_meta(engine, &scope)?;
             if meta.generation == 0
-                || meta.generation != expected_generation
-                || meta.revision != expected_revision
+                || meta != proof.meta
                 || meta.key_version != cfg.key_version()
                 || !matches!(
                     meta.phase,
@@ -98,11 +107,18 @@ impl Kernel {
                 &scope,
                 MemoryRecordClass::Evidence,
             )?;
-            Ok((meta, capacity, auth_generation))
+            if capacity.count != proof.evidence_count
+                || capacity.encoded_bytes != proof.evidence_bytes
+            {
+                return Err(invalid(
+                    "posting identity capacity differs from canonical verification",
+                ));
+            }
+            Ok((capacity, auth_generation))
         };
         let before = checkpoint()?;
         let result =
-            self.check_temporal_postings(subject, &scope, expected_generation, before.1, cfg);
+            self.check_temporal_postings(subject, &scope, proof.generation(), before.0, cfg);
         if checkpoint()? != before {
             return Err(KError::Retryable(
                 "temporal posting verification snapshot changed".into(),
@@ -276,10 +292,17 @@ mod tests {
     struct ObservedStore {
         inner: MemoryEngine,
         during_posting_scan: Mutex<Option<ScanAction>>,
+        during_binding_read: Mutex<Option<ScanAction>>,
     }
 
     impl StorageEngine for ObservedStore {
         fn get(&self, key: &[u8]) -> KResult<Option<Vec<u8>>> {
+            if key == b"mbd/" {
+                let action = self.during_binding_read.lock().unwrap().take();
+                if let Some(action) = action {
+                    action();
+                }
+            }
             self.inner.get(key)
         }
         fn scan(&self, prefix: &[u8]) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
@@ -314,7 +337,7 @@ mod tests {
         store: Arc<ObservedStore>,
         kernel: Kernel,
         owner: Subject,
-        index: ShadowParityOutcome,
+        index: TemporalIdentityProof,
         postings: WriteBatch,
     }
 
@@ -351,7 +374,7 @@ mod tests {
             .build_memory_identity_shadow(&owner, 1, &KEY_V1)
             .unwrap();
         let index = kernel
-            .verify_memory_identity_shadow(&owner, 1, &KEY_V1)
+            .verify_memory_identity_for_temporal_postings(&owner)
             .unwrap();
         let observation = kernel
             .owned_memory(&owner, MEMORY_EVIDENCE_TYPE)
@@ -363,7 +386,7 @@ mod tests {
         let mut postings = WriteBatch::new();
         super::super::postings_ops::stage_posting_put(
             &mut postings,
-            index.generation,
+            index.generation(),
             &scope,
             "source",
             29,
@@ -382,11 +405,8 @@ mod tests {
 
     impl Fixture {
         fn verify(&self) -> KResult<()> {
-            self.kernel.verify_temporal_posting_generation(
-                &self.owner,
-                self.index.generation,
-                self.index.revision,
-            )
+            self.kernel
+                .verify_temporal_posting_generation(&self.owner, &self.index)
         }
     }
 
@@ -419,16 +439,16 @@ mod tests {
         let f = fixture();
         let scope = OwnerScope::from_subject(&f.owner).derive_persisted(1, &KEY_V1);
         let class = MemoryRecordClass::Evidence;
-        let prefix = scope_prefix(identity_prefix_for(class), f.index.generation, &scope);
+        let prefix = scope_prefix(identity_prefix_for(class), f.index.generation(), &scope);
         let mut batch = WriteBatch::new();
         for (key, _) in f.store.scan(&prefix).unwrap() {
             batch.del(key);
         }
         assert_eq!(batch.dels.len(), 2);
         let capacity =
-            read_verified_capacity(f.store.as_ref(), f.index.generation, &scope, class).unwrap();
+            read_verified_capacity(f.store.as_ref(), f.index.generation(), &scope, class).unwrap();
         batch.put(
-            encode_capacity_key(f.index.generation, &scope, class),
+            encode_capacity_key(f.index.generation(), &scope, class),
             encode_capacity_value(&OwnerCapacity {
                 count: 0,
                 encoded_bytes: 0,
@@ -444,9 +464,47 @@ mod tests {
             2
         );
         assert!(
-            f.verify().is_err(),
+            matches!(f.verify(), Err(KError::InvalidObject(message)) if message.contains("capacity differs from canonical")),
             "empty derived state hid canonical evidence"
         );
+        assert!(f
+            .kernel
+            .verify_memory_identity_for_temporal_postings(&f.owner)
+            .is_err());
+    }
+
+    #[test]
+    fn temporal_identity_proof_is_bound_to_the_verified_runtime_and_revision() {
+        let f = fixture();
+        f.store.write_batch(&f.postings).unwrap();
+        f.kernel
+            .clone_handle()
+            .verify_temporal_posting_generation(&f.owner, &f.index)
+            .unwrap();
+
+        let mut other = f.owner.clone();
+        other.name = "other".into();
+        assert!(matches!(
+            f.kernel.verify_temporal_posting_generation(&other, &f.index),
+            Err(KError::InvalidObject(message)) if message.contains("another owner or kernel")
+        ));
+        let reopened = Kernel::open(f.store.clone(), Arc::new(ManualClock::new(10_000)), 11)
+            .unwrap()
+            .with_memory_scope_key(MemoryScopeKeyConfig::new(1, KEY_V1).unwrap());
+        assert!(matches!(
+            reopened.verify_temporal_posting_generation(&f.owner, &f.index),
+            Err(KError::InvalidObject(message)) if message.contains("another owner or kernel")
+        ));
+        let fresh = f
+            .kernel
+            .verify_memory_identity_for_temporal_postings(&f.owner)
+            .unwrap();
+        assert_eq!(fresh.generation(), f.index.generation());
+        assert!(fresh.revision() > f.index.revision());
+        assert!(matches!(f.verify(), Err(KError::Retryable(_))));
+        f.kernel
+            .verify_temporal_posting_generation(&f.owner, &fresh)
+            .unwrap();
     }
 
     #[test]
@@ -458,7 +516,7 @@ mod tests {
         let mut unrelated = WriteBatch::new();
         stage_posting_put(
             &mut unrelated,
-            f.index.generation,
+            f.index.generation(),
             &other_scope,
             "source",
             29,
@@ -490,7 +548,7 @@ mod tests {
         let family = identity_prefix_for(MemoryRecordClass::Evidence);
         let (key, value) = f
             .store
-            .scan(&scope_prefix(family, f.index.generation, &scope))
+            .scan(&scope_prefix(family, f.index.generation(), &scope))
             .unwrap()
             .remove(0);
         let mut change = WriteBatch::new();
@@ -500,7 +558,7 @@ mod tests {
             matches!(f.verify(), Err(KError::InvalidObject(message)) if message.contains("identity inventory is incomplete"))
         );
 
-        let fake = encode_identity_key(family, f.index.generation, &scope, "forged");
+        let fake = encode_identity_key(family, f.index.generation(), &scope, "forged");
         change.dels.clear();
         change.put(fake, value);
         f.store.write_batch(&change).unwrap();
@@ -562,6 +620,39 @@ mod tests {
     }
 
     #[test]
+    fn temporal_identity_issuer_fences_policy_changes_after_preflight() {
+        let f = fixture();
+        let writer = f.kernel.clone_handle();
+        let mut admin = Subject::new("operator");
+        admin.tenant = f.owner.tenant.clone();
+        admin.roles.push("admin".into());
+        *f.store.during_binding_read.lock().unwrap() = Some(Box::new(move || {
+            writer
+                .deploy_property_policy(
+                    "Mask source before canonical proof",
+                    "Deny",
+                    "alice",
+                    "Read",
+                    MEMORY_EVIDENCE_TYPE,
+                    "properties",
+                    &Value::List(vec![Value::Text("source_id".into())]),
+                    &admin,
+                )
+                .unwrap();
+        }));
+        assert!(matches!(
+            f.kernel.verify_memory_identity_for_temporal_postings(&f.owner),
+            Err(KError::Retryable(message)) if message.contains("authorization changed")
+        ));
+        assert_eq!(
+            read_shadow_meta(f.store.as_ref(), &f.index.scope)
+                .unwrap()
+                .revision,
+            f.index.revision()
+        );
+    }
+
+    #[test]
     fn posting_generation_rechecks_authorization_after_the_scan() {
         let f = fixture();
         f.store.write_batch(&f.postings).unwrap();
@@ -620,7 +711,8 @@ mod tests {
             .unwrap();
         // Preflight even when the requested revision cannot name any inventory.
         assert!(matches!(
-            f.kernel.verify_temporal_posting_generation(&f.owner, 0, 0),
+            f.kernel
+                .verify_temporal_posting_generation(&f.owner, &f.index),
             Err(KError::AccessDenied { .. })
         ));
     }
