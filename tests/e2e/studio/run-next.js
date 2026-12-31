@@ -109,6 +109,18 @@ async function main() {
     await assertAppearance(page, 'light');
 
     await page.getByRole('button', { name: 'Agent Memory', exact: true }).click();
+    const benchmark = page.locator('details').filter({ hasText: 'Cloud memory benchmark' });
+    const benchmarkSummary = benchmark.locator('summary');
+    await benchmarkSummary.waitFor();
+    assert.match(await benchmarkSummary.innerText(), /75% fewer total input tokens.*on-demand AIKOQL MCP/);
+    await benchmarkSummary.press('Enter');
+    const benchmarkTable = benchmark.getByRole('table', { name: 'Codex recall benchmark results' });
+    await benchmarkTable.waitFor();
+    assert.equal(await benchmarkTable.getByRole('row').count(), 6);
+    assert.match(await benchmarkTable.getByRole('row', { name: /Cloud memory prefetched/ }).innerText(), /151,346\s+90,162/);
+    await benchmarkSummary.press('Space');
+    assert.equal(await benchmarkTable.isVisible(), false);
+
     const date = page.getByLabel('AS_OF date and time (UTC)');
     await date.waitFor();
     assert.equal(await date.evaluate(input => getComputedStyle(input).colorScheme), 'light');

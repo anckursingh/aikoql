@@ -16,6 +16,7 @@ import {
 import { apiGet, apiPost, normalizeRows } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { AsOfDatePicker } from "@/components/AsOfDatePicker";
+import { MemoryBenchmarkCard } from "./MemoryBenchmarkCard";
 
 type MemoryTab =
   | "all"
@@ -356,6 +357,8 @@ export function MemoryPanel({
           </button>
         </div>
       </div>
+
+      <MemoryBenchmarkCard />
 
       {/* AS_OF Time-Travel Bar (date/time picker) */}
       <AsOfDatePicker
