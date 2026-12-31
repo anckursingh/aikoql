@@ -528,41 +528,15 @@ impl Db {
             return Err(FormatError::Invalid("target block size must be > 0".into()));
         }
         let lock = lock_directory(&config.dir)?;
-        // P5-M39 — a crash between a merge and its publication can leave
-        // a staging directory behind; sweep it at open (the manifest
-        // never references staged files).
-        sweep_compact_staging(&config.dir);
         let current_path = config.dir.join("CURRENT");
-        let mut current = match Current::read(&current_path) {
-            Ok(c) => c,
-            Err(FormatError::Io(_)) => {
-                // Fresh database: publish the empty pair FIRST, so the
-                // manifest always exists before the WAL can record a batch.
-                let manifest = Manifest {
-                    format_version: FORMAT_VERSION,
-                    generation: 1,
-                    segments: vec![],
-                    wal_ids: vec![],
-                    // PR6-002 — nothing has published at the fresh open.
-                    identity_floor: 0,
-                    replica_floor: 0,
-                    placement_floor: 0,
-                    identity_chain: 0,
-                    replica_chain: 0,
-                    placement_chain: 0,
-                };
-                Manifest::publish(&manifest_path(&config.dir, 1), &manifest)?;
-                let current = Current::new(FORMAT_VERSION, 1);
-                Current::publish(&current_path, &current)?;
-                current
-            }
-            Err(e) => return Err(e),
-        };
+        let mut current = open_current(&config.dir, &current_path)?;
         let manifest = Manifest::read(&manifest_path(&config.dir, current.manifest_generation))?;
         verify_pair(&current, &manifest)?;
         // P4-M3 — manifest invariants (TDD-STOR-005): impossible metadata
         // fails closed before any reader opens.
         validate_manifest(&manifest, &config.dir)?;
+        // A crash before compaction publication may leave unreferenced staging files.
+        sweep_compact_staging(&config.dir);
         // Orphan segments (a crash between segment publication and
         // manifest/CURRENT, or compaction leftovers): reported and ignored.
         // They are unreferenced data — a later flush may reuse the id,
@@ -4253,6 +4227,95 @@ pub fn orphan_segments(dir: &Path, manifest: &Manifest) -> Vec<u64> {
     }
     orphans.sort_unstable();
     orphans
+}
+
+fn open_current(dir: &Path, path: &Path) -> Result<Current, FormatError> {
+    match std::fs::read(path) {
+        Ok(bytes) => return Current::decode(&bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(FormatError::Io(format!(
+                "read CURRENT {}: {e}",
+                path.display()
+            )))
+        }
+    }
+
+    // Only the files written before the first WAL is opened can prove an interrupted
+    // initialization. A previously open store always has a WAL, even when it is empty.
+    let current = Current::new(FORMAT_VERSION, 1);
+    let genesis = Manifest {
+        format_version: FORMAT_VERSION,
+        generation: 1,
+        segments: vec![],
+        wal_ids: vec![],
+        identity_floor: 0,
+        replica_floor: 0,
+        placement_floor: 0,
+        identity_chain: 0,
+        replica_chain: 0,
+        placement_chain: 0,
+    };
+    let genesis_path = manifest_path(dir, 1);
+    let genesis_name = genesis_path.file_name().unwrap().to_string_lossy();
+    let genesis_staging = format!(".{genesis_name}.tmp.");
+    let genesis_bytes = genesis.encode();
+    let current_bytes = current.encode();
+    let mut has_genesis = false;
+    let mut has_staged_current = false;
+    let io = |e| FormatError::Io(format!("inspect database root {}: {e}", dir.display()));
+    for entry in std::fs::read_dir(dir).map_err(io)? {
+        let entry = entry.map_err(io)?;
+        let name = entry.file_name();
+        if name == LOCK_FILE {
+            continue;
+        }
+        let name = name.to_string_lossy();
+        let (expected, allow_prefix) = if name == genesis_name {
+            has_genesis = true;
+            (&genesis_bytes, false)
+        } else if name
+            .strip_prefix(&genesis_staging)
+            .is_some_and(|pid| pid.parse::<u32>().is_ok())
+        {
+            (&genesis_bytes, true)
+        } else if name
+            .strip_prefix(".CURRENT.tmp.")
+            .is_some_and(|pid| pid.parse::<u32>().is_ok())
+        {
+            has_staged_current = true;
+            (&current_bytes, true)
+        } else {
+            return Err(FormatError::Corrupt(format!(
+                "missing CURRENT in existing database {}",
+                dir.display()
+            )));
+        };
+        if !entry.file_type().map_err(io)?.is_file()
+            || entry.metadata().map_err(io)?.len() > expected.len() as u64
+        {
+            return Err(FormatError::Corrupt(format!(
+                "invalid initialization file {name}"
+            )));
+        }
+        let bytes = std::fs::read(entry.path()).map_err(io)?;
+        if bytes != *expected && !(allow_prefix && expected.starts_with(&bytes)) {
+            return Err(FormatError::Corrupt(format!(
+                "invalid initialization file {name}"
+            )));
+        }
+    }
+
+    if !has_genesis {
+        if has_staged_current {
+            return Err(FormatError::Corrupt(
+                "initial CURRENT has no genesis manifest".into(),
+            ));
+        }
+        Manifest::publish(&genesis_path, &genesis)?;
+    }
+    Current::publish(path, &current)?;
+    Ok(current)
 }
 
 fn lock_directory(dir: &Path) -> Result<File, FormatError> {
