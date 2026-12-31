@@ -408,8 +408,39 @@ fn scoped_cleanup_resumes_on_disk_after_a_durable_page_loses_its_ack() {
     };
     let (kernel, store) = open();
     assert!(store.scan(b"mr/").unwrap().is_empty());
-    assert_eq!(store.get(&marker).unwrap().unwrap()[0], 2);
+    let saved = store.get(&marker).unwrap().unwrap();
+    assert_eq!(saved[0], 2);
     assert!(store.get(&target_keys[0]).unwrap().is_some());
+    let last_chronological = target_keys
+        .iter()
+        .rev()
+        .find(|key| key.starts_with(b"mt/"))
+        .unwrap();
+    let mut skipped: serde_json::Value = serde_json::from_slice(&saved[1..]).unwrap();
+    skipped["family"] = serde_json::json!(3);
+    skipped["after"] = serde_json::json!(last_chronological);
+    let mut encoded = vec![2];
+    serde_json::to_writer(&mut encoded, &skipped).unwrap();
+    let mut fixture = WriteBatch::new();
+    fixture.put(marker.clone(), encoded);
+    store.write_batch(&fixture).unwrap();
+    drop(kernel);
+    drop(store);
+
+    let (kernel, store) = open();
+    assert!(matches!(
+        kernel.reconcile_memory_identity_cleanup(&owner),
+        Err(KError::Codec(_))
+    ));
+    drop(kernel);
+    drop(store);
+
+    let (kernel, store) = open();
+    assert!(store.get(&marker).unwrap().is_some());
+    assert!(store.get(&target_keys[0]).unwrap().is_some());
+    let mut repair = WriteBatch::new();
+    repair.put(marker.clone(), saved);
+    store.write_batch(&repair).unwrap();
     assert!(kernel.reconcile_memory_identity_cleanup(&owner).unwrap());
     drop(kernel);
     drop(store);
