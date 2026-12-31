@@ -430,12 +430,21 @@ pub(crate) fn handle_message(
                     return;
                 }
             }
-            let args = match inject_for_session(&args, session) {
+            // session_init selects the next run. Other calls use the already selected run.
+            let requested_run = if name == "session_init" {
+                args.get("run_id").cloned()
+            } else {
+                None
+            };
+            let mut args = match inject_for_session(&args, session) {
                 Ok(a) => a,
                 Err(message) => {
                     return refuse_tenant(stdout, &id, &message, db_path, session, &name)
                 }
             };
+            if let Some(run) = requested_run {
+                args["run_id"] = run;
+            }
             let span = info_span!("tool_call", tool = %name);
             let groups_before = session.tool_groups.len();
             let started = std::time::Instant::now();
