@@ -118,6 +118,32 @@ async function main() {
     await benchmarkTable.waitFor();
     assert.equal(await benchmarkTable.getByRole('row').count(), 6);
     assert.match(await benchmarkTable.getByRole('row', { name: /Cloud memory prefetched/ }).innerText(), /151,346\s+90,162/);
+    const manifestLink = benchmark.getByRole('link', { name: 'Benchmark manifest (JSON)' });
+    assert.equal(await manifestLink.count(), 1);
+    const href = await manifestLink.getAttribute('href');
+    const manifestResponse = await fetch(new URL(href, base));
+    assert.equal(manifestResponse.status, 200);
+    assert.match(manifestResponse.headers.get('content-type'), /application\/json/);
+    const manifest = await manifestResponse.json();
+    assert.equal(manifest.version, 1);
+    assert.equal(manifest.corpus.length, 20);
+    assert.equal(manifest.questions.held_out.length, 9);
+    const completeAttempts = manifest.attempts.filter(({ exit }) => exit === 0);
+    assert.equal(completeAttempts.length, 45);
+    assert.equal(manifest.attempts.filter(({ exit }) => exit === 124).length, 1);
+    for (const [arm, label] of Object.entries(manifest.arms)) {
+      const completed = completeAttempts.filter(row => row.arm === arm);
+      assert.equal(completed.length, 9);
+      const scored = completed.filter(row => row.answer_correct &&
+        row.expected.sources.every(source => row.actual.sources.includes(source))).length;
+      const input = completed.reduce((sum, row) => sum + row.usage.input_tokens, 0);
+      const uncached = completed.reduce((sum, row) => sum + row.usage.input_tokens - row.usage.cached_input_tokens, 0);
+      const elapsed = completed.map(row => row.seconds).sort((a, b) => a - b)[4];
+      const display = benchmarkTable.getByRole('row', { name: new RegExp(label) });
+      assert.deepEqual(await display.getByRole('cell').allTextContents(), [
+        `${scored}/9`, input.toLocaleString('en-US'), uncached.toLocaleString('en-US'), `${elapsed.toFixed(2)} s`,
+      ]);
+    }
     await benchmarkSummary.press('Space');
     assert.equal(await benchmarkTable.isVisible(), false);
 
