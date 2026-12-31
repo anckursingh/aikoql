@@ -257,7 +257,7 @@ fn s04_a_session_memory_stays_in_its_session() {
     let root = tmp("session");
     let mut m = Mcp::serve(&root);
     m.session("run-1");
-    m.store(
+    let stored = m.store(
         "alice",
         "acme",
         "scratch",
@@ -284,6 +284,21 @@ fn s04_a_session_memory_stays_in_its_session() {
         m.search("bob", "acme", "q3 forecast").is_empty(),
         "never another principal"
     );
+    let shared = m.tool(
+        "alice",
+        "acme",
+        "memory_update",
+        json!({
+            "name": "scratch", "scope": "shared", "content": "published forecast"
+        }),
+    );
+    assert_eq!(shared["version"], 2, "{shared}");
+    let cited = json!({"koid": stored["koid"], "version": 1});
+    let own = m.tool("alice", "acme", "get", cited.clone());
+    assert_eq!(own["version"], 1, "{own}");
+    m.session("run-2");
+    let other_run = m.tool("alice", "acme", "get", cited);
+    assert!(other_run.to_string().contains("not found"), "{other_run}");
 }
 
 #[test]
@@ -315,6 +330,11 @@ fn s05_promotion_is_a_new_version() {
         vec!["oncall"],
         "promoted"
     );
+    let historical = json!({"koid": koid, "version": 1});
+    let own = m.tool("alice", "acme", "get", historical.clone());
+    assert_eq!(own["version"], 1, "{own}");
+    let other = m.tool("bob", "acme", "get", historical);
+    assert!(other.to_string().contains("not found"), "{other}");
 }
 
 /// MEM-TENANT — an agent's key/value memory belongs to the tenant it was
