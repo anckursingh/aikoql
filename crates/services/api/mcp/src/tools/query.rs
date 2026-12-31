@@ -974,6 +974,9 @@ fn historical_recall(
     at: u64,
     workstream: Option<&str>,
 ) -> Result<Vec<crate::ScoredKO>, String> {
+    let checkpoint = k
+        .bounded_read_checkpoint()
+        .map_err(|error| error.to_string())?;
     let subject = subject_of(args);
     let hidden = |error: &aikoql_kernel::KError| {
         matches!(
@@ -1006,7 +1009,9 @@ fn historical_recall(
             Err(error) if hidden(&error) => continue,
             Err(error) => return Err(error.to_string()),
         };
-        if (discovered && current.metadata.type_name != crate::tools::memory::MEMORY_TYPE)
+        if (discovered
+            && (current.metadata.tenant != subject.tenant
+                || current.metadata.type_name != crate::tools::memory::MEMORY_TYPE))
             || current.lifecycle.state == aikoql_kernel::LifecycleState::Deleted
             || !crate::tools::memory::in_this_session(&current, args)
         {
@@ -1043,6 +1048,14 @@ fn historical_recall(
                 index_lag_ms: 0,
             });
         }
+    }
+    if k.bounded_read_checkpoint()
+        .map_err(|error| error.to_string())?
+        != checkpoint
+    {
+        return Err(
+            KError::Retryable("standby advanced during historical recall".into()).to_string(),
+        );
     }
     if discovered {
         hits.sort_by(|a, b| {
@@ -2125,6 +2138,41 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn historical_discovery_waits_for_standby_authorization_catchup() {
+        let engine = std::sync::Arc::new(aikoql_kernel::MemoryEngine::new());
+        let clock = std::sync::Arc::new(aikoql_kernel::ManualClock::new(10_000));
+        let primary = Kernel::open(engine.clone(), clock.clone(), 111).unwrap();
+        let standby = Kernel::open_standby(engine, clock, 222).unwrap();
+        let mut req = RememberRequest::create(
+            crate::Subject::new("alice"),
+            Metadata {
+                type_name: "Memory".into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec![],
+            },
+        );
+        req.properties
+            .insert("workstream".into(), Value::Text("release".into()));
+        req.properties.insert(
+            "content".into(),
+            Value::Text("Orchid runway clearance".into()),
+        );
+        primary.remember(req).unwrap();
+        let error = historical_recall(
+            &standby,
+            &json!({"subject":"alice"}),
+            None,
+            "Orchid runway",
+            10_000,
+            Some("release"),
+        )
+        .err()
+        .expect("replicated heads must wait for cached authorization");
+        assert!(error.contains("standby is catching up"), "{error}");
+    }
 
     /// A healthy-but-lagging maintainer whose wait_caught_up reproduces the
     /// barrier (the real impl polls lag for up to the bound) and records

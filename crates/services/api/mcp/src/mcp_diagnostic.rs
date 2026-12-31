@@ -40,14 +40,18 @@ pub(crate) fn check(endpoint: &str, bearer: Option<&str>) -> Result<J, String> {
         if let Some(value) = protocol {
             request = request.set("MCP-Protocol-Version", value);
         }
-        request.send_json(body).map_err(|error| match error {
+        let response = request.send_json(body).map_err(|error| match error {
             ureq::Error::Status(401, _) => {
-                "HTTP 401: MCP authentication required or rejected".into()
+                "HTTP 401: MCP authentication required or rejected".to_string()
             }
             ureq::Error::Status(403, _) => "HTTP 403: MCP access denied".into(),
             ureq::Error::Status(code, _) => format!("MCP endpoint returned HTTP {code}"),
             ureq::Error::Transport(_) => "MCP endpoint could not be reached over HTTP".into(),
-        })
+        })?;
+        if !(200..300).contains(&response.status()) {
+            return Err(format!("MCP endpoint returned HTTP {}", response.status()));
+        }
+        Ok(response)
     };
 
     let response = post(
@@ -175,5 +179,24 @@ mod tests {
             read_result(event.chain(live_tail), true, 2).unwrap(),
             json!({"tools":[]})
         );
+    }
+
+    #[test]
+    fn redirect_at_initialization_is_rejected() {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&mut socket);
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap() > 0 && line != "\r\n" {
+                line.clear();
+            }
+            socket.write_all(b"HTTP/1.1 302 Found\r\nLocation: /elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        });
+        let result = check(&format!("http://{addr}/mcp"), None);
+        server.join().unwrap();
+        assert_eq!(result.unwrap_err(), "MCP endpoint returned HTTP 302");
     }
 }
