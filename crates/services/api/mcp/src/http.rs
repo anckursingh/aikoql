@@ -1439,7 +1439,10 @@ fn fabric_subject(
         return Err(("400 Bad Request", "select one valid tenant"));
     }
     if let Some(tenant) = &subject.tenant {
-        if selections.first().is_some_and(|selected| *selected != tenant.as_str()) {
+        if selections
+            .first()
+            .is_some_and(|selected| *selected != tenant.as_str())
+        {
             return Err(("403 Forbidden", "tenant is not assigned to this user"));
         }
         return Ok(subject);
@@ -2418,8 +2421,13 @@ mod cloud_studio_tests {
     fn hosted_session_keeps_project_tenant_and_cannot_switch_fabric_workspace() {
         let sessions = Mutex::new(HashMap::new());
         let token = mint_scoped_session(
-            &sessions, "cloud:fixture", vec!["editor".into()], 90, Some("acme".into()),
-        ).unwrap();
+            &sessions,
+            "cloud:fixture",
+            vec!["editor".into()],
+            90,
+            Some("acme".into()),
+        )
+        .unwrap();
         let token = Some(token.as_str());
         let subject = validate_token(token, &sessions).unwrap();
         assert_eq!(subject.tenant.as_deref(), Some("acme"));
@@ -2428,7 +2436,10 @@ mod cloud_studio_tests {
         let auth = AuthResolver::new(Vec::new(), None, 90);
         assert!(fabric_subject(token, "X-Aikoql-Tenant: other", &sessions, &auth).is_err());
         assert_eq!(
-            fabric_subject(token, "", &sessions, &auth).unwrap().tenant.as_deref(),
+            fabric_subject(token, "", &sessions, &auth)
+                .unwrap()
+                .tenant
+                .as_deref(),
             Some("acme"),
         );
     }
@@ -2482,32 +2493,43 @@ fn cloud_studio_login(
     body: &str,
     sessions: &Mutex<HashMap<String, HttpSession>>,
 ) -> crate::mcp_http::Reply {
-    let failed = |status| (
-        status,
-        vec![("Cache-Control", "no-store".into())],
-        "text/plain; charset=utf-8",
-        "Studio sign-in could not be completed. Open the project again in AIKOQL Cloud.".into(),
-    );
+    let failed = |status| {
+        (
+            status,
+            vec![("Cache-Control", "no-store".into())],
+            "text/plain; charset=utf-8",
+            "Studio sign-in could not be completed. Open the project again in AIKOQL Cloud.".into(),
+        )
+    };
     let Some((url, secret, origin)) = cloud_studio_config() else {
         return failed("404 Not Found");
     };
-    let origins: Vec<&str> = headers.lines().filter_map(|line| {
-        let (key, value) = line.split_once(':')?;
-        key.eq_ignore_ascii_case("origin").then_some(value.trim())
-    }).collect();
+    let origins: Vec<&str> = headers
+        .lines()
+        .filter_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            key.eq_ignore_ascii_case("origin").then_some(value.trim())
+        })
+        .collect();
     if origins.as_slice() != [origin.as_str()] {
         return failed("403 Forbidden");
     }
     let Some(code) = body.strip_prefix("code=").filter(|code| {
-        code.len() == 43 && code.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+        code.len() == 43
+            && code
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
     }) else {
         return failed("400 Bad Request");
     };
-    let mut agent = ureq::AgentBuilder::new().redirects(0)
-        .timeout_connect(Duration::from_secs(3)).timeout(Duration::from_secs(6));
+    let mut agent = ureq::AgentBuilder::new()
+        .redirects(0)
+        .timeout_connect(Duration::from_secs(3))
+        .timeout(Duration::from_secs(6));
     match std::env::var("AIKOQL_CLOUD_STUDIO_CA") {
         Ok(path) => {
-            let Ok(tls) = crate::tls::read(&path).and_then(|pem| crate::tls::client_config(&pem)) else {
+            let Ok(tls) = crate::tls::read(&path).and_then(|pem| crate::tls::client_config(&pem))
+            else {
                 return failed("503 Service Unavailable");
             };
             agent = agent.tls_config(tls);
@@ -2515,7 +2537,9 @@ fn cloud_studio_login(
         Err(std::env::VarError::NotPresent) => {}
         Err(_) => return failed("503 Service Unavailable"),
     }
-    let result = agent.build().post(&url)
+    let result = agent
+        .build()
+        .post(&url)
         .set("Authorization", &format!("Bearer {secret}"))
         .set("Content-Type", "application/json")
         .send_string(&json!({"code": code}).to_string());
@@ -2525,7 +2549,8 @@ fn cloud_studio_login(
     if result.status() != 200 {
         return failed("401 Unauthorized");
     }
-    let Ok(grant) = serde_json::from_reader::<_, CloudStudioGrant>(result.into_reader().take(8192)) else {
+    let Ok(grant) = serde_json::from_reader::<_, CloudStudioGrant>(result.into_reader().take(8192))
+    else {
         return failed("502 Bad Gateway");
     };
     if !matches!(grant.role.as_str(), "viewer" | "editor")
@@ -2538,7 +2563,11 @@ fn cloud_studio_login(
         return failed("403 Forbidden");
     }
     let Ok(token) = mint_scoped_session(
-        sessions, &format!("cloud:{}", grant.subject), vec![grant.role], grant.ttl, Some(grant.org),
+        sessions,
+        &format!("cloud:{}", grant.subject),
+        vec![grant.role],
+        grant.ttl,
+        Some(grant.org),
     ) else {
         return failed("500 Internal Server Error");
     };

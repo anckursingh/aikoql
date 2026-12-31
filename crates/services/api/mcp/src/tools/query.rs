@@ -1458,11 +1458,9 @@ mod tests {
             read("acme").unwrap()["results"].as_array().unwrap().len(),
             1
         );
-        assert!(
-            read("outside")
-                .unwrap_err()
-                .contains("UNKNOWN_ONTOLOGY_CONCEPT")
-        );
+        assert!(read("outside")
+            .unwrap_err()
+            .contains("UNKNOWN_ONTOLOGY_CONCEPT"));
 
         let mut unscoped = create.clone();
         unscoped["tenant"] = J::Null;

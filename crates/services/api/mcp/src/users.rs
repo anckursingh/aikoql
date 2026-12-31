@@ -521,7 +521,9 @@ mod tests {
     #[test]
     fn cloud_sign_in_replaces_previous_tenant_with_the_verified_project() {
         let store = mem_store();
-        store.upsert_oidc_user("bob", None, &v(&["viewer"])).unwrap();
+        store
+            .upsert_oidc_user("bob", None, &v(&["viewer"]))
+            .unwrap();
         store.set_tenants("bob", &v(&["old-project"])).unwrap();
         store
             .refresh_oidc_user("bob", Some("Bob"), &v(&["editor"]), Some("cloud-project"))
