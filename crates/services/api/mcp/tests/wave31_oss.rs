@@ -55,8 +55,11 @@ impl McpClient {
         #[cfg(windows)]
         exe.set_extension("exe");
         assert!(exe.exists(), "aikoql not built at {:?}", exe);
+        // A fresh install has no separately configured host embedding model.
         let mut child = Command::new(&exe)
             .arg(db)
+            .env("AIKOQL_MODEL_DIR", db.join("no-embedding-models"))
+            .env("AIKOQL_MODEL_AUTO_INSTALL", "0")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
