@@ -1,0 +1,8 @@
+{
+  "mode": "deployed isolated cloud pilot read-only smoke",
+  "writes": 0,
+  "recall_format_advertised": false,
+  "exact_get_version_advertised": false,
+  "synthetic_source_found": true,
+  "status": "passed"
+}

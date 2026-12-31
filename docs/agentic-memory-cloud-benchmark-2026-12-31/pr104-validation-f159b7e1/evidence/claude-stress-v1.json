@@ -1,0 +1,1641 @@
+{
+  "batches": [
+    {
+      "arm": "aikoql_checkpoint",
+      "batch": 0,
+      "cases": [
+        {
+          "answer_correct": true,
+          "case": "invoice-13",
+          "family": "supersession",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "invoice-13",
+            "sources": [
+              "invoice-13-beta"
+            ],
+            "status": "resolved",
+            "values": [
+              "cedar-3113"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "invoice-14",
+          "family": "as_of",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "invoice-14",
+            "sources": [
+              "invoice-14-alpha"
+            ],
+            "status": "resolved",
+            "values": [
+              "opal-3114"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "invoice-15",
+          "family": "two_source",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "invoice-15",
+            "sources": [
+              "invoice-15-handoff",
+              "invoice-15-registry"
+            ],
+            "status": "resolved",
+            "values": [
+              "finch-3115"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "invoice-16",
+          "family": "conflict",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "invoice-16",
+            "sources": [
+              "invoice-16-east",
+              "invoice-16-west"
+            ],
+            "status": "conflict",
+            "values": [
+              "opal-3116",
+              "cedar-3116"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "invoice-17",
+          "family": "abstention",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "invoice-17",
+            "sources": [],
+            "status": "unknown",
+            "values": []
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "invoice-18",
+          "family": "revision",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "invoice-18",
+            "sources": [
+              "invoice-18-rev2"
+            ],
+            "status": "resolved",
+            "values": [
+              "cedar-3118"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "release-19",
+          "family": "supersession",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "release-19",
+            "sources": [
+              "release-19-beta"
+            ],
+            "status": "resolved",
+            "values": [
+              "cedar-3119"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "release-20",
+          "family": "as_of",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "release-20",
+            "sources": [
+              "release-20-alpha"
+            ],
+            "status": "resolved",
+            "values": [
+              "opal-3120"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "release-21",
+          "family": "two_source",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "release-21",
+            "sources": [
+              "release-21-handoff",
+              "release-21-registry"
+            ],
+            "status": "resolved",
+            "values": [
+              "finch-3121"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "release-22",
+          "family": "conflict",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "release-22",
+            "sources": [
+              "release-22-east",
+              "release-22-west"
+            ],
+            "status": "conflict",
+            "values": [
+              "opal-3122",
+              "cedar-3122"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "release-23",
+          "family": "abstention",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "release-23",
+            "sources": [],
+            "status": "unknown",
+            "values": []
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "release-24",
+          "family": "revision",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "release-24",
+            "sources": [
+              "release-24-rev2"
+            ],
+            "status": "resolved",
+            "values": [
+              "cedar-3124"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        }
+      ],
+      "client": "antigravity",
+      "diagnostics": {
+        "provider_turns": 1,
+        "step_types": [
+          "user_input",
+          "system_message",
+          "agent_response"
+        ]
+      },
+      "elapsed_seconds": 7.17,
+      "exit": 0,
+      "failure": null,
+      "prompt_bytes": 22957,
+      "usage": {
+        "cache_read_tokens": 11421,
+        "input_tokens": 32055,
+        "output_tokens": 532,
+        "thinking_tokens": 0,
+        "total_tokens": 32587
+      }
+    },
+    {
+      "arm": "aikoql_recall",
+      "batch": 0,
+      "cases": [
+        {
+          "answer_correct": false,
+          "case": "invoice-13",
+          "family": "supersession",
+          "missing_answer": true,
+          "off_workstream_source": false,
+          "output": {},
+          "pass": false,
+          "sources_correct": false,
+          "stale_value": false
+        },
+        {
+          "answer_correct": false,
+          "case": "invoice-14",
+          "family": "as_of",
+          "missing_answer": true,
+          "off_workstream_source": false,
+          "output": {},
+          "pass": false,
+          "sources_correct": false,
+          "stale_value": false
+        },
+        {
+          "answer_correct": false,
+          "case": "invoice-15",
+          "family": "two_source",
+          "missing_answer": true,
+          "off_workstream_source": false,
+          "output": {},
+          "pass": false,
+          "sources_correct": false,
+          "stale_value": false
+        },
+        {
+          "answer_correct": false,
+          "case": "invoice-16",
+          "family": "conflict",
+          "missing_answer": true,
+          "off_workstream_source": false,
+          "output": {},
+          "pass": false,
+          "sources_correct": false,
+          "stale_value": false
+        },
+        {
+          "answer_correct": false,
+          "case": "invoice-17",
+          "family": "abstention",
+          "missing_answer": true,
+          "off_workstream_source": false,
+          "output": {},
+          "pass": false,
+          "sources_correct": false,
+          "stale_value": false
+        },
+        {
+          "answer_correct": false,
+          "case": "invoice-18",
+          "family": "revision",
+          "missing_answer": true,
+          "off_workstream_source": false,
+          "output": {},
+          "pass": false,
+          "sources_correct": false,
+          "stale_value": false
+        },
+        {
+          "answer_correct": false,
+          "case": "release-19",
+          "family": "supersession",
+          "missing_answer": true,
+          "off_workstream_source": false,
+          "output": {},
+          "pass": false,
+          "sources_correct": false,
+          "stale_value": false
+        },
+        {
+          "answer_correct": false,
+          "case": "release-20",
+          "family": "as_of",
+          "missing_answer": true,
+          "off_workstream_source": false,
+          "output": {},
+          "pass": false,
+          "sources_correct": false,
+          "stale_value": false
+        },
+        {
+          "answer_correct": false,
+          "case": "release-21",
+          "family": "two_source",
+          "missing_answer": true,
+          "off_workstream_source": false,
+          "output": {},
+          "pass": false,
+          "sources_correct": false,
+          "stale_value": false
+        },
+        {
+          "answer_correct": false,
+          "case": "release-22",
+          "family": "conflict",
+          "missing_answer": true,
+          "off_workstream_source": false,
+          "output": {},
+          "pass": false,
+          "sources_correct": false,
+          "stale_value": false
+        },
+        {
+          "answer_correct": false,
+          "case": "release-23",
+          "family": "abstention",
+          "missing_answer": true,
+          "off_workstream_source": false,
+          "output": {},
+          "pass": false,
+          "sources_correct": false,
+          "stale_value": false
+        },
+        {
+          "answer_correct": false,
+          "case": "release-24",
+          "family": "revision",
+          "missing_answer": true,
+          "off_workstream_source": false,
+          "output": {},
+          "pass": false,
+          "sources_correct": false,
+          "stale_value": false
+        }
+      ],
+      "client": "antigravity",
+      "diagnostics": {
+        "provider_turns": 1,
+        "step_types": [
+          "user_input",
+          "system_message",
+          "agent_response"
+        ]
+      },
+      "elapsed_seconds": 9.712,
+      "exit": 0,
+      "failure": null,
+      "prompt_bytes": 11221,
+      "usage": {
+        "cache_read_tokens": 11421,
+        "input_tokens": 28975,
+        "output_tokens": 1095,
+        "thinking_tokens": 0,
+        "total_tokens": 30070
+      }
+    },
+    {
+      "arm": "postgres_fts",
+      "batch": 0,
+      "cases": [
+        {
+          "answer_correct": true,
+          "case": "invoice-13",
+          "family": "supersession",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "invoice-13",
+            "sources": [
+              "invoice-13-beta"
+            ],
+            "status": "resolved",
+            "values": [
+              "cedar-3113"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "invoice-14",
+          "family": "as_of",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "invoice-14",
+            "sources": [
+              "invoice-14-alpha"
+            ],
+            "status": "resolved",
+            "values": [
+              "opal-3114"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "invoice-15",
+          "family": "two_source",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "invoice-15",
+            "sources": [
+              "invoice-15-handoff",
+              "invoice-15-registry"
+            ],
+            "status": "resolved",
+            "values": [
+              "finch-3115"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "invoice-16",
+          "family": "conflict",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "invoice-16",
+            "sources": [
+              "invoice-16-east",
+              "invoice-16-west"
+            ],
+            "status": "conflict",
+            "values": [
+              "opal-3116",
+              "cedar-3116"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "invoice-17",
+          "family": "abstention",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "invoice-17",
+            "sources": [],
+            "status": "unknown",
+            "values": []
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "invoice-18",
+          "family": "revision",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "invoice-18",
+            "sources": [
+              "invoice-18-rev2"
+            ],
+            "status": "resolved",
+            "values": [
+              "cedar-3118"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "release-19",
+          "family": "supersession",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "release-19",
+            "sources": [
+              "release-19-beta"
+            ],
+            "status": "resolved",
+            "values": [
+              "cedar-3119"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "release-20",
+          "family": "as_of",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "release-20",
+            "sources": [
+              "release-20-alpha"
+            ],
+            "status": "resolved",
+            "values": [
+              "opal-3120"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "release-21",
+          "family": "two_source",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "release-21",
+            "sources": [
+              "release-21-handoff",
+              "release-21-registry"
+            ],
+            "status": "resolved",
+            "values": [
+              "finch-3121"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "release-22",
+          "family": "conflict",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "release-22",
+            "sources": [
+              "release-22-east",
+              "release-22-west"
+            ],
+            "status": "conflict",
+            "values": [
+              "opal-3122",
+              "cedar-3122"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "release-23",
+          "family": "abstention",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "release-23",
+            "sources": [],
+            "status": "unknown",
+            "values": []
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "release-24",
+          "family": "revision",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "release-24",
+            "sources": [
+              "release-24-rev2"
+            ],
+            "status": "resolved",
+            "values": [
+              "cedar-3124"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        }
+      ],
+      "client": "antigravity",
+      "diagnostics": {
+        "provider_turns": 1,
+        "step_types": [
+          "user_input",
+          "system_message",
+          "agent_response"
+        ]
+      },
+      "elapsed_seconds": 7.573,
+      "exit": 0,
+      "failure": null,
+      "prompt_bytes": 11097,
+      "usage": {
+        "cache_read_tokens": 11421,
+        "input_tokens": 28963,
+        "output_tokens": 532,
+        "thinking_tokens": 0,
+        "total_tokens": 29495
+      }
+    },
+    {
+      "arm": "postgres_checkpoint",
+      "batch": 0,
+      "cases": [
+        {
+          "answer_correct": true,
+          "case": "invoice-13",
+          "family": "supersession",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "invoice-13",
+            "sources": [
+              "invoice-13-beta"
+            ],
+            "status": "resolved",
+            "values": [
+              "cedar-3113"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "invoice-14",
+          "family": "as_of",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "invoice-14",
+            "sources": [
+              "invoice-14-alpha"
+            ],
+            "status": "resolved",
+            "values": [
+              "opal-3114"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "invoice-15",
+          "family": "two_source",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "invoice-15",
+            "sources": [
+              "invoice-15-handoff",
+              "invoice-15-registry"
+            ],
+            "status": "resolved",
+            "values": [
+              "finch-3115"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "invoice-16",
+          "family": "conflict",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "invoice-16",
+            "sources": [
+              "invoice-16-east",
+              "invoice-16-west"
+            ],
+            "status": "conflict",
+            "values": [
+              "opal-3116",
+              "cedar-3116"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "invoice-17",
+          "family": "abstention",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "invoice-17",
+            "sources": [],
+            "status": "unknown",
+            "values": []
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "invoice-18",
+          "family": "revision",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "invoice-18",
+            "sources": [
+              "invoice-18-rev2"
+            ],
+            "status": "resolved",
+            "values": [
+              "cedar-3118"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "release-19",
+          "family": "supersession",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "release-19",
+            "sources": [
+              "release-19-beta"
+            ],
+            "status": "resolved",
+            "values": [
+              "cedar-3119"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "release-20",
+          "family": "as_of",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "release-20",
+            "sources": [
+              "release-20-alpha"
+            ],
+            "status": "resolved",
+            "values": [
+              "opal-3120"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "release-21",
+          "family": "two_source",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "release-21",
+            "sources": [
+              "release-21-handoff",
+              "release-21-registry"
+            ],
+            "status": "resolved",
+            "values": [
+              "finch-3121"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "release-22",
+          "family": "conflict",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "release-22",
+            "sources": [
+              "release-22-east",
+              "release-22-west"
+            ],
+            "status": "conflict",
+            "values": [
+              "opal-3122",
+              "cedar-3122"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "release-23",
+          "family": "abstention",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "release-23",
+            "sources": [],
+            "status": "unknown",
+            "values": []
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "release-24",
+          "family": "revision",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "release-24",
+            "sources": [
+              "release-24-rev2"
+            ],
+            "status": "resolved",
+            "values": [
+              "cedar-3124"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        }
+      ],
+      "client": "antigravity",
+      "diagnostics": {
+        "provider_turns": 1,
+        "step_types": [
+          "user_input",
+          "system_message",
+          "agent_response"
+        ]
+      },
+      "elapsed_seconds": 7.448,
+      "exit": 0,
+      "failure": null,
+      "prompt_bytes": 22957,
+      "usage": {
+        "cache_read_tokens": 11421,
+        "input_tokens": 32066,
+        "output_tokens": 532,
+        "thinking_tokens": 0,
+        "total_tokens": 32598
+      }
+    }
+  ],
+  "dataset_sha256": "4f3f9803c4169b0c1c3706a46c377b98ef1d232ee872c5dec8f243813a9d6f43",
+  "models": {
+    "antigravity": "claude-sonnet-5-5-low"
+  },
+  "postgres_version": "16.16",
+  "systems": {
+    "aikoql": {
+      "preparation": {
+        "seed_seconds": 0.768,
+        "sources": 144
+      },
+      "retrieval": {
+        "invoice-13": {
+          "checkpoint_bytes": 1784,
+          "checkpoint_seconds": 0.0094,
+          "recall_seconds": 0.0099,
+          "recall_token_estimate": 701,
+          "recall_truncated": true,
+          "required_sources_found": [
+            "invoice-13-beta"
+          ],
+          "retrieved_sources": [
+            "invoice-13-alpha",
+            "invoice-13-index-1",
+            "invoice-13-draft",
+            "invoice-13-beta"
+          ]
+        },
+        "invoice-14": {
+          "checkpoint_bytes": 1673,
+          "checkpoint_seconds": 0.0013,
+          "recall_seconds": 0.0026,
+          "recall_token_estimate": 696,
+          "recall_truncated": true,
+          "required_sources_found": [],
+          "retrieved_sources": [
+            "invoice-14-index-1",
+            "invoice-14-gamma",
+            "invoice-14-beta",
+            "invoice-14-monitor"
+          ]
+        },
+        "invoice-15": {
+          "checkpoint_bytes": 1823,
+          "checkpoint_seconds": 0.0012,
+          "recall_seconds": 0.0028,
+          "recall_token_estimate": 699,
+          "recall_truncated": true,
+          "required_sources_found": [
+            "invoice-15-handoff",
+            "invoice-15-registry"
+          ],
+          "retrieved_sources": [
+            "invoice-15-index-1",
+            "invoice-15-handoff",
+            "invoice-15-registry",
+            "invoice-15-legacy"
+          ]
+        },
+        "invoice-16": {
+          "checkpoint_bytes": 1938,
+          "checkpoint_seconds": 0.0013,
+          "recall_seconds": 0.0027,
+          "recall_token_estimate": 690,
+          "recall_truncated": true,
+          "required_sources_found": [
+            "invoice-16-east",
+            "invoice-16-west"
+          ],
+          "retrieved_sources": [
+            "invoice-16-index-1",
+            "invoice-16-east",
+            "invoice-16-west",
+            "invoice-16-review"
+          ]
+        },
+        "invoice-17": {
+          "checkpoint_bytes": 1496,
+          "checkpoint_seconds": 0.001,
+          "recall_seconds": 0.0025,
+          "recall_token_estimate": 679,
+          "recall_truncated": true,
+          "required_sources_found": [],
+          "retrieved_sources": [
+            "invoice-17-index-1",
+            "invoice-17-neighbor",
+            "invoice-17-withdraw",
+            "invoice-17-initial"
+          ]
+        },
+        "invoice-18": {
+          "checkpoint_bytes": 1733,
+          "checkpoint_seconds": 0.0011,
+          "recall_seconds": 0.0025,
+          "recall_token_estimate": 674,
+          "recall_truncated": true,
+          "required_sources_found": [
+            "invoice-18-rev2"
+          ],
+          "retrieved_sources": [
+            "invoice-18-index-1",
+            "invoice-18-rev1",
+            "invoice-18-rev2",
+            "invoice-18-latest"
+          ]
+        },
+        "release-19": {
+          "checkpoint_bytes": 1784,
+          "checkpoint_seconds": 0.0012,
+          "recall_seconds": 0.0027,
+          "recall_token_estimate": 701,
+          "recall_truncated": true,
+          "required_sources_found": [
+            "release-19-beta"
+          ],
+          "retrieved_sources": [
+            "release-19-alpha",
+            "release-19-index-1",
+            "release-19-draft",
+            "release-19-beta"
+          ]
+        },
+        "release-20": {
+          "checkpoint_bytes": 1673,
+          "checkpoint_seconds": 0.0011,
+          "recall_seconds": 0.0025,
+          "recall_token_estimate": 696,
+          "recall_truncated": true,
+          "required_sources_found": [],
+          "retrieved_sources": [
+            "release-20-index-1",
+            "release-20-gamma",
+            "release-20-beta",
+            "release-20-monitor"
+          ]
+        },
+        "release-21": {
+          "checkpoint_bytes": 1823,
+          "checkpoint_seconds": 0.0011,
+          "recall_seconds": 0.0057,
+          "recall_token_estimate": 699,
+          "recall_truncated": true,
+          "required_sources_found": [
+            "release-21-handoff",
+            "release-21-registry"
+          ],
+          "retrieved_sources": [
+            "release-21-index-1",
+            "release-21-handoff",
+            "release-21-registry",
+            "release-21-legacy"
+          ]
+        },
+        "release-22": {
+          "checkpoint_bytes": 1938,
+          "checkpoint_seconds": 0.0012,
+          "recall_seconds": 0.0047,
+          "recall_token_estimate": 690,
+          "recall_truncated": true,
+          "required_sources_found": [
+            "release-22-east",
+            "release-22-west"
+          ],
+          "retrieved_sources": [
+            "release-22-index-1",
+            "release-22-review",
+            "release-22-east",
+            "release-22-west"
+          ]
+        },
+        "release-23": {
+          "checkpoint_bytes": 1496,
+          "checkpoint_seconds": 0.001,
+          "recall_seconds": 0.0038,
+          "recall_token_estimate": 679,
+          "recall_truncated": true,
+          "required_sources_found": [],
+          "retrieved_sources": [
+            "release-23-index-1",
+            "release-23-neighbor",
+            "release-23-withdraw",
+            "release-23-initial"
+          ]
+        },
+        "release-24": {
+          "checkpoint_bytes": 1733,
+          "checkpoint_seconds": 0.0011,
+          "recall_seconds": 0.0043,
+          "recall_token_estimate": 674,
+          "recall_truncated": true,
+          "required_sources_found": [
+            "release-24-rev2"
+          ],
+          "retrieved_sources": [
+            "release-24-index-1",
+            "release-24-rev1",
+            "release-24-rev2",
+            "release-24-latest"
+          ]
+        }
+      }
+    },
+    "postgres": {
+      "preparation": {
+        "seed_seconds_adapter": 0.493,
+        "sources": 144
+      },
+      "retrieval": {
+        "invoice-13": {
+          "checkpoint_prompt_bytes": 1784,
+          "checkpoint_seconds_adapter": 0.0362,
+          "recall_prompt_bytes": 800,
+          "recall_seconds_adapter": 0.0401,
+          "required_sources_found": [
+            "invoice-13-beta"
+          ],
+          "retrieved_sources": [
+            "invoice-13-index-1",
+            "invoice-13-alpha",
+            "invoice-13-beta",
+            "invoice-13-draft"
+          ]
+        },
+        "invoice-14": {
+          "checkpoint_prompt_bytes": 1673,
+          "checkpoint_seconds_adapter": 0.0357,
+          "recall_prompt_bytes": 754,
+          "recall_seconds_adapter": 0.0399,
+          "required_sources_found": [
+            "invoice-14-alpha"
+          ],
+          "retrieved_sources": [
+            "invoice-14-index-1",
+            "invoice-14-beta",
+            "invoice-14-gamma",
+            "invoice-14-alpha"
+          ]
+        },
+        "invoice-15": {
+          "checkpoint_prompt_bytes": 1823,
+          "checkpoint_seconds_adapter": 0.0355,
+          "recall_prompt_bytes": 783,
+          "recall_seconds_adapter": 0.0397,
+          "required_sources_found": [
+            "invoice-15-handoff",
+            "invoice-15-registry"
+          ],
+          "retrieved_sources": [
+            "invoice-15-index-1",
+            "invoice-15-handoff",
+            "invoice-15-registry",
+            "invoice-15-legacy"
+          ]
+        },
+        "invoice-16": {
+          "checkpoint_prompt_bytes": 1938,
+          "checkpoint_seconds_adapter": 0.0374,
+          "recall_prompt_bytes": 736,
+          "recall_seconds_adapter": 0.0403,
+          "required_sources_found": [
+            "invoice-16-east",
+            "invoice-16-west"
+          ],
+          "retrieved_sources": [
+            "invoice-16-index-1",
+            "invoice-16-east",
+            "invoice-16-west",
+            "invoice-16-review"
+          ]
+        },
+        "invoice-17": {
+          "checkpoint_prompt_bytes": 1496,
+          "checkpoint_seconds_adapter": 0.0372,
+          "recall_prompt_bytes": 741,
+          "recall_seconds_adapter": 0.0381,
+          "required_sources_found": [],
+          "retrieved_sources": [
+            "invoice-17-index-1",
+            "invoice-17-initial",
+            "invoice-17-neighbor",
+            "invoice-17-withdraw"
+          ]
+        },
+        "invoice-18": {
+          "checkpoint_prompt_bytes": 1733,
+          "checkpoint_seconds_adapter": 0.0347,
+          "recall_prompt_bytes": 703,
+          "recall_seconds_adapter": 0.0382,
+          "required_sources_found": [
+            "invoice-18-rev2"
+          ],
+          "retrieved_sources": [
+            "invoice-18-index-1",
+            "invoice-18-rev2",
+            "invoice-18-rev1",
+            "invoice-18-latest"
+          ]
+        },
+        "release-19": {
+          "checkpoint_prompt_bytes": 1784,
+          "checkpoint_seconds_adapter": 0.037,
+          "recall_prompt_bytes": 800,
+          "recall_seconds_adapter": 0.0398,
+          "required_sources_found": [
+            "release-19-beta"
+          ],
+          "retrieved_sources": [
+            "release-19-index-1",
+            "release-19-alpha",
+            "release-19-beta",
+            "release-19-draft"
+          ]
+        },
+        "release-20": {
+          "checkpoint_prompt_bytes": 1673,
+          "checkpoint_seconds_adapter": 0.0344,
+          "recall_prompt_bytes": 754,
+          "recall_seconds_adapter": 0.0377,
+          "required_sources_found": [
+            "release-20-alpha"
+          ],
+          "retrieved_sources": [
+            "release-20-index-1",
+            "release-20-beta",
+            "release-20-gamma",
+            "release-20-alpha"
+          ]
+        },
+        "release-21": {
+          "checkpoint_prompt_bytes": 1823,
+          "checkpoint_seconds_adapter": 0.034,
+          "recall_prompt_bytes": 783,
+          "recall_seconds_adapter": 0.0378,
+          "required_sources_found": [
+            "release-21-handoff",
+            "release-21-registry"
+          ],
+          "retrieved_sources": [
+            "release-21-index-1",
+            "release-21-handoff",
+            "release-21-registry",
+            "release-21-legacy"
+          ]
+        },
+        "release-22": {
+          "checkpoint_prompt_bytes": 1938,
+          "checkpoint_seconds_adapter": 0.0353,
+          "recall_prompt_bytes": 736,
+          "recall_seconds_adapter": 0.0379,
+          "required_sources_found": [
+            "release-22-east",
+            "release-22-west"
+          ],
+          "retrieved_sources": [
+            "release-22-index-1",
+            "release-22-east",
+            "release-22-west",
+            "release-22-review"
+          ]
+        },
+        "release-23": {
+          "checkpoint_prompt_bytes": 1496,
+          "checkpoint_seconds_adapter": 0.0379,
+          "recall_prompt_bytes": 741,
+          "recall_seconds_adapter": 0.0393,
+          "required_sources_found": [],
+          "retrieved_sources": [
+            "release-23-index-1",
+            "release-23-initial",
+            "release-23-neighbor",
+            "release-23-withdraw"
+          ]
+        },
+        "release-24": {
+          "checkpoint_prompt_bytes": 1733,
+          "checkpoint_seconds_adapter": 0.034,
+          "recall_prompt_bytes": 703,
+          "recall_seconds_adapter": 0.0374,
+          "required_sources_found": [
+            "release-24-rev2"
+          ],
+          "retrieved_sources": [
+            "release-24-index-1",
+            "release-24-rev2",
+            "release-24-rev1",
+            "release-24-latest"
+          ]
+        }
+      }
+    }
+  },
+  "totals": {
+    "antigravity": {
+      "aikoql_checkpoint": {
+        "answer_correct": 12,
+        "batches": 1,
+        "cases": 12,
+        "codex_uncached_input": null,
+        "families": {
+          "abstention": {
+            "answer_correct": 2,
+            "missing_answer": 0,
+            "n": 2,
+            "off_workstream_source": 0,
+            "pass": 2,
+            "sources_correct": 2,
+            "stale_value": 0
+          },
+          "as_of": {
+            "answer_correct": 2,
+            "missing_answer": 0,
+            "n": 2,
+            "off_workstream_source": 0,
+            "pass": 2,
+            "sources_correct": 2,
+            "stale_value": 0
+          },
+          "conflict": {
+            "answer_correct": 2,
+            "missing_answer": 0,
+            "n": 2,
+            "off_workstream_source": 0,
+            "pass": 2,
+            "sources_correct": 2,
+            "stale_value": 0
+          },
+          "revision": {
+            "answer_correct": 2,
+            "missing_answer": 0,
+            "n": 2,
+            "off_workstream_source": 0,
+            "pass": 2,
+            "sources_correct": 2,
+            "stale_value": 0
+          },
+          "supersession": {
+            "answer_correct": 2,
+            "missing_answer": 0,
+            "n": 2,
+            "off_workstream_source": 0,
+            "pass": 2,
+            "sources_correct": 2,
+            "stale_value": 0
+          },
+          "two_source": {
+            "answer_correct": 2,
+            "missing_answer": 0,
+            "n": 2,
+            "off_workstream_source": 0,
+            "pass": 2,
+            "sources_correct": 2,
+            "stale_value": 0
+          }
+        },
+        "measured_batches": 1,
+        "median_batch_seconds": 7.17,
+        "missing_answers": 0,
+        "off_workstream_sources": 0,
+        "output_tokens": 532,
+        "p95_batch_seconds": 7.17,
+        "reported_cache_reads": 11421,
+        "reported_input_tokens": 32055,
+        "sources_correct": 12,
+        "stale_values": 0,
+        "strict_correct": 12
+      },
+      "aikoql_recall": {
+        "answer_correct": 0,
+        "batches": 1,
+        "cases": 12,
+        "codex_uncached_input": null,
+        "families": {
+          "abstention": {
+            "answer_correct": 0,
+            "missing_answer": 2,
+            "n": 2,
+            "off_workstream_source": 0,
+            "pass": 0,
+            "sources_correct": 0,
+            "stale_value": 0
+          },
+          "as_of": {
+            "answer_correct": 0,
+            "missing_answer": 2,
+            "n": 2,
+            "off_workstream_source": 0,
+            "pass": 0,
+            "sources_correct": 0,
+            "stale_value": 0
+          },
+          "conflict": {
+            "answer_correct": 0,
+            "missing_answer": 2,
+            "n": 2,
+            "off_workstream_source": 0,
+            "pass": 0,
+            "sources_correct": 0,
+            "stale_value": 0
+          },
+          "revision": {
+            "answer_correct": 0,
+            "missing_answer": 2,
+            "n": 2,
+            "off_workstream_source": 0,
+            "pass": 0,
+            "sources_correct": 0,
+            "stale_value": 0
+          },
+          "supersession": {
+            "answer_correct": 0,
+            "missing_answer": 2,
+            "n": 2,
+            "off_workstream_source": 0,
+            "pass": 0,
+            "sources_correct": 0,
+            "stale_value": 0
+          },
+          "two_source": {
+            "answer_correct": 0,
+            "missing_answer": 2,
+            "n": 2,
+            "off_workstream_source": 0,
+            "pass": 0,
+            "sources_correct": 0,
+            "stale_value": 0
+          }
+        },
+        "measured_batches": 1,
+        "median_batch_seconds": 9.712,
+        "missing_answers": 12,
+        "off_workstream_sources": 0,
+        "output_tokens": 1095,
+        "p95_batch_seconds": 9.712,
+        "reported_cache_reads": 11421,
+        "reported_input_tokens": 28975,
+        "sources_correct": 0,
+        "stale_values": 0,
+        "strict_correct": 0
+      },
+      "postgres_checkpoint": {
+        "answer_correct": 12,
+        "batches": 1,
+        "cases": 12,
+        "codex_uncached_input": null,
+        "families": {
+          "abstention": {
+            "answer_correct": 2,
+            "missing_answer": 0,
+            "n": 2,
+            "off_workstream_source": 0,
+            "pass": 2,
+            "sources_correct": 2,
+            "stale_value": 0
+          },
+          "as_of": {
+            "answer_correct": 2,
+            "missing_answer": 0,
+            "n": 2,
+            "off_workstream_source": 0,
+            "pass": 2,
+            "sources_correct": 2,
+            "stale_value": 0
+          },
+          "conflict": {
+            "answer_correct": 2,
+            "missing_answer": 0,
+            "n": 2,
+            "off_workstream_source": 0,
+            "pass": 2,
+            "sources_correct": 2,
+            "stale_value": 0
+          },
+          "revision": {
+            "answer_correct": 2,
+            "missing_answer": 0,
+            "n": 2,
+            "off_workstream_source": 0,
+            "pass": 2,
+            "sources_correct": 2,
+            "stale_value": 0
+          },
+          "supersession": {
+            "answer_correct": 2,
+            "missing_answer": 0,
+            "n": 2,
+            "off_workstream_source": 0,
+            "pass": 2,
+            "sources_correct": 2,
+            "stale_value": 0
+          },
+          "two_source": {
+            "answer_correct": 2,
+            "missing_answer": 0,
+            "n": 2,
+            "off_workstream_source": 0,
+            "pass": 2,
+            "sources_correct": 2,
+            "stale_value": 0
+          }
+        },
+        "measured_batches": 1,
+        "median_batch_seconds": 7.448,
+        "missing_answers": 0,
+        "off_workstream_sources": 0,
+        "output_tokens": 532,
+        "p95_batch_seconds": 7.448,
+        "reported_cache_reads": 11421,
+        "reported_input_tokens": 32066,
+        "sources_correct": 12,
+        "stale_values": 0,
+        "strict_correct": 12
+      },
+      "postgres_fts": {
+        "answer_correct": 12,
+        "batches": 1,
+        "cases": 12,
+        "codex_uncached_input": null,
+        "families": {
+          "abstention": {
+            "answer_correct": 2,
+            "missing_answer": 0,
+            "n": 2,
+            "off_workstream_source": 0,
+            "pass": 2,
+            "sources_correct": 2,
+            "stale_value": 0
+          },
+          "as_of": {
+            "answer_correct": 2,
+            "missing_answer": 0,
+            "n": 2,
+            "off_workstream_source": 0,
+            "pass": 2,
+            "sources_correct": 2,
+            "stale_value": 0
+          },
+          "conflict": {
+            "answer_correct": 2,
+            "missing_answer": 0,
+            "n": 2,
+            "off_workstream_source": 0,
+            "pass": 2,
+            "sources_correct": 2,
+            "stale_value": 0
+          },
+          "revision": {
+            "answer_correct": 2,
+            "missing_answer": 0,
+            "n": 2,
+            "off_workstream_source": 0,
+            "pass": 2,
+            "sources_correct": 2,
+            "stale_value": 0
+          },
+          "supersession": {
+            "answer_correct": 2,
+            "missing_answer": 0,
+            "n": 2,
+            "off_workstream_source": 0,
+            "pass": 2,
+            "sources_correct": 2,
+            "stale_value": 0
+          },
+          "two_source": {
+            "answer_correct": 2,
+            "missing_answer": 0,
+            "n": 2,
+            "off_workstream_source": 0,
+            "pass": 2,
+            "sources_correct": 2,
+            "stale_value": 0
+          }
+        },
+        "measured_batches": 1,
+        "median_batch_seconds": 7.573,
+        "missing_answers": 0,
+        "off_workstream_sources": 0,
+        "output_tokens": 532,
+        "p95_batch_seconds": 7.573,
+        "reported_cache_reads": 11421,
+        "reported_input_tokens": 28963,
+        "sources_correct": 12,
+        "stale_values": 0,
+        "strict_correct": 12
+      }
+    }
+  }
+}

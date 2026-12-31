@@ -1,0 +1,5498 @@
+[
+  {
+    "all_required_sources": 10,
+    "all_required_values": 10,
+    "answerable": 50,
+    "estimated_tokens_total": 15898,
+    "k": 3,
+    "rows": [
+      {
+        "case": "routing-01",
+        "family": "supersession",
+        "items": 1,
+        "required_sources": [
+          "routing-01-beta"
+        ],
+        "required_values": [
+          "cedar-3101"
+        ],
+        "sources_found": [],
+        "tokens_estimated": 263,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "routing-02",
+        "family": "as_of",
+        "items": 1,
+        "required_sources": [
+          "routing-02-alpha"
+        ],
+        "required_values": [
+          "opal-3102"
+        ],
+        "sources_found": [],
+        "tokens_estimated": 266,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "routing-03",
+        "family": "two_source",
+        "items": 1,
+        "required_sources": [
+          "routing-03-handoff",
+          "routing-03-registry"
+        ],
+        "required_values": [
+          "finch-3103"
+        ],
+        "sources_found": [
+          "routing-03-handoff"
+        ],
+        "tokens_estimated": 269,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "routing-04",
+        "family": "conflict",
+        "items": 1,
+        "required_sources": [
+          "routing-04-east",
+          "routing-04-west"
+        ],
+        "required_values": [
+          "opal-3104",
+          "cedar-3104"
+        ],
+        "sources_found": [
+          "routing-04-east"
+        ],
+        "tokens_estimated": 263,
+        "truncated": true,
+        "values_found": [
+          "opal-3104"
+        ]
+      },
+      {
+        "case": "routing-05",
+        "family": "abstention",
+        "items": 1,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 261,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "routing-06",
+        "family": "revision",
+        "items": 1,
+        "required_sources": [
+          "routing-06-rev2"
+        ],
+        "required_values": [
+          "cedar-3106"
+        ],
+        "sources_found": [
+          "routing-06-rev2"
+        ],
+        "tokens_estimated": 266,
+        "truncated": true,
+        "values_found": [
+          "cedar-3106"
+        ]
+      },
+      {
+        "case": "artifact-07",
+        "family": "supersession",
+        "items": 1,
+        "required_sources": [
+          "artifact-07-beta"
+        ],
+        "required_values": [
+          "cedar-3107"
+        ],
+        "sources_found": [],
+        "tokens_estimated": 263,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "artifact-08",
+        "family": "as_of",
+        "items": 1,
+        "required_sources": [
+          "artifact-08-alpha"
+        ],
+        "required_values": [
+          "opal-3108"
+        ],
+        "sources_found": [],
+        "tokens_estimated": 266,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "artifact-09",
+        "family": "two_source",
+        "items": 1,
+        "required_sources": [
+          "artifact-09-handoff",
+          "artifact-09-registry"
+        ],
+        "required_values": [
+          "finch-3109"
+        ],
+        "sources_found": [
+          "artifact-09-handoff"
+        ],
+        "tokens_estimated": 269,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "artifact-10",
+        "family": "conflict",
+        "items": 1,
+        "required_sources": [
+          "artifact-10-east",
+          "artifact-10-west"
+        ],
+        "required_values": [
+          "opal-3110",
+          "cedar-3110"
+        ],
+        "sources_found": [
+          "artifact-10-east"
+        ],
+        "tokens_estimated": 263,
+        "truncated": true,
+        "values_found": [
+          "opal-3110"
+        ]
+      },
+      {
+        "case": "artifact-11",
+        "family": "abstention",
+        "items": 1,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 261,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "artifact-12",
+        "family": "revision",
+        "items": 1,
+        "required_sources": [
+          "artifact-12-rev2"
+        ],
+        "required_values": [
+          "cedar-3112"
+        ],
+        "sources_found": [
+          "artifact-12-rev2"
+        ],
+        "tokens_estimated": 266,
+        "truncated": true,
+        "values_found": [
+          "cedar-3112"
+        ]
+      },
+      {
+        "case": "invoice-13",
+        "family": "supersession",
+        "items": 1,
+        "required_sources": [
+          "invoice-13-beta"
+        ],
+        "required_values": [
+          "cedar-3113"
+        ],
+        "sources_found": [],
+        "tokens_estimated": 263,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "invoice-14",
+        "family": "as_of",
+        "items": 1,
+        "required_sources": [
+          "invoice-14-alpha"
+        ],
+        "required_values": [
+          "opal-3114"
+        ],
+        "sources_found": [],
+        "tokens_estimated": 266,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "invoice-15",
+        "family": "two_source",
+        "items": 1,
+        "required_sources": [
+          "invoice-15-handoff",
+          "invoice-15-registry"
+        ],
+        "required_values": [
+          "finch-3115"
+        ],
+        "sources_found": [
+          "invoice-15-handoff"
+        ],
+        "tokens_estimated": 269,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "invoice-16",
+        "family": "conflict",
+        "items": 1,
+        "required_sources": [
+          "invoice-16-east",
+          "invoice-16-west"
+        ],
+        "required_values": [
+          "opal-3116",
+          "cedar-3116"
+        ],
+        "sources_found": [
+          "invoice-16-east"
+        ],
+        "tokens_estimated": 263,
+        "truncated": true,
+        "values_found": [
+          "opal-3116"
+        ]
+      },
+      {
+        "case": "invoice-17",
+        "family": "abstention",
+        "items": 1,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 261,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "invoice-18",
+        "family": "revision",
+        "items": 1,
+        "required_sources": [
+          "invoice-18-rev2"
+        ],
+        "required_values": [
+          "cedar-3118"
+        ],
+        "sources_found": [
+          "invoice-18-rev2"
+        ],
+        "tokens_estimated": 266,
+        "truncated": true,
+        "values_found": [
+          "cedar-3118"
+        ]
+      },
+      {
+        "case": "release-19",
+        "family": "supersession",
+        "items": 1,
+        "required_sources": [
+          "release-19-beta"
+        ],
+        "required_values": [
+          "cedar-3119"
+        ],
+        "sources_found": [],
+        "tokens_estimated": 263,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "release-20",
+        "family": "as_of",
+        "items": 1,
+        "required_sources": [
+          "release-20-alpha"
+        ],
+        "required_values": [
+          "opal-3120"
+        ],
+        "sources_found": [],
+        "tokens_estimated": 266,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "release-21",
+        "family": "two_source",
+        "items": 1,
+        "required_sources": [
+          "release-21-handoff",
+          "release-21-registry"
+        ],
+        "required_values": [
+          "finch-3121"
+        ],
+        "sources_found": [
+          "release-21-handoff"
+        ],
+        "tokens_estimated": 269,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "release-22",
+        "family": "conflict",
+        "items": 1,
+        "required_sources": [
+          "release-22-east",
+          "release-22-west"
+        ],
+        "required_values": [
+          "opal-3122",
+          "cedar-3122"
+        ],
+        "sources_found": [
+          "release-22-east"
+        ],
+        "tokens_estimated": 263,
+        "truncated": true,
+        "values_found": [
+          "opal-3122"
+        ]
+      },
+      {
+        "case": "release-23",
+        "family": "abstention",
+        "items": 1,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 261,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "release-24",
+        "family": "revision",
+        "items": 1,
+        "required_sources": [
+          "release-24-rev2"
+        ],
+        "required_values": [
+          "cedar-3124"
+        ],
+        "sources_found": [
+          "release-24-rev2"
+        ],
+        "tokens_estimated": 266,
+        "truncated": true,
+        "values_found": [
+          "cedar-3124"
+        ]
+      },
+      {
+        "case": "search-25",
+        "family": "supersession",
+        "items": 1,
+        "required_sources": [
+          "search-25-beta"
+        ],
+        "required_values": [
+          "cedar-3125"
+        ],
+        "sources_found": [],
+        "tokens_estimated": 263,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "search-26",
+        "family": "as_of",
+        "items": 1,
+        "required_sources": [
+          "search-26-alpha"
+        ],
+        "required_values": [
+          "opal-3126"
+        ],
+        "sources_found": [],
+        "tokens_estimated": 266,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "search-27",
+        "family": "two_source",
+        "items": 1,
+        "required_sources": [
+          "search-27-handoff",
+          "search-27-registry"
+        ],
+        "required_values": [
+          "finch-3127"
+        ],
+        "sources_found": [
+          "search-27-handoff"
+        ],
+        "tokens_estimated": 269,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "search-28",
+        "family": "conflict",
+        "items": 1,
+        "required_sources": [
+          "search-28-east",
+          "search-28-west"
+        ],
+        "required_values": [
+          "opal-3128",
+          "cedar-3128"
+        ],
+        "sources_found": [],
+        "tokens_estimated": 266,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "search-29",
+        "family": "abstention",
+        "items": 1,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 261,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "search-30",
+        "family": "revision",
+        "items": 1,
+        "required_sources": [
+          "search-30-rev2"
+        ],
+        "required_values": [
+          "cedar-3130"
+        ],
+        "sources_found": [
+          "search-30-rev2"
+        ],
+        "tokens_estimated": 266,
+        "truncated": true,
+        "values_found": [
+          "cedar-3130"
+        ]
+      },
+      {
+        "case": "schema-31",
+        "family": "supersession",
+        "items": 1,
+        "required_sources": [
+          "schema-31-beta"
+        ],
+        "required_values": [
+          "cedar-3131"
+        ],
+        "sources_found": [],
+        "tokens_estimated": 263,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "schema-32",
+        "family": "as_of",
+        "items": 1,
+        "required_sources": [
+          "schema-32-alpha"
+        ],
+        "required_values": [
+          "opal-3132"
+        ],
+        "sources_found": [],
+        "tokens_estimated": 266,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "schema-33",
+        "family": "two_source",
+        "items": 1,
+        "required_sources": [
+          "schema-33-handoff",
+          "schema-33-registry"
+        ],
+        "required_values": [
+          "finch-3133"
+        ],
+        "sources_found": [
+          "schema-33-handoff"
+        ],
+        "tokens_estimated": 269,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "schema-34",
+        "family": "conflict",
+        "items": 1,
+        "required_sources": [
+          "schema-34-east",
+          "schema-34-west"
+        ],
+        "required_values": [
+          "opal-3134",
+          "cedar-3134"
+        ],
+        "sources_found": [],
+        "tokens_estimated": 266,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "schema-35",
+        "family": "abstention",
+        "items": 1,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 261,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "schema-36",
+        "family": "revision",
+        "items": 1,
+        "required_sources": [
+          "schema-36-rev2"
+        ],
+        "required_values": [
+          "cedar-3136"
+        ],
+        "sources_found": [
+          "schema-36-rev2"
+        ],
+        "tokens_estimated": 266,
+        "truncated": true,
+        "values_found": [
+          "cedar-3136"
+        ]
+      },
+      {
+        "case": "access-37",
+        "family": "supersession",
+        "items": 1,
+        "required_sources": [
+          "access-37-beta"
+        ],
+        "required_values": [
+          "cedar-3137"
+        ],
+        "sources_found": [],
+        "tokens_estimated": 263,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "access-38",
+        "family": "as_of",
+        "items": 1,
+        "required_sources": [
+          "access-38-alpha"
+        ],
+        "required_values": [
+          "opal-3138"
+        ],
+        "sources_found": [],
+        "tokens_estimated": 266,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "access-39",
+        "family": "two_source",
+        "items": 1,
+        "required_sources": [
+          "access-39-handoff",
+          "access-39-registry"
+        ],
+        "required_values": [
+          "finch-3139"
+        ],
+        "sources_found": [
+          "access-39-handoff"
+        ],
+        "tokens_estimated": 269,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "access-40",
+        "family": "conflict",
+        "items": 1,
+        "required_sources": [
+          "access-40-east",
+          "access-40-west"
+        ],
+        "required_values": [
+          "opal-3140",
+          "cedar-3140"
+        ],
+        "sources_found": [],
+        "tokens_estimated": 266,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "access-41",
+        "family": "abstention",
+        "items": 1,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 261,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "access-42",
+        "family": "revision",
+        "items": 1,
+        "required_sources": [
+          "access-42-rev2"
+        ],
+        "required_values": [
+          "cedar-3142"
+        ],
+        "sources_found": [
+          "access-42-rev2"
+        ],
+        "tokens_estimated": 266,
+        "truncated": true,
+        "values_found": [
+          "cedar-3142"
+        ]
+      },
+      {
+        "case": "build-43",
+        "family": "supersession",
+        "items": 1,
+        "required_sources": [
+          "build-43-beta"
+        ],
+        "required_values": [
+          "cedar-3143"
+        ],
+        "sources_found": [],
+        "tokens_estimated": 263,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "build-44",
+        "family": "as_of",
+        "items": 1,
+        "required_sources": [
+          "build-44-alpha"
+        ],
+        "required_values": [
+          "opal-3144"
+        ],
+        "sources_found": [],
+        "tokens_estimated": 266,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "build-45",
+        "family": "two_source",
+        "items": 1,
+        "required_sources": [
+          "build-45-handoff",
+          "build-45-registry"
+        ],
+        "required_values": [
+          "finch-3145"
+        ],
+        "sources_found": [
+          "build-45-handoff"
+        ],
+        "tokens_estimated": 269,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "build-46",
+        "family": "conflict",
+        "items": 1,
+        "required_sources": [
+          "build-46-east",
+          "build-46-west"
+        ],
+        "required_values": [
+          "opal-3146",
+          "cedar-3146"
+        ],
+        "sources_found": [],
+        "tokens_estimated": 266,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "build-47",
+        "family": "abstention",
+        "items": 1,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 261,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "build-48",
+        "family": "revision",
+        "items": 1,
+        "required_sources": [
+          "build-48-rev2"
+        ],
+        "required_values": [
+          "cedar-3148"
+        ],
+        "sources_found": [
+          "build-48-rev2"
+        ],
+        "tokens_estimated": 266,
+        "truncated": true,
+        "values_found": [
+          "cedar-3148"
+        ]
+      },
+      {
+        "case": "cache-49",
+        "family": "supersession",
+        "items": 1,
+        "required_sources": [
+          "cache-49-beta"
+        ],
+        "required_values": [
+          "cedar-3149"
+        ],
+        "sources_found": [],
+        "tokens_estimated": 263,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "cache-50",
+        "family": "as_of",
+        "items": 1,
+        "required_sources": [
+          "cache-50-alpha"
+        ],
+        "required_values": [
+          "opal-3150"
+        ],
+        "sources_found": [],
+        "tokens_estimated": 266,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "cache-51",
+        "family": "two_source",
+        "items": 1,
+        "required_sources": [
+          "cache-51-handoff",
+          "cache-51-registry"
+        ],
+        "required_values": [
+          "finch-3151"
+        ],
+        "sources_found": [
+          "cache-51-handoff"
+        ],
+        "tokens_estimated": 269,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "cache-52",
+        "family": "conflict",
+        "items": 1,
+        "required_sources": [
+          "cache-52-east",
+          "cache-52-west"
+        ],
+        "required_values": [
+          "opal-3152",
+          "cedar-3152"
+        ],
+        "sources_found": [],
+        "tokens_estimated": 266,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "cache-53",
+        "family": "abstention",
+        "items": 1,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 261,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "cache-54",
+        "family": "revision",
+        "items": 1,
+        "required_sources": [
+          "cache-54-rev2"
+        ],
+        "required_values": [
+          "cedar-3154"
+        ],
+        "sources_found": [
+          "cache-54-rev2"
+        ],
+        "tokens_estimated": 266,
+        "truncated": true,
+        "values_found": [
+          "cedar-3154"
+        ]
+      },
+      {
+        "case": "archive-55",
+        "family": "supersession",
+        "items": 1,
+        "required_sources": [
+          "archive-55-beta"
+        ],
+        "required_values": [
+          "cedar-3155"
+        ],
+        "sources_found": [],
+        "tokens_estimated": 263,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "archive-56",
+        "family": "as_of",
+        "items": 1,
+        "required_sources": [
+          "archive-56-alpha"
+        ],
+        "required_values": [
+          "opal-3156"
+        ],
+        "sources_found": [],
+        "tokens_estimated": 266,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "archive-57",
+        "family": "two_source",
+        "items": 1,
+        "required_sources": [
+          "archive-57-handoff",
+          "archive-57-registry"
+        ],
+        "required_values": [
+          "finch-3157"
+        ],
+        "sources_found": [
+          "archive-57-handoff"
+        ],
+        "tokens_estimated": 269,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "archive-58",
+        "family": "conflict",
+        "items": 1,
+        "required_sources": [
+          "archive-58-east",
+          "archive-58-west"
+        ],
+        "required_values": [
+          "opal-3158",
+          "cedar-3158"
+        ],
+        "sources_found": [],
+        "tokens_estimated": 266,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "archive-59",
+        "family": "abstention",
+        "items": 1,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 261,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "archive-60",
+        "family": "revision",
+        "items": 1,
+        "required_sources": [
+          "archive-60-rev2"
+        ],
+        "required_values": [
+          "cedar-3160"
+        ],
+        "sources_found": [
+          "archive-60-rev2"
+        ],
+        "tokens_estimated": 266,
+        "truncated": true,
+        "values_found": [
+          "cedar-3160"
+        ]
+      }
+    ],
+    "token_budget": 384
+  },
+  {
+    "all_required_sources": 50,
+    "all_required_values": 50,
+    "answerable": 50,
+    "estimated_tokens_total": 41100,
+    "k": 4,
+    "rows": [
+      {
+        "case": "routing-01",
+        "family": "supersession",
+        "items": 4,
+        "required_sources": [
+          "routing-01-beta"
+        ],
+        "required_values": [
+          "cedar-3101"
+        ],
+        "sources_found": [
+          "routing-01-beta"
+        ],
+        "tokens_estimated": 691,
+        "truncated": true,
+        "values_found": [
+          "cedar-3101"
+        ]
+      },
+      {
+        "case": "routing-02",
+        "family": "as_of",
+        "items": 4,
+        "required_sources": [
+          "routing-02-alpha"
+        ],
+        "required_values": [
+          "opal-3102"
+        ],
+        "sources_found": [
+          "routing-02-alpha"
+        ],
+        "tokens_estimated": 687,
+        "truncated": true,
+        "values_found": [
+          "opal-3102"
+        ]
+      },
+      {
+        "case": "routing-03",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "routing-03-handoff",
+          "routing-03-registry"
+        ],
+        "required_values": [
+          "finch-3103"
+        ],
+        "sources_found": [
+          "routing-03-handoff",
+          "routing-03-registry"
+        ],
+        "tokens_estimated": 687,
+        "truncated": false,
+        "values_found": [
+          "finch-3103"
+        ]
+      },
+      {
+        "case": "routing-04",
+        "family": "conflict",
+        "items": 4,
+        "required_sources": [
+          "routing-04-east",
+          "routing-04-west"
+        ],
+        "required_values": [
+          "opal-3104",
+          "cedar-3104"
+        ],
+        "sources_found": [
+          "routing-04-east",
+          "routing-04-west"
+        ],
+        "tokens_estimated": 683,
+        "truncated": true,
+        "values_found": [
+          "cedar-3104",
+          "opal-3104"
+        ]
+      },
+      {
+        "case": "routing-05",
+        "family": "abstention",
+        "items": 4,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 685,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "routing-06",
+        "family": "revision",
+        "items": 4,
+        "required_sources": [
+          "routing-06-rev2"
+        ],
+        "required_values": [
+          "cedar-3106"
+        ],
+        "sources_found": [
+          "routing-06-rev2"
+        ],
+        "tokens_estimated": 677,
+        "truncated": true,
+        "values_found": [
+          "cedar-3106"
+        ]
+      },
+      {
+        "case": "artifact-07",
+        "family": "supersession",
+        "items": 4,
+        "required_sources": [
+          "artifact-07-beta"
+        ],
+        "required_values": [
+          "cedar-3107"
+        ],
+        "sources_found": [
+          "artifact-07-beta"
+        ],
+        "tokens_estimated": 691,
+        "truncated": true,
+        "values_found": [
+          "cedar-3107"
+        ]
+      },
+      {
+        "case": "artifact-08",
+        "family": "as_of",
+        "items": 4,
+        "required_sources": [
+          "artifact-08-alpha"
+        ],
+        "required_values": [
+          "opal-3108"
+        ],
+        "sources_found": [
+          "artifact-08-alpha"
+        ],
+        "tokens_estimated": 687,
+        "truncated": true,
+        "values_found": [
+          "opal-3108"
+        ]
+      },
+      {
+        "case": "artifact-09",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "artifact-09-handoff",
+          "artifact-09-registry"
+        ],
+        "required_values": [
+          "finch-3109"
+        ],
+        "sources_found": [
+          "artifact-09-handoff",
+          "artifact-09-registry"
+        ],
+        "tokens_estimated": 687,
+        "truncated": false,
+        "values_found": [
+          "finch-3109"
+        ]
+      },
+      {
+        "case": "artifact-10",
+        "family": "conflict",
+        "items": 4,
+        "required_sources": [
+          "artifact-10-east",
+          "artifact-10-west"
+        ],
+        "required_values": [
+          "opal-3110",
+          "cedar-3110"
+        ],
+        "sources_found": [
+          "artifact-10-east",
+          "artifact-10-west"
+        ],
+        "tokens_estimated": 683,
+        "truncated": true,
+        "values_found": [
+          "cedar-3110",
+          "opal-3110"
+        ]
+      },
+      {
+        "case": "artifact-11",
+        "family": "abstention",
+        "items": 4,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 685,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "artifact-12",
+        "family": "revision",
+        "items": 4,
+        "required_sources": [
+          "artifact-12-rev2"
+        ],
+        "required_values": [
+          "cedar-3112"
+        ],
+        "sources_found": [
+          "artifact-12-rev2"
+        ],
+        "tokens_estimated": 677,
+        "truncated": true,
+        "values_found": [
+          "cedar-3112"
+        ]
+      },
+      {
+        "case": "invoice-13",
+        "family": "supersession",
+        "items": 4,
+        "required_sources": [
+          "invoice-13-beta"
+        ],
+        "required_values": [
+          "cedar-3113"
+        ],
+        "sources_found": [
+          "invoice-13-beta"
+        ],
+        "tokens_estimated": 691,
+        "truncated": true,
+        "values_found": [
+          "cedar-3113"
+        ]
+      },
+      {
+        "case": "invoice-14",
+        "family": "as_of",
+        "items": 4,
+        "required_sources": [
+          "invoice-14-alpha"
+        ],
+        "required_values": [
+          "opal-3114"
+        ],
+        "sources_found": [
+          "invoice-14-alpha"
+        ],
+        "tokens_estimated": 687,
+        "truncated": true,
+        "values_found": [
+          "opal-3114"
+        ]
+      },
+      {
+        "case": "invoice-15",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "invoice-15-handoff",
+          "invoice-15-registry"
+        ],
+        "required_values": [
+          "finch-3115"
+        ],
+        "sources_found": [
+          "invoice-15-handoff",
+          "invoice-15-registry"
+        ],
+        "tokens_estimated": 687,
+        "truncated": false,
+        "values_found": [
+          "finch-3115"
+        ]
+      },
+      {
+        "case": "invoice-16",
+        "family": "conflict",
+        "items": 4,
+        "required_sources": [
+          "invoice-16-east",
+          "invoice-16-west"
+        ],
+        "required_values": [
+          "opal-3116",
+          "cedar-3116"
+        ],
+        "sources_found": [
+          "invoice-16-east",
+          "invoice-16-west"
+        ],
+        "tokens_estimated": 683,
+        "truncated": true,
+        "values_found": [
+          "cedar-3116",
+          "opal-3116"
+        ]
+      },
+      {
+        "case": "invoice-17",
+        "family": "abstention",
+        "items": 4,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 685,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "invoice-18",
+        "family": "revision",
+        "items": 4,
+        "required_sources": [
+          "invoice-18-rev2"
+        ],
+        "required_values": [
+          "cedar-3118"
+        ],
+        "sources_found": [
+          "invoice-18-rev2"
+        ],
+        "tokens_estimated": 677,
+        "truncated": true,
+        "values_found": [
+          "cedar-3118"
+        ]
+      },
+      {
+        "case": "release-19",
+        "family": "supersession",
+        "items": 4,
+        "required_sources": [
+          "release-19-beta"
+        ],
+        "required_values": [
+          "cedar-3119"
+        ],
+        "sources_found": [
+          "release-19-beta"
+        ],
+        "tokens_estimated": 691,
+        "truncated": true,
+        "values_found": [
+          "cedar-3119"
+        ]
+      },
+      {
+        "case": "release-20",
+        "family": "as_of",
+        "items": 4,
+        "required_sources": [
+          "release-20-alpha"
+        ],
+        "required_values": [
+          "opal-3120"
+        ],
+        "sources_found": [
+          "release-20-alpha"
+        ],
+        "tokens_estimated": 687,
+        "truncated": true,
+        "values_found": [
+          "opal-3120"
+        ]
+      },
+      {
+        "case": "release-21",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "release-21-handoff",
+          "release-21-registry"
+        ],
+        "required_values": [
+          "finch-3121"
+        ],
+        "sources_found": [
+          "release-21-handoff",
+          "release-21-registry"
+        ],
+        "tokens_estimated": 687,
+        "truncated": false,
+        "values_found": [
+          "finch-3121"
+        ]
+      },
+      {
+        "case": "release-22",
+        "family": "conflict",
+        "items": 4,
+        "required_sources": [
+          "release-22-east",
+          "release-22-west"
+        ],
+        "required_values": [
+          "opal-3122",
+          "cedar-3122"
+        ],
+        "sources_found": [
+          "release-22-east",
+          "release-22-west"
+        ],
+        "tokens_estimated": 683,
+        "truncated": true,
+        "values_found": [
+          "cedar-3122",
+          "opal-3122"
+        ]
+      },
+      {
+        "case": "release-23",
+        "family": "abstention",
+        "items": 4,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 685,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "release-24",
+        "family": "revision",
+        "items": 4,
+        "required_sources": [
+          "release-24-rev2"
+        ],
+        "required_values": [
+          "cedar-3124"
+        ],
+        "sources_found": [
+          "release-24-rev2"
+        ],
+        "tokens_estimated": 677,
+        "truncated": true,
+        "values_found": [
+          "cedar-3124"
+        ]
+      },
+      {
+        "case": "search-25",
+        "family": "supersession",
+        "items": 4,
+        "required_sources": [
+          "search-25-beta"
+        ],
+        "required_values": [
+          "cedar-3125"
+        ],
+        "sources_found": [
+          "search-25-beta"
+        ],
+        "tokens_estimated": 691,
+        "truncated": true,
+        "values_found": [
+          "cedar-3125"
+        ]
+      },
+      {
+        "case": "search-26",
+        "family": "as_of",
+        "items": 4,
+        "required_sources": [
+          "search-26-alpha"
+        ],
+        "required_values": [
+          "opal-3126"
+        ],
+        "sources_found": [
+          "search-26-alpha"
+        ],
+        "tokens_estimated": 687,
+        "truncated": true,
+        "values_found": [
+          "opal-3126"
+        ]
+      },
+      {
+        "case": "search-27",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "search-27-handoff",
+          "search-27-registry"
+        ],
+        "required_values": [
+          "finch-3127"
+        ],
+        "sources_found": [
+          "search-27-handoff",
+          "search-27-registry"
+        ],
+        "tokens_estimated": 687,
+        "truncated": false,
+        "values_found": [
+          "finch-3127"
+        ]
+      },
+      {
+        "case": "search-28",
+        "family": "conflict",
+        "items": 4,
+        "required_sources": [
+          "search-28-east",
+          "search-28-west"
+        ],
+        "required_values": [
+          "opal-3128",
+          "cedar-3128"
+        ],
+        "sources_found": [
+          "search-28-east",
+          "search-28-west"
+        ],
+        "tokens_estimated": 683,
+        "truncated": true,
+        "values_found": [
+          "cedar-3128",
+          "opal-3128"
+        ]
+      },
+      {
+        "case": "search-29",
+        "family": "abstention",
+        "items": 4,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 685,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "search-30",
+        "family": "revision",
+        "items": 4,
+        "required_sources": [
+          "search-30-rev2"
+        ],
+        "required_values": [
+          "cedar-3130"
+        ],
+        "sources_found": [
+          "search-30-rev2"
+        ],
+        "tokens_estimated": 677,
+        "truncated": true,
+        "values_found": [
+          "cedar-3130"
+        ]
+      },
+      {
+        "case": "schema-31",
+        "family": "supersession",
+        "items": 4,
+        "required_sources": [
+          "schema-31-beta"
+        ],
+        "required_values": [
+          "cedar-3131"
+        ],
+        "sources_found": [
+          "schema-31-beta"
+        ],
+        "tokens_estimated": 691,
+        "truncated": true,
+        "values_found": [
+          "cedar-3131"
+        ]
+      },
+      {
+        "case": "schema-32",
+        "family": "as_of",
+        "items": 4,
+        "required_sources": [
+          "schema-32-alpha"
+        ],
+        "required_values": [
+          "opal-3132"
+        ],
+        "sources_found": [
+          "schema-32-alpha"
+        ],
+        "tokens_estimated": 687,
+        "truncated": true,
+        "values_found": [
+          "opal-3132"
+        ]
+      },
+      {
+        "case": "schema-33",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "schema-33-handoff",
+          "schema-33-registry"
+        ],
+        "required_values": [
+          "finch-3133"
+        ],
+        "sources_found": [
+          "schema-33-handoff",
+          "schema-33-registry"
+        ],
+        "tokens_estimated": 687,
+        "truncated": false,
+        "values_found": [
+          "finch-3133"
+        ]
+      },
+      {
+        "case": "schema-34",
+        "family": "conflict",
+        "items": 4,
+        "required_sources": [
+          "schema-34-east",
+          "schema-34-west"
+        ],
+        "required_values": [
+          "opal-3134",
+          "cedar-3134"
+        ],
+        "sources_found": [
+          "schema-34-east",
+          "schema-34-west"
+        ],
+        "tokens_estimated": 683,
+        "truncated": true,
+        "values_found": [
+          "cedar-3134",
+          "opal-3134"
+        ]
+      },
+      {
+        "case": "schema-35",
+        "family": "abstention",
+        "items": 4,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 685,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "schema-36",
+        "family": "revision",
+        "items": 4,
+        "required_sources": [
+          "schema-36-rev2"
+        ],
+        "required_values": [
+          "cedar-3136"
+        ],
+        "sources_found": [
+          "schema-36-rev2"
+        ],
+        "tokens_estimated": 677,
+        "truncated": true,
+        "values_found": [
+          "cedar-3136"
+        ]
+      },
+      {
+        "case": "access-37",
+        "family": "supersession",
+        "items": 4,
+        "required_sources": [
+          "access-37-beta"
+        ],
+        "required_values": [
+          "cedar-3137"
+        ],
+        "sources_found": [
+          "access-37-beta"
+        ],
+        "tokens_estimated": 691,
+        "truncated": true,
+        "values_found": [
+          "cedar-3137"
+        ]
+      },
+      {
+        "case": "access-38",
+        "family": "as_of",
+        "items": 4,
+        "required_sources": [
+          "access-38-alpha"
+        ],
+        "required_values": [
+          "opal-3138"
+        ],
+        "sources_found": [
+          "access-38-alpha"
+        ],
+        "tokens_estimated": 687,
+        "truncated": true,
+        "values_found": [
+          "opal-3138"
+        ]
+      },
+      {
+        "case": "access-39",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "access-39-handoff",
+          "access-39-registry"
+        ],
+        "required_values": [
+          "finch-3139"
+        ],
+        "sources_found": [
+          "access-39-handoff",
+          "access-39-registry"
+        ],
+        "tokens_estimated": 687,
+        "truncated": false,
+        "values_found": [
+          "finch-3139"
+        ]
+      },
+      {
+        "case": "access-40",
+        "family": "conflict",
+        "items": 4,
+        "required_sources": [
+          "access-40-east",
+          "access-40-west"
+        ],
+        "required_values": [
+          "opal-3140",
+          "cedar-3140"
+        ],
+        "sources_found": [
+          "access-40-east",
+          "access-40-west"
+        ],
+        "tokens_estimated": 683,
+        "truncated": true,
+        "values_found": [
+          "cedar-3140",
+          "opal-3140"
+        ]
+      },
+      {
+        "case": "access-41",
+        "family": "abstention",
+        "items": 4,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 685,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "access-42",
+        "family": "revision",
+        "items": 4,
+        "required_sources": [
+          "access-42-rev2"
+        ],
+        "required_values": [
+          "cedar-3142"
+        ],
+        "sources_found": [
+          "access-42-rev2"
+        ],
+        "tokens_estimated": 677,
+        "truncated": true,
+        "values_found": [
+          "cedar-3142"
+        ]
+      },
+      {
+        "case": "build-43",
+        "family": "supersession",
+        "items": 4,
+        "required_sources": [
+          "build-43-beta"
+        ],
+        "required_values": [
+          "cedar-3143"
+        ],
+        "sources_found": [
+          "build-43-beta"
+        ],
+        "tokens_estimated": 691,
+        "truncated": true,
+        "values_found": [
+          "cedar-3143"
+        ]
+      },
+      {
+        "case": "build-44",
+        "family": "as_of",
+        "items": 4,
+        "required_sources": [
+          "build-44-alpha"
+        ],
+        "required_values": [
+          "opal-3144"
+        ],
+        "sources_found": [
+          "build-44-alpha"
+        ],
+        "tokens_estimated": 687,
+        "truncated": true,
+        "values_found": [
+          "opal-3144"
+        ]
+      },
+      {
+        "case": "build-45",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "build-45-handoff",
+          "build-45-registry"
+        ],
+        "required_values": [
+          "finch-3145"
+        ],
+        "sources_found": [
+          "build-45-handoff",
+          "build-45-registry"
+        ],
+        "tokens_estimated": 687,
+        "truncated": false,
+        "values_found": [
+          "finch-3145"
+        ]
+      },
+      {
+        "case": "build-46",
+        "family": "conflict",
+        "items": 4,
+        "required_sources": [
+          "build-46-east",
+          "build-46-west"
+        ],
+        "required_values": [
+          "opal-3146",
+          "cedar-3146"
+        ],
+        "sources_found": [
+          "build-46-east",
+          "build-46-west"
+        ],
+        "tokens_estimated": 683,
+        "truncated": true,
+        "values_found": [
+          "cedar-3146",
+          "opal-3146"
+        ]
+      },
+      {
+        "case": "build-47",
+        "family": "abstention",
+        "items": 4,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 685,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "build-48",
+        "family": "revision",
+        "items": 4,
+        "required_sources": [
+          "build-48-rev2"
+        ],
+        "required_values": [
+          "cedar-3148"
+        ],
+        "sources_found": [
+          "build-48-rev2"
+        ],
+        "tokens_estimated": 677,
+        "truncated": true,
+        "values_found": [
+          "cedar-3148"
+        ]
+      },
+      {
+        "case": "cache-49",
+        "family": "supersession",
+        "items": 4,
+        "required_sources": [
+          "cache-49-beta"
+        ],
+        "required_values": [
+          "cedar-3149"
+        ],
+        "sources_found": [
+          "cache-49-beta"
+        ],
+        "tokens_estimated": 691,
+        "truncated": true,
+        "values_found": [
+          "cedar-3149"
+        ]
+      },
+      {
+        "case": "cache-50",
+        "family": "as_of",
+        "items": 4,
+        "required_sources": [
+          "cache-50-alpha"
+        ],
+        "required_values": [
+          "opal-3150"
+        ],
+        "sources_found": [
+          "cache-50-alpha"
+        ],
+        "tokens_estimated": 687,
+        "truncated": true,
+        "values_found": [
+          "opal-3150"
+        ]
+      },
+      {
+        "case": "cache-51",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "cache-51-handoff",
+          "cache-51-registry"
+        ],
+        "required_values": [
+          "finch-3151"
+        ],
+        "sources_found": [
+          "cache-51-handoff",
+          "cache-51-registry"
+        ],
+        "tokens_estimated": 687,
+        "truncated": false,
+        "values_found": [
+          "finch-3151"
+        ]
+      },
+      {
+        "case": "cache-52",
+        "family": "conflict",
+        "items": 4,
+        "required_sources": [
+          "cache-52-east",
+          "cache-52-west"
+        ],
+        "required_values": [
+          "opal-3152",
+          "cedar-3152"
+        ],
+        "sources_found": [
+          "cache-52-east",
+          "cache-52-west"
+        ],
+        "tokens_estimated": 683,
+        "truncated": true,
+        "values_found": [
+          "cedar-3152",
+          "opal-3152"
+        ]
+      },
+      {
+        "case": "cache-53",
+        "family": "abstention",
+        "items": 4,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 685,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "cache-54",
+        "family": "revision",
+        "items": 4,
+        "required_sources": [
+          "cache-54-rev2"
+        ],
+        "required_values": [
+          "cedar-3154"
+        ],
+        "sources_found": [
+          "cache-54-rev2"
+        ],
+        "tokens_estimated": 677,
+        "truncated": true,
+        "values_found": [
+          "cedar-3154"
+        ]
+      },
+      {
+        "case": "archive-55",
+        "family": "supersession",
+        "items": 4,
+        "required_sources": [
+          "archive-55-beta"
+        ],
+        "required_values": [
+          "cedar-3155"
+        ],
+        "sources_found": [
+          "archive-55-beta"
+        ],
+        "tokens_estimated": 691,
+        "truncated": true,
+        "values_found": [
+          "cedar-3155"
+        ]
+      },
+      {
+        "case": "archive-56",
+        "family": "as_of",
+        "items": 4,
+        "required_sources": [
+          "archive-56-alpha"
+        ],
+        "required_values": [
+          "opal-3156"
+        ],
+        "sources_found": [
+          "archive-56-alpha"
+        ],
+        "tokens_estimated": 687,
+        "truncated": true,
+        "values_found": [
+          "opal-3156"
+        ]
+      },
+      {
+        "case": "archive-57",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "archive-57-handoff",
+          "archive-57-registry"
+        ],
+        "required_values": [
+          "finch-3157"
+        ],
+        "sources_found": [
+          "archive-57-handoff",
+          "archive-57-registry"
+        ],
+        "tokens_estimated": 687,
+        "truncated": false,
+        "values_found": [
+          "finch-3157"
+        ]
+      },
+      {
+        "case": "archive-58",
+        "family": "conflict",
+        "items": 4,
+        "required_sources": [
+          "archive-58-east",
+          "archive-58-west"
+        ],
+        "required_values": [
+          "opal-3158",
+          "cedar-3158"
+        ],
+        "sources_found": [
+          "archive-58-east",
+          "archive-58-west"
+        ],
+        "tokens_estimated": 683,
+        "truncated": true,
+        "values_found": [
+          "cedar-3158",
+          "opal-3158"
+        ]
+      },
+      {
+        "case": "archive-59",
+        "family": "abstention",
+        "items": 4,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 685,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "archive-60",
+        "family": "revision",
+        "items": 4,
+        "required_sources": [
+          "archive-60-rev2"
+        ],
+        "required_values": [
+          "cedar-3160"
+        ],
+        "sources_found": [
+          "archive-60-rev2"
+        ],
+        "tokens_estimated": 677,
+        "truncated": true,
+        "values_found": [
+          "cedar-3160"
+        ]
+      }
+    ],
+    "token_budget": 768
+  },
+  {
+    "all_required_sources": 50,
+    "all_required_values": 50,
+    "answerable": 50,
+    "estimated_tokens_total": 41100,
+    "k": 8,
+    "rows": [
+      {
+        "case": "routing-01",
+        "family": "supersession",
+        "items": 4,
+        "required_sources": [
+          "routing-01-beta"
+        ],
+        "required_values": [
+          "cedar-3101"
+        ],
+        "sources_found": [
+          "routing-01-beta"
+        ],
+        "tokens_estimated": 691,
+        "truncated": true,
+        "values_found": [
+          "cedar-3101"
+        ]
+      },
+      {
+        "case": "routing-02",
+        "family": "as_of",
+        "items": 4,
+        "required_sources": [
+          "routing-02-alpha"
+        ],
+        "required_values": [
+          "opal-3102"
+        ],
+        "sources_found": [
+          "routing-02-alpha"
+        ],
+        "tokens_estimated": 687,
+        "truncated": true,
+        "values_found": [
+          "opal-3102"
+        ]
+      },
+      {
+        "case": "routing-03",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "routing-03-handoff",
+          "routing-03-registry"
+        ],
+        "required_values": [
+          "finch-3103"
+        ],
+        "sources_found": [
+          "routing-03-handoff",
+          "routing-03-registry"
+        ],
+        "tokens_estimated": 687,
+        "truncated": false,
+        "values_found": [
+          "finch-3103"
+        ]
+      },
+      {
+        "case": "routing-04",
+        "family": "conflict",
+        "items": 4,
+        "required_sources": [
+          "routing-04-east",
+          "routing-04-west"
+        ],
+        "required_values": [
+          "opal-3104",
+          "cedar-3104"
+        ],
+        "sources_found": [
+          "routing-04-east",
+          "routing-04-west"
+        ],
+        "tokens_estimated": 683,
+        "truncated": true,
+        "values_found": [
+          "cedar-3104",
+          "opal-3104"
+        ]
+      },
+      {
+        "case": "routing-05",
+        "family": "abstention",
+        "items": 4,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 685,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "routing-06",
+        "family": "revision",
+        "items": 4,
+        "required_sources": [
+          "routing-06-rev2"
+        ],
+        "required_values": [
+          "cedar-3106"
+        ],
+        "sources_found": [
+          "routing-06-rev2"
+        ],
+        "tokens_estimated": 677,
+        "truncated": true,
+        "values_found": [
+          "cedar-3106"
+        ]
+      },
+      {
+        "case": "artifact-07",
+        "family": "supersession",
+        "items": 4,
+        "required_sources": [
+          "artifact-07-beta"
+        ],
+        "required_values": [
+          "cedar-3107"
+        ],
+        "sources_found": [
+          "artifact-07-beta"
+        ],
+        "tokens_estimated": 691,
+        "truncated": true,
+        "values_found": [
+          "cedar-3107"
+        ]
+      },
+      {
+        "case": "artifact-08",
+        "family": "as_of",
+        "items": 4,
+        "required_sources": [
+          "artifact-08-alpha"
+        ],
+        "required_values": [
+          "opal-3108"
+        ],
+        "sources_found": [
+          "artifact-08-alpha"
+        ],
+        "tokens_estimated": 687,
+        "truncated": true,
+        "values_found": [
+          "opal-3108"
+        ]
+      },
+      {
+        "case": "artifact-09",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "artifact-09-handoff",
+          "artifact-09-registry"
+        ],
+        "required_values": [
+          "finch-3109"
+        ],
+        "sources_found": [
+          "artifact-09-handoff",
+          "artifact-09-registry"
+        ],
+        "tokens_estimated": 687,
+        "truncated": false,
+        "values_found": [
+          "finch-3109"
+        ]
+      },
+      {
+        "case": "artifact-10",
+        "family": "conflict",
+        "items": 4,
+        "required_sources": [
+          "artifact-10-east",
+          "artifact-10-west"
+        ],
+        "required_values": [
+          "opal-3110",
+          "cedar-3110"
+        ],
+        "sources_found": [
+          "artifact-10-east",
+          "artifact-10-west"
+        ],
+        "tokens_estimated": 683,
+        "truncated": true,
+        "values_found": [
+          "cedar-3110",
+          "opal-3110"
+        ]
+      },
+      {
+        "case": "artifact-11",
+        "family": "abstention",
+        "items": 4,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 685,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "artifact-12",
+        "family": "revision",
+        "items": 4,
+        "required_sources": [
+          "artifact-12-rev2"
+        ],
+        "required_values": [
+          "cedar-3112"
+        ],
+        "sources_found": [
+          "artifact-12-rev2"
+        ],
+        "tokens_estimated": 677,
+        "truncated": true,
+        "values_found": [
+          "cedar-3112"
+        ]
+      },
+      {
+        "case": "invoice-13",
+        "family": "supersession",
+        "items": 4,
+        "required_sources": [
+          "invoice-13-beta"
+        ],
+        "required_values": [
+          "cedar-3113"
+        ],
+        "sources_found": [
+          "invoice-13-beta"
+        ],
+        "tokens_estimated": 691,
+        "truncated": true,
+        "values_found": [
+          "cedar-3113"
+        ]
+      },
+      {
+        "case": "invoice-14",
+        "family": "as_of",
+        "items": 4,
+        "required_sources": [
+          "invoice-14-alpha"
+        ],
+        "required_values": [
+          "opal-3114"
+        ],
+        "sources_found": [
+          "invoice-14-alpha"
+        ],
+        "tokens_estimated": 687,
+        "truncated": true,
+        "values_found": [
+          "opal-3114"
+        ]
+      },
+      {
+        "case": "invoice-15",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "invoice-15-handoff",
+          "invoice-15-registry"
+        ],
+        "required_values": [
+          "finch-3115"
+        ],
+        "sources_found": [
+          "invoice-15-handoff",
+          "invoice-15-registry"
+        ],
+        "tokens_estimated": 687,
+        "truncated": false,
+        "values_found": [
+          "finch-3115"
+        ]
+      },
+      {
+        "case": "invoice-16",
+        "family": "conflict",
+        "items": 4,
+        "required_sources": [
+          "invoice-16-east",
+          "invoice-16-west"
+        ],
+        "required_values": [
+          "opal-3116",
+          "cedar-3116"
+        ],
+        "sources_found": [
+          "invoice-16-east",
+          "invoice-16-west"
+        ],
+        "tokens_estimated": 683,
+        "truncated": true,
+        "values_found": [
+          "cedar-3116",
+          "opal-3116"
+        ]
+      },
+      {
+        "case": "invoice-17",
+        "family": "abstention",
+        "items": 4,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 685,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "invoice-18",
+        "family": "revision",
+        "items": 4,
+        "required_sources": [
+          "invoice-18-rev2"
+        ],
+        "required_values": [
+          "cedar-3118"
+        ],
+        "sources_found": [
+          "invoice-18-rev2"
+        ],
+        "tokens_estimated": 677,
+        "truncated": true,
+        "values_found": [
+          "cedar-3118"
+        ]
+      },
+      {
+        "case": "release-19",
+        "family": "supersession",
+        "items": 4,
+        "required_sources": [
+          "release-19-beta"
+        ],
+        "required_values": [
+          "cedar-3119"
+        ],
+        "sources_found": [
+          "release-19-beta"
+        ],
+        "tokens_estimated": 691,
+        "truncated": true,
+        "values_found": [
+          "cedar-3119"
+        ]
+      },
+      {
+        "case": "release-20",
+        "family": "as_of",
+        "items": 4,
+        "required_sources": [
+          "release-20-alpha"
+        ],
+        "required_values": [
+          "opal-3120"
+        ],
+        "sources_found": [
+          "release-20-alpha"
+        ],
+        "tokens_estimated": 687,
+        "truncated": true,
+        "values_found": [
+          "opal-3120"
+        ]
+      },
+      {
+        "case": "release-21",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "release-21-handoff",
+          "release-21-registry"
+        ],
+        "required_values": [
+          "finch-3121"
+        ],
+        "sources_found": [
+          "release-21-handoff",
+          "release-21-registry"
+        ],
+        "tokens_estimated": 687,
+        "truncated": false,
+        "values_found": [
+          "finch-3121"
+        ]
+      },
+      {
+        "case": "release-22",
+        "family": "conflict",
+        "items": 4,
+        "required_sources": [
+          "release-22-east",
+          "release-22-west"
+        ],
+        "required_values": [
+          "opal-3122",
+          "cedar-3122"
+        ],
+        "sources_found": [
+          "release-22-east",
+          "release-22-west"
+        ],
+        "tokens_estimated": 683,
+        "truncated": true,
+        "values_found": [
+          "cedar-3122",
+          "opal-3122"
+        ]
+      },
+      {
+        "case": "release-23",
+        "family": "abstention",
+        "items": 4,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 685,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "release-24",
+        "family": "revision",
+        "items": 4,
+        "required_sources": [
+          "release-24-rev2"
+        ],
+        "required_values": [
+          "cedar-3124"
+        ],
+        "sources_found": [
+          "release-24-rev2"
+        ],
+        "tokens_estimated": 677,
+        "truncated": true,
+        "values_found": [
+          "cedar-3124"
+        ]
+      },
+      {
+        "case": "search-25",
+        "family": "supersession",
+        "items": 4,
+        "required_sources": [
+          "search-25-beta"
+        ],
+        "required_values": [
+          "cedar-3125"
+        ],
+        "sources_found": [
+          "search-25-beta"
+        ],
+        "tokens_estimated": 691,
+        "truncated": true,
+        "values_found": [
+          "cedar-3125"
+        ]
+      },
+      {
+        "case": "search-26",
+        "family": "as_of",
+        "items": 4,
+        "required_sources": [
+          "search-26-alpha"
+        ],
+        "required_values": [
+          "opal-3126"
+        ],
+        "sources_found": [
+          "search-26-alpha"
+        ],
+        "tokens_estimated": 687,
+        "truncated": true,
+        "values_found": [
+          "opal-3126"
+        ]
+      },
+      {
+        "case": "search-27",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "search-27-handoff",
+          "search-27-registry"
+        ],
+        "required_values": [
+          "finch-3127"
+        ],
+        "sources_found": [
+          "search-27-handoff",
+          "search-27-registry"
+        ],
+        "tokens_estimated": 687,
+        "truncated": false,
+        "values_found": [
+          "finch-3127"
+        ]
+      },
+      {
+        "case": "search-28",
+        "family": "conflict",
+        "items": 4,
+        "required_sources": [
+          "search-28-east",
+          "search-28-west"
+        ],
+        "required_values": [
+          "opal-3128",
+          "cedar-3128"
+        ],
+        "sources_found": [
+          "search-28-east",
+          "search-28-west"
+        ],
+        "tokens_estimated": 683,
+        "truncated": true,
+        "values_found": [
+          "cedar-3128",
+          "opal-3128"
+        ]
+      },
+      {
+        "case": "search-29",
+        "family": "abstention",
+        "items": 4,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 685,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "search-30",
+        "family": "revision",
+        "items": 4,
+        "required_sources": [
+          "search-30-rev2"
+        ],
+        "required_values": [
+          "cedar-3130"
+        ],
+        "sources_found": [
+          "search-30-rev2"
+        ],
+        "tokens_estimated": 677,
+        "truncated": true,
+        "values_found": [
+          "cedar-3130"
+        ]
+      },
+      {
+        "case": "schema-31",
+        "family": "supersession",
+        "items": 4,
+        "required_sources": [
+          "schema-31-beta"
+        ],
+        "required_values": [
+          "cedar-3131"
+        ],
+        "sources_found": [
+          "schema-31-beta"
+        ],
+        "tokens_estimated": 691,
+        "truncated": true,
+        "values_found": [
+          "cedar-3131"
+        ]
+      },
+      {
+        "case": "schema-32",
+        "family": "as_of",
+        "items": 4,
+        "required_sources": [
+          "schema-32-alpha"
+        ],
+        "required_values": [
+          "opal-3132"
+        ],
+        "sources_found": [
+          "schema-32-alpha"
+        ],
+        "tokens_estimated": 687,
+        "truncated": true,
+        "values_found": [
+          "opal-3132"
+        ]
+      },
+      {
+        "case": "schema-33",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "schema-33-handoff",
+          "schema-33-registry"
+        ],
+        "required_values": [
+          "finch-3133"
+        ],
+        "sources_found": [
+          "schema-33-handoff",
+          "schema-33-registry"
+        ],
+        "tokens_estimated": 687,
+        "truncated": false,
+        "values_found": [
+          "finch-3133"
+        ]
+      },
+      {
+        "case": "schema-34",
+        "family": "conflict",
+        "items": 4,
+        "required_sources": [
+          "schema-34-east",
+          "schema-34-west"
+        ],
+        "required_values": [
+          "opal-3134",
+          "cedar-3134"
+        ],
+        "sources_found": [
+          "schema-34-east",
+          "schema-34-west"
+        ],
+        "tokens_estimated": 683,
+        "truncated": true,
+        "values_found": [
+          "cedar-3134",
+          "opal-3134"
+        ]
+      },
+      {
+        "case": "schema-35",
+        "family": "abstention",
+        "items": 4,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 685,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "schema-36",
+        "family": "revision",
+        "items": 4,
+        "required_sources": [
+          "schema-36-rev2"
+        ],
+        "required_values": [
+          "cedar-3136"
+        ],
+        "sources_found": [
+          "schema-36-rev2"
+        ],
+        "tokens_estimated": 677,
+        "truncated": true,
+        "values_found": [
+          "cedar-3136"
+        ]
+      },
+      {
+        "case": "access-37",
+        "family": "supersession",
+        "items": 4,
+        "required_sources": [
+          "access-37-beta"
+        ],
+        "required_values": [
+          "cedar-3137"
+        ],
+        "sources_found": [
+          "access-37-beta"
+        ],
+        "tokens_estimated": 691,
+        "truncated": true,
+        "values_found": [
+          "cedar-3137"
+        ]
+      },
+      {
+        "case": "access-38",
+        "family": "as_of",
+        "items": 4,
+        "required_sources": [
+          "access-38-alpha"
+        ],
+        "required_values": [
+          "opal-3138"
+        ],
+        "sources_found": [
+          "access-38-alpha"
+        ],
+        "tokens_estimated": 687,
+        "truncated": true,
+        "values_found": [
+          "opal-3138"
+        ]
+      },
+      {
+        "case": "access-39",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "access-39-handoff",
+          "access-39-registry"
+        ],
+        "required_values": [
+          "finch-3139"
+        ],
+        "sources_found": [
+          "access-39-handoff",
+          "access-39-registry"
+        ],
+        "tokens_estimated": 687,
+        "truncated": false,
+        "values_found": [
+          "finch-3139"
+        ]
+      },
+      {
+        "case": "access-40",
+        "family": "conflict",
+        "items": 4,
+        "required_sources": [
+          "access-40-east",
+          "access-40-west"
+        ],
+        "required_values": [
+          "opal-3140",
+          "cedar-3140"
+        ],
+        "sources_found": [
+          "access-40-east",
+          "access-40-west"
+        ],
+        "tokens_estimated": 683,
+        "truncated": true,
+        "values_found": [
+          "cedar-3140",
+          "opal-3140"
+        ]
+      },
+      {
+        "case": "access-41",
+        "family": "abstention",
+        "items": 4,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 685,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "access-42",
+        "family": "revision",
+        "items": 4,
+        "required_sources": [
+          "access-42-rev2"
+        ],
+        "required_values": [
+          "cedar-3142"
+        ],
+        "sources_found": [
+          "access-42-rev2"
+        ],
+        "tokens_estimated": 677,
+        "truncated": true,
+        "values_found": [
+          "cedar-3142"
+        ]
+      },
+      {
+        "case": "build-43",
+        "family": "supersession",
+        "items": 4,
+        "required_sources": [
+          "build-43-beta"
+        ],
+        "required_values": [
+          "cedar-3143"
+        ],
+        "sources_found": [
+          "build-43-beta"
+        ],
+        "tokens_estimated": 691,
+        "truncated": true,
+        "values_found": [
+          "cedar-3143"
+        ]
+      },
+      {
+        "case": "build-44",
+        "family": "as_of",
+        "items": 4,
+        "required_sources": [
+          "build-44-alpha"
+        ],
+        "required_values": [
+          "opal-3144"
+        ],
+        "sources_found": [
+          "build-44-alpha"
+        ],
+        "tokens_estimated": 687,
+        "truncated": true,
+        "values_found": [
+          "opal-3144"
+        ]
+      },
+      {
+        "case": "build-45",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "build-45-handoff",
+          "build-45-registry"
+        ],
+        "required_values": [
+          "finch-3145"
+        ],
+        "sources_found": [
+          "build-45-handoff",
+          "build-45-registry"
+        ],
+        "tokens_estimated": 687,
+        "truncated": false,
+        "values_found": [
+          "finch-3145"
+        ]
+      },
+      {
+        "case": "build-46",
+        "family": "conflict",
+        "items": 4,
+        "required_sources": [
+          "build-46-east",
+          "build-46-west"
+        ],
+        "required_values": [
+          "opal-3146",
+          "cedar-3146"
+        ],
+        "sources_found": [
+          "build-46-east",
+          "build-46-west"
+        ],
+        "tokens_estimated": 683,
+        "truncated": true,
+        "values_found": [
+          "cedar-3146",
+          "opal-3146"
+        ]
+      },
+      {
+        "case": "build-47",
+        "family": "abstention",
+        "items": 4,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 685,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "build-48",
+        "family": "revision",
+        "items": 4,
+        "required_sources": [
+          "build-48-rev2"
+        ],
+        "required_values": [
+          "cedar-3148"
+        ],
+        "sources_found": [
+          "build-48-rev2"
+        ],
+        "tokens_estimated": 677,
+        "truncated": true,
+        "values_found": [
+          "cedar-3148"
+        ]
+      },
+      {
+        "case": "cache-49",
+        "family": "supersession",
+        "items": 4,
+        "required_sources": [
+          "cache-49-beta"
+        ],
+        "required_values": [
+          "cedar-3149"
+        ],
+        "sources_found": [
+          "cache-49-beta"
+        ],
+        "tokens_estimated": 691,
+        "truncated": true,
+        "values_found": [
+          "cedar-3149"
+        ]
+      },
+      {
+        "case": "cache-50",
+        "family": "as_of",
+        "items": 4,
+        "required_sources": [
+          "cache-50-alpha"
+        ],
+        "required_values": [
+          "opal-3150"
+        ],
+        "sources_found": [
+          "cache-50-alpha"
+        ],
+        "tokens_estimated": 687,
+        "truncated": true,
+        "values_found": [
+          "opal-3150"
+        ]
+      },
+      {
+        "case": "cache-51",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "cache-51-handoff",
+          "cache-51-registry"
+        ],
+        "required_values": [
+          "finch-3151"
+        ],
+        "sources_found": [
+          "cache-51-handoff",
+          "cache-51-registry"
+        ],
+        "tokens_estimated": 687,
+        "truncated": false,
+        "values_found": [
+          "finch-3151"
+        ]
+      },
+      {
+        "case": "cache-52",
+        "family": "conflict",
+        "items": 4,
+        "required_sources": [
+          "cache-52-east",
+          "cache-52-west"
+        ],
+        "required_values": [
+          "opal-3152",
+          "cedar-3152"
+        ],
+        "sources_found": [
+          "cache-52-east",
+          "cache-52-west"
+        ],
+        "tokens_estimated": 683,
+        "truncated": true,
+        "values_found": [
+          "cedar-3152",
+          "opal-3152"
+        ]
+      },
+      {
+        "case": "cache-53",
+        "family": "abstention",
+        "items": 4,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 685,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "cache-54",
+        "family": "revision",
+        "items": 4,
+        "required_sources": [
+          "cache-54-rev2"
+        ],
+        "required_values": [
+          "cedar-3154"
+        ],
+        "sources_found": [
+          "cache-54-rev2"
+        ],
+        "tokens_estimated": 677,
+        "truncated": true,
+        "values_found": [
+          "cedar-3154"
+        ]
+      },
+      {
+        "case": "archive-55",
+        "family": "supersession",
+        "items": 4,
+        "required_sources": [
+          "archive-55-beta"
+        ],
+        "required_values": [
+          "cedar-3155"
+        ],
+        "sources_found": [
+          "archive-55-beta"
+        ],
+        "tokens_estimated": 691,
+        "truncated": true,
+        "values_found": [
+          "cedar-3155"
+        ]
+      },
+      {
+        "case": "archive-56",
+        "family": "as_of",
+        "items": 4,
+        "required_sources": [
+          "archive-56-alpha"
+        ],
+        "required_values": [
+          "opal-3156"
+        ],
+        "sources_found": [
+          "archive-56-alpha"
+        ],
+        "tokens_estimated": 687,
+        "truncated": true,
+        "values_found": [
+          "opal-3156"
+        ]
+      },
+      {
+        "case": "archive-57",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "archive-57-handoff",
+          "archive-57-registry"
+        ],
+        "required_values": [
+          "finch-3157"
+        ],
+        "sources_found": [
+          "archive-57-handoff",
+          "archive-57-registry"
+        ],
+        "tokens_estimated": 687,
+        "truncated": false,
+        "values_found": [
+          "finch-3157"
+        ]
+      },
+      {
+        "case": "archive-58",
+        "family": "conflict",
+        "items": 4,
+        "required_sources": [
+          "archive-58-east",
+          "archive-58-west"
+        ],
+        "required_values": [
+          "opal-3158",
+          "cedar-3158"
+        ],
+        "sources_found": [
+          "archive-58-east",
+          "archive-58-west"
+        ],
+        "tokens_estimated": 683,
+        "truncated": true,
+        "values_found": [
+          "cedar-3158",
+          "opal-3158"
+        ]
+      },
+      {
+        "case": "archive-59",
+        "family": "abstention",
+        "items": 4,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 685,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "archive-60",
+        "family": "revision",
+        "items": 4,
+        "required_sources": [
+          "archive-60-rev2"
+        ],
+        "required_values": [
+          "cedar-3160"
+        ],
+        "sources_found": [
+          "archive-60-rev2"
+        ],
+        "tokens_estimated": 677,
+        "truncated": true,
+        "values_found": [
+          "cedar-3160"
+        ]
+      }
+    ],
+    "token_budget": 768
+  },
+  {
+    "all_required_sources": 50,
+    "all_required_values": 50,
+    "answerable": 50,
+    "estimated_tokens_total": 48100,
+    "k": 8,
+    "rows": [
+      {
+        "case": "routing-01",
+        "family": "supersession",
+        "items": 5,
+        "required_sources": [
+          "routing-01-beta"
+        ],
+        "required_values": [
+          "cedar-3101"
+        ],
+        "sources_found": [
+          "routing-01-beta"
+        ],
+        "tokens_estimated": 831,
+        "truncated": false,
+        "values_found": [
+          "cedar-3101"
+        ]
+      },
+      {
+        "case": "routing-02",
+        "family": "as_of",
+        "items": 5,
+        "required_sources": [
+          "routing-02-alpha"
+        ],
+        "required_values": [
+          "opal-3102"
+        ],
+        "sources_found": [
+          "routing-02-alpha"
+        ],
+        "tokens_estimated": 827,
+        "truncated": false,
+        "values_found": [
+          "opal-3102"
+        ]
+      },
+      {
+        "case": "routing-03",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "routing-03-handoff",
+          "routing-03-registry"
+        ],
+        "required_values": [
+          "finch-3103"
+        ],
+        "sources_found": [
+          "routing-03-handoff",
+          "routing-03-registry"
+        ],
+        "tokens_estimated": 687,
+        "truncated": false,
+        "values_found": [
+          "finch-3103"
+        ]
+      },
+      {
+        "case": "routing-04",
+        "family": "conflict",
+        "items": 5,
+        "required_sources": [
+          "routing-04-east",
+          "routing-04-west"
+        ],
+        "required_values": [
+          "opal-3104",
+          "cedar-3104"
+        ],
+        "sources_found": [
+          "routing-04-east",
+          "routing-04-west"
+        ],
+        "tokens_estimated": 823,
+        "truncated": false,
+        "values_found": [
+          "cedar-3104",
+          "opal-3104"
+        ]
+      },
+      {
+        "case": "routing-05",
+        "family": "abstention",
+        "items": 5,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 825,
+        "truncated": false,
+        "values_found": []
+      },
+      {
+        "case": "routing-06",
+        "family": "revision",
+        "items": 5,
+        "required_sources": [
+          "routing-06-rev2"
+        ],
+        "required_values": [
+          "cedar-3106"
+        ],
+        "sources_found": [
+          "routing-06-rev2"
+        ],
+        "tokens_estimated": 817,
+        "truncated": false,
+        "values_found": [
+          "cedar-3106"
+        ]
+      },
+      {
+        "case": "artifact-07",
+        "family": "supersession",
+        "items": 5,
+        "required_sources": [
+          "artifact-07-beta"
+        ],
+        "required_values": [
+          "cedar-3107"
+        ],
+        "sources_found": [
+          "artifact-07-beta"
+        ],
+        "tokens_estimated": 831,
+        "truncated": false,
+        "values_found": [
+          "cedar-3107"
+        ]
+      },
+      {
+        "case": "artifact-08",
+        "family": "as_of",
+        "items": 5,
+        "required_sources": [
+          "artifact-08-alpha"
+        ],
+        "required_values": [
+          "opal-3108"
+        ],
+        "sources_found": [
+          "artifact-08-alpha"
+        ],
+        "tokens_estimated": 827,
+        "truncated": false,
+        "values_found": [
+          "opal-3108"
+        ]
+      },
+      {
+        "case": "artifact-09",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "artifact-09-handoff",
+          "artifact-09-registry"
+        ],
+        "required_values": [
+          "finch-3109"
+        ],
+        "sources_found": [
+          "artifact-09-handoff",
+          "artifact-09-registry"
+        ],
+        "tokens_estimated": 687,
+        "truncated": false,
+        "values_found": [
+          "finch-3109"
+        ]
+      },
+      {
+        "case": "artifact-10",
+        "family": "conflict",
+        "items": 5,
+        "required_sources": [
+          "artifact-10-east",
+          "artifact-10-west"
+        ],
+        "required_values": [
+          "opal-3110",
+          "cedar-3110"
+        ],
+        "sources_found": [
+          "artifact-10-east",
+          "artifact-10-west"
+        ],
+        "tokens_estimated": 823,
+        "truncated": false,
+        "values_found": [
+          "cedar-3110",
+          "opal-3110"
+        ]
+      },
+      {
+        "case": "artifact-11",
+        "family": "abstention",
+        "items": 5,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 825,
+        "truncated": false,
+        "values_found": []
+      },
+      {
+        "case": "artifact-12",
+        "family": "revision",
+        "items": 5,
+        "required_sources": [
+          "artifact-12-rev2"
+        ],
+        "required_values": [
+          "cedar-3112"
+        ],
+        "sources_found": [
+          "artifact-12-rev2"
+        ],
+        "tokens_estimated": 817,
+        "truncated": false,
+        "values_found": [
+          "cedar-3112"
+        ]
+      },
+      {
+        "case": "invoice-13",
+        "family": "supersession",
+        "items": 5,
+        "required_sources": [
+          "invoice-13-beta"
+        ],
+        "required_values": [
+          "cedar-3113"
+        ],
+        "sources_found": [
+          "invoice-13-beta"
+        ],
+        "tokens_estimated": 831,
+        "truncated": false,
+        "values_found": [
+          "cedar-3113"
+        ]
+      },
+      {
+        "case": "invoice-14",
+        "family": "as_of",
+        "items": 5,
+        "required_sources": [
+          "invoice-14-alpha"
+        ],
+        "required_values": [
+          "opal-3114"
+        ],
+        "sources_found": [
+          "invoice-14-alpha"
+        ],
+        "tokens_estimated": 827,
+        "truncated": false,
+        "values_found": [
+          "opal-3114"
+        ]
+      },
+      {
+        "case": "invoice-15",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "invoice-15-handoff",
+          "invoice-15-registry"
+        ],
+        "required_values": [
+          "finch-3115"
+        ],
+        "sources_found": [
+          "invoice-15-handoff",
+          "invoice-15-registry"
+        ],
+        "tokens_estimated": 687,
+        "truncated": false,
+        "values_found": [
+          "finch-3115"
+        ]
+      },
+      {
+        "case": "invoice-16",
+        "family": "conflict",
+        "items": 5,
+        "required_sources": [
+          "invoice-16-east",
+          "invoice-16-west"
+        ],
+        "required_values": [
+          "opal-3116",
+          "cedar-3116"
+        ],
+        "sources_found": [
+          "invoice-16-east",
+          "invoice-16-west"
+        ],
+        "tokens_estimated": 823,
+        "truncated": false,
+        "values_found": [
+          "cedar-3116",
+          "opal-3116"
+        ]
+      },
+      {
+        "case": "invoice-17",
+        "family": "abstention",
+        "items": 5,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 825,
+        "truncated": false,
+        "values_found": []
+      },
+      {
+        "case": "invoice-18",
+        "family": "revision",
+        "items": 5,
+        "required_sources": [
+          "invoice-18-rev2"
+        ],
+        "required_values": [
+          "cedar-3118"
+        ],
+        "sources_found": [
+          "invoice-18-rev2"
+        ],
+        "tokens_estimated": 817,
+        "truncated": false,
+        "values_found": [
+          "cedar-3118"
+        ]
+      },
+      {
+        "case": "release-19",
+        "family": "supersession",
+        "items": 5,
+        "required_sources": [
+          "release-19-beta"
+        ],
+        "required_values": [
+          "cedar-3119"
+        ],
+        "sources_found": [
+          "release-19-beta"
+        ],
+        "tokens_estimated": 831,
+        "truncated": false,
+        "values_found": [
+          "cedar-3119"
+        ]
+      },
+      {
+        "case": "release-20",
+        "family": "as_of",
+        "items": 5,
+        "required_sources": [
+          "release-20-alpha"
+        ],
+        "required_values": [
+          "opal-3120"
+        ],
+        "sources_found": [
+          "release-20-alpha"
+        ],
+        "tokens_estimated": 827,
+        "truncated": false,
+        "values_found": [
+          "opal-3120"
+        ]
+      },
+      {
+        "case": "release-21",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "release-21-handoff",
+          "release-21-registry"
+        ],
+        "required_values": [
+          "finch-3121"
+        ],
+        "sources_found": [
+          "release-21-handoff",
+          "release-21-registry"
+        ],
+        "tokens_estimated": 687,
+        "truncated": false,
+        "values_found": [
+          "finch-3121"
+        ]
+      },
+      {
+        "case": "release-22",
+        "family": "conflict",
+        "items": 5,
+        "required_sources": [
+          "release-22-east",
+          "release-22-west"
+        ],
+        "required_values": [
+          "opal-3122",
+          "cedar-3122"
+        ],
+        "sources_found": [
+          "release-22-east",
+          "release-22-west"
+        ],
+        "tokens_estimated": 823,
+        "truncated": false,
+        "values_found": [
+          "cedar-3122",
+          "opal-3122"
+        ]
+      },
+      {
+        "case": "release-23",
+        "family": "abstention",
+        "items": 5,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 825,
+        "truncated": false,
+        "values_found": []
+      },
+      {
+        "case": "release-24",
+        "family": "revision",
+        "items": 5,
+        "required_sources": [
+          "release-24-rev2"
+        ],
+        "required_values": [
+          "cedar-3124"
+        ],
+        "sources_found": [
+          "release-24-rev2"
+        ],
+        "tokens_estimated": 817,
+        "truncated": false,
+        "values_found": [
+          "cedar-3124"
+        ]
+      },
+      {
+        "case": "search-25",
+        "family": "supersession",
+        "items": 5,
+        "required_sources": [
+          "search-25-beta"
+        ],
+        "required_values": [
+          "cedar-3125"
+        ],
+        "sources_found": [
+          "search-25-beta"
+        ],
+        "tokens_estimated": 831,
+        "truncated": false,
+        "values_found": [
+          "cedar-3125"
+        ]
+      },
+      {
+        "case": "search-26",
+        "family": "as_of",
+        "items": 5,
+        "required_sources": [
+          "search-26-alpha"
+        ],
+        "required_values": [
+          "opal-3126"
+        ],
+        "sources_found": [
+          "search-26-alpha"
+        ],
+        "tokens_estimated": 827,
+        "truncated": false,
+        "values_found": [
+          "opal-3126"
+        ]
+      },
+      {
+        "case": "search-27",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "search-27-handoff",
+          "search-27-registry"
+        ],
+        "required_values": [
+          "finch-3127"
+        ],
+        "sources_found": [
+          "search-27-handoff",
+          "search-27-registry"
+        ],
+        "tokens_estimated": 687,
+        "truncated": false,
+        "values_found": [
+          "finch-3127"
+        ]
+      },
+      {
+        "case": "search-28",
+        "family": "conflict",
+        "items": 5,
+        "required_sources": [
+          "search-28-east",
+          "search-28-west"
+        ],
+        "required_values": [
+          "opal-3128",
+          "cedar-3128"
+        ],
+        "sources_found": [
+          "search-28-east",
+          "search-28-west"
+        ],
+        "tokens_estimated": 823,
+        "truncated": false,
+        "values_found": [
+          "cedar-3128",
+          "opal-3128"
+        ]
+      },
+      {
+        "case": "search-29",
+        "family": "abstention",
+        "items": 5,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 825,
+        "truncated": false,
+        "values_found": []
+      },
+      {
+        "case": "search-30",
+        "family": "revision",
+        "items": 5,
+        "required_sources": [
+          "search-30-rev2"
+        ],
+        "required_values": [
+          "cedar-3130"
+        ],
+        "sources_found": [
+          "search-30-rev2"
+        ],
+        "tokens_estimated": 817,
+        "truncated": false,
+        "values_found": [
+          "cedar-3130"
+        ]
+      },
+      {
+        "case": "schema-31",
+        "family": "supersession",
+        "items": 5,
+        "required_sources": [
+          "schema-31-beta"
+        ],
+        "required_values": [
+          "cedar-3131"
+        ],
+        "sources_found": [
+          "schema-31-beta"
+        ],
+        "tokens_estimated": 831,
+        "truncated": false,
+        "values_found": [
+          "cedar-3131"
+        ]
+      },
+      {
+        "case": "schema-32",
+        "family": "as_of",
+        "items": 5,
+        "required_sources": [
+          "schema-32-alpha"
+        ],
+        "required_values": [
+          "opal-3132"
+        ],
+        "sources_found": [
+          "schema-32-alpha"
+        ],
+        "tokens_estimated": 827,
+        "truncated": false,
+        "values_found": [
+          "opal-3132"
+        ]
+      },
+      {
+        "case": "schema-33",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "schema-33-handoff",
+          "schema-33-registry"
+        ],
+        "required_values": [
+          "finch-3133"
+        ],
+        "sources_found": [
+          "schema-33-handoff",
+          "schema-33-registry"
+        ],
+        "tokens_estimated": 687,
+        "truncated": false,
+        "values_found": [
+          "finch-3133"
+        ]
+      },
+      {
+        "case": "schema-34",
+        "family": "conflict",
+        "items": 5,
+        "required_sources": [
+          "schema-34-east",
+          "schema-34-west"
+        ],
+        "required_values": [
+          "opal-3134",
+          "cedar-3134"
+        ],
+        "sources_found": [
+          "schema-34-east",
+          "schema-34-west"
+        ],
+        "tokens_estimated": 823,
+        "truncated": false,
+        "values_found": [
+          "cedar-3134",
+          "opal-3134"
+        ]
+      },
+      {
+        "case": "schema-35",
+        "family": "abstention",
+        "items": 5,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 825,
+        "truncated": false,
+        "values_found": []
+      },
+      {
+        "case": "schema-36",
+        "family": "revision",
+        "items": 5,
+        "required_sources": [
+          "schema-36-rev2"
+        ],
+        "required_values": [
+          "cedar-3136"
+        ],
+        "sources_found": [
+          "schema-36-rev2"
+        ],
+        "tokens_estimated": 817,
+        "truncated": false,
+        "values_found": [
+          "cedar-3136"
+        ]
+      },
+      {
+        "case": "access-37",
+        "family": "supersession",
+        "items": 5,
+        "required_sources": [
+          "access-37-beta"
+        ],
+        "required_values": [
+          "cedar-3137"
+        ],
+        "sources_found": [
+          "access-37-beta"
+        ],
+        "tokens_estimated": 831,
+        "truncated": false,
+        "values_found": [
+          "cedar-3137"
+        ]
+      },
+      {
+        "case": "access-38",
+        "family": "as_of",
+        "items": 5,
+        "required_sources": [
+          "access-38-alpha"
+        ],
+        "required_values": [
+          "opal-3138"
+        ],
+        "sources_found": [
+          "access-38-alpha"
+        ],
+        "tokens_estimated": 827,
+        "truncated": false,
+        "values_found": [
+          "opal-3138"
+        ]
+      },
+      {
+        "case": "access-39",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "access-39-handoff",
+          "access-39-registry"
+        ],
+        "required_values": [
+          "finch-3139"
+        ],
+        "sources_found": [
+          "access-39-handoff",
+          "access-39-registry"
+        ],
+        "tokens_estimated": 687,
+        "truncated": false,
+        "values_found": [
+          "finch-3139"
+        ]
+      },
+      {
+        "case": "access-40",
+        "family": "conflict",
+        "items": 5,
+        "required_sources": [
+          "access-40-east",
+          "access-40-west"
+        ],
+        "required_values": [
+          "opal-3140",
+          "cedar-3140"
+        ],
+        "sources_found": [
+          "access-40-east",
+          "access-40-west"
+        ],
+        "tokens_estimated": 823,
+        "truncated": false,
+        "values_found": [
+          "cedar-3140",
+          "opal-3140"
+        ]
+      },
+      {
+        "case": "access-41",
+        "family": "abstention",
+        "items": 5,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 825,
+        "truncated": false,
+        "values_found": []
+      },
+      {
+        "case": "access-42",
+        "family": "revision",
+        "items": 5,
+        "required_sources": [
+          "access-42-rev2"
+        ],
+        "required_values": [
+          "cedar-3142"
+        ],
+        "sources_found": [
+          "access-42-rev2"
+        ],
+        "tokens_estimated": 817,
+        "truncated": false,
+        "values_found": [
+          "cedar-3142"
+        ]
+      },
+      {
+        "case": "build-43",
+        "family": "supersession",
+        "items": 5,
+        "required_sources": [
+          "build-43-beta"
+        ],
+        "required_values": [
+          "cedar-3143"
+        ],
+        "sources_found": [
+          "build-43-beta"
+        ],
+        "tokens_estimated": 831,
+        "truncated": false,
+        "values_found": [
+          "cedar-3143"
+        ]
+      },
+      {
+        "case": "build-44",
+        "family": "as_of",
+        "items": 5,
+        "required_sources": [
+          "build-44-alpha"
+        ],
+        "required_values": [
+          "opal-3144"
+        ],
+        "sources_found": [
+          "build-44-alpha"
+        ],
+        "tokens_estimated": 827,
+        "truncated": false,
+        "values_found": [
+          "opal-3144"
+        ]
+      },
+      {
+        "case": "build-45",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "build-45-handoff",
+          "build-45-registry"
+        ],
+        "required_values": [
+          "finch-3145"
+        ],
+        "sources_found": [
+          "build-45-handoff",
+          "build-45-registry"
+        ],
+        "tokens_estimated": 687,
+        "truncated": false,
+        "values_found": [
+          "finch-3145"
+        ]
+      },
+      {
+        "case": "build-46",
+        "family": "conflict",
+        "items": 5,
+        "required_sources": [
+          "build-46-east",
+          "build-46-west"
+        ],
+        "required_values": [
+          "opal-3146",
+          "cedar-3146"
+        ],
+        "sources_found": [
+          "build-46-east",
+          "build-46-west"
+        ],
+        "tokens_estimated": 823,
+        "truncated": false,
+        "values_found": [
+          "cedar-3146",
+          "opal-3146"
+        ]
+      },
+      {
+        "case": "build-47",
+        "family": "abstention",
+        "items": 5,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 825,
+        "truncated": false,
+        "values_found": []
+      },
+      {
+        "case": "build-48",
+        "family": "revision",
+        "items": 5,
+        "required_sources": [
+          "build-48-rev2"
+        ],
+        "required_values": [
+          "cedar-3148"
+        ],
+        "sources_found": [
+          "build-48-rev2"
+        ],
+        "tokens_estimated": 817,
+        "truncated": false,
+        "values_found": [
+          "cedar-3148"
+        ]
+      },
+      {
+        "case": "cache-49",
+        "family": "supersession",
+        "items": 5,
+        "required_sources": [
+          "cache-49-beta"
+        ],
+        "required_values": [
+          "cedar-3149"
+        ],
+        "sources_found": [
+          "cache-49-beta"
+        ],
+        "tokens_estimated": 831,
+        "truncated": false,
+        "values_found": [
+          "cedar-3149"
+        ]
+      },
+      {
+        "case": "cache-50",
+        "family": "as_of",
+        "items": 5,
+        "required_sources": [
+          "cache-50-alpha"
+        ],
+        "required_values": [
+          "opal-3150"
+        ],
+        "sources_found": [
+          "cache-50-alpha"
+        ],
+        "tokens_estimated": 827,
+        "truncated": false,
+        "values_found": [
+          "opal-3150"
+        ]
+      },
+      {
+        "case": "cache-51",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "cache-51-handoff",
+          "cache-51-registry"
+        ],
+        "required_values": [
+          "finch-3151"
+        ],
+        "sources_found": [
+          "cache-51-handoff",
+          "cache-51-registry"
+        ],
+        "tokens_estimated": 687,
+        "truncated": false,
+        "values_found": [
+          "finch-3151"
+        ]
+      },
+      {
+        "case": "cache-52",
+        "family": "conflict",
+        "items": 5,
+        "required_sources": [
+          "cache-52-east",
+          "cache-52-west"
+        ],
+        "required_values": [
+          "opal-3152",
+          "cedar-3152"
+        ],
+        "sources_found": [
+          "cache-52-east",
+          "cache-52-west"
+        ],
+        "tokens_estimated": 823,
+        "truncated": false,
+        "values_found": [
+          "cedar-3152",
+          "opal-3152"
+        ]
+      },
+      {
+        "case": "cache-53",
+        "family": "abstention",
+        "items": 5,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 825,
+        "truncated": false,
+        "values_found": []
+      },
+      {
+        "case": "cache-54",
+        "family": "revision",
+        "items": 5,
+        "required_sources": [
+          "cache-54-rev2"
+        ],
+        "required_values": [
+          "cedar-3154"
+        ],
+        "sources_found": [
+          "cache-54-rev2"
+        ],
+        "tokens_estimated": 817,
+        "truncated": false,
+        "values_found": [
+          "cedar-3154"
+        ]
+      },
+      {
+        "case": "archive-55",
+        "family": "supersession",
+        "items": 5,
+        "required_sources": [
+          "archive-55-beta"
+        ],
+        "required_values": [
+          "cedar-3155"
+        ],
+        "sources_found": [
+          "archive-55-beta"
+        ],
+        "tokens_estimated": 831,
+        "truncated": false,
+        "values_found": [
+          "cedar-3155"
+        ]
+      },
+      {
+        "case": "archive-56",
+        "family": "as_of",
+        "items": 5,
+        "required_sources": [
+          "archive-56-alpha"
+        ],
+        "required_values": [
+          "opal-3156"
+        ],
+        "sources_found": [
+          "archive-56-alpha"
+        ],
+        "tokens_estimated": 827,
+        "truncated": false,
+        "values_found": [
+          "opal-3156"
+        ]
+      },
+      {
+        "case": "archive-57",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "archive-57-handoff",
+          "archive-57-registry"
+        ],
+        "required_values": [
+          "finch-3157"
+        ],
+        "sources_found": [
+          "archive-57-handoff",
+          "archive-57-registry"
+        ],
+        "tokens_estimated": 687,
+        "truncated": false,
+        "values_found": [
+          "finch-3157"
+        ]
+      },
+      {
+        "case": "archive-58",
+        "family": "conflict",
+        "items": 5,
+        "required_sources": [
+          "archive-58-east",
+          "archive-58-west"
+        ],
+        "required_values": [
+          "opal-3158",
+          "cedar-3158"
+        ],
+        "sources_found": [
+          "archive-58-east",
+          "archive-58-west"
+        ],
+        "tokens_estimated": 823,
+        "truncated": false,
+        "values_found": [
+          "cedar-3158",
+          "opal-3158"
+        ]
+      },
+      {
+        "case": "archive-59",
+        "family": "abstention",
+        "items": 5,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 825,
+        "truncated": false,
+        "values_found": []
+      },
+      {
+        "case": "archive-60",
+        "family": "revision",
+        "items": 5,
+        "required_sources": [
+          "archive-60-rev2"
+        ],
+        "required_values": [
+          "cedar-3160"
+        ],
+        "sources_found": [
+          "archive-60-rev2"
+        ],
+        "tokens_estimated": 817,
+        "truncated": false,
+        "values_found": [
+          "cedar-3160"
+        ]
+      }
+    ],
+    "token_budget": 1536
+  },
+  {
+    "all_required_sources": 50,
+    "all_required_values": 50,
+    "answerable": 50,
+    "estimated_tokens_total": 48100,
+    "k": 12,
+    "rows": [
+      {
+        "case": "routing-01",
+        "family": "supersession",
+        "items": 5,
+        "required_sources": [
+          "routing-01-beta"
+        ],
+        "required_values": [
+          "cedar-3101"
+        ],
+        "sources_found": [
+          "routing-01-beta"
+        ],
+        "tokens_estimated": 831,
+        "truncated": false,
+        "values_found": [
+          "cedar-3101"
+        ]
+      },
+      {
+        "case": "routing-02",
+        "family": "as_of",
+        "items": 5,
+        "required_sources": [
+          "routing-02-alpha"
+        ],
+        "required_values": [
+          "opal-3102"
+        ],
+        "sources_found": [
+          "routing-02-alpha"
+        ],
+        "tokens_estimated": 827,
+        "truncated": false,
+        "values_found": [
+          "opal-3102"
+        ]
+      },
+      {
+        "case": "routing-03",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "routing-03-handoff",
+          "routing-03-registry"
+        ],
+        "required_values": [
+          "finch-3103"
+        ],
+        "sources_found": [
+          "routing-03-handoff",
+          "routing-03-registry"
+        ],
+        "tokens_estimated": 687,
+        "truncated": false,
+        "values_found": [
+          "finch-3103"
+        ]
+      },
+      {
+        "case": "routing-04",
+        "family": "conflict",
+        "items": 5,
+        "required_sources": [
+          "routing-04-east",
+          "routing-04-west"
+        ],
+        "required_values": [
+          "opal-3104",
+          "cedar-3104"
+        ],
+        "sources_found": [
+          "routing-04-east",
+          "routing-04-west"
+        ],
+        "tokens_estimated": 823,
+        "truncated": false,
+        "values_found": [
+          "cedar-3104",
+          "opal-3104"
+        ]
+      },
+      {
+        "case": "routing-05",
+        "family": "abstention",
+        "items": 5,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 825,
+        "truncated": false,
+        "values_found": []
+      },
+      {
+        "case": "routing-06",
+        "family": "revision",
+        "items": 5,
+        "required_sources": [
+          "routing-06-rev2"
+        ],
+        "required_values": [
+          "cedar-3106"
+        ],
+        "sources_found": [
+          "routing-06-rev2"
+        ],
+        "tokens_estimated": 817,
+        "truncated": false,
+        "values_found": [
+          "cedar-3106"
+        ]
+      },
+      {
+        "case": "artifact-07",
+        "family": "supersession",
+        "items": 5,
+        "required_sources": [
+          "artifact-07-beta"
+        ],
+        "required_values": [
+          "cedar-3107"
+        ],
+        "sources_found": [
+          "artifact-07-beta"
+        ],
+        "tokens_estimated": 831,
+        "truncated": false,
+        "values_found": [
+          "cedar-3107"
+        ]
+      },
+      {
+        "case": "artifact-08",
+        "family": "as_of",
+        "items": 5,
+        "required_sources": [
+          "artifact-08-alpha"
+        ],
+        "required_values": [
+          "opal-3108"
+        ],
+        "sources_found": [
+          "artifact-08-alpha"
+        ],
+        "tokens_estimated": 827,
+        "truncated": false,
+        "values_found": [
+          "opal-3108"
+        ]
+      },
+      {
+        "case": "artifact-09",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "artifact-09-handoff",
+          "artifact-09-registry"
+        ],
+        "required_values": [
+          "finch-3109"
+        ],
+        "sources_found": [
+          "artifact-09-handoff",
+          "artifact-09-registry"
+        ],
+        "tokens_estimated": 687,
+        "truncated": false,
+        "values_found": [
+          "finch-3109"
+        ]
+      },
+      {
+        "case": "artifact-10",
+        "family": "conflict",
+        "items": 5,
+        "required_sources": [
+          "artifact-10-east",
+          "artifact-10-west"
+        ],
+        "required_values": [
+          "opal-3110",
+          "cedar-3110"
+        ],
+        "sources_found": [
+          "artifact-10-east",
+          "artifact-10-west"
+        ],
+        "tokens_estimated": 823,
+        "truncated": false,
+        "values_found": [
+          "cedar-3110",
+          "opal-3110"
+        ]
+      },
+      {
+        "case": "artifact-11",
+        "family": "abstention",
+        "items": 5,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 825,
+        "truncated": false,
+        "values_found": []
+      },
+      {
+        "case": "artifact-12",
+        "family": "revision",
+        "items": 5,
+        "required_sources": [
+          "artifact-12-rev2"
+        ],
+        "required_values": [
+          "cedar-3112"
+        ],
+        "sources_found": [
+          "artifact-12-rev2"
+        ],
+        "tokens_estimated": 817,
+        "truncated": false,
+        "values_found": [
+          "cedar-3112"
+        ]
+      },
+      {
+        "case": "invoice-13",
+        "family": "supersession",
+        "items": 5,
+        "required_sources": [
+          "invoice-13-beta"
+        ],
+        "required_values": [
+          "cedar-3113"
+        ],
+        "sources_found": [
+          "invoice-13-beta"
+        ],
+        "tokens_estimated": 831,
+        "truncated": false,
+        "values_found": [
+          "cedar-3113"
+        ]
+      },
+      {
+        "case": "invoice-14",
+        "family": "as_of",
+        "items": 5,
+        "required_sources": [
+          "invoice-14-alpha"
+        ],
+        "required_values": [
+          "opal-3114"
+        ],
+        "sources_found": [
+          "invoice-14-alpha"
+        ],
+        "tokens_estimated": 827,
+        "truncated": false,
+        "values_found": [
+          "opal-3114"
+        ]
+      },
+      {
+        "case": "invoice-15",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "invoice-15-handoff",
+          "invoice-15-registry"
+        ],
+        "required_values": [
+          "finch-3115"
+        ],
+        "sources_found": [
+          "invoice-15-handoff",
+          "invoice-15-registry"
+        ],
+        "tokens_estimated": 687,
+        "truncated": false,
+        "values_found": [
+          "finch-3115"
+        ]
+      },
+      {
+        "case": "invoice-16",
+        "family": "conflict",
+        "items": 5,
+        "required_sources": [
+          "invoice-16-east",
+          "invoice-16-west"
+        ],
+        "required_values": [
+          "opal-3116",
+          "cedar-3116"
+        ],
+        "sources_found": [
+          "invoice-16-east",
+          "invoice-16-west"
+        ],
+        "tokens_estimated": 823,
+        "truncated": false,
+        "values_found": [
+          "cedar-3116",
+          "opal-3116"
+        ]
+      },
+      {
+        "case": "invoice-17",
+        "family": "abstention",
+        "items": 5,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 825,
+        "truncated": false,
+        "values_found": []
+      },
+      {
+        "case": "invoice-18",
+        "family": "revision",
+        "items": 5,
+        "required_sources": [
+          "invoice-18-rev2"
+        ],
+        "required_values": [
+          "cedar-3118"
+        ],
+        "sources_found": [
+          "invoice-18-rev2"
+        ],
+        "tokens_estimated": 817,
+        "truncated": false,
+        "values_found": [
+          "cedar-3118"
+        ]
+      },
+      {
+        "case": "release-19",
+        "family": "supersession",
+        "items": 5,
+        "required_sources": [
+          "release-19-beta"
+        ],
+        "required_values": [
+          "cedar-3119"
+        ],
+        "sources_found": [
+          "release-19-beta"
+        ],
+        "tokens_estimated": 831,
+        "truncated": false,
+        "values_found": [
+          "cedar-3119"
+        ]
+      },
+      {
+        "case": "release-20",
+        "family": "as_of",
+        "items": 5,
+        "required_sources": [
+          "release-20-alpha"
+        ],
+        "required_values": [
+          "opal-3120"
+        ],
+        "sources_found": [
+          "release-20-alpha"
+        ],
+        "tokens_estimated": 827,
+        "truncated": false,
+        "values_found": [
+          "opal-3120"
+        ]
+      },
+      {
+        "case": "release-21",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "release-21-handoff",
+          "release-21-registry"
+        ],
+        "required_values": [
+          "finch-3121"
+        ],
+        "sources_found": [
+          "release-21-handoff",
+          "release-21-registry"
+        ],
+        "tokens_estimated": 687,
+        "truncated": false,
+        "values_found": [
+          "finch-3121"
+        ]
+      },
+      {
+        "case": "release-22",
+        "family": "conflict",
+        "items": 5,
+        "required_sources": [
+          "release-22-east",
+          "release-22-west"
+        ],
+        "required_values": [
+          "opal-3122",
+          "cedar-3122"
+        ],
+        "sources_found": [
+          "release-22-east",
+          "release-22-west"
+        ],
+        "tokens_estimated": 823,
+        "truncated": false,
+        "values_found": [
+          "cedar-3122",
+          "opal-3122"
+        ]
+      },
+      {
+        "case": "release-23",
+        "family": "abstention",
+        "items": 5,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 825,
+        "truncated": false,
+        "values_found": []
+      },
+      {
+        "case": "release-24",
+        "family": "revision",
+        "items": 5,
+        "required_sources": [
+          "release-24-rev2"
+        ],
+        "required_values": [
+          "cedar-3124"
+        ],
+        "sources_found": [
+          "release-24-rev2"
+        ],
+        "tokens_estimated": 817,
+        "truncated": false,
+        "values_found": [
+          "cedar-3124"
+        ]
+      },
+      {
+        "case": "search-25",
+        "family": "supersession",
+        "items": 5,
+        "required_sources": [
+          "search-25-beta"
+        ],
+        "required_values": [
+          "cedar-3125"
+        ],
+        "sources_found": [
+          "search-25-beta"
+        ],
+        "tokens_estimated": 831,
+        "truncated": false,
+        "values_found": [
+          "cedar-3125"
+        ]
+      },
+      {
+        "case": "search-26",
+        "family": "as_of",
+        "items": 5,
+        "required_sources": [
+          "search-26-alpha"
+        ],
+        "required_values": [
+          "opal-3126"
+        ],
+        "sources_found": [
+          "search-26-alpha"
+        ],
+        "tokens_estimated": 827,
+        "truncated": false,
+        "values_found": [
+          "opal-3126"
+        ]
+      },
+      {
+        "case": "search-27",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "search-27-handoff",
+          "search-27-registry"
+        ],
+        "required_values": [
+          "finch-3127"
+        ],
+        "sources_found": [
+          "search-27-handoff",
+          "search-27-registry"
+        ],
+        "tokens_estimated": 687,
+        "truncated": false,
+        "values_found": [
+          "finch-3127"
+        ]
+      },
+      {
+        "case": "search-28",
+        "family": "conflict",
+        "items": 5,
+        "required_sources": [
+          "search-28-east",
+          "search-28-west"
+        ],
+        "required_values": [
+          "opal-3128",
+          "cedar-3128"
+        ],
+        "sources_found": [
+          "search-28-east",
+          "search-28-west"
+        ],
+        "tokens_estimated": 823,
+        "truncated": false,
+        "values_found": [
+          "cedar-3128",
+          "opal-3128"
+        ]
+      },
+      {
+        "case": "search-29",
+        "family": "abstention",
+        "items": 5,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 825,
+        "truncated": false,
+        "values_found": []
+      },
+      {
+        "case": "search-30",
+        "family": "revision",
+        "items": 5,
+        "required_sources": [
+          "search-30-rev2"
+        ],
+        "required_values": [
+          "cedar-3130"
+        ],
+        "sources_found": [
+          "search-30-rev2"
+        ],
+        "tokens_estimated": 817,
+        "truncated": false,
+        "values_found": [
+          "cedar-3130"
+        ]
+      },
+      {
+        "case": "schema-31",
+        "family": "supersession",
+        "items": 5,
+        "required_sources": [
+          "schema-31-beta"
+        ],
+        "required_values": [
+          "cedar-3131"
+        ],
+        "sources_found": [
+          "schema-31-beta"
+        ],
+        "tokens_estimated": 831,
+        "truncated": false,
+        "values_found": [
+          "cedar-3131"
+        ]
+      },
+      {
+        "case": "schema-32",
+        "family": "as_of",
+        "items": 5,
+        "required_sources": [
+          "schema-32-alpha"
+        ],
+        "required_values": [
+          "opal-3132"
+        ],
+        "sources_found": [
+          "schema-32-alpha"
+        ],
+        "tokens_estimated": 827,
+        "truncated": false,
+        "values_found": [
+          "opal-3132"
+        ]
+      },
+      {
+        "case": "schema-33",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "schema-33-handoff",
+          "schema-33-registry"
+        ],
+        "required_values": [
+          "finch-3133"
+        ],
+        "sources_found": [
+          "schema-33-handoff",
+          "schema-33-registry"
+        ],
+        "tokens_estimated": 687,
+        "truncated": false,
+        "values_found": [
+          "finch-3133"
+        ]
+      },
+      {
+        "case": "schema-34",
+        "family": "conflict",
+        "items": 5,
+        "required_sources": [
+          "schema-34-east",
+          "schema-34-west"
+        ],
+        "required_values": [
+          "opal-3134",
+          "cedar-3134"
+        ],
+        "sources_found": [
+          "schema-34-east",
+          "schema-34-west"
+        ],
+        "tokens_estimated": 823,
+        "truncated": false,
+        "values_found": [
+          "cedar-3134",
+          "opal-3134"
+        ]
+      },
+      {
+        "case": "schema-35",
+        "family": "abstention",
+        "items": 5,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 825,
+        "truncated": false,
+        "values_found": []
+      },
+      {
+        "case": "schema-36",
+        "family": "revision",
+        "items": 5,
+        "required_sources": [
+          "schema-36-rev2"
+        ],
+        "required_values": [
+          "cedar-3136"
+        ],
+        "sources_found": [
+          "schema-36-rev2"
+        ],
+        "tokens_estimated": 817,
+        "truncated": false,
+        "values_found": [
+          "cedar-3136"
+        ]
+      },
+      {
+        "case": "access-37",
+        "family": "supersession",
+        "items": 5,
+        "required_sources": [
+          "access-37-beta"
+        ],
+        "required_values": [
+          "cedar-3137"
+        ],
+        "sources_found": [
+          "access-37-beta"
+        ],
+        "tokens_estimated": 831,
+        "truncated": false,
+        "values_found": [
+          "cedar-3137"
+        ]
+      },
+      {
+        "case": "access-38",
+        "family": "as_of",
+        "items": 5,
+        "required_sources": [
+          "access-38-alpha"
+        ],
+        "required_values": [
+          "opal-3138"
+        ],
+        "sources_found": [
+          "access-38-alpha"
+        ],
+        "tokens_estimated": 827,
+        "truncated": false,
+        "values_found": [
+          "opal-3138"
+        ]
+      },
+      {
+        "case": "access-39",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "access-39-handoff",
+          "access-39-registry"
+        ],
+        "required_values": [
+          "finch-3139"
+        ],
+        "sources_found": [
+          "access-39-handoff",
+          "access-39-registry"
+        ],
+        "tokens_estimated": 687,
+        "truncated": false,
+        "values_found": [
+          "finch-3139"
+        ]
+      },
+      {
+        "case": "access-40",
+        "family": "conflict",
+        "items": 5,
+        "required_sources": [
+          "access-40-east",
+          "access-40-west"
+        ],
+        "required_values": [
+          "opal-3140",
+          "cedar-3140"
+        ],
+        "sources_found": [
+          "access-40-east",
+          "access-40-west"
+        ],
+        "tokens_estimated": 823,
+        "truncated": false,
+        "values_found": [
+          "cedar-3140",
+          "opal-3140"
+        ]
+      },
+      {
+        "case": "access-41",
+        "family": "abstention",
+        "items": 5,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 825,
+        "truncated": false,
+        "values_found": []
+      },
+      {
+        "case": "access-42",
+        "family": "revision",
+        "items": 5,
+        "required_sources": [
+          "access-42-rev2"
+        ],
+        "required_values": [
+          "cedar-3142"
+        ],
+        "sources_found": [
+          "access-42-rev2"
+        ],
+        "tokens_estimated": 817,
+        "truncated": false,
+        "values_found": [
+          "cedar-3142"
+        ]
+      },
+      {
+        "case": "build-43",
+        "family": "supersession",
+        "items": 5,
+        "required_sources": [
+          "build-43-beta"
+        ],
+        "required_values": [
+          "cedar-3143"
+        ],
+        "sources_found": [
+          "build-43-beta"
+        ],
+        "tokens_estimated": 831,
+        "truncated": false,
+        "values_found": [
+          "cedar-3143"
+        ]
+      },
+      {
+        "case": "build-44",
+        "family": "as_of",
+        "items": 5,
+        "required_sources": [
+          "build-44-alpha"
+        ],
+        "required_values": [
+          "opal-3144"
+        ],
+        "sources_found": [
+          "build-44-alpha"
+        ],
+        "tokens_estimated": 827,
+        "truncated": false,
+        "values_found": [
+          "opal-3144"
+        ]
+      },
+      {
+        "case": "build-45",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "build-45-handoff",
+          "build-45-registry"
+        ],
+        "required_values": [
+          "finch-3145"
+        ],
+        "sources_found": [
+          "build-45-handoff",
+          "build-45-registry"
+        ],
+        "tokens_estimated": 687,
+        "truncated": false,
+        "values_found": [
+          "finch-3145"
+        ]
+      },
+      {
+        "case": "build-46",
+        "family": "conflict",
+        "items": 5,
+        "required_sources": [
+          "build-46-east",
+          "build-46-west"
+        ],
+        "required_values": [
+          "opal-3146",
+          "cedar-3146"
+        ],
+        "sources_found": [
+          "build-46-east",
+          "build-46-west"
+        ],
+        "tokens_estimated": 823,
+        "truncated": false,
+        "values_found": [
+          "cedar-3146",
+          "opal-3146"
+        ]
+      },
+      {
+        "case": "build-47",
+        "family": "abstention",
+        "items": 5,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 825,
+        "truncated": false,
+        "values_found": []
+      },
+      {
+        "case": "build-48",
+        "family": "revision",
+        "items": 5,
+        "required_sources": [
+          "build-48-rev2"
+        ],
+        "required_values": [
+          "cedar-3148"
+        ],
+        "sources_found": [
+          "build-48-rev2"
+        ],
+        "tokens_estimated": 817,
+        "truncated": false,
+        "values_found": [
+          "cedar-3148"
+        ]
+      },
+      {
+        "case": "cache-49",
+        "family": "supersession",
+        "items": 5,
+        "required_sources": [
+          "cache-49-beta"
+        ],
+        "required_values": [
+          "cedar-3149"
+        ],
+        "sources_found": [
+          "cache-49-beta"
+        ],
+        "tokens_estimated": 831,
+        "truncated": false,
+        "values_found": [
+          "cedar-3149"
+        ]
+      },
+      {
+        "case": "cache-50",
+        "family": "as_of",
+        "items": 5,
+        "required_sources": [
+          "cache-50-alpha"
+        ],
+        "required_values": [
+          "opal-3150"
+        ],
+        "sources_found": [
+          "cache-50-alpha"
+        ],
+        "tokens_estimated": 827,
+        "truncated": false,
+        "values_found": [
+          "opal-3150"
+        ]
+      },
+      {
+        "case": "cache-51",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "cache-51-handoff",
+          "cache-51-registry"
+        ],
+        "required_values": [
+          "finch-3151"
+        ],
+        "sources_found": [
+          "cache-51-handoff",
+          "cache-51-registry"
+        ],
+        "tokens_estimated": 687,
+        "truncated": false,
+        "values_found": [
+          "finch-3151"
+        ]
+      },
+      {
+        "case": "cache-52",
+        "family": "conflict",
+        "items": 5,
+        "required_sources": [
+          "cache-52-east",
+          "cache-52-west"
+        ],
+        "required_values": [
+          "opal-3152",
+          "cedar-3152"
+        ],
+        "sources_found": [
+          "cache-52-east",
+          "cache-52-west"
+        ],
+        "tokens_estimated": 823,
+        "truncated": false,
+        "values_found": [
+          "cedar-3152",
+          "opal-3152"
+        ]
+      },
+      {
+        "case": "cache-53",
+        "family": "abstention",
+        "items": 5,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 825,
+        "truncated": false,
+        "values_found": []
+      },
+      {
+        "case": "cache-54",
+        "family": "revision",
+        "items": 5,
+        "required_sources": [
+          "cache-54-rev2"
+        ],
+        "required_values": [
+          "cedar-3154"
+        ],
+        "sources_found": [
+          "cache-54-rev2"
+        ],
+        "tokens_estimated": 817,
+        "truncated": false,
+        "values_found": [
+          "cedar-3154"
+        ]
+      },
+      {
+        "case": "archive-55",
+        "family": "supersession",
+        "items": 5,
+        "required_sources": [
+          "archive-55-beta"
+        ],
+        "required_values": [
+          "cedar-3155"
+        ],
+        "sources_found": [
+          "archive-55-beta"
+        ],
+        "tokens_estimated": 831,
+        "truncated": false,
+        "values_found": [
+          "cedar-3155"
+        ]
+      },
+      {
+        "case": "archive-56",
+        "family": "as_of",
+        "items": 5,
+        "required_sources": [
+          "archive-56-alpha"
+        ],
+        "required_values": [
+          "opal-3156"
+        ],
+        "sources_found": [
+          "archive-56-alpha"
+        ],
+        "tokens_estimated": 827,
+        "truncated": false,
+        "values_found": [
+          "opal-3156"
+        ]
+      },
+      {
+        "case": "archive-57",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "archive-57-handoff",
+          "archive-57-registry"
+        ],
+        "required_values": [
+          "finch-3157"
+        ],
+        "sources_found": [
+          "archive-57-handoff",
+          "archive-57-registry"
+        ],
+        "tokens_estimated": 687,
+        "truncated": false,
+        "values_found": [
+          "finch-3157"
+        ]
+      },
+      {
+        "case": "archive-58",
+        "family": "conflict",
+        "items": 5,
+        "required_sources": [
+          "archive-58-east",
+          "archive-58-west"
+        ],
+        "required_values": [
+          "opal-3158",
+          "cedar-3158"
+        ],
+        "sources_found": [
+          "archive-58-east",
+          "archive-58-west"
+        ],
+        "tokens_estimated": 823,
+        "truncated": false,
+        "values_found": [
+          "cedar-3158",
+          "opal-3158"
+        ]
+      },
+      {
+        "case": "archive-59",
+        "family": "abstention",
+        "items": 5,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 825,
+        "truncated": false,
+        "values_found": []
+      },
+      {
+        "case": "archive-60",
+        "family": "revision",
+        "items": 5,
+        "required_sources": [
+          "archive-60-rev2"
+        ],
+        "required_values": [
+          "cedar-3160"
+        ],
+        "sources_found": [
+          "archive-60-rev2"
+        ],
+        "tokens_estimated": 817,
+        "truncated": false,
+        "values_found": [
+          "cedar-3160"
+        ]
+      }
+    ],
+    "token_budget": 3072
+  }
+]
