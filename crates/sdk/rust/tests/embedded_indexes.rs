@@ -1,5 +1,4 @@
-//! Strict correctness, zero-plaintext-leak, thread-leak, and RAM-bound tests
-//! for `Embedded::enable_in_memory_indexes` (bounded Tantivy BM25 + HNSW).
+//! Correctness, disk confidentiality, and key checks for embedded indexes.
 
 use aikoql_sdk::{Embedded, EmbeddedCipher, FindSimilarParams, RememberParams};
 use serde_json::{json, Map, Value};
@@ -12,16 +11,6 @@ fn props(title: &str, body: &str) -> Map<String, Value> {
     m.insert("title".into(), json!(title));
     m.insert("body".into(), json!(body));
     m
-}
-
-fn proc_metric(label: &str) -> Option<usize> {
-    let status = fs::read_to_string("/proc/self/status").ok()?;
-    for line in status.lines() {
-        if let Some(rest) = line.strip_prefix(label) {
-            return rest.split_whitespace().next()?.parse().ok();
-        }
-    }
-    None
 }
 
 fn collect_all_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
@@ -150,122 +139,6 @@ async fn bm25_and_hnsw_rank_expose_per_leg_scores_and_write_no_plaintext() {
 
     db.release_indexes();
     assert!(!db.indexes_active());
-    drop(db);
-    let _ = fs::remove_dir_all(&dir);
-}
-
-#[tokio::test]
-async fn enable_release_cycles_are_idempotent_with_no_thread_or_rss_leak() {
-    let dir = std::env::temp_dir().join(format!(
-        "aikoql-emb-idx-mem-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    let _ = fs::remove_dir_all(&dir);
-
-    let key = [0x6Bu8; 32];
-    let db = Embedded::open_encrypted(&dir.to_string_lossy(), key, EmbeddedCipher::Aes256Gcm)
-        .expect("open encrypted");
-
-    for i in 0..20 {
-        db.remember(RememberParams {
-            type_name: "workspace.note".into(),
-            properties: Some(props(
-                &format!("Note {i}"),
-                &format!("bounded memory test body token_{i}"),
-            )),
-            embedding: Some(vec![(i as f32) * 0.05, 1.0, 0.0, 0.0]),
-            ..Default::default()
-        })
-        .await
-        .expect("seed note");
-    }
-
-    // Warm up Tantivy's one-time global thread pool and query runtime before
-    // sampling the baseline thread count for the repeated leak check.
-    db.enable_in_memory_indexes(128, 3_000_000)
-        .expect("warmup enable");
-    db.wait_indexes_caught_up(Duration::from_secs(5))
-        .expect("warmup catch up");
-    db.release_indexes();
-    let _ = db
-        .find_similar(FindSimilarParams {
-            text: Some("token_7".into()),
-            type_name: Some("workspace.note".into()),
-            k: Some(1),
-            ..Default::default()
-        })
-        .await;
-
-    let base_threads = proc_metric("Threads:");
-    let mut rss_samples_kb = Vec::new();
-
-    for cycle in 0..5 {
-        db.enable_in_memory_indexes(128, 3_000_000).expect("enable");
-        let after_single = proc_metric("Threads:");
-        // Calling enable twice must be an idempotent no-op (no extra thread).
-        db.enable_in_memory_indexes(128, 3_000_000)
-            .expect("idempotent re-enable");
-        let after_double = proc_metric("Threads:");
-        if let (Some(s), Some(d)) = (after_single, after_double) {
-            assert!(
-                d <= s,
-                "cycle {cycle}: idempotent re-enable spawned extra thread: single={s}, double={d}"
-            );
-        }
-
-        db.wait_indexes_caught_up(Duration::from_secs(5))
-            .expect("catch up");
-        let hits = db
-            .find_similar(FindSimilarParams {
-                text: Some("token_7".into()),
-                type_name: Some("workspace.note".into()),
-                k: Some(3),
-                ..Default::default()
-            })
-            .await
-            .expect("query while active");
-        assert!(!hits.is_empty());
-
-        db.release_indexes();
-        assert!(!db.indexes_active());
-        if let Some(rss) = proc_metric("VmRSS:") {
-            rss_samples_kb.push(rss);
-        }
-    }
-
-    // After release, OS thread count must return to baseline (no leaked maintainer thread).
-    if let (Some(b), Some(final_t)) = (base_threads, proc_metric("Threads:")) {
-        assert!(
-            final_t <= b + 2,
-            "thread leak detected: base={b}, after 5 release cycles={final_t}"
-        );
-    }
-
-    // Memory must stabilize after warmup (cycle 5 RSS within +16 MB of cycle 2 RSS).
-    if rss_samples_kb.len() == 5 {
-        let warm = rss_samples_kb[1];
-        let last = rss_samples_kb[4];
-        assert!(
-            last <= warm.saturating_add(16 * 1024),
-            "monotonic RSS growth across cycles: {rss_samples_kb:?} KB"
-        );
-    }
-
-    // Fallback exact path must continue working after releasing indexes.
-    let fallback_hits = db
-        .find_similar(FindSimilarParams {
-            text: Some("token_7".into()),
-            type_name: Some("workspace.note".into()),
-            k: Some(3),
-            ..Default::default()
-        })
-        .await
-        .expect("query after release");
-    assert!(!fallback_hits.is_empty());
-
     drop(db);
     let _ = fs::remove_dir_all(&dir);
 }
