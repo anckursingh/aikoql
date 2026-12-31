@@ -857,3 +857,49 @@ fn r14_decision_intent_prefers_authority_among_comparable_matches() {
     );
     assert_eq!(items(&result)[0]["koid"], approved, "{result}");
 }
+
+#[test]
+fn r15_historical_workstream_discovers_and_ranks_previous_memory_without_ids() {
+    let mut m = Mcp::serve("historical-workstream", &[]);
+    let seed = |m: &mut Mcp, workstream: &str, body: &str| {
+        m.tool(
+            "remember",
+            json!({
+                "subject":"admin","type_name":"Memory","trust":"user",
+                "properties":{"content":body,"workstream":workstream,"scope":"private"}
+            }),
+        )
+    };
+    let other = seed(&mut m, "private-notes", "Orchid runway clearance approved.");
+    let irrelevant = seed(&mut m, "flight", "Weekly catering inventory.");
+    let approved = seed(&mut m, "flight", "Orchid runway clearance approved.");
+    let at = approved["commit_ts"].as_u64().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    let updated = m.tool(
+        "remember",
+        json!({
+            "subject":"admin","type_name":"Memory","koid":approved["koid"],"expected_version":1,
+            "properties":{"content":"Runway shifted to cedar.","workstream":"closed-flight","scope":"private"}
+        }),
+    );
+    assert_eq!(updated["version"], 2, "{updated}");
+    let result = m.recall(json!({
+        "query":"Orchid runway clearance","as_of_ms":at,"workstream":"flight",
+        "format":"compact","max_tokens":768
+    }));
+    assert_eq!(result["historical_scope"], "bounded_memory", "{result}");
+    assert_eq!(result["historical_complete"], false, "{result}");
+    assert_eq!(
+        items(&result).first().unwrap_or_else(|| panic!("{result}"))["koid"],
+        approved["koid"],
+        "{result}"
+    );
+    assert_eq!(items(&result)[0]["version"], 1, "{result}");
+    assert!(
+        items(&result)
+            .iter()
+            .all(|item| item["koid"] != other["koid"] && item["koid"] != irrelevant["koid"]),
+        "{result}"
+    );
+    assert!(!result.to_string().contains("cedar"), "{result}");
+}

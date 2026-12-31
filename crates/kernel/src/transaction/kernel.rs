@@ -886,6 +886,7 @@ pub struct Kernel {
     legacy_decrypt: Arc<RwLock<HashMap<String, EncryptionPolicy>>>,
     /// Optional embedding provider for query-time ANN search (USING EMBEDDING).
     embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
+    recall_embeddings: Arc<crate::embedding::RecallEmbeddingCache>,
     /// P3-M7 — the Class-B job scheduler (MRFC-0011 §6.10–6.13): persisted
     /// job table + admission control in the raw store.
     jobs: Arc<JobScheduler>,
@@ -1187,6 +1188,7 @@ impl Kernel {
             encryption_policies: Arc::new(RwLock::new(HashMap::new())),
             legacy_decrypt: Arc::new(RwLock::new(HashMap::new())),
             embedding_provider: None,
+            recall_embeddings: Arc::default(),
             jobs,
             txn_metrics: Arc::new(txn::TxnMetrics::default()),
             similarity_materializations: Arc::new(AtomicU64::new(0)),
@@ -1972,6 +1974,7 @@ impl Kernel {
             encryption_policies: self.encryption_policies.clone(),
             legacy_decrypt: self.legacy_decrypt.clone(),
             embedding_provider: self.embedding_provider.clone(),
+            recall_embeddings: self.recall_embeddings.clone(),
             jobs: self.jobs.clone(),
             txn_metrics: self.txn_metrics.clone(),
             similarity_materializations: self.similarity_materializations.clone(),
@@ -2016,6 +2019,7 @@ impl Kernel {
     /// (`MATCH ... USING EMBEDDING`).  Call after `Kernel::open()`.
     pub fn with_embedding_provider(mut self, p: Arc<dyn EmbeddingProvider>) -> Self {
         self.embedding_provider = Some(p);
+        self.recall_embeddings = Arc::default();
         self
     }
 
@@ -2038,6 +2042,44 @@ impl Kernel {
                     .into(),
             )),
         }
+    }
+
+    /// Reuse a query embedding within the same provider installation and caller run.
+    pub fn embed_recall_text(
+        &self,
+        subject: &Subject,
+        run: Option<&str>,
+        query: &str,
+    ) -> KResult<Vec<f32>> {
+        let key = run
+            .filter(|run| !run.is_empty() && run.len() <= 256)
+            .filter(|_| {
+                query.len() <= 4096
+                    && subject.name.len() <= 256
+                    && subject
+                        .tenant
+                        .as_ref()
+                        .is_none_or(|tenant| tenant.len() <= 256)
+            })
+            .and_then(|run| {
+                self.embedding_identity()
+                    .filter(|model| model.len() <= 256)
+                    .map(|model| crate::embedding::RecallEmbeddingKey {
+                        tenant: subject.tenant.clone(),
+                        subject: subject.name.clone(),
+                        run: run.into(),
+                        model,
+                        query: sha256(query.as_bytes()),
+                    })
+            });
+        if let Some(vector) = key.as_ref().and_then(|key| self.recall_embeddings.get(key)) {
+            return Ok(vector);
+        }
+        let vector = self.embed_text(query, None)?;
+        if let Some(key) = key {
+            self.recall_embeddings.insert(key, &vector);
+        }
+        Ok(vector)
     }
 
     /// Register a schema for automatic validation on `remember`.

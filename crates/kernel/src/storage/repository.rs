@@ -1039,7 +1039,7 @@ impl KnowledgeRepository {
         batch.del(K_MCP_LOOKUP.to_vec());
         self.write_batch(&batch)?;
         loop {
-            let entries = self.engine().scan_limit(P_MCP_LOOKUP, BACKFILL_PAGE)?;
+            let entries = self.engine().scan_page(P_MCP_LOOKUP, None, BACKFILL_PAGE)?;
             if entries.is_empty() {
                 break;
             }

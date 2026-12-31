@@ -196,6 +196,26 @@ timestamp in milliseconds together with `required_koids`. The current
 and historical versions must both be visible to the caller. The result
 describes those record versions at the requested time.
 
+With no known KOIDs, pair `as_of_ms` with an exact `workstream`.
+Discovery checks the first 256 `Memory` index entries in the caller's
+tenant partition, including the untenanted partition for local use. It
+ranks matching text from historical records that the caller can still
+read and that were in scope at the requested time. The response declares
+`historical_scope: "bounded_memory"` and `historical_complete: false`.
+Use a versioned citation or explicit KOID when you need an exact historical
+record. A missing match does not establish that the wider corpus lacked it.
+
+Recall and memory search can reuse a successful query embedding for 30
+seconds within the same provider installation, tenant, principal, and run.
+They still run retrieval and authorization on every call.
+
+**Check an MCP endpoint.** Run `aikoql mcp-check URL` with the exact HTTPS
+MCP URL configured in your agent, or a loopback HTTP address for local
+testing. When it requires bearer authentication, provide the token through
+`AIKOQL_MCP_BEARER_TOKEN`. The command initializes an MCP session and
+reports whether the first page of tools advertises recall, agent memory,
+named-memory writes, and handoff. It performs no memory writes.
+
 **Hand off repository work.** With a live task claim, call `handoff_task`
 with the receiving principal and evidence. The optional `engineering`
 object takes a repository and exact revision, plus an optional branch,

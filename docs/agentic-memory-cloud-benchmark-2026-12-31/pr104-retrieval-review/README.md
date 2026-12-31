@@ -35,3 +35,35 @@ The same corpus passed again with the indexed candidate. Compact and native hand
 The local tests exercise transactional rename, a stale journal marker, rebuild on reopening, erase, scope boundaries, conflict recall, repair beyond the first page, and bounded repository handoff context. The live repair test removes an existing managed projection without restarting the server. Handoff tests cover expired claims, receipt authorization, and rollback when receipt validation fails. Structured handoff uses a single transaction on types without field encryption policies. Engineering context is unavailable for field-encrypted task or receipt types. The existing handoff operation retains its two encryption-aware writes there.
 
 Online repair is eventually consistent. It scans existing memory type entries in small pages and revalidates the current owner and marker before publishing files. A canonical marker survives restart, so repair needs no separate queue or duplicate copy of memory. Older flat-file attribution can still scan canonical memory records, including tombstones, when an actual legacy file needs migration. Search across a historical corpus, authorized result caching, and independent production-scale benchmarks are still open.
+
+
+## Historical discovery, cache, and connection diagnostics
+
+The Windows, Linux, performance and coverage CI jobs exposed a bootstrap incompatibility. The index backfill used a bounded-scan method that the workload counter and metric-query storage adapters did not implement. Backfill now uses the shared cursor API. The storage workload and all 23 metric-query tests passed locally after the change.
+
+Historical recall can now discover named `Memory` records in an exact workstream without pre-known KOIDs. The search examines the first 256 index entries in the caller's tenant partition and ranks masked historical text. It checks access and run scope at both times and always reports incomplete coverage. Explicit KOIDs still select exact historical versions.
+
+Query embeddings can be reused for 30 seconds within one installed provider, model, tenant, principal, and run. The cache stores at most 64 finite vectors. Every request still selects records and checks authorization from current state. `aikoql mcp-check URL` can verify an HTTP MCP handshake, bearer acceptance, and the memory tools advertised on the first page.
+
+## Independent LongMemEval-S retrieval run
+
+The local run covered all 470 answerable cases from the cleaned LongMemEval-S split. It excluded 30 abstention cases, used one stored record per conversation session, and loaded 22,407 session instances across isolated cases using four workers. Both arms used the same labeled evidence sessions and top-10 cutoff. AIKOQL used keyword recall and reference-only output within a 4,096-token estimated response budget. The offline baseline used BM25 with k1 = 1.2 and b = 0.75. [LongMemEval dataset and schema](https://github.com/xiaowu0162/LongMemEval#-dataset-format)
+
+| Metric | AIKOQL text recall | BM25 |
+| --- | ---: | ---: |
+| At least one labeled session in top 10 | 460/470 (97.87%) | 461/470 (98.09%) |
+| Every labeled session in top 10 | 421/470 (89.57%) | 424/470 (90.21%) |
+| Mean fraction of labeled sessions retrieved | 94.45% | 94.88% |
+| Mean reciprocal rank at 10 | 0.8916 | 0.9081 |
+
+BM25 retrieved every labeled session in three more cases and ranked the first relevant session higher on average. The AIKOQL debug build returned a median estimated 777 tokens per response in 358 ms with four local workers. This measures retrieval and citation output on isolated cases. Answer correctness, model token billing, and production-cluster capacity require separate measurements. The earlier 84 synthetic cases retained baseline required-source coverage.
+
+Dataset SHA-256 `d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442`. Candidate binary SHA-256 `7378019d20d042504ffbc4dba2c51a623e9a73e97168c1c9f611e7f756fe54f6`. [Per-case scores](longmemeval-retrieval-results.csv) and [runner](longmemeval_retrieval.py).
+
+To reproduce, use the public cleaned S JSON, a local AIKOQL binary, and AKBench commit `ee8b53a690185a2d7f35a4fe724e6371a8705240` on `PYTHONPATH`.
+
+```bash
+AIKOQL_MODEL_AUTO_INSTALL=0 AIKOQL_EMBEDDING_PROVIDER=candle \
+  python longmemeval_retrieval.py --data longmemeval_s.json --binary /path/to/aikoql \
+    --per-family 500 --workers 4 --out longmemeval.json
+```

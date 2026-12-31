@@ -21,6 +21,7 @@ pub(crate) fn print_usage() {
         "  restore BACKUP [DB]    Restore from a backup\n",
         "  audit [--export-jsonl PATH] [DB]  Compliance report; --export-jsonl streams the audit log (licensed)\n",
         "  keygen [PATH]          Generate an encryption master key\n",
+        "  mcp-check URL          Check MCP authentication and advertised tools (AIKOQL_MCP_BEARER_TOKEN)\n",
         "  status [DB]            Health, metrics, and ABI version of a knowledge base\n",
         "  query [--tenant NAME] [--shared] <AIKOQL> [DB]    Run one aikoql statement (MATCH/CREATE/UPDATE/DELETE), e.g. CREATE Vacancy title == \"Analyst\", openings == 2\n",
         "  explain <KOID> [DB]    Explain an object (provenance + evidence)\n",
@@ -956,6 +957,21 @@ pub(crate) fn dispatch(args: &[String], subcmd: Option<&str>, subcmd_idx: Option
         // P5-M12 (ND-12): the five contract verbs are thin wrappers over the
         // tool implementations the MCP surface already runs (cl03 dogfoods
         // them through the repo-built binary).
+        Some("mcp-check") => {
+            let Some(endpoint) = arg_after.filter(|_| arg_after2.is_none()) else {
+                eprintln!("Usage: aikoql mcp-check URL");
+                std::process::exit(2);
+            };
+            let token = std::env::var("AIKOQL_MCP_BEARER_TOKEN").ok();
+            match crate::mcp_diagnostic::check(endpoint, token.as_deref()) {
+                Ok(result) => println!("{result}"),
+                Err(error) => {
+                    eprintln!("mcp-check: {error}");
+                    std::process::exit(1);
+                }
+            }
+            true
+        }
         Some("status") => {
             let db = arg_after.unwrap_or(DEFAULT_DB_PATH);
             run_verb(db, |k, _admin| {

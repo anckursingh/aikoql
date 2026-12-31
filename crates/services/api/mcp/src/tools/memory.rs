@@ -1037,7 +1037,7 @@ pub(crate) fn tool_memory_search(k: &Kernel, args: &J) -> Result<J, String> {
             }
         },
     };
-    let (vector, _) = crate::tools::query::embed_query(k, query);
+    let (vector, _) = crate::tools::query::embed_recall_query(k, args, query);
     let semantic = vector.is_some();
     let q = crate::SimilarityQuery {
         context: subject_of(args).into(),

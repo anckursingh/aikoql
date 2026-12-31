@@ -36,6 +36,7 @@ mod ingest;
 mod intelligence;
 mod knowledge_runtime;
 mod license;
+mod mcp_diagnostic;
 mod mcp_http;
 mod metric_query;
 mod model;

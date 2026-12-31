@@ -1,0 +1,179 @@
+use std::io::{BufRead, BufReader, Read};
+use std::time::Duration;
+
+use crate::{json, J};
+
+pub(crate) fn check(endpoint: &str, bearer: Option<&str>) -> Result<J, String> {
+    let url = url::Url::parse(endpoint).map_err(|_| "invalid MCP endpoint")?;
+    let loopback = match url.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Domain("localhost")) => true,
+        _ => false,
+    };
+    if !(url.scheme() == "https" || url.scheme() == "http" && loopback)
+        || url.host().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err("use a plain HTTPS endpoint URL, or HTTP on loopback".into());
+    }
+    if bearer.is_some_and(|token| !token.bytes().all(|c| c.is_ascii_graphic())) {
+        return Err("MCP bearer token contains invalid characters".into());
+    }
+    let agent = ureq::AgentBuilder::new()
+        .redirects(0)
+        .timeout(Duration::from_secs(8))
+        .build();
+    let post = |body: J, session: Option<&str>, protocol: Option<&str>| {
+        let mut request = agent
+            .post(url.as_str())
+            .set("Accept", "application/json, text/event-stream");
+        if let Some(token) = bearer {
+            request = request.set("Authorization", &format!("Bearer {token}"));
+        }
+        if let Some(value) = session {
+            request = request.set("Mcp-Session-Id", value);
+        }
+        if let Some(value) = protocol {
+            request = request.set("MCP-Protocol-Version", value);
+        }
+        request.send_json(body).map_err(|error| match error {
+            ureq::Error::Status(401, _) => {
+                "HTTP 401: MCP authentication required or rejected".into()
+            }
+            ureq::Error::Status(403, _) => "HTTP 403: MCP access denied".into(),
+            ureq::Error::Status(code, _) => format!("MCP endpoint returned HTTP {code}"),
+            ureq::Error::Transport(_) => "MCP endpoint could not be reached over HTTP".into(),
+        })
+    };
+
+    let response = post(
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+            "protocolVersion":crate::PROTOCOL_VERSION,"capabilities":{},
+            "clientInfo":{"name":"aikoql-mcp-check","version":env!("CARGO_PKG_VERSION")}
+        }}),
+        None,
+        None,
+    )?;
+    let session = response.header("Mcp-Session-Id").map(str::to_owned);
+    let initialization = rpc_result(response, 1)?;
+    let protocol = initialization["protocolVersion"]
+        .as_str()
+        .filter(|value| crate::SUPPORTED_PROTOCOL_VERSIONS.contains(value))
+        .ok_or("unsupported MCP protocol version")?;
+    post(
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        session.as_deref(),
+        Some(protocol),
+    )?;
+    let tools = rpc_result(
+        post(
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}),
+            session.as_deref(),
+            Some(protocol),
+        )?,
+        2,
+    )?;
+    let first_page = tools["tools"].as_array().ok_or("invalid MCP tool list")?;
+    let advertised = |name| first_page.iter().any(|tool| tool["name"] == name);
+    Ok(json!({
+        "connected":true,
+        "protocol_version":protocol,
+        "advertised_on_first_page":{
+            "recall":advertised("recall"),
+            "agent_memory":advertised("agent_memory"),
+            "memory_store":advertised("memory_store"),
+            "handoff_task":advertised("handoff_task")
+        },
+        "more_tools": tools["nextCursor"].is_string()
+    }))
+}
+
+fn rpc_result(response: ureq::Response, id: u64) -> Result<J, String> {
+    let sse = response
+        .header("Content-Type")
+        .is_some_and(|kind| kind.starts_with("text/event-stream"));
+    read_result(response.into_reader(), sse, id)
+}
+
+fn read_result(reader: impl Read, sse: bool, id: u64) -> Result<J, String> {
+    const MAX_BODY: usize = 256 * 1024;
+    let mut reader = reader.take(MAX_BODY as u64 + 1);
+    let matching_result = |body: &str| {
+        let message: J = serde_json::from_str(body).ok()?;
+        if message["id"].as_u64() == Some(id) && message["jsonrpc"] == "2.0" {
+            return Some(
+                message
+                    .get("result")
+                    .cloned()
+                    .ok_or("MCP server rejected the diagnostic request"),
+            );
+        }
+        None
+    };
+    if sse {
+        let mut reader = BufReader::new(&mut reader);
+        let mut event = String::new();
+        let mut line = String::new();
+        let mut consumed = 0;
+        loop {
+            line.clear();
+            let bytes = reader
+                .read_line(&mut line)
+                .map_err(|_| "could not read MCP response")?;
+            consumed += bytes;
+            if consumed > MAX_BODY {
+                return Err("MCP response exceeded the diagnostic size limit".into());
+            }
+            let line = line.trim_end_matches(['\r', '\n']);
+            if line.is_empty() {
+                if let Some(result) = matching_result(&event) {
+                    return result.map_err(str::to_owned);
+                }
+                event.clear();
+                if bytes == 0 {
+                    break;
+                }
+            } else if let Some(payload) = line.strip_prefix("data:") {
+                event.push_str(payload.strip_prefix(' ').unwrap_or(payload));
+                event.push('\n');
+            }
+        }
+    } else {
+        let mut body = String::new();
+        reader
+            .read_to_string(&mut body)
+            .map_err(|_| "could not read MCP response")?;
+        if body.len() > MAX_BODY {
+            return Err("MCP response exceeded the diagnostic size limit".into());
+        }
+        if let Some(result) = matching_result(&body) {
+            return result.map_err(str::to_owned);
+        }
+    }
+    Err("no matching MCP response".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io;
+
+    #[test]
+    fn matching_stream_event_completes_without_eof() {
+        let event = concat!(
+            ": keepalive\r\n\r\ndata: ",
+            r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}"#,
+            "\r\n\r\n",
+        )
+        .as_bytes();
+        let live_tail = io::repeat(b' ').take((256 * 1024) as u64);
+        assert_eq!(
+            read_result(event.chain(live_tail), true, 2).unwrap(),
+            json!({"tools":[]})
+        );
+    }
+}

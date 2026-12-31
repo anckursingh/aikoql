@@ -751,9 +751,25 @@ fn score_hits(
 /// background enrichment holds it (T-44); a deliberate retrieval waits a
 /// little before falling back to text-only — and says so.
 pub(crate) fn embed_query(k: &Kernel, query: &str) -> (Option<Vec<f32>>, Option<String>) {
+    embed_with_retry(|| k.embed_text(query, None))
+}
+
+pub(crate) fn embed_recall_query(
+    k: &Kernel,
+    args: &J,
+    query: &str,
+) -> (Option<Vec<f32>>, Option<String>) {
+    let subject = subject_of(args);
+    let run = args.get("run_id").and_then(J::as_str);
+    embed_with_retry(|| k.embed_recall_text(&subject, run, query))
+}
+
+fn embed_with_retry(
+    embed: impl Fn() -> aikoql_kernel::KResult<Vec<f32>>,
+) -> (Option<Vec<f32>>, Option<String>) {
     let started = std::time::Instant::now();
     loop {
-        match k.embed_text(query, None) {
+        match embed() {
             Ok(v) => return (Some(v), None),
             Err(KError::Retryable(_)) if started.elapsed() < Duration::from_millis(1500) => {
                 std::thread::sleep(Duration::from_millis(25));
@@ -953,7 +969,8 @@ fn recall_requirements(
 fn historical_recall(
     k: &Kernel,
     args: &J,
-    required: &std::collections::BTreeSet<crate::KOID>,
+    required: Option<&std::collections::BTreeSet<crate::KOID>>,
+    query: &str,
     at: u64,
     workstream: Option<&str>,
 ) -> Result<Vec<crate::ScoredKO>, String> {
@@ -964,15 +981,33 @@ fn historical_recall(
             aikoql_kernel::KError::NotFound(_) | aikoql_kernel::KError::AccessDenied { .. }
         )
     };
+    use aikoql_kernel::knowledge::scoring::{ko_text, tokenize};
+    let discovered = required.is_none();
+    let ids = match required {
+        Some(ids) => ids.iter().copied().collect(),
+        // shortcut: the window is ordered by KOID, use temporal postings for corpus-wide discovery.
+        None => {
+            k.tenant_type_koids_page(
+                subject.tenant.as_deref(),
+                crate::tools::memory::MEMORY_TYPE,
+                None,
+                256,
+            )
+            .map_err(|error| error.to_string())?
+            .koids
+        }
+    };
+    let terms = tokenize(&aikoql_ingestion::content_words(query));
     let mut hits = Vec::new();
-    for id in required {
+    for id in &ids {
         // Require today's authorization as well as access to the selected historical version.
         let current = match k.get(subject.clone(), id) {
             Ok(ko) => ko,
             Err(error) if hidden(&error) => continue,
             Err(error) => return Err(error.to_string()),
         };
-        if current.lifecycle.state == aikoql_kernel::LifecycleState::Deleted
+        if (discovered && current.metadata.type_name != crate::tools::memory::MEMORY_TYPE)
+            || current.lifecycle.state == aikoql_kernel::LifecycleState::Deleted
             || !crate::tools::memory::in_this_session(&current, args)
         {
             continue;
@@ -983,21 +1018,38 @@ fn historical_recall(
             Err(error) if hidden(&error) => continue,
             Err(error) => return Err(error.to_string()),
         };
-        if historical.lifecycle.state != aikoql_kernel::LifecycleState::Deleted
+        if (!discovered || historical.metadata.type_name == crate::tools::memory::MEMORY_TYPE)
+            && crate::tools::memory::in_this_session(&historical, args)
+            && historical.lifecycle.state != aikoql_kernel::LifecycleState::Deleted
             && historical.metadata.tenant == current.metadata.tenant
             && historical.valid_at(at)
             && workstream.is_none_or(|name| {
                 matches!(historical.properties.get("workstream"), Some(Value::Text(value)) if value == name)
             })
         {
+            let score = if discovered {
+                tokenize(&ko_text(&historical)).intersection(&terms).count() as f32
+            } else {
+                1.0
+            };
+            if score == 0.0 {
+                continue;
+            }
             hits.push(crate::ScoredKO {
                 ko: historical,
-                score: 1.0,
+                score,
                 vector_score: None,
                 text_score: None,
                 index_lag_ms: 0,
             });
         }
+    }
+    if discovered {
+        hits.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| a.ko.koid.cmp(&b.ko.koid))
+        });
     }
     Ok(hits)
 }
@@ -1028,12 +1080,15 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
                 .ok_or("as_of_ms must be a past epoch millisecond")
         })
         .transpose()?;
-    if as_of.is_some()
-        && requirements
-            .as_ref()
-            .is_none_or(|required| required.is_empty())
-    {
-        return Err("as_of_ms requires explicit required_koids".into());
+    let required_history = requirements
+        .as_ref()
+        .filter(|required| !required.is_empty());
+    let historical_discovery = as_of.is_some() && required_history.is_none();
+    if historical_discovery && workstream.is_none() {
+        return Err("as_of_ms requires required_koids or an exact workstream".into());
+    }
+    if historical_discovery && query.len() > 4096 {
+        return Err("historical workstream query exceeds 4096 bytes".into());
     }
     let intent = args.get("intent").and_then(J::as_str);
     let mut memory_type_want = parse_memory_type(args)?;
@@ -1061,7 +1116,7 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
     let (vector, mut semantic_note) = if as_of.is_some() || (compact && args["fusion"] == "text") {
         (None, None)
     } else {
-        embed_query(k, query)
+        embed_recall_query(k, args, query)
     };
     // While the background pass is still embedding (a first start, or a changed model), some
     // entries have no vector yet: say so instead of presenting a partly keyword-led answer as whole.
@@ -1109,13 +1164,7 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
     };
     let retrieval_started = std::time::Instant::now();
     let hits = if let Some(at) = as_of {
-        historical_recall(
-            k,
-            args,
-            requirements.as_ref().expect("required historical scope"),
-            at,
-            workstream,
-        )?
+        historical_recall(k, args, required_history, query, at, workstream)?
     } else {
         search(q.clone()).map_err(|error| error.to_string())?
     };
@@ -1311,7 +1360,7 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
         if expanded {
             envelope["expanded"] = json!(true);
         }
-        if adaptive {
+        if adaptive && as_of.is_none() {
             envelope["candidate_pool"] =
                 json!({"candidates":pool_counts.0,"distinct":pool_counts.1});
         }
@@ -1329,6 +1378,10 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
     }
     if let Some(at) = as_of {
         envelope["as_of_ms"] = json!(at);
+        if historical_discovery {
+            envelope["historical_scope"] = json!("bounded_memory");
+            envelope["historical_complete"] = json!(false);
+        }
     }
     if let Some(required) = &requirements {
         envelope["evidence"] =

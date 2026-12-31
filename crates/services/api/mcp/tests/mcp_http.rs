@@ -78,6 +78,7 @@ fn serve(tag: &str, extra: &[&str]) -> Server {
             // Readiness below is an info! event. Do not inherit a developer's
             // RUST_LOG=warn, which hides it and leaves timed-out children.
             .env("RUST_LOG", "info")
+            .env("AIKOQL_MODEL_AUTO_INSTALL", "0")
             .args(["--metrics-addr", &format!("127.0.0.1:{port}")])
             .args([
                 "--tcp-token",
@@ -1538,9 +1539,17 @@ fn a_tenant_the_token_does_not_carry_is_refused_over_http() {
 #[test]
 fn current_and_cited_session_memories_use_the_active_http_run() {
     let memory = tmp("memory-run-dir");
+    let models = memory.join("empty-models");
     let srv = serve(
         "memory-active-run",
-        &["--memory-dir", memory.to_str().unwrap()],
+        &[
+            "--memory-dir",
+            memory.to_str().unwrap(),
+            "--model-dir",
+            models.to_str().unwrap(),
+            "--embedding-provider",
+            "candle",
+        ],
     );
     let first = initialize(srv.port);
     let second = initialize(srv.port);
@@ -1579,4 +1588,33 @@ fn current_and_cited_session_memories_use_the_active_http_run() {
     }
     drop(srv);
     std::fs::remove_dir_all(&memory).unwrap();
+}
+
+#[test]
+fn cli_mcp_check_verifies_transport_authentication_and_memory_tools() {
+    let srv = serve("mcp-check", &["--tool-profile", "code-memory"]);
+    let endpoint = format!("http://127.0.0.1:{}/mcp", srv.port);
+    let probe = |token: &str| {
+        Command::new(bin())
+            .args(["mcp-check", &endpoint])
+            .env("AIKOQL_MCP_BEARER_TOKEN", token)
+            .output()
+            .unwrap()
+    };
+    let denied = probe("wrong-probe-token");
+    assert!(!denied.status.success());
+    let reason = String::from_utf8_lossy(&denied.stderr);
+    assert!(reason.contains("401") || reason.contains("403"), "{reason}");
+    assert!(!reason.contains("wrong-probe-token"));
+    let accepted = probe("http-tok");
+    assert!(
+        accepted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&accepted.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&accepted.stdout).unwrap();
+    assert_eq!(report["connected"], true);
+    assert_eq!(report["advertised_on_first_page"]["recall"], true);
+    assert_eq!(report["advertised_on_first_page"]["agent_memory"], true);
+    assert_eq!(report["advertised_on_first_page"]["memory_store"], true);
 }
