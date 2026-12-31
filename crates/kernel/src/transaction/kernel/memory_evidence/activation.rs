@@ -1509,9 +1509,10 @@ impl Kernel {
                 }
                 let before = batch.dels.len();
                 // Missing, oversized, and unreadable locators stay covered by the queued sweep.
-                match stage_posting_delete(engine, batch, gen, &scope, &head.koid, remaining) {
-                    Ok(true) => remaining -= batch.dels.len() - before,
-                    Ok(false) | Err(_) => {}
+                if let Ok(true) =
+                    stage_posting_delete(engine, batch, gen, &scope, &head.koid, remaining)
+                {
+                    remaining -= batch.dels.len() - before;
                 }
             }
         }
