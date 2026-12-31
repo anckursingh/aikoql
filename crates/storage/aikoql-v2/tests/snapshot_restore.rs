@@ -705,7 +705,7 @@ fn bkp006_marker_round_trip_and_fail_closed() {
 
     // An unknown-but-clean version is Unsupported, never trusted.
     let mut newer = marker;
-    newer.format_version = 2;
+    newer.format_version = 3;
     assert!(matches!(
         SnapshotMarker::decode(&newer.encode()),
         Err(FormatError::Unsupported(_))

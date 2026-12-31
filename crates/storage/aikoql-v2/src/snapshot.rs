@@ -26,7 +26,10 @@
 //!  sha256-8 of the file content | sha256-8 over everything before it`
 
 use crate::db::{manifest_path, Config, Db, WAL_FILE};
-use crate::format::{checksum8, crash_park, publish_atomic_writer_staged, Cursor, FormatError};
+use crate::format::{
+    checksum8, crash_park, publish_atomic_writer_staged, Current, Cursor, FormatError,
+    FORMAT_VERSION, TEMPORAL_WRITER_VERSION,
+};
 use crate::wal::Op;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -36,7 +39,6 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 const MARKER_MAGIC: &[u8; 4] = b"AKSN";
-const FORMAT_VERSION: u16 = 1;
 /// Minimum encoded size of one marker file entry (empty name).
 const MIN_FILE_ENTRY: usize = 20;
 
@@ -83,9 +85,9 @@ impl SnapshotMarker {
             return Err(FormatError::Corrupt("snapshot marker bad magic".into()));
         }
         let format_version = cur.u16()?;
-        if format_version != FORMAT_VERSION {
+        if !matches!(format_version, FORMAT_VERSION | TEMPORAL_WRITER_VERSION) {
             return Err(FormatError::Unsupported(format!(
-                "snapshot marker format version {format_version} (this build: {FORMAT_VERSION})"
+                "snapshot marker format version {format_version} (this build supports 1 and 2)"
             )));
         }
         let generation = cur.u64()?;
@@ -264,21 +266,10 @@ fn copy_hashed(src: &Path, dst: &Path) -> Result<(u64, [u8; 8]), FormatError> {
 /// and the synthesized 22 bytes can never tear away from MANIFEST-G (the
 /// protocol doc's "mix impossible by construction"). Hashed like any other
 /// copied file, so the marker and the verify pass treat it uniformly.
-fn write_current(dst: &Path, generation: u64) -> Result<(u64, [u8; 8]), FormatError> {
-    let bytes = crate::format::Current::new(FORMAT_VERSION, generation).encode();
-    let mut out = File::create(dst)
-        .map_err(|e| FormatError::Io(format!("create {} in snapshot: {e}", dst.display())))?;
-    out.write_all(&bytes)
-        .map_err(|e| FormatError::Io(format!("write snapshot CURRENT: {e}")))?;
-    out.sync_all()
-        .map_err(|e| FormatError::Io(format!("sync snapshot CURRENT: {e}")))?;
-    let mut hasher = Sha256::new();
-    hasher.update(&bytes);
-    let full = hasher.finalize();
-    Ok((
-        bytes.len() as u64,
-        full[..8].try_into().expect("sha256-8 slice"),
-    ))
+fn write_current(dst: &Path, current: &Current) -> Result<(u64, [u8; 8]), FormatError> {
+    Current::publish_with_writer_fence(dst, current)?;
+    let bytes = current.encode();
+    Ok((bytes.len() as u64, checksum8(&bytes)))
 }
 
 /// Stream a file while hashing it — restore verification must never hold
@@ -485,12 +476,13 @@ impl Db {
         // SAME hold as the generation read: a flush between the two would
         // strand its rows in neither the ≤ G file set nor the captured
         // prefix.
-        let (generation, mut files, wal_size, wal_checksum, last_seq) = {
+        let (current, mut files, current_file, wal_size, wal_checksum, last_seq) = {
             let mut state = self.state.write().expect("state write lock");
             let last_seq = state.next_seq - 1;
-            let current = crate::format::Current::read(&self.config.dir.join("CURRENT"))?;
-            let generation = current.manifest_generation;
-            let files = pinned_files(&self.config.dir, generation)?;
+            let current = Current::read(&self.config.dir.join("CURRENT"))?;
+            let files = pinned_files(&self.config.dir, current.manifest_generation)?;
+            // Publish the captured compatibility fence before copying a posting WAL.
+            let current_file = write_current(&dir.join("CURRENT"), &current)?;
             // The WAL is the one mutable file in the set (GroupCommit's
             // committer appends, every flush truncates): validate + copy
             // inside one wal-mutex hold, torn-safe prefix only, streamed
@@ -501,8 +493,16 @@ impl Db {
             for f in &files {
                 state.snapshot_pins.insert(f.name.clone());
             }
-            (generation, files, wal_size, wal_checksum, last_seq)
+            (
+                current,
+                files,
+                current_file,
+                wal_size,
+                wal_checksum,
+                last_seq,
+            )
         };
+        let generation = current.manifest_generation;
         // Disarm on every exit path from here on — success or error (the
         // protocol doc: a leaked pin is a slow disk leak). Poison-
         // recovering: a panic elsewhere must not leave the pins armed.
@@ -512,10 +512,7 @@ impl Db {
         };
         cells.phase("capture_ms");
 
-        // Bulk copy, hashing on the way — no locks held. CURRENT is
-        // synthesized from the pinned generation; everything else is
-        // immutable under the publication protocol and protected from the
-        // prune surfaces by the pin.
+        // Bulk-copy the pinned immutable files, hashing on the way.
         let mut bytes_copied = wal_size;
         for (i, f) in files.iter_mut().enumerate() {
             if f.name == WAL_FILE {
@@ -533,7 +530,7 @@ impl Db {
                 crash_park("AIKOQL_V2_SNAP_PARK", dir, "during_copy");
             }
             let (size, checksum) = if f.name == "CURRENT" {
-                write_current(&dir.join(&f.name), generation)?
+                current_file
             } else {
                 copy_hashed(&self.config.dir.join(&f.name), &dir.join(&f.name))?
             };
@@ -565,7 +562,7 @@ impl Db {
         cells.phase("verify_ms");
 
         let marker = SnapshotMarker {
-            format_version: FORMAT_VERSION,
+            format_version: current.format_version,
             generation,
             files,
         };
@@ -618,6 +615,9 @@ impl Db {
         }
         for (k, v) in &rows {
             ops.push(Op::Put(k.clone(), v.clone()));
+        }
+        if Current::read(&target.join("CURRENT"))?.format_version == TEMPORAL_WRITER_VERSION {
+            self.require_temporal_writer()?;
         }
         if !ops.is_empty() {
             self.write(&ops)?; // one frame: readers see old-or-new, never a mix
@@ -705,9 +705,21 @@ pub fn restore_from(src: &Path, target: PathBuf) -> Result<Db, FormatError> {
             )));
         }
     }
+    let current = Current::read(&src.join("CURRENT"))?;
+    if current.format_version != marker.format_version
+        || current.manifest_generation != marker.generation
+    {
+        return Err(FormatError::Corrupt(
+            "snapshot marker and CURRENT disagree".into(),
+        ));
+    }
     std::fs::create_dir_all(&target)
         .map_err(|e| FormatError::Io(format!("create restore target {}: {e}", target.display())))?;
+    Current::publish_with_writer_fence(&target.join("CURRENT"), &current)?;
     for f in &marker.files {
+        if f.name == "CURRENT" {
+            continue;
+        }
         std::fs::copy(src.join(&f.name), target.join(&f.name))
             .map_err(|e| FormatError::Io(format!("restore {}: {e}", f.name)))?;
     }

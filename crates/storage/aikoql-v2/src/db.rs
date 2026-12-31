@@ -36,7 +36,7 @@ use crate::checkpoint::{
 use crate::compaction::{merge, CompactStats, KeepAll, RetentionPolicy};
 use crate::format::{
     chain_extend, crash_park, publish_atomic, validate_manifest, verify_pair, Current, FormatError,
-    Manifest, SegmentRecord, FORMAT_VERSION,
+    Manifest, SegmentRecord, FORMAT_VERSION, TEMPORAL_WRITER_VERSION,
 };
 use crate::identity::directory::{
     identity_log_path, load_identity_logs, load_replica_logs, orphan_identity_logs,
@@ -59,8 +59,9 @@ use crate::stats::{
     record_latency_us, ControlStats, DbStats, ObjectLookupStats, ReadPathStats, ReadTraceRecord,
     SegmentStats, Stats, WriteStats,
 };
-use crate::wal::{encode_frame, replay_frames, replay_reader, Op, WalFrame};
+use crate::wal::{encode_frame, frame_version, replay_frames, replay_reader, Op, WalFrame};
 use aikoql_kernel::knowledge::kom::sha256;
+use aikoql_kernel::storage::store::TEMPORAL_POSTING_PREFIXES;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
@@ -237,6 +238,7 @@ impl Config {
 
 #[derive(Debug)]
 pub(crate) struct State {
+    current_version: u16,
     active: Memtable,
     /// Shared with a running flush: a flushed memtable stays here, readable, until phase C attaches its segment and
     /// drops it in the same lock (a read never falls between the two).
@@ -886,6 +888,7 @@ impl Db {
         // over the manifest (O(segments) once per open, never per write).
         let (l0_count, l0_bytes, l1_bytes) = scan_l0(&manifest.segments);
         let state = Arc::new(RwLock::new(State {
+            current_version: current.format_version,
             active,
             immutables: vec![],
             flush_broken: None,
@@ -980,7 +983,7 @@ impl Db {
         wstats.wal_replay_bytes.store(consumed, Ordering::Relaxed);
         let wal_fail_next_armed = config.wal_fail_next;
         let wal_sync_fail_next_armed = config.wal_sync_fail_next;
-        Ok(Db {
+        let db = Db {
             config,
             _lock: lock,
             wal,
@@ -1001,7 +1004,21 @@ impl Db {
             fenced,
             admit: RwLock::new(()),
             commit_gate: std::sync::OnceLock::new(),
-        })
+        };
+        // Upgrade stores seeded through the raw API before the fence existed.
+        if current.format_version == FORMAT_VERSION {
+            for prefix in TEMPORAL_POSTING_PREFIXES {
+                if !db.scan_page(prefix, None, 1)?.is_empty() {
+                    db.require_temporal_writer()?;
+                    break;
+                }
+            }
+        }
+        Ok(db)
+    }
+
+    pub(crate) fn require_temporal_writer(&self) -> Result<(), FormatError> {
+        require_temporal_writer(&mut self.state.write().unwrap(), &self.config.dir)
     }
 
     /// P3-M2 (design §21) — the whole observable surface in one snapshot:
@@ -1335,6 +1352,10 @@ impl Db {
             _ => {}
         }
         let frame = encode_frame(seq, ops)?;
+        if state.current_version == FORMAT_VERSION && frame_version(ops) == TEMPORAL_WRITER_VERSION
+        {
+            require_temporal_writer(&mut state, &self.config.dir)?;
+        }
         {
             let mut wal = self.wal.lock().unwrap();
             let end = wal
@@ -2704,7 +2725,7 @@ impl Db {
         Manifest::publish(&manifest_path(&config.dir, state.generation), &manifest)?;
         Current::publish(
             &config.dir.join("CURRENT"),
-            &Current::new(FORMAT_VERSION, state.generation),
+            &Current::new(state.current_version, state.generation),
         )?;
         {
             let mut wal = wal.lock().unwrap();
@@ -3349,7 +3370,7 @@ fn compact_impl(
     crash_park("AIKOQL_V2_COMPACT_PARK", &config.dir, "after_manifest");
     Current::publish(
         &config.dir.join("CURRENT"),
-        &Current::new(FORMAT_VERSION, st.generation),
+        &Current::new(st.current_version, st.generation),
     )?;
     attempt.outcome = CompactOutcome::Committed;
     crash_park("AIKOQL_V2_PLACE_PARK", &config.dir, "FAIL_AFTER_PUBLISH");
@@ -3938,6 +3959,18 @@ fn committer_loop(
 /// lock, and flushes before the acks (acked == durable AND visible).
 /// Lock order is always state → wal.
 #[allow(clippy::too_many_arguments)] // same handle-set mirror as committer_loop
+fn require_temporal_writer(state: &mut State, dir: &Path) -> Result<(), FormatError> {
+    if state.current_version == FORMAT_VERSION {
+        let path = dir.join("CURRENT");
+        let mut current = Current::read(&path)?;
+        current.format_version = TEMPORAL_WRITER_VERSION;
+        // An older binary must refuse the store before a posting frame can reach the WAL.
+        Current::publish_with_writer_fence(&path, &current)?;
+        state.current_version = current.format_version;
+    }
+    Ok(())
+}
+
 fn commit_group(
     group: &[Batch],
     wal: &Arc<Mutex<File>>,
@@ -3995,6 +4028,13 @@ fn commit_group(
                     break;
                 }
             };
+            if st.current_version == FORMAT_VERSION && frame_version(ops) == TEMPORAL_WRITER_VERSION
+            {
+                if let Err(e) = require_temporal_writer(&mut st, &config.dir) {
+                    outcome = Err(e);
+                    break;
+                }
+            }
             if std::mem::take(fail_next) {
                 outcome = Err(FormatError::Io(
                     "injected WAL append failure (wal_fail_next)".into(),

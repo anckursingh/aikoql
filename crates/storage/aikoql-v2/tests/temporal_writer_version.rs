@@ -12,8 +12,12 @@ fn version(path: &Path) -> u16 {
 }
 
 #[test]
-fn first_posting_fences_sync_and_group_commit_writers_before_wal_append() {
-    for mode in [DurabilityMode::Sync, DurabilityMode::GroupCommit] {
+fn first_posting_fences_all_durability_modes_before_wal_append() {
+    for mode in [
+        DurabilityMode::Sync,
+        DurabilityMode::GroupCommit,
+        DurabilityMode::Async,
+    ] {
         let path = dir("temporal-writer-order");
         let mut config = Config::new(path.clone());
         config.durability = mode;
@@ -61,11 +65,29 @@ fn posting_replication_and_snapshot_keep_the_writer_fence() {
     }
 
     for key in posting_keys {
-        assert_eq!(follower.get(key).unwrap().as_deref(), Some(b"value".as_slice()));
+        assert_eq!(
+            follower.get(key).unwrap().as_deref(),
+            Some(b"value".as_slice())
+        );
     }
+    let active_snapshot = dir("temporal-writer-active-wal");
+    let info = follower.snapshot_to(&active_snapshot).unwrap();
+    assert_eq!(version(&active_snapshot), 2);
+    assert_eq!(info.last_seq, 4);
+    let active_restored =
+        restore_from(&active_snapshot, dir("temporal-writer-active-restored")).unwrap();
+    assert_eq!(active_restored.last_seq(), 4);
+    assert_eq!(
+        active_restored.get(b"mp/posting").unwrap().as_deref(),
+        Some(b"value".as_slice())
+    );
+
     drop(follower);
     let follower = Db::open(Config::new(follower_path.clone())).unwrap();
-    assert_eq!(follower.get(b"mt/posting").unwrap().as_deref(), Some(b"value".as_slice()));
+    assert_eq!(
+        follower.get(b"mt/posting").unwrap().as_deref(),
+        Some(b"value".as_slice())
+    );
 
     // Both flush and compaction publish a new CURRENT.
     leader.flush().unwrap();
@@ -77,10 +99,104 @@ fn posting_replication_and_snapshot_keep_the_writer_fence() {
     let snapshot = dir("temporal-writer-snapshot");
     let info = leader.snapshot_to(&snapshot).unwrap();
     assert_eq!(version(&snapshot), 2);
-    assert_eq!(SnapshotMarker::read(&snapshot.join(format!("SNAPSHOT-{:06}", info.generation))).unwrap().format_version, 2);
+    assert_eq!(
+        SnapshotMarker::read(&snapshot.join(format!("SNAPSHOT-{:06}", info.generation)))
+            .unwrap()
+            .format_version,
+        2
+    );
     let restored_path = dir("temporal-writer-restored");
     let restored = restore_from(&snapshot, restored_path.clone()).unwrap();
     assert_eq!(version(&restored_path), 2);
     assert_eq!(restored.get(b"mp/posting").unwrap(), None);
-    assert_eq!(restored.get(b"mte/posting").unwrap().as_deref(), Some(b"value".as_slice()));
+    assert_eq!(
+        restored.get(b"mte/posting").unwrap().as_deref(),
+        Some(b"value".as_slice())
+    );
+}
+
+#[test]
+fn failed_fence_leaves_postings_and_wal_untouched() {
+    for mode in [
+        DurabilityMode::Sync,
+        DurabilityMode::GroupCommit,
+        DurabilityMode::Async,
+    ] {
+        let path = dir("temporal-writer-fence-fail");
+        let mut config = Config::new(path.clone());
+        config.durability = mode;
+        let db = Db::open(config).unwrap();
+        let temp = path.join(format!(".CURRENT.tmp.{}", std::process::id()));
+        std::fs::create_dir(&temp).unwrap();
+        let wal = path.join(aikoql_storage_v2::db::WAL_FILE);
+        let before = std::fs::read(&wal).unwrap();
+
+        assert!(db.put(b"mp/posting", b"value").is_err());
+        assert_eq!(version(&path), 1);
+        assert_eq!(db.last_seq(), 0);
+        assert_eq!(std::fs::read(wal).unwrap(), before);
+        assert_eq!(db.get(b"mp/posting").unwrap(), None);
+
+        std::fs::remove_dir(temp).unwrap();
+        db.put(b"mp/posting", b"value").unwrap();
+        assert_eq!(db.last_seq(), 1);
+        assert_eq!(version(&path), 2);
+    }
+}
+
+#[test]
+fn object_put_at_reserved_key_also_fences_the_store() {
+    let path = dir("temporal-writer-object");
+    let mut config = Config::new(path.clone());
+    config.retain_log = true;
+    let db = Db::open(config).unwrap();
+    let oid = db.create_object().unwrap();
+    assert_eq!(version(&path), 1);
+    let seq = db.put_object(oid, b"mte/posting", b"body").unwrap();
+    assert_eq!(version(&path), 2);
+    let frames = db.log_since(seq - 1, 1).unwrap();
+    assert!(matches!(frames[0].ops.as_slice(), [Op::PutObject(_, _, _)]));
+    let bytes = encode_frame(seq, &frames[0].ops).unwrap();
+    assert_eq!(u16::from_le_bytes(bytes[4..6].try_into().unwrap()), 2);
+}
+
+#[test]
+fn legacy_posting_wal_is_upgraded_on_open() {
+    use aikoql_storage_v2::db::WAL_FILE;
+    use aikoql_storage_v2::format::checksum8;
+
+    let path = dir("temporal-writer-legacy");
+    drop(Db::open(Config::new(path.clone())).unwrap());
+    // The v1 raw writer used the same batch layout for every key.
+    let mut bytes = encode_frame(1, &[Op::Put(b"mt/old".to_vec(), b"value".to_vec())]).unwrap();
+    bytes[4..6].copy_from_slice(&1u16.to_le_bytes());
+    let payload_end = bytes.len() - 8;
+    let checksum = checksum8(&bytes[..payload_end]);
+    bytes[payload_end..].copy_from_slice(&checksum);
+    std::fs::write(path.join(WAL_FILE), bytes).unwrap();
+
+    let db = Db::open(Config::new(path.clone())).unwrap();
+    assert_eq!(
+        db.get(b"mt/old").unwrap().as_deref(),
+        Some(b"value".as_slice())
+    );
+    assert_eq!(version(&path), 2);
+}
+
+#[test]
+fn restoring_snapshot_with_no_remaining_postings_carries_the_fence() {
+    let source_path = dir("temporal-writer-empty-source");
+    let source = Db::open(Config::new(source_path)).unwrap();
+    source.put(b"mt/posting", b"value").unwrap();
+    source.delete(b"mt/posting").unwrap();
+    assert!(source.scan(b"").unwrap().is_empty());
+    let snapshot = dir("temporal-writer-empty-snapshot");
+    source.snapshot_to(&snapshot).unwrap();
+
+    let path = dir("temporal-writer-empty-existing");
+    let target = Db::open(Config::new(path.clone())).unwrap();
+    assert_eq!(version(&path), 1);
+    target.restore_from_dir(&snapshot).unwrap();
+    assert_eq!(version(&path), 2);
+    assert_eq!(target.last_seq(), 0);
 }

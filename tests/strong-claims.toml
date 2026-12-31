@@ -113,25 +113,25 @@ evidence = "ker003_event_replay_cell"
 
 [[claim]]
 file = "crates/kernel/src/storage/store.rs"
-line = 79
+line = 85
 text = "/// P4-M4 — bounded forward seek: ascending entries with the given"
 evidence = "ker004_seek_parity_object_and_event"
 
 [[claim]]
 file = "crates/kernel/src/storage/store.rs"
-line = 92
+line = 98
 text = "/// P4-M4 — bounded predecessor lookup: the single row with the given"
 evidence = "ker002_version_count_sweep_latency_cell"
 
 [[claim]]
 file = "crates/kernel/src/storage/store.rs"
-line = 98
+line = 104
 text = "/// Default filters a full scan (correct, O(prefix-range)); engines with"
 evidence = "predecessor_boundary_cases"
 
 [[claim]]
 file = "crates/kernel/src/storage/store.rs"
-line = 204
+line = 210
 text = "/// next_back step finds the predecessor or proves absence (O(log n))."
 evidence = "predecessor_boundary_cases"
 
@@ -275,103 +275,103 @@ evidence = "group_commit_coalesces_batches_into_one_fsync"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/db.rs"
-line = 170
+line = 171
 text = "/// amplification drops from quadratic to ~O(n log n)."
 evidence = "tiered_trigger_skips_small_l0"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/db.rs"
-line = 187
+line = 188
 text = "/// (one manifest record each) so compaction memory is bounded by the"
 evidence = "merge_chunks_respect_chunk_cap"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/db.rs"
-line = 256
+line = 264
 text = "/// compaction; the write trigger reads these in O(1) instead of"
 evidence = "lba001_write_trigger_never_rescans_l0"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/db.rs"
-line = 475
+line = 477
 text = "/// P4-M5 — bounded, sampled per-request read trace. `record` assigns the"
 evidence = "rd003_trace_records_per_request_enabled_zero_when_disabled"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/db.rs"
-line = 886
+line = 888
 text = "// over the manifest (O(segments) once per open, never per write)."
 evidence = "lba002_authoritative_counters_match_scan_l0_after_every_change"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/db.rs"
-line = 1470
+line = 1491
 text = "/// 4th — write amplification ~O(n log n) instead of quadratic."
 evidence = "tiered_trigger_skips_small_l0"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/db.rs"
-line = 1478
+line = 1499
 text = "// at open/flush/compaction): an O(1) read replaces the M35"
 evidence = "lba001_write_trigger_never_rescans_l0"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/db.rs"
-line = 1702
+line = 1723
 text = "/// rid-filtered bounded probe, newest-first; the object's own tombstone"
 evidence = "pd001_tail_replica_decodes_bounded"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/db.rs"
-line = 1717
+line = 1738
 text = "// its anchor decodes O(RESTART_INTERVAL) entries instead of"
 evidence = "pd001_tail_replica_decodes_bounded"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/db.rs"
-line = 1973
+line = 1994
 text = "// per-resolution O(B) retain (O(B²) worst case per segment pass)"
 evidence = "m42_batch_sweep_cells"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/db.rs"
-line = 1974
+line = 1995
 text = "// becomes one O(B) compaction at the end of each pass."
 evidence = "m42_batch_sweep_cells"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/db.rs"
-line = 2060
+line = 2081
 text = "// R4-P1-03 — one O(B) compaction per segment pass; the counter"
 evidence = "m42_batch_sweep_cells"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/db.rs"
-line = 2614
+line = 2635
 text = "// authoritative backlog (O(flushed), never O(all segments))."
 evidence = "lba002_authoritative_counters_match_scan_l0_after_every_change"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/db.rs"
-line = 3370
+line = 3391
 text = "// P5-M40 — recompute the authoritative backlog (O(segments) once per"
 evidence = "lba002_authoritative_counters_match_scan_l0_after_every_change"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/db.rs"
-line = 3493
+line = 3514
 text = "/// write trigger reads the authoritative State counters in O(1) — this"
 evidence = "lba001_write_trigger_never_rescans_l0"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/db.rs"
-line = 3851
+line = 3872
 text = "/// The committer: drain the queue into groups bounded by the caps and"
 evidence = "group_commit_coalesces_batches_into_one_fsync"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/db.rs"
-line = 3872
+line = 3893
 text = "// O(g²) fold (P1-02), the seqs buffer is cleared and reused (P1-03)."
 evidence = "per_group_allocations_drop_with_the_hoisted_seqs_buffer"
 
@@ -425,13 +425,13 @@ evidence = "pd001_tail_replica_decodes_bounded"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/snapshot.rs"
-line = 307
+line = 298
 text = "/// Validate the WAL (bounded memory) and copy the torn-safe prefix to"
 evidence = "sfm009_large_wal_snapshot_has_bounded_rss"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/snapshot.rs"
-line = 497
+line = 489
 text = "// — bounded memory, PR6-R3-003. The marker records that"
 evidence = "sfm009_large_wal_snapshot_has_bounded_rss"
 
@@ -467,13 +467,13 @@ evidence = "lba001_write_trigger_never_rescans_l0"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/wal.rs"
-line = 414
+line = 428
 text = "/// checksum and the op decode. Memory is bounded by this one frame."
 evidence = "tdd017_replay_peak_overhead_stays_flat_across_wal_sizes"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/wal.rs"
-line = 436
+line = 450
 text = "/// PR6-R3-003 — the streamed, bounded-memory WAL scan: the byte length of"
 evidence = "tdd017_replay_peak_overhead_stays_flat_across_wal_sizes"
 
@@ -828,13 +828,13 @@ evidence = "idx6_001_maintenance_does_not_sweep_the_index"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/db.rs"
-line = 2242
+line = 2263
 text = "/// heads below it are skipped, so a tail read costs O(tail), not"
 evidence = "sf001_scan_from_seeks_instead_of_scanning_the_prefix"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/db.rs"
-line = 2243
+line = 2264
 text = "/// O(prefix) — the kernel's journal replay depends on it (sf001)."
 evidence = "sf001_scan_from_seeks_instead_of_scanning_the_prefix"
 
@@ -882,7 +882,7 @@ evidence = "a_question_with_more_dimensions_or_filters_than_the_cap_is_invalid_b
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/db.rs"
-line = 2298
+line = 2319
 text = "/// so a page's work is bounded by its rows plus the tombstones it skips,"
 evidence = "sp001_a_page_decodes_no_row_past_its_limit"
 
@@ -924,13 +924,13 @@ evidence = "legacy_catalog_pages_past_other_sources_without_cross_tenant_rows"
 
 [[claim]]
 file = "crates/kernel/src/storage/store.rs"
-line = 75
+line = 81
 text = "/// require bounded scanning must not silently fall back to a full scan."
 evidence = "ker004_seek_parity_object_and_event"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/db.rs"
-line = 262
+line = 264
 text = "/// compaction; the write trigger reads these in O(1) instead of"
 evidence = "compaction_trigger_bounds_candidates"
 

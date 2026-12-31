@@ -14,6 +14,12 @@ use crate::knowledge::kom::{KError, KResult};
 use std::collections::BTreeMap;
 use std::sync::RwLock;
 
+/// Reserved raw key families for generation-scoped temporal postings.
+pub const P_MEM_TIME: &[u8] = b"mt/";
+pub const P_MEM_ENTITY: &[u8] = b"mte/";
+pub const P_MEM_POSTING_REV: &[u8] = b"mp/";
+pub const TEMPORAL_POSTING_PREFIXES: [&[u8]; 3] = [P_MEM_TIME, P_MEM_ENTITY, P_MEM_POSTING_REV];
+
 /// An atomic unit of work against the engine.
 #[derive(Default, Debug)]
 pub struct WriteBatch {
