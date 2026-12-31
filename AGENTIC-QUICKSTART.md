@@ -173,7 +173,7 @@ number to the same position in `items`, starting at 1. The item gives you
 the KOID, version, status and trust class for that excerpt. Fetch the exact
 record with `get` if you need more detail. If
 `conflict_evidence_incomplete: true`, the result includes only one side of
-a visible unresolved conflict. Fetch the remaining evidence before deciding.
+a visible unresolved conflict. Resolve the remaining evidence if your access permits.
 
 **Resume from a small checkpoint**. With the same authenticated project
 and agent, use `agent_memory` with a workflow key and source revision.

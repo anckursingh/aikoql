@@ -509,6 +509,35 @@ fn r08_compact_recall_keeps_both_conflicting_sources_under_duplicate_pressure() 
         approvals.iter().all(|id| find(&result, id).is_some()),
         "{result}"
     );
+    let ids: Vec<_> = (0..3).map(|number| {
+        let saved = m.tool(
+            "observe",
+            json!({"subject": "admin", "type_name": "note", "properties": {
+                "content": format!("Authorized routing decision and code. Filing number {number}."),
+                "statement": format!("Distinct structured decision {number}"),
+                "workstream": "routing-properties"
+            }, "evidence": [{"source_artifact": format!("decision-{number}.md"), "method": "human_provided"}]}),
+        );
+        saved["koid"].as_str().expect("observe succeeded").to_owned()
+    }).collect();
+    seed(
+        &mut m,
+        "routing-properties",
+        "Routing status dashboard.",
+        "status.md",
+    );
+    seed(
+        &mut m,
+        "routing-properties",
+        "Routing code runbook overview.",
+        "runbook.md",
+    );
+    let result = m.recall(json!({
+        "query": "authorized routing decision and code",
+        "format": "compact", "workstream": "routing-properties", "fusion": "text",
+        "k": 3, "max_tokens": 768
+    }));
+    assert!(ids.iter().all(|id| find(&result, id).is_some()), "{result}");
 }
 
 #[test]

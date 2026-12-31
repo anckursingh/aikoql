@@ -1288,13 +1288,17 @@ fn render_compact_handoff(items: &[J], fence: &Fence) -> (Vec<J>, String) {
     (metadata, fence.wrap(passages.trim_end()))
 }
 
-fn compact_body(ko: &crate::KnowledgeObject) -> Option<&str> {
+fn compact_passage(ko: &crate::KnowledgeObject) -> Option<(&'static str, &str)> {
     ["content", "body", "statement"]
-        .iter()
-        .find_map(|key| match ko.properties.get(*key) {
-            Some(Value::Text(text)) if !text.is_empty() => Some(text.as_str()),
+        .into_iter()
+        .find_map(|key| match ko.properties.get(key) {
+            Some(Value::Text(text)) if !text.is_empty() => Some((key, text.as_str())),
             _ => None,
         })
+}
+
+fn compact_body(ko: &crate::KnowledgeObject) -> Option<&str> {
+    compact_passage(ko).map(|(_, text)| text)
 }
 
 fn same_compact_governance(a: &crate::KnowledgeObject, b: &crate::KnowledgeObject) -> bool {
@@ -1362,7 +1366,10 @@ fn prefer_distinct_compact_hits(
     let repeated = {
         let templates: Vec<_> = hits
             .iter()
-            .map(|hit| compact_template_body(compact_body(&hit.ko).unwrap_or_default(), &words))
+            .map(|hit| {
+                let (field, body) = compact_passage(&hit.ko)?;
+                compact_template_body(body, &words).map(|template| (field, template))
+            })
             .collect();
         let protected: Vec<_> = hits
             .iter()
@@ -1382,18 +1389,19 @@ fn prefer_distinct_compact_hits(
                     deferred[j] = true;
                     continue;
                 }
-                if templates[i].is_some()
-                    && templates[i] == templates[j]
-                    && first
-                        .ko
-                        .properties
-                        .iter()
-                        .filter(|(key, _)| {
-                            !matches!(key.as_str(), "body" | "content" | "statement")
-                        })
-                        .eq(other.ko.properties.iter().filter(|(key, _)| {
-                            !matches!(key.as_str(), "body" | "content" | "statement")
-                        }))
+                if templates[i] == templates[j]
+                    && templates[i].is_some_and(|(field, _)| {
+                        first
+                            .ko
+                            .properties
+                            .iter()
+                            .filter(|(key, _)| key.as_str() != field)
+                            .eq(other
+                                .ko
+                                .properties
+                                .iter()
+                                .filter(|(key, _)| key.as_str() != field))
+                    })
                 {
                     similar.push(j);
                 }
