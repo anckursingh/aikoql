@@ -376,11 +376,31 @@ pub(crate) fn resolve_memory_dir(args: &J) -> String {
         })
 }
 
+fn memory_frontmatter(raw: &str) -> Option<(&str, Option<&str>)> {
+    let raw = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    let (opening, remaining) = raw.split_once('\n')?;
+    if opening.trim_end_matches('\r') != "---" {
+        return None;
+    }
+    let mut offset = 0;
+    for line in remaining.split_inclusive('\n') {
+        if line.trim_end_matches(['\r', '\n']) == "---" {
+            return Some((
+                &remaining[..offset],
+                Some(&remaining[offset + line.len()..]),
+            ));
+        }
+        offset += line.len();
+    }
+    Some((remaining, None))
+}
+
 pub(crate) fn parse_memory_frontmatter(raw: &str) -> Option<(String, String, String, String)> {
     // Parse YAML frontmatter between --- delimiters.
     // Returns (name, description, type, trust).
-    let body = raw.strip_prefix("---\n")?;
-    let (front, _rest) = body.split_once("\n---")?;
+    let (front, Some(_)) = memory_frontmatter(raw)? else {
+        return None;
+    };
     let mut name = String::new();
     let mut desc = String::new();
     let mut mtype = String::new();
@@ -406,9 +426,44 @@ pub(crate) fn parse_memory_frontmatter(raw: &str) -> Option<(String, String, Str
     }
 }
 
-/// The file search, for an explicit `memory_dir` (a directory the server
-/// does not own, so not in its knowledge base).
-fn search_memory_files(args: &J) -> Result<J, String> {
+fn is_managed_path(path: &std::path::Path) -> bool {
+    let root = configured_memory_dir();
+    let root = std::path::Path::new(&root);
+    path == root
+        || root
+            .canonicalize()
+            .is_ok_and(|base| path.canonicalize().is_ok_and(|path| path.starts_with(base)))
+}
+
+fn readable_mirror(
+    k: &Kernel,
+    args: &J,
+    id: &str,
+    name: &str,
+) -> Result<Option<crate::KnowledgeObject>, String> {
+    let Ok(koid) = crate::KOID::from_hex(id) else {
+        return Ok(None);
+    };
+    let subject = subject_of(args);
+    let ko = match k.get(subject.clone(), &koid) {
+        Ok(ko) => ko,
+        Err(aikoql_kernel::KError::NotFound(_) | aikoql_kernel::KError::AccessDenied { .. }) => {
+            return Ok(None);
+        }
+        Err(error) => return Err(error.to_string()),
+    };
+    Ok((ko.metadata.type_name == MEMORY_TYPE
+        && ko.metadata.tenant == subject.tenant
+        && ko.security.owner == subject.name
+        && text_prop(&ko, "name") == name
+        && ko.lifecycle.state != aikoql_kernel::LifecycleState::Deleted
+        && ko.valid_at(k.clock_now())
+        && in_this_session(&ko, args))
+    .then_some(ko))
+}
+
+/// Search an external Markdown collection. Generated mirrors are projections of canonical records.
+fn search_memory_files(k: &Kernel, args: &J) -> Result<J, String> {
     let query = args
         .get("query")
         .and_then(|v| v.as_str())
@@ -437,7 +492,7 @@ fn search_memory_files(args: &J) -> Result<J, String> {
 
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("md") {
+        if path.extension().and_then(|e| e.to_str()) != Some("md") || is_managed_path(&path) {
             continue;
         }
         let fname = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
@@ -448,14 +503,27 @@ fn search_memory_files(args: &J) -> Result<J, String> {
             Ok(s) => s,
             Err(_) => continue,
         };
-        let (name, desc, _mtype, trust) = parse_memory_frontmatter(&raw).unwrap_or_else(|| {
+        let (name, desc, trust, body) = if let Some(id) = mirror_id(&raw) {
+            let Some(ko) = readable_mirror(k, args, id, fname)? else {
+                continue;
+            };
             (
-                fname.to_string(),
-                String::new(),
-                String::new(),
-                String::new(),
+                text_prop(&ko, "name"),
+                text_prop(&ko, "description"),
+                ko.trust_class().to_string(),
+                text_prop(&ko, "content"),
             )
-        });
+        } else {
+            let (name, desc, _, trust) = parse_memory_frontmatter(&raw).unwrap_or_else(|| {
+                (
+                    fname.to_string(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                )
+            });
+            (name, desc, trust, memory_body(&raw))
+        };
         let trust = if trust.is_empty() {
             "undeclared"
         } else {
@@ -495,12 +563,11 @@ fn search_memory_files(args: &J) -> Result<J, String> {
         };
         let name_score = token_score(&name, 3.0);
         let desc_score = token_score(&desc, 2.0);
-        let body_score = token_score(&raw, 0.5);
+        let body_score = token_score(&body, 0.5);
         let score = name_score + desc_score + body_score;
 
         if score > 0.0 {
             // Extract snippet: first line in body that matches a query token
-            let body = memory_body(&raw);
             let snippet = body
                 .lines()
                 .find(|l| query_tokens.iter().any(|qt| l.to_lowercase().contains(qt)))
@@ -628,10 +695,11 @@ fn text_prop(ko: &crate::KnowledgeObject, key: &str) -> String {
 
 /// A memory file's body: everything after the closing frontmatter `---`.
 fn memory_body(raw: &str) -> String {
-    raw.strip_prefix("---\n")
-        .and_then(|rest| rest.split_once("\n---"))
-        .map(|(_, after)| after.trim().to_string())
-        .unwrap_or_else(|| raw.trim().to_string())
+    memory_frontmatter(raw)
+        .and_then(|(_, body)| body)
+        .unwrap_or(raw)
+        .trim()
+        .to_string()
 }
 
 // Named writes share a Markdown index and must keep the database commit and file update ordered.
@@ -767,6 +835,64 @@ fn mirror(
     Ok(json!({"koid": r["koid"], "version": r["version"], "scope": scope, "trust": trust}))
 }
 
+fn sync_memory_directory(dir: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    return std::fs::File::open(dir)?.sync_all();
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        Ok(())
+    }
+}
+
+fn write_memory_projection(path: &std::path::Path, value: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let dir = path.parent().expect("memory projection has a directory");
+    let mut temporary = tempfile::NamedTempFile::new_in(dir)?;
+    temporary.write_all(value.as_bytes())?;
+    temporary.as_file().sync_all()?;
+    temporary.into_temp_path().persist(path)?;
+    sync_memory_directory(dir)
+}
+
+fn read_projection(path: &std::path::Path) -> std::io::Result<Option<String>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => std::fs::read_to_string(path).map(Some),
+        Ok(_) => Err(std::io::Error::other("expected a regular memory file")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn memory_index_has_link(line: &str, filename: &str) -> bool {
+    line.strip_prefix("- [")
+        .and_then(|line| line.split_once("]("))
+        .and_then(|(_, rest)| rest.strip_prefix(filename))
+        .is_some_and(|rest| rest.starts_with(')'))
+}
+
+fn ensure_memory_index(dir: &std::path::Path, name: &str, description: &str) -> Result<(), String> {
+    let path = dir.join("MEMORY.md");
+    let filename = format!("{name}.md");
+    let previous = read_projection(&path)
+        .map_err(|error| error.to_string())?
+        .unwrap_or_default();
+    if previous
+        .lines()
+        .any(|line| memory_index_has_link(line, &filename))
+    {
+        return Ok(());
+    }
+    let separator = if previous.is_empty() || previous.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    let title = name_to_title(name);
+    let new = format!("{previous}{separator}- [{title}]({filename}) — {description}\n");
+    write_memory_projection(&path, &new).map_err(|error| error.to_string())
+}
+
 /// Write the memory's file view and its MEMORY.md index line.
 fn write_memory_file(
     dir: &str,
@@ -786,26 +912,9 @@ fn write_memory_file(
         "---\nname: {}\ndescription: \"{}\"\nmetadata:\n  type: {}\n  trust: {}\n  mirror_koid: {}\n  modified: {}\n---\n\n{}\n",
         name, description, mtype, trust, koid, system_time_iso8601(), content
     );
-    std::fs::write(&filepath, &frontmatter)
-        .map_err(|e| format!("cannot write memory '{}': {}", filepath.display(), e))?;
-    let index_path = std::path::PathBuf::from(dir).join("MEMORY.md");
-    let index_line = format!(
-        "- [{}]({}) — {}\n",
-        name_to_title(name),
-        filename,
-        description
-    );
-    if index_path.exists() {
-        let existing = std::fs::read_to_string(&index_path)
-            .map_err(|e| format!("cannot read MEMORY.md: {}", e))?;
-        if !existing.contains(&filename) {
-            std::fs::write(&index_path, format!("{}{}", existing, index_line))
-                .map_err(|e| format!("cannot update MEMORY.md: {}", e))?;
-        }
-    } else {
-        std::fs::write(&index_path, index_line)
-            .map_err(|e| format!("cannot create MEMORY.md: {}", e))?;
-    }
+    write_memory_projection(&filepath, &frontmatter)
+        .map_err(|e| format!("cannot write memory '{}': {e}", filepath.display()))?;
+    ensure_memory_index(std::path::Path::new(dir), name, description)?;
     Ok(filepath)
 }
 
@@ -829,17 +938,16 @@ pub(crate) fn valid_slug(name: &str) -> bool {
         && !name.contains(['\\', '/', ':', '\0'])
 }
 
-/// memory_search: the knowledge base's Memory KOs (semantic when the model
-/// is loaded), in the file search's shape. An explicit memory_dir names a
-/// directory outside the knowledge base: that one is searched as files.
+/// Search canonical memory, or a local caller's explicitly external Markdown collection.
 pub(crate) fn tool_memory_search(k: &Kernel, args: &J) -> Result<J, String> {
     if args.get("memory_dir").is_some() {
-        if !crate::confine::is_confined(args) {
-            return search_memory_files(args);
+        if crate::confine::is_confined(args) {
+            memory_dir_for(args)?;
+        } else if !is_managed_path(std::path::Path::new(&resolve_memory_dir(args)))
+            && !is_managed_path(std::path::Path::new(&memory_dir_for(args)?))
+        {
+            return search_memory_files(k, args);
         }
-        // a network caller: the path is checked (outside the server's directories is refused) but never read as files. The file search ignores who owns a
-        // memory, so over the shared directory it would show an agent every other agent's private memories; the knowledge base answers with the caller's own.
-        memory_dir_for(args)?;
     }
     let query = args
         .get("query")
@@ -1210,25 +1318,23 @@ pub(crate) fn remove_memory_file(dir: &str, name: &str) -> Result<String, String
         std::fs::remove_file(&filepath)
             .map_err(|e| format!("cannot delete '{}': {}", filepath.display(), e))?;
     }
-    let index_path = std::path::PathBuf::from(dir).join("MEMORY.md");
-    if index_path.exists() {
-        let existing = std::fs::read_to_string(&index_path)
-            .map_err(|e| format!("cannot read MEMORY.md: {}", e))?;
-        let link = format!("]({filename})");
-        let cleaned: String = existing
-            .lines()
-            .filter(|l| !l.contains(&link))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let cleaned = if cleaned.is_empty() {
-            cleaned
-        } else {
-            format!("{}\n", cleaned.trim_end())
-        };
-        std::fs::write(&index_path, &cleaned)
-            .map_err(|e| format!("cannot update MEMORY.md: {}", e))?;
-    }
+    remove_memory_index(std::path::Path::new(dir), &filename)?;
     Ok(description)
+}
+
+fn remove_memory_index(dir: &std::path::Path, filename: &str) -> Result<(), String> {
+    let path = dir.join("MEMORY.md");
+    let Some(existing) = read_projection(&path).map_err(|error| error.to_string())? else {
+        return Ok(());
+    };
+    let cleaned: String = existing
+        .split_inclusive('\n')
+        .filter(|line| !memory_index_has_link(line, filename))
+        .collect();
+    if cleaned != existing {
+        write_memory_projection(&path, &cleaned).map_err(|error| error.to_string())?;
+    }
+    Ok(())
 }
 
 fn flat_default(args: &J) -> bool {
@@ -1242,7 +1348,7 @@ fn can_use_file_fallback(args: &J) -> bool {
 }
 
 fn mirror_id(raw: &str) -> Option<&str> {
-    let (frontmatter, _) = raw.strip_prefix("---\n")?.split_once("\n---")?;
+    let (frontmatter, _) = memory_frontmatter(raw)?;
     frontmatter
         .lines()
         .find_map(|line| line.trim().strip_prefix("mirror_koid:").map(str::trim))
@@ -1398,6 +1504,87 @@ fn legacy_markdown(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
         .collect()
 }
 
+fn migrate_memory_projection(
+    source: &std::path::Path,
+    destination: &std::path::Path,
+    ko: &crate::KnowledgeObject,
+    name: &str,
+) -> Result<(), String> {
+    let source_dir = source.parent().expect("legacy file has a parent");
+    let relative = destination
+        .strip_prefix(source_dir)
+        .map_err(|error| error.to_string())?;
+    std::fs::create_dir_all(destination).map_err(|error| error.to_string())?;
+    let real_source = source_dir
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    let real_destination = destination
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    if relative.as_os_str().is_empty() || real_destination != real_source.join(relative) {
+        return Err(
+            "owner directory is not the expected descendant of the legacy directory".into(),
+        );
+    }
+    let filename = format!("{name}.md");
+    let file = destination.join(&filename);
+    let expected_id = ko.koid.to_hex();
+    let description = text_prop(ko, "description");
+    let current = read_projection(&file).map_err(|error| error.to_string())?;
+    if current
+        .as_deref()
+        .is_some_and(|raw| mirror_id(raw) != Some(&expected_id))
+    {
+        return Err("owner file has an absent or conflicting record identity".into());
+    }
+    if current
+        .as_deref()
+        .is_none_or(|raw| !matches_legacy_file(ko, raw))
+    {
+        write_memory_file(
+            &destination.to_string_lossy(),
+            name,
+            &description,
+            &text_prop(ko, "memory_type"),
+            &text_prop(ko, "content"),
+            ko.trust_class(),
+            &expected_id,
+        )?;
+    } else {
+        ensure_memory_index(destination, name, &description)?;
+    }
+    let verified = read_projection(&file)
+        .map_err(|error| error.to_string())?
+        .is_some_and(|raw| mirror_id(&raw) == Some(&expected_id) && matches_legacy_file(ko, &raw));
+    let indexed = read_projection(&destination.join("MEMORY.md"))
+        .map_err(|error| error.to_string())?
+        .is_some_and(|index| {
+            index
+                .lines()
+                .any(|line| memory_index_has_link(line, &filename))
+        });
+    if !verified || !indexed {
+        return Err("owner file or index entry could not be verified".into());
+    }
+    for published in [&file, &destination.join("MEMORY.md")] {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(published)
+            .and_then(|file| file.sync_all())
+            .map_err(|error| error.to_string())?;
+    }
+    // A previous attempt can have created these directories before it was interrupted.
+    for dir in real_destination.ancestors() {
+        sync_memory_directory(dir).map_err(|error| error.to_string())?;
+        if dir == real_source {
+            break;
+        }
+    }
+    remove_memory_index(source_dir, &filename)?;
+    std::fs::remove_file(source).map_err(|error| error.to_string())?;
+    sync_memory_directory(source_dir).map_err(|error| error.to_string())
+}
+
 /// Reconcile older flat mirrors at startup. Owner-scoped files are projections of database records.
 pub(crate) fn import_memory_dir(
     k: &Kernel,
@@ -1448,26 +1635,11 @@ pub(crate) fn import_memory_dir(
         {
             let destination = owner_root(root, ko.metadata.tenant.as_deref(), &ko.security.owner);
             if path.parent() != Some(destination.as_path()) && matches_legacy_file(ko, &raw) {
-                let dir = destination.to_string_lossy();
-                if !destination.join(format!("{name}.md")).exists() {
-                    write_memory_file(
-                        &dir,
-                        &name,
-                        &desc,
-                        kind,
-                        &text_prop(ko, "content"),
-                        ko.trust_class(),
-                        &ko.koid.to_hex(),
-                    )?;
+                match migrate_memory_projection(&path, &destination, ko, &name) {
+                    Ok(()) => changed += 1,
+                    Err(error) => tracing::warn!(source = %path.display(), %error,
+                        "legacy memory migration did not complete"),
                 }
-                remove_memory_file(
-                    &path
-                        .parent()
-                        .expect("legacy file has a parent")
-                        .to_string_lossy(),
-                    &name,
-                )?;
-                changed += 1;
                 continue;
             }
         }

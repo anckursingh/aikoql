@@ -269,6 +269,34 @@ fn s04_a_session_memory_stays_in_its_session() {
         vec!["scratch"],
         "its own session"
     );
+    let external = root.join("external");
+    let external_owner = external.join("tenants/t-acme/owners/t-alice");
+    std::fs::create_dir_all(&external_owner).unwrap();
+    let mirror = Path::new(stored["path"].as_str().unwrap());
+    let outdated = std::fs::read_to_string(mirror)
+        .unwrap()
+        .replace("draft numbers", "outdated numbers");
+    let windows_copy = format!("\u{feff}{}", outdated.replace('\n', "\r\n"));
+    std::fs::write(external_owner.join("scratch.md"), windows_copy).unwrap();
+    std::fs::write(
+        external_owner.join("manual.md"),
+        "A handwritten migration checklist.",
+    )
+    .unwrap();
+    let manual = m.tool(
+        "alice",
+        "acme",
+        "memory_search",
+        json!({"query": "migration checklist", "memory_dir": external}),
+    );
+    assert_eq!(manual["count"], 1, "{manual}");
+    assert!(
+        manual
+            .to_string()
+            .contains("handwritten migration checklist"),
+        "{manual}"
+    );
+    let directories = [root.join("memory"), external];
     let head = json!({"koid": stored["koid"]});
     let exact = json!({"koid": stored["koid"], "version": 1});
     for request in [&head, &exact] {
@@ -280,6 +308,15 @@ fn s04_a_session_memory_stays_in_its_session() {
         m.search("alice", "acme", "q3 forecast").is_empty(),
         "another session of the same writer"
     );
+    for directory in &directories {
+        let files = m.tool(
+            "alice",
+            "acme",
+            "memory_search",
+            json!({"query": "q3 forecast", "memory_dir": directory}),
+        );
+        assert_eq!(files["count"], 0, "{files}");
+    }
     for request in [&head, &exact] {
         let other_run = m.tool("alice", "acme", "get", request.clone());
         assert!(other_run.to_string().contains("not found"), "{other_run}");
@@ -304,6 +341,16 @@ fn s04_a_session_memory_stays_in_its_session() {
         vec!["scratch"],
         "back in run-1"
     );
+    for directory in &directories {
+        let files = m.tool(
+            "alice",
+            "acme",
+            "memory_search",
+            json!({"query": "q3 forecast", "memory_dir": directory}),
+        );
+        assert_eq!(files["count"], 1, "{files}");
+        assert!(files.to_string().contains("draft numbers"), "{files}");
+    }
     assert!(
         m.search("bob", "acme", "q3 forecast").is_empty(),
         "never another principal"
@@ -604,6 +651,14 @@ fn same_tenant_owners_have_independent_memory_files_and_indexes() {
     assert!(std::fs::read_to_string(&bob_index)
         .unwrap()
         .contains("deployment.md"));
+    let alice_remaining = m.store(
+        "alice",
+        "acme",
+        "deployment",
+        "Alice's retained deployment notes.",
+        None,
+    );
+    let alice_remaining_path = Path::new(alice_remaining["path"].as_str().unwrap());
     let old_bob = root.join("memory/tenants/t-acme/deployment.md");
     std::fs::copy(bob_path, &old_bob).unwrap();
     let erase = m.tool(
@@ -619,6 +674,14 @@ fn same_tenant_owners_have_independent_memory_files_and_indexes() {
     assert!(
         !old_bob.exists(),
         "an attributable old copy is erased as well"
+    );
+    assert!(std::fs::read_to_string(alice_remaining_path)
+        .unwrap()
+        .contains("Alice's retained"));
+    assert!(
+        std::fs::read_to_string(alice_remaining_path.with_file_name("MEMORY.md"))
+            .unwrap()
+            .contains("](deployment.md)")
     );
 
     assert!(!std::fs::read_to_string(bob_index)
@@ -664,5 +727,55 @@ fn restart_migrates_an_unambiguous_legacy_tenant_file_and_preserves_ambiguous_fi
     let bob_state = m.tool("bob", "acme", "get", json!({"koid":bob["koid"]}));
     assert_eq!(bob_state["properties"]["content"], "A shared checklist.");
     drop(m);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn legacy_migration_verifies_owner_projection_before_retiring_source() {
+    let root = tmp("legacy-interrupted");
+    let tenant = root.join("memory/tenants/t-acme");
+    let mut m = Mcp::serve(&root);
+    let mut cases = Vec::new();
+    for name in ["empty", "wrong-id", "stale", "unindexed"] {
+        let store = m.store("alice", "acme", name, "Original approved content.", None);
+        let file = PathBuf::from(store["path"].as_str().unwrap());
+        let source = tenant.join(format!("{name}.md"));
+        let original = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&source, &original).unwrap();
+        let destination = match name {
+            "empty" => String::new(),
+            "wrong-id" => original.replace(store["koid"].as_str().unwrap(), "another-record"),
+            "stale" => original.replace("Original approved content.", "Earlier content."),
+            _ => original.clone(),
+        };
+        std::fs::write(&file, &destination).unwrap();
+        cases.push((name, file, source, original, destination));
+    }
+    let index = cases[0].1.with_file_name("MEMORY.md");
+    std::fs::write(
+        &index,
+        "- [Backup](backup.md) — mentions unindexed.md
+",
+    )
+    .unwrap();
+    drop(m);
+
+    for _ in 0..2 {
+        let m = Mcp::serve(&root);
+        let current_index = std::fs::read_to_string(&index).unwrap();
+        for (name, file, source, original, destination) in &cases {
+            let actual = std::fs::read_to_string(file).unwrap();
+            if matches!(*name, "empty" | "wrong-id") {
+                assert_eq!(std::fs::read_to_string(source).unwrap(), *original);
+                assert_eq!(actual, *destination);
+                assert!(!current_index.contains(&format!("]({name}.md)")));
+            } else {
+                assert!(!source.exists(), "legacy source retained for {name}");
+                assert!(actual.contains("Original approved content."));
+                assert_eq!(current_index.matches(&format!("]({name}.md)")).count(), 1);
+            }
+        }
+        drop(m);
+    }
     std::fs::remove_dir_all(&root).unwrap();
 }
