@@ -430,9 +430,13 @@ fn is_managed_path(path: &std::path::Path) -> bool {
     let root = configured_memory_dir();
     let root = std::path::Path::new(&root);
     path == root
-        || root
-            .canonicalize()
-            .is_ok_and(|base| path.canonicalize().is_ok_and(|path| path.starts_with(base)))
+        || root.canonicalize().is_ok_and(|base| {
+            path.ancestors().any(|entry| {
+                entry
+                    .canonicalize()
+                    .is_ok_and(|entry| entry.starts_with(&base))
+            })
+        })
 }
 
 fn readable_mirror(
