@@ -1317,6 +1317,16 @@ mod tests {
         assert!(std::fs::read_to_string(first["path"].as_str().unwrap())
             .unwrap()
             .contains("revised runbook"));
+        let original = crate::tools::knowledge::tool_get(
+            &k,
+            &json!({"subject": "admin", "koid": first["koid"], "version": 1}),
+        )
+        .unwrap();
+        assert_eq!(original["commit_ts"], commit_ts_millis(head.commit_ts));
+        assert!(original["properties"]["content"]
+            .as_str()
+            .unwrap()
+            .contains("original runbook"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

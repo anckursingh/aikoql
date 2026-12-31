@@ -981,12 +981,26 @@ pub(crate) fn tool_get(k: &Kernel, args: &J) -> Result<J, String> {
         .transpose()?;
     let mut ko = k.get(subject.clone(), &koid).map_err(|e| e.to_string())?;
     if let Some(version) = version.filter(|version| *version != ko.version) {
-        ko = k
-            .history(subject, &koid)
-            .map_err(|e| e.to_string())?
-            .into_iter()
-            .find_map(|(_, record)| (record.version == version).then_some(record))
-            .ok_or_else(|| format!("version {version} not found for {koid}"))?;
+        let unavailable = || format!("version {version} not found for {koid}");
+        let commit = usize::try_from(version - 1)
+            .ok()
+            .and_then(|index| ko.event_refs.get(index))
+            .ok_or_else(unavailable)?;
+        // Event refs retain the exact commit timestamp, including when versions share a millisecond.
+        let record =
+            k.get_at(subject, &koid, commit.commit_ts)
+                .map_err(|error| match error {
+                    aikoql_kernel::KError::NotFound(_)
+                    | aikoql_kernel::KError::AccessDenied { .. } => unavailable(),
+                    other => other.to_string(),
+                })?;
+        if record.version != version
+            || record.metadata.tenant != ko.metadata.tenant
+            || record.lifecycle.state == aikoql_kernel::LifecycleState::Deleted
+        {
+            return Err(unavailable());
+        }
+        ko = record;
     }
     if version.is_some() && !crate::tools::memory::in_this_session(&ko, args) {
         return Err(format!("version {} not found for {koid}", ko.version));
@@ -1001,6 +1015,12 @@ pub(crate) fn tool_get(k: &Kernel, args: &J) -> Result<J, String> {
             }
         }
         if let Some(fence) = fence {
+            fence_text_values(&mut result["type_name"], &fence);
+            if let Some(relationships) = result["relationships"].as_array_mut() {
+                for relationship in relationships {
+                    fence_text_values(&mut relationship["rel_type"], &fence);
+                }
+            }
             result["fence"] = fence.json();
         }
     }
