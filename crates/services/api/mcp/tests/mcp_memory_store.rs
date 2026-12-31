@@ -322,3 +322,37 @@ fn m07_restart_repairs_a_stale_generated_mirror_without_replaying_it() {
         unstamped
     );
 }
+
+#[test]
+fn m08_restart_does_not_import_an_unmarked_mirror_of_a_tombstone() {
+    let root = tmp("unmarked-tombstone");
+    let mut m = Mcp::serve(&root);
+    let initial = m.store(
+        "retired",
+        "retired project note",
+        "Retired handoff checklist",
+    );
+    let path = root.join("memory/retired.md");
+    let mirror = std::fs::read_to_string(&path).unwrap();
+    let unstamped = mirror
+        .lines()
+        .filter(|line| !line.contains("mirror_koid:"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(&path, &unstamped).unwrap();
+    let retired = m.tool("forget", json!({"koid":initial["koid"],"mode":"tombstone"}));
+    assert_eq!(retired["version"], 2, "{retired}");
+    assert!(path.exists());
+    drop(m);
+
+    let mut m = Mcp::serve(&root);
+    let search = m.tool(
+        "memory_search",
+        json!({"query":"retired handoff checklist"}),
+    );
+    assert_eq!(search["count"], 0, "{search}");
+    assert_eq!(
+        std::fs::read_to_string(root.join("memory/legacy-unassigned/retired.md")).unwrap(),
+        unstamped
+    );
+}

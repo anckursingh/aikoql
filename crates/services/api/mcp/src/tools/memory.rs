@@ -1421,7 +1421,7 @@ pub(crate) fn import_memory_dir(
     let operator = crate::Subject::with_roles("memory-migration", &["admin"]).internal();
     let mut by_path = std::collections::BTreeMap::<_, Vec<_>>::new();
     for ko in k
-        .scan_by_type(&operator, MEMORY_TYPE)
+        .scan_by_type_temporal(&operator, MEMORY_TYPE)
         .map_err(|e| e.to_string())?
     {
         let name = text_prop(&ko, "name");
@@ -1443,7 +1443,9 @@ pub(crate) fn import_memory_dir(
         }
         let stored = by_path.get(&path).map(Vec::as_slice).unwrap_or_default();
         let kind = if kind.is_empty() { "project" } else { &kind };
-        if let Some(ko) = legacy_owner(&raw, stored.iter()) {
+        if let Some(ko) = legacy_owner(&raw, stored.iter())
+            .filter(|ko| ko.lifecycle.state != aikoql_kernel::LifecycleState::Deleted)
+        {
             let destination = owner_root(root, ko.metadata.tenant.as_deref(), &ko.security.owner);
             if path.parent() != Some(destination.as_path()) {
                 if matches_legacy_file(ko, &raw) {
@@ -1475,6 +1477,7 @@ pub(crate) fn import_memory_dir(
         if let Some(id) = mirror_id(&raw) {
             if let [ko] = stored {
                 if id == ko.koid.to_hex()
+                    && ko.lifecycle.state != aikoql_kernel::LifecycleState::Deleted
                     && path.parent() == Some(root)
                     && ko.security.owner == DEFAULT_LOCAL_OWNER
                     && !matches_legacy_file(ko, &raw)
@@ -1494,7 +1497,9 @@ pub(crate) fn import_memory_dir(
             continue;
         }
         let matches_default = matches!(stored, [ko]
-            if ko.security.owner == DEFAULT_LOCAL_OWNER && matches_legacy_file(ko, &raw)
+            if ko.security.owner == DEFAULT_LOCAL_OWNER
+                && ko.lifecycle.state != aikoql_kernel::LifecycleState::Deleted
+                && matches_legacy_file(ko, &raw)
         );
         let belongs_to_default = stored.is_empty() || matches_default;
         if path.parent() == Some(root) && !belongs_to_default {

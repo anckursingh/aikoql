@@ -1534,3 +1534,49 @@ fn a_tenant_the_token_does_not_carry_is_refused_over_http() {
     );
     assert!(ok["koid"].is_string(), "{ok}");
 }
+
+#[test]
+fn current_and_cited_session_memories_use_the_active_http_run() {
+    let memory = tmp("memory-run-dir");
+    let srv = serve(
+        "memory-active-run",
+        &["--memory-dir", memory.to_str().unwrap()],
+    );
+    let first = initialize(srv.port);
+    let second = initialize(srv.port);
+    tool(
+        srv.port,
+        &first,
+        2,
+        "session_init",
+        json!({"run_id":"draft-run"}),
+    );
+    tool(
+        srv.port,
+        &second,
+        2,
+        "session_init",
+        json!({"run_id":"review-run"}),
+    );
+    let stored = tool(
+        srv.port,
+        &first,
+        3,
+        "memory_store",
+        json!({
+            "name":"draft", "description":"draft handoff", "content":"Original draft", "scope":"session"
+        }),
+    );
+    assert_eq!(stored["version"], 1, "{stored}");
+    for (id, args) in [
+        (4, json!({"koid":stored["koid"]})),
+        (5, json!({"koid":stored["koid"],"version":1})),
+    ] {
+        let own = tool(srv.port, &first, id, "get", args.clone());
+        assert_eq!(own["version"], 1, "{own}");
+        let other = tool(srv.port, &second, id, "get", args);
+        assert_eq!(other["error"]["code"], "NOT_FOUND", "{other}");
+    }
+    drop(srv);
+    std::fs::remove_dir_all(&memory).unwrap();
+}
