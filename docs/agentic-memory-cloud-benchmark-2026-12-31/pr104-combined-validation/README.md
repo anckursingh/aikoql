@@ -52,10 +52,12 @@ PYTHONPATH="$PWD" python "$REPORT/codex_mcp_handoff.py" \
 | Focused MCP suites on the combined code | 94 passed across recall, memory scopes, HTTP, tenant probes, and stdio |
 | Studio Next browser | Passed sign-in, appearance controls, native date inputs, CSP, and the benchmark display checks |
 | Initial local workspace run | 1,197 passed before Cargo stopped after an audit-retention integration timeout waiting for `/health` |
-| Isolated audit rerun | The previously timed-out test passed |
+| Isolated audit rerun | All 10 tests passed. The audit suite also passed during the workspace retry |
 | Prior PR #104 CI at `4820dea2` | 28 checks passed, including Linux workspace, coverage, SDK contracts, Docker, and connector certification. Windows was in progress at capture. |
 
-The full local workspace retry uses the same CI skip list with four test threads. The local and prior CI results identify their own revisions. Check the consolidated PR's latest GitHub status for its exact head. [Focused test evidence](evidence/local-focused-tests.json), [initial local run](evidence/local-workspace-initial.json), [prior CI snapshot](evidence/pr104-round-three-ci.json)
+The four-thread workspace retry passed the original audit failure and uncovered two other failures. The new recall descriptions put the core MCP tool list at 9,306 bytes against a 9,216-byte limit. Shorter descriptions brought it to 9,171 bytes and kept the handoff contract. The HTTP authorization sweep hit `embedding model busy` while checking that its search route can serve a visible fixture. The test now uses an isolated model directory without automatic installation. Its authorization assertions and positive checks are unchanged.
+
+The follow-up passed all four tool-profile tests, all 11 recall tests, the HTTP sweep, and the generated registry check. The original workspace retry started before these corrections. See the latest GitHub checks for the consolidated revision. [Focused test evidence](evidence/local-focused-tests.json), [initial local run](evidence/local-workspace-initial.json), [workspace follow-up](evidence/workspace-follow-up.json), [prior CI snapshot](evidence/pr104-round-three-ci.json)
 
 ## Scope limits
 

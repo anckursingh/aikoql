@@ -1,0 +1,15 @@
+{
+  "core_profile": {
+    "after_bytes": 9171,
+    "before_bytes": 9306,
+    "limit_bytes": 9216,
+    "tool_count": 13
+  },
+  "passed": {
+    "mcp_recall": 11,
+    "mcp_tools_profile": 4,
+    "property_http_sweep": 1
+  },
+  "property_http_initial_error": "RETRYABLE: embedding model busy",
+  "tool_registry_current": true
+}

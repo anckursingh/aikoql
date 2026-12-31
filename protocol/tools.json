@@ -3,7 +3,7 @@
  "api_major": 1,
  "minimum_server_version": "0.5.2",
  "server_version": "0.5.2",
- "digest": "sha256:8793778bce1d8f9a8cbc42410255f5d5295ebe648497cd7c72913b96b230eb35",
+ "digest": "sha256:1bdc07d59ac3e50be2584dea7d3f7bfc57b968b1a6ee02df9d8dcf25edb56879",
  "tools": [
   {
    "name": "abi_version",
@@ -3018,11 +3018,11 @@
   },
   {
    "name": "recall",
-   "description": "Hybrid text + semantic recall with status, memory_type, authority, trust, provenance, conflicts (fits max_tokens). Untrusted content is nonce-fenced.",
+   "description": "Budgeted hybrid recall with provenance, authority, and conflicts. Untrusted excerpts are fenced.",
    "inputSchema": {
     "properties": {
      "format": {
-      "description": "Compact marks omissions with …. Handoff places numbered excerpts under one trust fence. Each number refers to the same position in items (starting at 1). Use get with koid and version.",
+      "description": "Compact marks omissions with …. Handoff numbers map to items (1-based). Fetch exact versions with get.",
       "enum": [
        "full",
        "compact",
