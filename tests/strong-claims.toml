@@ -288,6 +288,12 @@ evidence = "merge_chunks_respect_chunk_cap"
 [[claim]]
 file = "crates/storage/aikoql-v2/src/db.rs"
 line = 256
+text = "/// lock as the reader vector. Direct object reads avoid an O(segments) scan."
+evidence = "direct_segment_lookup_survives_flush_reopen_and_compaction"
+
+[[claim]]
+file = "crates/storage/aikoql-v2/src/db.rs"
+line = 262
 text = "/// compaction; the write trigger reads these in O(1) instead of"
 evidence = "lba001_write_trigger_never_rescans_l0"
 
@@ -960,13 +966,13 @@ evidence = "active_index_new_event_performs_zero_canonical_scans"
 
 [[claim]]
 file = "crates/kernel/src/transaction/kernel/memory_evidence/activation.rs"
-line = 1117
+line = 1120
 text = "    /// **R12-02 Integrity Contract:** An `IdentityProbe::Miss` is authoritative in O(1)"
 evidence = "r12_02_deleted_active_forward_detected_by_verify_and_invalidated"
 
 [[claim]]
 file = "crates/kernel/src/transaction/kernel/memory_evidence/activation.rs"
-line = 1617
+line = 1643
 text = "    /// across restarts. Each call performs a bounded sweep of identity and temporal posting"
 evidence = "r15_04_recovery_makes_progress_with_one_row_budget_and_restart"
 
@@ -996,13 +1002,13 @@ evidence = "t10_cross_source_filter_runs_before_limiting"
 
 [[claim]]
 file = "crates/kernel/src/transaction/kernel/memory_evidence/postings_ops.rs"
-line = 232
+line = 236
 text = "/// Committed reverse locator read from storage at most once per KOID."
 evidence = "r2_06_posting_mutation_context_handles_all_transitions_without_orphans"
 
 [[claim]]
 file = "crates/kernel/src/transaction/kernel/memory_evidence/postings_ops.rs"
-line = 513
+line = 517
 text = "/// bounded by `candidate_budget`. Applies time bounds, `exclude_koids`, `exclude_source`, and"
 evidence = "t10_cross_source_filter_runs_before_limiting"
 
