@@ -33,28 +33,37 @@ impl Kernel {
             OwnerScope::from_subject(subject).derive_persisted(cfg.key_version(), cfg.key());
         let engine = self.repo.engine();
         let checkpoint = || {
+            let auth_generation = {
+                let auth = self.auth.read().unwrap();
+                auth.require_available()?;
+                auth.authorize_parts(
+                    subject,
+                    &subject.tenant,
+                    KOID::ZERO,
+                    &SecurityDescriptor {
+                        owner: subject.name.clone(),
+                        acl: vec![],
+                        classification: None,
+                    },
+                    MEMORY_EVIDENCE_TYPE,
+                    Action::Read,
+                )?;
+                let mask =
+                    auth.property_mask(subject, subject.tenant.as_deref(), MEMORY_EVIDENCE_TYPE);
+                if ["source_id", "content", "observed_at_ms", "entities"]
+                    .iter()
+                    .any(|property| mask.hides(property))
+                {
+                    return Err(KError::UnsupportedOperation(
+                        "temporal posting verification requires readable posting inputs".into(),
+                    ));
+                }
+                self.memory_auth_generation.load(Ordering::Acquire)
+            };
             let _pipe = self.pipe.lock().unwrap();
-            let auth = self.auth.read().unwrap();
-            auth.require_available()?;
-            auth.authorize_parts(
-                subject,
-                &subject.tenant,
-                KOID::ZERO,
-                &SecurityDescriptor {
-                    owner: subject.name.clone(),
-                    acl: vec![],
-                    classification: None,
-                },
-                MEMORY_EVIDENCE_TYPE,
-                Action::Read,
-            )?;
-            let mask = auth.property_mask(subject, subject.tenant.as_deref(), MEMORY_EVIDENCE_TYPE);
-            if ["source_id", "content", "observed_at_ms", "entities"]
-                .iter()
-                .any(|property| mask.hides(property))
-            {
-                return Err(KError::UnsupportedOperation(
-                    "temporal posting verification requires readable posting inputs".into(),
+            if self.memory_auth_generation.load(Ordering::Acquire) != auth_generation {
+                return Err(KError::Retryable(
+                    "temporal posting authorization changed".into(),
                 ));
             }
             if !read_activation_binding(engine)?
@@ -89,11 +98,7 @@ impl Kernel {
                 &scope,
                 MemoryRecordClass::Evidence,
             )?;
-            Ok((
-                meta,
-                capacity,
-                self.memory_auth_generation.load(Ordering::Acquire),
-            ))
+            Ok((meta, capacity, auth_generation))
         };
         let before = checkpoint()?;
         let result =
