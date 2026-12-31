@@ -272,6 +272,13 @@ fn uniqueness_conflict(
 // Public request/response types (KS-ABI Class A)
 // ---------------------------------------------------------------------------
 
+/// Filesystem projection identity for a delete-authorized Memory record.
+pub struct MemoryMirrorIdentity {
+    pub tenant: Option<String>,
+    pub owner: String,
+    pub name: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Subject {
     pub name: String,
@@ -7096,6 +7103,30 @@ impl Kernel {
             .unwrap()
             .authorize(&ctx.subject, &ko, Action::Delete)?;
         Ok(is_recorded_source_type(&ko.metadata.type_name))
+    }
+
+    /// Expose only the mirror identity needed to clean up a Memory projection after erasure.
+    pub fn memory_mirror_for_delete(
+        &self,
+        ctx: impl Into<KnowledgeContext>,
+        koid: &KOID,
+    ) -> KResult<Option<MemoryMirrorIdentity>> {
+        let ctx = ctx.into();
+        let ko = self.head_object(koid)?.ok_or(KError::NotFound(*koid))?;
+        self.auth
+            .read()
+            .unwrap()
+            .authorize(&ctx.subject, &ko, Action::Delete)?;
+        match ko.properties.get("name") {
+            Some(Value::Text(name)) if ko.metadata.type_name == "Memory" => {
+                Ok(Some(MemoryMirrorIdentity {
+                    tenant: ko.metadata.tenant,
+                    owner: ko.security.owner,
+                    name: name.clone(),
+                }))
+            }
+            _ => Ok(None),
+        }
     }
 
     // ---- v0.3 K2: temporal reads -------------------------------------------

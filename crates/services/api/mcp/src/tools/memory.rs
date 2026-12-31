@@ -316,11 +316,7 @@ pub(crate) fn memory_dir_for_owner(
     owner: &str,
 ) -> Result<String, String> {
     let confined = crate::confine::is_confined(args);
-    let base = if confined {
-        configured_memory_dir()
-    } else {
-        resolve_memory_dir(args)
-    };
+    let base = memory_base(args);
     let base = owner_root(std::path::Path::new(&base), tenant, owner);
     if confined {
         if let Some(requested) = args.get("memory_dir").and_then(J::as_str) {
@@ -425,10 +421,19 @@ fn search_memory_files(args: &J) -> Result<J, String> {
 
     let mut results: Vec<J> = Vec::new();
     let fence = Fence::new();
-    let entries = match std::fs::read_dir(&dir) {
-        Ok(e) => e,
-        Err(e) => return Err(format!("cannot read memory dir '{}': {}", dir, e)),
-    };
+    let entries = std::fs::read_dir(&dir)
+        .or_else(|error| {
+            // A trusted local caller can still search a stand-alone collection of Markdown notes.
+            if error.kind() == std::io::ErrorKind::NotFound
+                && subject_of(args).tenant.is_none()
+                && resolve_memory_dir(args) != configured_memory_dir()
+            {
+                std::fs::read_dir(resolve_memory_dir(args))
+            } else {
+                Err(error)
+            }
+        })
+        .map_err(|error| format!("cannot read memory dir '{dir}': {error}"))?;
 
     for entry in entries.flatten() {
         let path = entry.path();
@@ -565,10 +570,16 @@ fn someone_elses(k: &Kernel, args: &J, name: &str) -> Result<bool, String> {
 /// AG-11: a session-scoped memory is seen only from its own session
 /// (run_id); every other object passes.
 pub(crate) fn in_this_session(ko: &crate::KnowledgeObject, args: &J) -> bool {
-    if ko.metadata.type_name != MEMORY_TYPE || text_prop(ko, "scope") != "session" {
+    if ko.metadata.type_name != MEMORY_TYPE {
         return true;
     }
-    args.get("run_id").and_then(|r| r.as_str()) == Some(text_prop(ko, "session").as_str())
+    let scoped = text_prop(ko, "scope") == "session"
+        || matches!(ko.extensions.get("scope"), Some(Value::Text(scope)) if scope == "session");
+    if !scoped {
+        return true;
+    }
+    let run = text_prop(ko, "session");
+    !run.is_empty() && args.get("run_id").and_then(J::as_str) == Some(run.as_str())
 }
 
 fn check_memory_write(
@@ -1252,6 +1263,74 @@ fn matches_legacy_file(ko: &crate::KnowledgeObject, raw: &str) -> bool {
         })
 }
 
+fn legacy_owner<'a>(
+    raw: &str,
+    candidates: impl Iterator<Item = &'a crate::KnowledgeObject>,
+) -> Option<&'a crate::KnowledgeObject> {
+    let id = mirror_id(raw);
+    let mut matches = candidates.filter(|ko| match id {
+        Some(id) => ko.koid.to_hex() == id,
+        None => matches_legacy_file(ko, raw),
+    });
+    let owner = matches.next()?;
+    matches.next().is_none().then_some(owner)
+}
+
+fn memory_base(args: &J) -> String {
+    if crate::confine::is_confined(args) {
+        configured_memory_dir()
+    } else {
+        resolve_memory_dir(args)
+    }
+}
+
+/// Locate an attributable older flat copy before the authorized record is erased.
+pub(crate) fn legacy_mirror_for_erase(
+    k: &Kernel,
+    args: &J,
+    koid: &crate::KOID,
+    target: &aikoql_kernel::kernel::MemoryMirrorIdentity,
+    active_dir: &str,
+) -> Result<Option<String>, String> {
+    let dir = tenant_root(
+        std::path::Path::new(&memory_base(args)),
+        target.tenant.as_deref(),
+    );
+    let name = &target.name;
+    if dir == std::path::Path::new(active_dir) {
+        return Ok(None);
+    }
+    let file = dir.join(format!("{name}.md"));
+    let raw = match std::fs::read_to_string(&file) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(format!(
+                "cannot read legacy mirror '{}': {error}",
+                file.display()
+            ))
+        }
+    };
+    if let Some(id) = mirror_id(&raw) {
+        return Ok((id == koid.to_hex()).then(|| dir.to_string_lossy().into_owned()));
+    }
+    let operator = crate::Subject::scoped(
+        "memory-migration".into(),
+        vec!["admin".into()],
+        target.tenant.clone(),
+    )
+    .internal();
+    let objects = k
+        .scan_by_type(&operator, MEMORY_TYPE)
+        .map_err(|error| error.to_string())?;
+    let candidates = objects
+        .iter()
+        .filter(|item| item.metadata.tenant == target.tenant && text_prop(item, "name") == *name);
+    let owner = legacy_owner(&raw, candidates)
+        .ok_or_else(|| format!("legacy mirror '{}' has no verified owner", file.display()))?;
+    Ok((owner.koid == *koid).then(|| dir.to_string_lossy().into_owned()))
+}
+
 fn check_flat_mirror(
     args: &J,
     dir: &str,
@@ -1315,7 +1394,7 @@ pub(crate) fn import_memory_dir(
     if files.is_empty() {
         return Ok(0);
     }
-    let operator = crate::Subject::scoped("memory-migration".into(), vec!["admin".into()], None);
+    let operator = crate::Subject::with_roles("memory-migration", &["admin"]).internal();
     let mut by_path = std::collections::BTreeMap::<_, Vec<_>>::new();
     for ko in k
         .scan_by_type(&operator, MEMORY_TYPE)
@@ -1340,7 +1419,7 @@ pub(crate) fn import_memory_dir(
         }
         let stored = by_path.get(&path).map(Vec::as_slice).unwrap_or_default();
         let kind = if kind.is_empty() { "project" } else { &kind };
-        if let [ko] = stored {
+        if let Some(ko) = legacy_owner(&raw, stored.iter()) {
             let destination = owner_root(root, ko.metadata.tenant.as_deref(), &ko.security.owner);
             if path.parent() != Some(destination.as_path()) {
                 if matches_legacy_file(ko, &raw) {

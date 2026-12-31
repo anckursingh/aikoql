@@ -604,6 +604,8 @@ fn same_tenant_owners_have_independent_memory_files_and_indexes() {
     assert!(std::fs::read_to_string(&bob_index)
         .unwrap()
         .contains("deployment.md"));
+    let old_bob = root.join("memory/tenants/t-acme/deployment.md");
+    std::fs::copy(bob_path, &old_bob).unwrap();
     let erase = m.tool(
         "operator",
         "acme",
@@ -614,6 +616,11 @@ fn same_tenant_owners_have_independent_memory_files_and_indexes() {
     );
     assert_eq!(erase["koid"], bob["koid"], "{erase}");
     assert!(!bob_path.exists());
+    assert!(
+        !old_bob.exists(),
+        "an attributable old copy is erased as well"
+    );
+
     assert!(!std::fs::read_to_string(bob_index)
         .unwrap()
         .contains("deployment.md"));
@@ -627,14 +634,20 @@ fn restart_migrates_an_unambiguous_legacy_tenant_file_and_preserves_ambiguous_fi
     let tenant = root.join("memory/tenants/t-acme");
     let mut m = Mcp::serve(&root);
     let clean = m.store("alice", "acme", "handoff", "Only one author.", None);
-    let uncertain = m.store("alice", "acme", "plan", "Alice's plan.", None);
-    let bob = m.store("bob", "acme", "plan", "Bob's plan.", None);
+    let uncertain = m.store("alice", "acme", "plan", "A shared checklist.", None);
+    let bob = m.store("bob", "acme", "plan", "A shared checklist.", None);
     let clean_path = PathBuf::from(clean["path"].as_str().unwrap());
     let flat_clean = tenant.join("handoff.md");
     let flat_uncertain = tenant.join("plan.md");
     if clean_path != flat_clean {
         std::fs::rename(&clean_path, &flat_clean).unwrap();
-        std::fs::copy(bob["path"].as_str().unwrap(), &flat_uncertain).unwrap();
+        let raw = std::fs::read_to_string(bob["path"].as_str().unwrap()).unwrap();
+        let unmarked = raw
+            .lines()
+            .filter(|line| !line.contains("mirror_koid:"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&flat_uncertain, unmarked).unwrap();
     }
     drop(m);
     let mut m = Mcp::serve(&root);
@@ -647,9 +660,9 @@ fn restart_migrates_an_unambiguous_legacy_tenant_file_and_preserves_ambiguous_fi
         "an ambiguous flat file must stay in place"
     );
     let alice_state = m.tool("alice", "acme", "get", json!({"koid":uncertain["koid"]}));
-    assert_eq!(alice_state["properties"]["content"], "Alice's plan.");
+    assert_eq!(alice_state["properties"]["content"], "A shared checklist.");
     let bob_state = m.tool("bob", "acme", "get", json!({"koid":bob["koid"]}));
-    assert_eq!(bob_state["properties"]["content"], "Bob's plan.");
+    assert_eq!(bob_state["properties"]["content"], "A shared checklist.");
     drop(m);
     std::fs::remove_dir_all(&root).unwrap();
 }

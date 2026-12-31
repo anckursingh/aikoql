@@ -431,25 +431,21 @@ pub(crate) fn tool_forget_at(k: &Kernel, args: &J, db_path: Option<&str>) -> Res
     // AK-7: an erased memory's file goes with it (read first: the record is gone after the erase); the directory is the
     // record's tenant's, not the caller's (an untenanted admin erasing a tenant's memory)
     let memory_file = match mode {
-        ForgetMode::Erase => k
-            .get(subject_of(args), &koid)
-            .ok()
-            .filter(|ko| ko.metadata.type_name == crate::tools::memory::MEMORY_TYPE)
-            .and_then(|ko| match ko.properties.get("name") {
-                Some(Value::Text(n)) if crate::tools::memory::valid_slug(n) => {
-                    Some((n.clone(), ko.metadata.tenant, ko.security.owner))
-                }
-                _ => None,
-            }),
+        ForgetMode::Erase => match k.memory_mirror_for_delete(subject_of(args), &koid) {
+            Ok(Some(target)) if crate::tools::memory::valid_slug(&target.name) => {
+                let dir = crate::tools::memory::memory_dir_for_owner(
+                    args,
+                    target.tenant.as_deref(),
+                    &target.owner,
+                )?;
+                let legacy =
+                    crate::tools::memory::legacy_mirror_for_erase(k, args, &koid, &target, &dir);
+                Some((dir, target.name, legacy))
+            }
+            Ok(_) | Err(aikoql_kernel::KError::NotFound(_)) => None,
+            Err(error) => return Err(error.to_string()),
+        },
         ForgetMode::Tombstone => None,
-    };
-    // resolved before the erase: a directory the caller may not use refuses the erase, rather than failing after it
-    let memory_file = match memory_file {
-        Some((name, tenant, owner)) => Some((
-            crate::tools::memory::memory_dir_for_owner(args, tenant.as_deref(), &owner)?,
-            name,
-        )),
-        None => None,
     };
     // read before the erase: its edges and the document go with it
     let (derived, document) = match mode {
@@ -508,11 +504,23 @@ pub(crate) fn tool_forget_at(k: &Kernel, args: &J, db_path: Option<&str>) -> Res
             }
         }
     }
-    if let Some((dir, name)) = memory_file {
-        // the erase is done and cannot be retried (the record is gone): a file that could not be removed is reported, not an error
-        if let Err(e) = crate::tools::memory::remove_memory_file(&dir, &name) {
-            tracing::warn!(memory = %name, error = %e, "erased memory's file not removed");
-            out["memory_file_left"] = json!(format!("{dir}/{name}.md: {e}"));
+    if let Some((dir, name, legacy)) = memory_file {
+        let mut errors = Vec::new();
+        if let Err(error) = crate::tools::memory::remove_memory_file(&dir, &name) {
+            errors.push(format!("{dir}/{name}.md: {error}"));
+        }
+        match legacy {
+            Ok(Some(legacy)) => {
+                if let Err(error) = crate::tools::memory::remove_memory_file(&legacy, &name) {
+                    errors.push(format!("{legacy}/{name}.md: {error}"));
+                }
+            }
+            Err(error) => errors.push(error),
+            Ok(None) => {}
+        }
+        if !errors.is_empty() {
+            tracing::warn!(memory = %name, ?errors, "erased memory's file cleanup was incomplete");
+            out["memory_file_left"] = json!(errors.join(", "));
         }
     }
     Ok(out)
