@@ -222,6 +222,23 @@ fenced store uses a version 2 snapshot marker, so older restore tools
 refuse it before materializing the image. Ordinary stores still start
 with CURRENT version 1 and ordinary WAL batches still use frame version 1.
 
+### Checking temporal posting completeness
+
+The kernel's read-only maintenance verifier takes the owner's subject and
+the expected identity generation and revision. It uses the owner's verified
+evidence inventory, checks each identity against its canonical head, and
+compares the expected posting keys and values. Counts over the three scoped
+posting prefixes rule out extra rows, including unreferenced rows. Deleted
+heads and undated evidence contribute no postings. Time validity and access
+checks for individual query results belong to the query path.
+
+The verifier uses the configured primary's current owner watermark and
+authorization state before and after the paged scan. It requires readable,
+clear posting inputs, and rejects a generation when the owner has scoped
+cleanup pending. Its result describes the checked snapshot. Activation and
+live posting maintenance are separate transitions.
+
+
 ## Manifest
 
 Tracks:
