@@ -1447,30 +1447,28 @@ pub(crate) fn import_memory_dir(
             .filter(|ko| ko.lifecycle.state != aikoql_kernel::LifecycleState::Deleted)
         {
             let destination = owner_root(root, ko.metadata.tenant.as_deref(), &ko.security.owner);
-            if path.parent() != Some(destination.as_path()) {
-                if matches_legacy_file(ko, &raw) {
-                    let dir = destination.to_string_lossy();
-                    if !destination.join(format!("{name}.md")).exists() {
-                        write_memory_file(
-                            &dir,
-                            &name,
-                            &desc,
-                            kind,
-                            &text_prop(ko, "content"),
-                            ko.trust_class(),
-                            &ko.koid.to_hex(),
-                        )?;
-                    }
-                    remove_memory_file(
-                        &path
-                            .parent()
-                            .expect("legacy file has a parent")
-                            .to_string_lossy(),
+            if path.parent() != Some(destination.as_path()) && matches_legacy_file(ko, &raw) {
+                let dir = destination.to_string_lossy();
+                if !destination.join(format!("{name}.md")).exists() {
+                    write_memory_file(
+                        &dir,
                         &name,
+                        &desc,
+                        kind,
+                        &text_prop(ko, "content"),
+                        ko.trust_class(),
+                        &ko.koid.to_hex(),
                     )?;
-                    changed += 1;
-                    continue;
                 }
+                remove_memory_file(
+                    &path
+                        .parent()
+                        .expect("legacy file has a parent")
+                        .to_string_lossy(),
+                    &name,
+                )?;
+                changed += 1;
+                continue;
             }
         }
         // A generated mirror follows the committed record even after an interrupted file write.
