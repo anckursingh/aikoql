@@ -929,6 +929,79 @@ pub(crate) fn graph_boost_hits(mut hits: Vec<crate::ScoredKO>) -> Vec<crate::Sco
 /// embedding when a model is loaded) over current truth, each item with
 /// its status, authority, a provenance one-liner and the open conflicts
 /// touching it, inside a token budget.
+fn recall_requirements(
+    args: &J,
+) -> Result<Option<std::collections::BTreeSet<crate::KOID>>, String> {
+    args.get("required_koids")
+        .map(|value| {
+            let ids = value
+                .as_array()
+                .filter(|ids| ids.len() <= 16)
+                .ok_or("required_koids must be an array of up to 16 identifiers")?;
+            ids.iter()
+                .map(|id| {
+                    let id = id
+                        .as_str()
+                        .ok_or("required_koids must contain identifiers")?;
+                    crate::KOID::from_hex(id).map_err(|error| error.to_string())
+                })
+                .collect()
+        })
+        .transpose()
+}
+
+fn historical_recall(
+    k: &Kernel,
+    args: &J,
+    required: &std::collections::BTreeSet<crate::KOID>,
+    at: u64,
+    workstream: Option<&str>,
+) -> Result<Vec<crate::ScoredKO>, String> {
+    let subject = subject_of(args);
+    let hidden = |error: &aikoql_kernel::KError| {
+        matches!(
+            error,
+            aikoql_kernel::KError::NotFound(_) | aikoql_kernel::KError::AccessDenied { .. }
+        )
+    };
+    let mut hits = Vec::new();
+    for id in required {
+        // Require today's authorization as well as access to the selected historical version.
+        let current = match k.get(subject.clone(), id) {
+            Ok(ko) => ko,
+            Err(error) if hidden(&error) => continue,
+            Err(error) => return Err(error.to_string()),
+        };
+        if current.lifecycle.state == aikoql_kernel::LifecycleState::Deleted
+            || !crate::tools::memory::in_this_session(&current, args)
+        {
+            continue;
+        }
+        let historical = match k.get_as_of(subject.clone(), id, at) {
+            Ok(Some(ko)) => ko,
+            Ok(None) => continue,
+            Err(error) if hidden(&error) => continue,
+            Err(error) => return Err(error.to_string()),
+        };
+        if historical.lifecycle.state != aikoql_kernel::LifecycleState::Deleted
+            && historical.metadata.tenant == current.metadata.tenant
+            && historical.valid_at(at)
+            && workstream.is_none_or(|name| {
+                matches!(historical.properties.get("workstream"), Some(Value::Text(value)) if value == name)
+            })
+        {
+            hits.push(crate::ScoredKO {
+                ko: historical,
+                score: 1.0,
+                vector_score: None,
+                text_score: None,
+                index_lag_ms: 0,
+            });
+        }
+    }
+    Ok(hits)
+}
+
 pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
     let query = args
         .get("query")
@@ -937,12 +1010,36 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
         .ok_or("missing argument: query")?;
     let format = args.get("format").and_then(J::as_str);
     let handoff = format == Some("handoff");
-    let compact = matches!(format, Some("compact" | "handoff"));
+    let automatic = format == Some("auto");
+    let references = format == Some("references");
+    let compact = matches!(format, Some("compact" | "handoff" | "auto" | "references"));
+    let requirements = recall_requirements(args)?;
+    let adaptive = args.get("adaptive").and_then(J::as_bool).unwrap_or(false);
     let workstream = crate::tools::memory::workstream_arg(args)?;
     if compact && query.len() > 4096 {
         return Err("compact recall query exceeds 4096 bytes".into());
     }
-    let memory_type_want = parse_memory_type(args)?;
+    let as_of = args
+        .get("as_of_ms")
+        .map(|value| {
+            value
+                .as_u64()
+                .filter(|at| *at <= k.clock_now())
+                .ok_or("as_of_ms must be a past epoch millisecond")
+        })
+        .transpose()?;
+    if as_of.is_some()
+        && requirements
+            .as_ref()
+            .is_none_or(|required| required.is_empty())
+    {
+        return Err("as_of_ms requires explicit required_koids".into());
+    }
+    let intent = args.get("intent").and_then(J::as_str);
+    let mut memory_type_want = parse_memory_type(args)?;
+    if intent == Some("procedural") && memory_type_want.is_none() {
+        memory_type_want = Some("procedural");
+    }
     let k_req = args.get("k").and_then(J::as_u64).unwrap_or(10).clamp(1, 50) as usize;
     let max_tokens = args
         .get("max_tokens")
@@ -957,9 +1054,11 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
         .get("wait_for_freshness_ms")
         .and_then(J::as_u64)
         .unwrap_or(1000);
-    wait_fresh(k, if compact { wait.min(5000) } else { wait });
+    if as_of.is_none() {
+        wait_fresh(k, if compact { wait.min(5000) } else { wait });
+    }
     let subject = subject_of(args);
-    let (vector, mut semantic_note) = if compact && args["fusion"] == "text" {
+    let (vector, mut semantic_note) = if as_of.is_some() || (compact && args["fusion"] == "text") {
         (None, None)
     } else {
         embed_query(k, query)
@@ -976,7 +1075,7 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
         );
     }
     let semantic = vector.is_some();
-    let diversify = compact && workstream.is_some();
+    let diversify = compact && workstream.is_some() && as_of.is_none();
     let mut candidate_limit = k_req * 2;
     if diversify {
         // Leave room for distinct records behind copies while keeping the result budget fixed.
@@ -1000,16 +1099,30 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
     };
     // vector and keyword lists fused by reciprocal rank, the keyword leg on content words only (`vector_led`), with
     // memories not yet embedded ranked by text; an explicit fusion (e.g. rrf for an exact identifier) wins
-    let hits = match (args.get("fusion"), semantic) {
+    let search = |q: SimilarityQuery| match (args.get("fusion"), semantic) {
         (Some(_), _) => k.find_similar(SimilarityQuery {
             fusion: parse_fusion(args),
             ..q
         }),
         (None, true) => vector_led(k, q),
         (None, false) => k.find_similar(q),
-    }
-    .map_err(|e| e.to_string())?;
-    let candidate_limit_reached = compact && hits.len() >= candidate_limit;
+    };
+    let retrieval_started = std::time::Instant::now();
+    let hits = if let Some(at) = as_of {
+        historical_recall(
+            k,
+            args,
+            requirements.as_ref().expect("required historical scope"),
+            at,
+            workstream,
+        )?
+    } else {
+        search(q.clone()).map_err(|error| error.to_string())?
+    };
+    let search_saturated = as_of.is_none() && compact && hits.len() >= candidate_limit;
+    let in_session = |h: &crate::ScoredKO| crate::tools::memory::in_this_session(&h.ko, args);
+    let mut candidate_limit_reached =
+        search_saturated && hits.iter().filter(|hit| in_session(hit)).count() >= candidate_limit;
     let trust_want = args.get("trust").and_then(J::as_str);
     let eligible = |h: &crate::ScoredKO| {
         let ko = &h.ko;
@@ -1018,66 +1131,151 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
                 ko.metadata.type_name.as_str(),
                 "aikoql:lesson" | "aikoql:experience"
             );
-        crate::tools::memory::in_this_session(ko, args)
+        in_session(h)
             && (!ko.metadata.type_name.starts_with("aikoql:") || is_procedural_sys)
             && !matches!(ko.epistemic_status(), crate::EpistemicStatus::Superseded)
             && trust_want.is_none_or(|w| w == ko.trust_class())
             && memory_type_want.is_none_or(|want| want == classify_memory_type(ko))
     };
-    // a cross-encoder re-scores the fused candidates that can be returned (default fusion only)
-    let hits = match (args.get("fusion"), semantic, reranker()) {
-        (None, true, Some(r)) => {
-            let candidates: Vec<_> = hits
-                .into_iter()
-                .filter(|h| h.score > 0.0 && eligible(h))
-                .collect();
-            rerank_hits(&*r, query, candidates)
-        }
-        _ => hits,
-    };
     let graph_boost = args
         .get("graph_boost")
         .and_then(J::as_bool)
         .unwrap_or(args.get("fusion").is_none());
-    let hits = if graph_boost {
-        graph_boost_hits(hits)
-    } else {
-        hits
+    let rank = |hits: Vec<crate::ScoredKO>| {
+        let hits = match (args.get("fusion"), semantic, reranker()) {
+            (None, true, Some(r)) => {
+                let candidates = hits
+                    .into_iter()
+                    .filter(|h| h.score > 0.0 && eligible(h))
+                    .collect();
+                rerank_hits(&*r, query, candidates)
+            }
+            _ => hits,
+        };
+        if graph_boost && as_of.is_none() {
+            graph_boost_hits(hits)
+        } else {
+            hits
+        }
     };
     // shortcut: open conflicts by a scan of the conflict records (no claim →
     // conflict index), add one when conflicts number in the thousands
-    let open: Vec<(String, String, String)> = k
-        .scan_by_type(&subject, "aikoql:conflict")
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .filter(
-            |c| matches!(c.extensions.get("resolution"), Some(Value::Text(r)) if r == "unresolved"),
-        )
-        .map(|c| {
-            let side = |n: &str| match c.properties.get(n) {
-                Some(Value::Text(t)) => t.clone(),
-                _ => String::new(),
-            };
-            (c.koid.to_hex(), side("claim_a"), side("claim_b"))
-        })
-        .collect();
+    let open: Vec<(String, String, String)> = if as_of.is_some() {
+        Vec::new()
+    } else {
+        k.scan_by_type(&subject, "aikoql:conflict")
+            .map_err(|error| error.to_string())?
+    }
+    .into_iter()
+    .filter(|c| matches!(c.extensions.get("resolution"), Some(Value::Text(r)) if r == "unresolved"))
+    .map(|c| {
+        let side = |n: &str| match c.properties.get(n) {
+            Some(Value::Text(t)) => t.clone(),
+            _ => String::new(),
+        };
+        (c.koid.to_hex(), side("claim_a"), side("claim_b"))
+    })
+    .collect();
     let protected: std::collections::BTreeSet<_> = open
         .iter()
         .flat_map(|(_, a, b)| [a.as_str(), b.as_str()])
         .collect();
-    let hits = if diversify {
-        prefer_distinct_compact_hits(
-            hits.into_iter()
+    let prepare = |hits| {
+        let hits = rank(hits);
+        if diversify {
+            prefer_distinct_compact_hits(
+                hits.into_iter()
+                    .filter(|hit| hit.score > 0.0 && eligible(hit))
+                    .collect(),
+                query,
+                &protected,
+            )
+        } else {
+            let count = hits
+                .iter()
                 .filter(|hit| hit.score > 0.0 && eligible(hit))
-                .collect(),
-            query,
-            &protected,
-        )
-    } else {
-        hits
+                .count();
+            (hits, count)
+        }
     };
-    let conflict_candidate = compact
-        && !protected.is_empty()
+    let candidates = hits
+        .iter()
+        .filter(|hit| hit.score > 0.0 && eligible(hit))
+        .count();
+    let (mut hits, distinct) = prepare(hits);
+    let mut pool_counts = (candidates, distinct);
+    let mut expanded = false;
+    let expanded_limit = (candidate_limit * 2).min(256);
+    if adaptive
+        && diversify
+        && search_saturated
+        && expanded_limit > candidate_limit
+        && retrieval_started.elapsed() < std::time::Duration::from_millis(100)
+    {
+        let recovered: std::collections::BTreeSet<_> =
+            hits.iter().map(|hit| hit.ko.koid.to_hex()).collect();
+        let missing_explicit = requirements
+            .as_ref()
+            .is_some_and(|required| required.iter().any(|id| !recovered.contains(&id.to_hex())));
+        let missing_counterpart = open
+            .iter()
+            .any(|(_, a, b)| recovered.contains(a) != recovered.contains(b));
+        let needs_expansion = distinct < k_req || missing_explicit || missing_counterpart;
+        let wider = needs_expansion
+            .then(|| {
+                search(SimilarityQuery {
+                    k: expanded_limit,
+                    ..q
+                })
+                .ok()
+            })
+            .flatten();
+        if let Some(wider) = wider {
+            candidate_limit_reached =
+                wider.iter().filter(|hit| in_session(hit)).count() >= expanded_limit;
+            let candidates = wider
+                .iter()
+                .filter(|hit| hit.score > 0.0 && eligible(hit))
+                .count();
+            let (ranked, distinct) = prepare(wider);
+            expanded = ranked
+                .iter()
+                .any(|hit| !recovered.contains(&hit.ko.koid.to_hex()));
+            hits = ranked;
+            pool_counts = (candidates, distinct);
+        }
+    }
+    if intent == Some("decision") {
+        // Use authority and evidence inside a comparable relevance band.
+        let strongest = hits
+            .iter()
+            .filter(|hit| eligible(hit))
+            .map(|hit| hit.score)
+            .fold(0.0, f32::max);
+        let limit = if diversify { pool_counts.1 } else { hits.len() };
+        hits[..limit].sort_by_cached_key(|hit| {
+            let comparable = hit.score > 0.0 && hit.score >= strongest * 0.85 && eligible(hit);
+            let authority = if comparable {
+                hit.ko.authority().map_or(0, |value| value.rank())
+            } else {
+                0
+            };
+            let evidence = if comparable {
+                hit.ko
+                    .evidence()
+                    .iter()
+                    .map(|item| item.confidence)
+                    .fold(0.0, f32::max)
+            } else {
+                0.0
+            };
+            std::cmp::Reverse((comparable, authority, evidence.to_bits()))
+        });
+    }
+    if let Some(required) = &requirements {
+        hits.sort_by_key(|hit| !eligible(hit) || !required.contains(&hit.ko.koid));
+    }
+    let conflict_candidate = !protected.is_empty()
         && hits
             .iter()
             .any(|hit| protected.contains(hit.ko.koid.to_hex().as_str()));
@@ -1101,7 +1299,20 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
             .as_object_mut()
             .expect("recall envelope")
             .remove("query");
-        envelope["format"] = json!(if handoff { "handoff" } else { "compact" });
+        envelope["format"] = json!(if handoff {
+            "handoff"
+        } else if references {
+            "references"
+        } else {
+            "compact"
+        });
+        if expanded {
+            envelope["expanded"] = json!(true);
+        }
+        if adaptive {
+            envelope["candidate_pool"] =
+                json!({"candidates":pool_counts.0,"distinct":pool_counts.1});
+        }
         if conflict_candidate {
             envelope["conflict_evidence_incomplete"] = json!(true);
         }
@@ -1114,7 +1325,17 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
             .expect("recall envelope")
             .remove("semantic_note");
     }
+    if let Some(at) = as_of {
+        envelope["as_of_ms"] = json!(at);
+    }
+    if let Some(required) = &requirements {
+        envelope["evidence"] =
+            json!({"status":"budget_exhausted","required":required.len(),"returned":16});
+    }
     let baseline_tokens = count_tokens_approx(&envelope.to_string()) + usize::from(compact) * 4;
+    if compact && baseline_tokens > budget {
+        return Err("recall metadata exceeds max_tokens".into());
+    }
     let query_words = compact.then(|| {
         aikoql_kernel::knowledge::scoring::tokenize(&aikoql_ingestion::content_words(query))
     });
@@ -1140,7 +1361,23 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
                 .collect::<Vec<_>>()
         };
         if let Some(words) = &query_words {
-            let item = compact_recall_item(ko, &koid, words, &fence, conflicts());
+            let mut item = compact_recall_item(ko, &koid, words, &fence, conflicts());
+            if references {
+                item.as_object_mut()
+                    .expect("compact object")
+                    .remove("snippet");
+                if let Some(source) = ko.evidence().first() {
+                    let source: String = aikoql_ingestion::redact_text(&source.source_artifact)
+                        .chars()
+                        .take(80)
+                        .collect();
+                    item["source"] = json!(if trust_is_untrusted(trust) {
+                        fence.wrap(&source)
+                    } else {
+                        source
+                    });
+                }
+            }
             let size = count_tokens_approx(&item.to_string()) + 1;
             if used + size > budget {
                 truncated = true;
@@ -1209,16 +1446,21 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
         items.push(item);
         seen.push(ko.koid);
     }
-    if handoff {
+    if handoff || automatic {
         while !items.is_empty() {
             let (metadata, text) = render_compact_handoff(&items, &fence);
             let mut projected = envelope.clone();
+            projected["format"] = json!("handoff");
             projected["items"] = json!(metadata);
             projected["handoff"] = json!(text);
             // Reserve digits and a possible boolean change in the final counters.
             let size = count_tokens_approx(&projected.to_string()) + 4;
+            if automatic && (size >= used || size > budget) {
+                break;
+            }
             if size <= budget {
                 items = metadata;
+                envelope["format"] = projected["format"].take();
                 envelope["handoff"] = projected["handoff"].take();
                 used = size;
                 break;
@@ -1242,9 +1484,13 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
     if !open.is_empty() {
         crate::observability::record_recall(crate::observability::RecallOutcome::Conflict);
     }
+    let mut conflicting = items.iter().any(|item| item["status"] == "contested");
     if conflict_candidate {
         let returned: std::collections::BTreeSet<_> =
             seen.iter().map(|koid| koid.to_hex()).collect();
+        conflicting |= open
+            .iter()
+            .any(|(_, a, b)| returned.contains(a) || returned.contains(b));
         if !open
             .iter()
             .any(|(_, a, b)| returned.contains(a) != returned.contains(b))
@@ -1254,6 +1500,28 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
                 .expect("recall envelope")
                 .remove("conflict_evidence_incomplete");
         }
+    }
+    if let Some(required) = &requirements {
+        let returned = seen.iter().filter(|id| required.contains(id)).count();
+        let status = if conflicting {
+            "conflicting"
+        } else if seen.is_empty() {
+            if truncated {
+                "budget_exhausted"
+            } else if candidate_limit_reached {
+                "unknown"
+            } else {
+                "no_evidence"
+            }
+        } else if required.is_empty() {
+            "unknown"
+        } else if returned == required.len() {
+            "sufficient"
+        } else {
+            "partial"
+        };
+        envelope["evidence"] =
+            json!({"status":status,"required":required.len(),"returned":returned});
     }
     envelope["items"] = json!(items);
     envelope["truncated"] = json!(truncated || candidate_limit_reached);
@@ -1347,11 +1615,28 @@ fn compact_template_body<'a>(
     Some(body.trim_end())
 }
 
+fn same_versioned_passage(
+    ko: &crate::KnowledgeObject,
+) -> Option<(String, String, String, Vec<&str>)> {
+    let source = ko.evidence().into_iter().next()?;
+    let (_, body) = compact_passage(ko)?;
+    if body.len() > 4096 {
+        return None;
+    }
+    let tokens = body.split_whitespace().collect();
+    Some((
+        source.source_artifact,
+        source.revision?,
+        source.location?,
+        tokens,
+    ))
+}
+
 fn prefer_distinct_compact_hits(
     mut hits: Vec<crate::ScoredKO>,
     query: &str,
     protected: &std::collections::BTreeSet<&str>,
-) -> Vec<crate::ScoredKO> {
+) -> (Vec<crate::ScoredKO>, usize) {
     hits.sort_by_cached_key(|hit| {
         (
             std::cmp::Reverse(hit.score.to_bits()),
@@ -1371,6 +1656,10 @@ fn prefer_distinct_compact_hits(
                 compact_template_body(body, &words).map(|template| (field, template))
             })
             .collect();
+        let source_passages: Vec<_> = hits
+            .iter()
+            .map(|hit| same_versioned_passage(&hit.ko))
+            .collect();
         let protected: Vec<_> = hits
             .iter()
             .map(|hit| protected.contains(hit.ko.koid.to_hex().as_str()))
@@ -1389,19 +1678,23 @@ fn prefer_distinct_compact_hits(
                     deferred[j] = true;
                     continue;
                 }
-                if templates[i] == templates[j]
-                    && templates[i].is_some_and(|(field, _)| {
-                        first
+                let field = compact_passage(&first.ko).map(|(field, _)| field);
+                let compatible = field.is_some()
+                    && compact_passage(&other.ko).map(|(field, _)| field) == field
+                    && first
+                        .ko
+                        .properties
+                        .iter()
+                        .filter(|(key, _)| Some(key.as_str()) != field)
+                        .eq(other
                             .ko
                             .properties
                             .iter()
-                            .filter(|(key, _)| key.as_str() != field)
-                            .eq(other
-                                .ko
-                                .properties
-                                .iter()
-                                .filter(|(key, _)| key.as_str() != field))
-                    })
+                            .filter(|(key, _)| Some(key.as_str()) != field));
+                if compatible
+                    && ((templates[i].is_some() && templates[i] == templates[j])
+                        || (source_passages[i].is_some()
+                            && source_passages[i] == source_passages[j]))
                 {
                     similar.push(j);
                 }
@@ -1433,11 +1726,13 @@ fn prefer_distinct_compact_hits(
             )
         });
     }
-    distinct
+    let count = distinct.len();
+    let ranked = distinct
         .into_iter()
         .chain(duplicates)
         .map(|(hit, _)| hit)
-        .collect()
+        .collect();
+    (ranked, count)
 }
 
 fn recall_passage_words(text: &str) -> std::collections::BTreeSet<String> {

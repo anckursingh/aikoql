@@ -197,6 +197,8 @@ fn r03_a_contested_claim_carries_its_open_conflict() {
     );
     let compact = m.recall(json!({"query": "API limit requests", "format": "compact", "k": 1}));
     assert_eq!(compact["conflict_evidence_incomplete"], true, "{compact}");
+    let full = m.recall(json!({"query":"API limit requests","k":1,"required_koids":[claim]}));
+    assert_eq!(full["evidence"]["status"], "conflicting", "{full}");
 }
 
 #[test]
@@ -664,6 +666,25 @@ fn r10_compact_recall_reports_a_saturated_pool_before_filtering() {
     assert!(items(&capped).is_empty(), "{capped}");
     assert_eq!(capped["candidate_limit_reached"], true, "{capped}");
     assert_eq!(capped["truncated"], true, "{capped}");
+    let expanded = m.recall(json!({
+        "query": "inventory forecast", "format": "compact", "workstream": "ledger",
+        "adaptive": true, "trust": "user", "fusion": "text", "k": 1, "max_tokens": 768,
+        "required_koids": [eligible["koid"]]
+    }));
+    assert_eq!(expanded["expanded"], true, "{expanded}");
+    assert_eq!(items(&expanded)[0]["koid"], eligible["koid"], "{expanded}");
+    assert_eq!(
+        expanded["evidence"],
+        json!({
+            "status": "sufficient", "required": 1, "returned": 1
+        }),
+        "{expanded}"
+    );
+    assert!(
+        expanded.get("candidate_limit_reached").is_none(),
+        "{expanded}"
+    );
+    assert!(expanded["tokens_used"].as_u64().unwrap() <= 768);
 }
 
 #[test]
@@ -731,4 +752,108 @@ fn r11_coding_profiles_list_and_run_their_tools() {
             assert_eq!(checkpoint["version"], 1, "{checkpoint}");
         }
     }
+}
+
+#[test]
+fn r12_recall_encodes_equivalent_evidence_and_counts_only_emitted_references() {
+    let mut m = Mcp::serve("format-and-evidence", &[]);
+    let first = m.note("Geode-23 is the approved access profile.");
+    let second = m.note("Geode-23 applies to project Beta.");
+    let missing = "00000000000000000000000000000001";
+    let query = |m: &mut Mcp, format: &str, required: J| {
+        m.recall(json!({
+            "query":"Geode-23", "format":format, "fusion":"text",
+            "required_koids":required, "k":2, "max_tokens":768
+        }))
+    };
+    let compact = query(&mut m, "compact", json!([first, second]));
+    let handoff = query(&mut m, "handoff", json!([first, second]));
+    let automatic = query(&mut m, "auto", json!([first, second]));
+    let references = query(&mut m, "references", json!([first, first, second, missing]));
+    assert_eq!(automatic["evidence"]["status"], "sufficient", "{automatic}");
+    assert!(matches!(
+        automatic["format"].as_str(),
+        Some("compact" | "handoff")
+    ));
+    assert!(
+        automatic["tokens_used"].as_u64().unwrap()
+            <= compact["tokens_used"]
+                .as_u64()
+                .unwrap()
+                .min(handoff["tokens_used"].as_u64().unwrap())
+    );
+    assert_eq!(
+        references["evidence"],
+        json!({"status":"partial","required":3,"returned":2}),
+        "{references}"
+    );
+    assert_eq!(items(&references).len(), 2);
+    assert!(items(&references)
+        .iter()
+        .all(|item| item.get("snippet").is_none() && item["version"] == 1));
+    assert!(!references.to_string().contains(missing));
+}
+
+#[test]
+fn r13_point_in_time_recall_checks_required_records_in_scope() {
+    let mut m = Mcp::serve("dated-recall", &[]);
+    let old = m.tool(
+        "observe",
+        json!({"subject": "admin", "type_name": "note", "properties": {
+            "body": "Approval uses release channel spruce-4.", "workstream": "shipping"
+        }, "evidence":[{"source_artifact":"review-spruce","method":"human_provided"}]}),
+    );
+    let id = old["koid"].as_str().unwrap();
+    let at = old["commit_ts"].as_u64().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    let superseded = m.tool(
+        "supersede",
+        json!({"subject":"admin","old":id,"type_name":"note","properties":{
+            "body":"Approval uses release channel cedar-7.","workstream":"shipping"
+        },"evidence":[{"source_artifact":"review-cedar","method":"human_provided"}]}),
+    );
+    assert!(superseded["new"].is_string(), "{superseded}");
+    let query = |m: &mut Mcp, workstream: &str| {
+        m.recall(
+            json!({"query":"approval release channel","format":"compact",
+            "required_koids":[id], "as_of_ms":at, "workstream":workstream, "max_tokens":768}),
+        )
+    };
+    let historical = query(&mut m, "shipping");
+    assert_eq!(items(&historical)[0]["koid"], id, "{historical}");
+    assert!(historical.to_string().contains("spruce-4"), "{historical}");
+    assert_eq!(
+        historical["evidence"]["status"], "sufficient",
+        "{historical}"
+    );
+    let outside = query(&mut m, "unrelated");
+    assert!(items(&outside).is_empty(), "{outside}");
+}
+
+#[test]
+fn r14_decision_intent_prefers_authority_among_comparable_matches() {
+    let mut m = Mcp::serve("decision-recall", &[]);
+    let seed = |m: &mut Mcp, authority: &str, body: &str| {
+        let result = m.tool(
+            "assert_knowledge",
+            json!({"subject":"admin","type_name":"note","authority":authority,
+                "properties":{"body":body},"evidence":[{"source_artifact":"review","method":"human_provided"}]}),
+        );
+        result["koid"].as_str().unwrap().to_string()
+    };
+    seed(
+        &mut m,
+        "agent_derived",
+        "Approved release fallback code is rain.",
+    );
+    let approved = seed(
+        &mut m,
+        "human_approved",
+        "Approved release fallback code is snow.",
+    );
+    let result = m.recall(
+        json!({"query":"Approved release fallback code","format":"compact",
+        "fusion":"text","intent":"decision","k":1,"max_tokens":768}),
+    );
+    assert_eq!(items(&result)[0]["koid"], approved, "{result}");
 }

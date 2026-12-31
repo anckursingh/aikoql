@@ -3,7 +3,7 @@
  "api_major": 1,
  "minimum_server_version": "0.5.2",
  "server_version": "0.5.2",
- "digest": "sha256:1bdc07d59ac3e50be2584dea7d3f7bfc57b968b1a6ee02df9d8dcf25edb56879",
+ "digest": "sha256:760675975a9917acb0bb828b0d65c971e44c6a097fc22690b31f28f9ca3b2b6b",
  "tools": [
   {
    "name": "abi_version",
@@ -3018,15 +3018,22 @@
   },
   {
    "name": "recall",
-   "description": "Budgeted hybrid recall with provenance, authority, and conflicts. Untrusted excerpts are fenced.",
+   "description": "Scoped evidence recall. Untrusted text is fenced.",
    "inputSchema": {
     "properties": {
+     "adaptive": {
+      "type": "boolean"
+     },
+     "as_of_ms": {
+      "type": "integer"
+     },
      "format": {
-      "description": "Compact marks omissions with …. Handoff numbers map to items (1-based). Fetch exact versions with get.",
       "enum": [
        "full",
        "compact",
-       "handoff"
+       "handoff",
+       "auto",
+       "references"
       ],
       "type": "string"
      },
@@ -3040,19 +3047,22 @@
       "type": "string"
      },
      "graph_boost": {
-      "description": "Boost linked hits in pool (default true without fusion)",
       "type": "boolean"
      },
+     "intent": {
+      "enum": [
+       "general",
+       "decision",
+       "procedural"
+      ]
+     },
      "k": {
-      "description": "Max items (default 10, max 50)",
       "type": "integer"
      },
      "max_tokens": {
-      "description": "Token budget (default 2000)",
       "type": "integer"
      },
      "memory_type": {
-      "description": "Memory layer filter",
       "enum": [
        "working",
        "episodic",
@@ -3062,8 +3072,15 @@
       "type": "string"
      },
      "query": {
-      "description": "Natural-language query",
+      "description": "Query",
       "type": "string"
+     },
+     "required_koids": {
+      "items": {
+       "type": "string"
+      },
+      "maxItems": 16,
+      "type": "array"
      },
      "subject": {
       "description": "calling principal (default: mcp-agent)",
@@ -3074,11 +3091,10 @@
       "type": "string"
      },
      "wait_for_freshness_ms": {
-      "description": "Freshness wait ms (default 1000)",
       "type": "integer"
      },
      "workstream": {
-      "description": "Exact stored workstream label, within the caller’s existing access",
+      "description": "Exact workstream",
       "type": "string"
      }
     },

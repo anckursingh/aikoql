@@ -2888,6 +2888,7 @@ impl Kernel {
     /// complete enumeration — the typed-struct migration stays deferred, but
     /// every managed key lands here.
     pub const KERNEL_MANAGED_EXTENSIONS: &[&str] = &[
+        KnowledgeObject::EXT_MANAGED_MEMORY_PROJECTION,
         KnowledgeObject::EXT_EPISTEMIC_STATUS,
         KnowledgeObject::EXT_EPISTEMIC_HISTORY,
         KnowledgeObject::EXT_LIFECYCLE_HISTORY,
@@ -2954,6 +2955,7 @@ impl Kernel {
             // Carry forward epistemic/provenance metadata the caller did not
             // restate — updates used to replace the whole extension map.
             for key in [
+                KnowledgeObject::EXT_MANAGED_MEMORY_PROJECTION,
                 KnowledgeObject::EXT_EPISTEMIC_STATUS,
                 KnowledgeObject::EXT_EPISTEMIC_HISTORY,
                 KnowledgeObject::EXT_EVIDENCE,
@@ -3073,6 +3075,26 @@ impl Kernel {
     pub fn remember(&self, req: RememberRequest) -> KResult<Remembered> {
         Self::refuse_managed_extensions(&req)?;
         self.refuse_hidden_request(&req)?;
+        self.remember_trusted(req)
+    }
+
+    /// Persists whether a named memory is mirrored in the server's managed directory.
+    pub fn remember_named_memory(
+        &self,
+        mut req: RememberRequest,
+        managed_projection: bool,
+    ) -> KResult<Remembered> {
+        Self::refuse_managed_extensions(&req)?;
+        self.refuse_hidden_request(&req)?;
+        if req.metadata.type_name != "Memory" || !req.relationships.is_empty() {
+            return Err(KError::InvalidObject(
+                "expected a named memory without links".into(),
+            ));
+        }
+        req.extensions.insert(
+            KnowledgeObject::EXT_MANAGED_MEMORY_PROJECTION.into(),
+            Value::Bool(managed_projection),
+        );
         self.remember_trusted(req)
     }
 

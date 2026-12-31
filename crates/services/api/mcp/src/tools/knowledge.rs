@@ -174,6 +174,14 @@ fn parse_relationships(args: &J) -> Result<Vec<RelationshipRef>, String> {
 }
 
 pub(crate) fn tool_remember(k: &Kernel, args: &J) -> Result<J, String> {
+    remember_with_projection(k, args, None)
+}
+
+pub(crate) fn remember_projection(k: &Kernel, args: &J, managed: bool) -> Result<J, String> {
+    remember_with_projection(k, args, Some(managed))
+}
+
+fn remember_with_projection(k: &Kernel, args: &J, managed: Option<bool>) -> Result<J, String> {
     let _span = info_span!(
         "remember",
         type_name = args
@@ -286,10 +294,11 @@ pub(crate) fn tool_remember(k: &Kernel, args: &J) -> Result<J, String> {
         .map(String::from);
     let embed_requested = args.get("embed").and_then(|v| v.as_bool()).unwrap_or(false);
     let retention_ms = args.get("retention_ms").and_then(|v| v.as_u64());
-    let r = match (req.relationships.is_empty(), retention_ms) {
-        (false, retention_ms) => k.remember_with_readable_links(req, retention_ms),
-        (true, Some(ms)) => k.remember_retained(req, ms),
-        (true, None) => k.remember(req),
+    let r = match (managed, req.relationships.is_empty(), retention_ms) {
+        (Some(managed), true, None) => k.remember_named_memory(req, managed),
+        (_, false, retention_ms) => k.remember_with_readable_links(req, retention_ms),
+        (_, true, Some(ms)) => k.remember_retained(req, ms),
+        (None, true, None) => k.remember(req),
     }
     .map_err(|e| e.to_string())?;
     let mut resp = json!({
@@ -420,11 +429,7 @@ pub(crate) fn tool_forget_at(k: &Kernel, args: &J, db_path: Option<&str>) -> Res
     };
     let koid = koid_of(args)?;
     let _memory_write = if matches!(mode, ForgetMode::Erase) {
-        Some(
-            crate::tools::memory::MEMORY_WRITES
-                .lock()
-                .map_err(|e| e.to_string())?,
-        )
+        Some(crate::tools::memory::lock_memory_maintenance()?)
     } else {
         None
     };

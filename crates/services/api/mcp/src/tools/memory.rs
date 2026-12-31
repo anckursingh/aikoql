@@ -610,6 +610,7 @@ fn search_memory_files(k: &Kernel, args: &J) -> Result<J, String> {
 
 /// AG-10: the KO type a memory is stored as.
 pub(crate) const MEMORY_TYPE: &str = "Memory";
+const MANAGED_PROJECTION: &str = crate::KnowledgeObject::EXT_MANAGED_MEMORY_PROJECTION;
 
 /// The caller's own current Memory KO named `name` (type scans skip
 /// deleted objects; another principal's shared memory is readable, never
@@ -706,8 +707,66 @@ fn memory_body(raw: &str) -> String {
         .to_string()
 }
 
-// Named writes share a Markdown index and must keep the database commit and file update ordered.
-pub(crate) static MEMORY_WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+// A writer serializes the whole owner directory because its notes share MEMORY.md.
+static MEMORY_WRITES: [std::sync::Mutex<()>; 64] = [const { std::sync::Mutex::new(()) }; 64];
+static MEMORY_MAINTENANCE: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+fn memory_writer_slot(tenant: Option<&str>, owner: &str) -> usize {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    (tenant, owner).hash(&mut hasher);
+    hasher.finish() as usize % MEMORY_WRITES.len()
+}
+
+enum MemoryWriteGuard {
+    Managed {
+        _maintenance: std::sync::RwLockReadGuard<'static, ()>,
+        _owner: std::sync::MutexGuard<'static, ()>,
+    },
+    External {
+        _maintenance: std::sync::RwLockWriteGuard<'static, ()>,
+    },
+}
+
+fn configured_projection(args: &J) -> bool {
+    let base = memory_base(args);
+    let configured = configured_memory_dir();
+    let resolve = |path: &str| {
+        std::path::Path::new(path)
+            .canonicalize()
+            .or_else(|_| std::path::absolute(path))
+    };
+    base == configured
+        || resolve(&base).is_ok_and(|base| resolve(&configured).is_ok_and(|p| p == base))
+}
+
+fn lock_memory_writer(args: &J) -> Result<MemoryWriteGuard, String> {
+    // External roots can alias another owner's output; the global barrier also covers that case.
+    if !configured_projection(args) {
+        return Ok(MemoryWriteGuard::External {
+            _maintenance: lock_memory_maintenance()?,
+        });
+    }
+    let subject = subject_of(args);
+    let maintenance = MEMORY_MAINTENANCE
+        .read()
+        .map_err(|error| error.to_string())?;
+    let owner = MEMORY_WRITES[memory_writer_slot(subject.tenant.as_deref(), &subject.name)]
+        .lock()
+        .map_err(|error| error.to_string())?;
+    Ok(MemoryWriteGuard::Managed {
+        _maintenance: maintenance,
+        _owner: owner,
+    })
+}
+
+/// Startup reconciliation and authorized erasure may touch more than one owner.
+pub(crate) fn lock_memory_maintenance() -> Result<std::sync::RwLockWriteGuard<'static, ()>, String>
+{
+    MEMORY_MAINTENANCE
+        .write()
+        .map_err(|error| error.to_string())
+}
 
 /// Upsert the memory into the knowledge base: a new KO, a new version when
 /// something changed, nothing when it did not. A new memory is private
@@ -745,6 +804,11 @@ fn mirror(
     } else {
         String::new()
     };
+    // Keep the projection obligation in the same commit as the canonical note.
+    // User-selected external directories are outside automatic startup repair.
+    let managed_projection = configured_projection(args)
+        || existing
+            .is_some_and(|ko| ko.extensions.get(MANAGED_PROJECTION) == Some(&Value::Bool(true)));
     let mut props = json!({"name": name, "description": description, "content": content,
         "memory_type": mtype, "scope": scope, "session": session});
     let workstream = workstream_arg(args)?
@@ -773,6 +837,7 @@ fn mirror(
         .iter()
         .all(|key| text_prop(ko, key) == props[*key].as_str().unwrap_or(""))
             && ko.trust_class() == trust
+            && ko.extensions.get(MANAGED_PROJECTION) == Some(&Value::Bool(managed_projection))
             && model.is_none_or(|m| {
                 ko.properties.get(entity_graph::ENTITIES_MODEL) == Some(&Value::Int(m))
             });
@@ -835,7 +900,7 @@ fn mirror(
     } else {
         "private"
     });
-    let r = crate::tools::tool_remember(k, &req)?;
+    let r = crate::tools::knowledge::remember_projection(k, &req, managed_projection)?;
     Ok(json!({"koid": r["koid"], "version": r["version"], "scope": scope, "trust": trust}))
 }
 
@@ -1151,7 +1216,7 @@ pub(crate) fn tool_memory_store(k: &Kernel, args: &J) -> Result<J, String> {
         .and_then(|v| v.as_str())
         .unwrap_or("project");
     let dir = memory_dir_for(args)?;
-    let _guard = MEMORY_WRITES.lock().map_err(|e| e.to_string())?;
+    let _guard = lock_memory_writer(args)?;
     let existing = memory_ko(k, args, name)?;
     check_memory_write(existing.as_ref(), args, name)?;
     check_memory_mirror(args, &dir, name, existing.as_ref())?;
@@ -1193,7 +1258,7 @@ pub(crate) fn tool_memory_store(k: &Kernel, args: &J) -> Result<J, String> {
 pub(crate) fn tool_memory_update(k: &Kernel, args: &J) -> Result<J, String> {
     let name = slug(args)?;
     let dir = memory_dir_for(args)?;
-    let _guard = MEMORY_WRITES.lock().map_err(|e| e.to_string())?;
+    let _guard = lock_memory_writer(args)?;
     let existing = memory_ko(k, args, name)?;
     check_memory_write(existing.as_ref(), args, name)?;
     check_memory_mirror(args, &dir, name, existing.as_ref())?;
@@ -1275,7 +1340,7 @@ fn update_from_snapshot(
 pub(crate) fn tool_memory_delete(k: &Kernel, args: &J) -> Result<J, String> {
     let name = slug(args)?;
     let dir = memory_dir_for(args)?;
-    let _guard = MEMORY_WRITES.lock().map_err(|e| e.to_string())?;
+    let _guard = lock_memory_writer(args)?;
     let filename = format!("{}.md", name);
     let filepath = std::path::PathBuf::from(&dir).join(&filename);
     let ko = memory_ko(k, args, name)?;
@@ -1589,13 +1654,62 @@ fn migrate_memory_projection(
     sync_memory_directory(source_dir).map_err(|error| error.to_string())
 }
 
+fn reconcile_managed_projection(
+    root: &std::path::Path,
+    ko: &crate::KnowledgeObject,
+) -> Result<bool, String> {
+    let name = text_prop(ko, "name");
+    let directory = owner_root(root, ko.metadata.tenant.as_deref(), &ko.security.owner);
+    let absolute = std::path::absolute(&directory).map_err(|error| error.to_string())?;
+    crate::confine::within(root, &absolute.to_string_lossy())?;
+    std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    let relative = directory
+        .strip_prefix(root)
+        .map_err(|error| error.to_string())?;
+    let resolved_root = root.canonicalize().map_err(|error| error.to_string())?;
+    if directory
+        .canonicalize()
+        .map_err(|error| error.to_string())?
+        != resolved_root.join(relative)
+    {
+        return Err("owner directory is not the expected projection path".into());
+    }
+    let file = directory.join(format!("{name}.md"));
+    let current = read_projection(&file).map_err(|error| error.to_string())?;
+    let id = ko.koid.to_hex();
+    if current
+        .as_deref()
+        .is_some_and(|raw| mirror_id(raw) != Some(&id))
+    {
+        return Err("an unrelated or handwritten file occupies the owner projection path".into());
+    }
+    let desc = text_prop(ko, "description");
+    if current
+        .as_deref()
+        .is_some_and(|raw| matches_legacy_file(ko, raw))
+    {
+        ensure_memory_index(&directory, &name, &desc)?;
+        return Ok(false);
+    }
+    write_memory_file(
+        &directory.to_string_lossy(),
+        &name,
+        &desc,
+        &text_prop(ko, "memory_type"),
+        &text_prop(ko, "content"),
+        ko.trust_class(),
+        &id,
+    )?;
+    Ok(true)
+}
+
 /// Reconcile older flat mirrors at startup. Owner-scoped files are projections of database records.
 pub(crate) fn import_memory_dir(
     k: &Kernel,
     dir: &str,
     allow_local_import: bool,
 ) -> Result<usize, String> {
-    let _guard = MEMORY_WRITES.lock().map_err(|e| e.to_string())?;
+    let _guard = lock_memory_maintenance()?;
     let root = std::path::Path::new(dir);
     let mut files = legacy_markdown(root);
     if let Ok(tenants) = std::fs::read_dir(root.join("tenants")) {
@@ -1605,9 +1719,6 @@ pub(crate) fn import_memory_dir(
         {
             files.extend(legacy_markdown(&entry.path()));
         }
-    }
-    if files.is_empty() {
-        return Ok(0);
     }
     let operator = crate::Subject::with_roles("memory-migration", &["admin"]).internal();
     let mut by_path = std::collections::BTreeMap::<_, Vec<_>>::new();
@@ -1709,6 +1820,18 @@ pub(crate) fn import_memory_dir(
             changed += 1;
         }
     }
+    for ko in by_path.values().flatten().filter(|ko| {
+        ko.lifecycle.state != aikoql_kernel::LifecycleState::Deleted
+            && ko.extensions.get(MANAGED_PROJECTION) == Some(&Value::Bool(true))
+    }) {
+        match reconcile_managed_projection(root, ko) {
+            Ok(true) => changed += 1,
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(koid = %ko.koid, %error, "managed memory projection did not reconcile")
+            }
+        }
+    }
     Ok(changed)
 }
 
@@ -1758,6 +1881,21 @@ mod tests {
     use super::*;
     use aikoql_kernel::{ManualClock, MemoryEngine, KOID};
     use std::sync::Arc;
+
+    #[test]
+    fn memory_writes_serialize_the_owner_without_locking_other_stripes() {
+        let first = memory_writer_slot(Some("tenant"), "alice");
+        let other = (0..64)
+            .map(|i| memory_writer_slot(Some("tenant"), &format!("owner-{i}")))
+            .find(|slot| *slot != first)
+            .unwrap();
+        let same = memory_writer_slot(Some("tenant"), "alice");
+        let stripes: [std::sync::Mutex<()>; MEMORY_WRITES.len()] =
+            [const { std::sync::Mutex::new(()) }; MEMORY_WRITES.len()];
+        let _held = stripes[first].lock().unwrap();
+        assert!(stripes[same].try_lock().is_err());
+        assert!(stripes[other].try_lock().is_ok());
+    }
 
     #[test]
     fn stale_partial_update_cannot_replay_older_content() {

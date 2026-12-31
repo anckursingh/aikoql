@@ -175,6 +175,27 @@ record with `get` if you need more detail. If
 `conflict_evidence_incomplete: true`, the result includes only one side of
 a visible unresolved conflict. Resolve the remaining evidence if your access permits.
 
+**Recall with specific evidence.** For a scoped query, use
+`format: "auto"`, `adaptive: true`, and `required_koids` when you know
+which records the answer needs. Auto picks the smaller estimated encoding
+when compact and handoff return the same evidence. Use `format: "references"`
+for KOIDs, versions, trust and source references without excerpts.
+If the scoped candidate pool fills, adaptive recall can run one wider
+search while keeping the same result and token limits.
+
+`evidence.status` describes the requested records in the response.
+`sufficient` means they all fit and no returned unresolved conflict was
+detected. `partial`, `conflicting`, `no_evidence`, `budget_exhausted`, and
+`unknown` tell the agent when to qualify or defer an answer. Missing IDs
+can have several explanations, including access and retrieval limits.
+Use `intent: "decision"` to prefer authoritative evidence of comparable
+relevance, or `intent: "procedural"` to search procedural memories.
+
+For a historical decision with known KOIDs, pass `as_of_ms` as a Unix
+timestamp in milliseconds together with `required_koids`. The current
+and historical versions must both be visible to the caller. The result
+describes those record versions at the requested time.
+
 **Resume from a small checkpoint**. With the same authenticated project
 and agent, use `agent_memory` with a workflow key and source revision.
 For example, write:

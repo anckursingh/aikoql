@@ -779,3 +779,109 @@ fn legacy_migration_verifies_owner_projection_before_retiring_source() {
     }
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn startup_rebuilds_managed_owner_projection_from_the_committed_head() {
+    let root = tmp("projection-reconcile");
+    let mut m = Mcp::serve(&root);
+    let reserved = m.tool(
+        "alice", "acme", "remember",
+        json!({"type_name":"Memory", "properties":{"name":"raw"}, "extensions":{"_aikoql_managed_projection":true}}),
+    );
+    assert!(
+        reserved.to_string().contains("is kernel-managed"),
+        "{reserved}"
+    );
+    let note = m.tool(
+        "alice", "acme", "memory_store",
+        json!({"name":"handoff","content":"Initial decision text.","memory_dir":root.join("memory").join(".")}),
+    );
+    assert!(note["koid"].is_string(), "{note}");
+    let current = m.tool(
+        "alice",
+        "acme",
+        "memory_update",
+        json!({"name":"handoff","content":"Committed decision revision."}),
+    );
+    assert_eq!(current["version"], 2, "{current}");
+    let file = PathBuf::from(current["path"].as_str().unwrap());
+    let index = file.with_file_name("MEMORY.md");
+    drop(m);
+    std::fs::remove_file(&file).unwrap();
+    std::fs::remove_file(&index).unwrap();
+
+    let mut m = Mcp::serve(&root);
+    let restored = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        restored.contains("Committed decision revision."),
+        "{restored}"
+    );
+    assert!(
+        restored.contains(note["koid"].as_str().unwrap()),
+        "{restored}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&index)
+            .unwrap()
+            .matches("](handoff.md)")
+            .count(),
+        1
+    );
+    let erased = m.tool(
+        "alice",
+        "acme",
+        "forget",
+        json!({
+            "roles":["admin"], "koid":note["koid"],"mode":"erase"
+        }),
+    );
+    assert_eq!(erased["koid"], note["koid"], "{erased}");
+    drop(m);
+    let m = Mcp::serve(&root);
+    assert!(!file.exists());
+    drop(m);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn adaptive_diagnostics_do_not_count_other_run_memories() {
+    let root = tmp("adaptive-diagnostics");
+    let mut m = Mcp::serve(&root);
+    let query = |m: &mut Mcp| {
+        m.tool(
+            "alice",
+            "acme",
+            "recall",
+            json!({
+                "query":"release forecast", "format":"compact", "workstream":"release",
+                "adaptive":true, "fusion":"text", "max_tokens":768
+            }),
+        )
+    };
+    m.session("reader");
+    let empty = query(&mut m);
+    m.session("writer");
+    for i in 0..28 {
+        let saved = m.tool(
+            "alice",
+            "acme",
+            "memory_store",
+            json!({
+                "name":format!("forecast-{i}"), "description":"release forecast",
+                "content":"release forecast", "scope":"session","workstream":"release"
+            }),
+        );
+        assert!(saved["koid"].is_string(), "{saved}");
+    }
+    m.session("reader");
+    let filtered = query(&mut m);
+    for field in [
+        "items",
+        "candidate_pool",
+        "candidate_limit_reached",
+        "expanded",
+        "truncated",
+    ] {
+        assert_eq!(empty.get(field), filtered.get(field), "{field}: {filtered}");
+    }
+}
