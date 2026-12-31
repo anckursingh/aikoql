@@ -794,7 +794,7 @@ fn startup_rebuilds_managed_owner_projection_from_the_committed_head() {
     );
     let note = m.tool(
         "alice", "acme", "memory_store",
-        json!({"name":"handoff","content":"Initial decision text.","memory_dir":root.join("memory").join(".")}),
+        json!({"name":"handoff","description":"handoff","content":"Initial decision text.","memory_dir":root.join("memory").join(".")}),
     );
     assert!(note["koid"].is_string(), "{note}");
     let current = m.tool(
