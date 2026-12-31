@@ -994,15 +994,15 @@ pub(crate) fn tool_get(k: &Kernel, args: &J) -> Result<J, String> {
                     | aikoql_kernel::KError::AccessDenied { .. } => unavailable(),
                     other => other.to_string(),
                 })?;
-        if record.version != version
-            || record.metadata.tenant != ko.metadata.tenant
-            || record.lifecycle.state == aikoql_kernel::LifecycleState::Deleted
-        {
+        if record.version != version || record.metadata.tenant != ko.metadata.tenant {
             return Err(unavailable());
         }
         ko = record;
     }
-    if version.is_some() && !crate::tools::memory::in_this_session(&ko, args) {
+    if version.is_some()
+        && (ko.lifecycle.state == aikoql_kernel::LifecycleState::Deleted
+            || !crate::tools::memory::in_this_session(&ko, args))
+    {
         return Err(format!("version {} not found for {koid}", ko.version));
     }
     let mut result = ko_json(&ko);

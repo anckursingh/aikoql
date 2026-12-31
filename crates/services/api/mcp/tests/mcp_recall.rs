@@ -504,6 +504,16 @@ fn r09_compact_recall_preserves_complete_technical_values() {
             .expect("untrusted exact read is fenced")
     ));
     assert!(body.ends_with(exact["fence"]["close"].as_str().unwrap()));
+    let deleted = m.tool(
+        "forget",
+        json!({"subject": "admin", "koid": koid, "mode": "tombstone"}),
+    );
+    assert_eq!(deleted["version"], 3, "{deleted}");
+    let missing = m.tool(
+        "get",
+        json!({"subject": "admin", "koid": koid, "version": deleted["version"]}),
+    );
+    assert!(missing.to_string().contains("not found"), "{missing}");
 }
 
 #[test]
