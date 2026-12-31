@@ -735,7 +735,7 @@ fn projection_is_current(
 
 /// R11-03: Require an existing, verified `mc/` capacity row during maintenance of an
 /// already-verified projection. Never initializes missing capacity from zero.
-fn read_verified_capacity(
+pub(super) fn read_verified_capacity(
     engine: &dyn StorageEngine,
     generation: u64,
     scope: &PersistedOwnerScope,
