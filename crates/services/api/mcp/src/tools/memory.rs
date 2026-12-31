@@ -10,6 +10,9 @@ use crate::{
 };
 use aikoql_kernel::kernel::{mmr_rerank, MMR_LAMBDA};
 pub(crate) fn tool_agent_memory(kernel: &Kernel, args: &J) -> Result<J, String> {
+    if args.get("revision").is_some() || args.get("expected_version").is_some() {
+        return tool_checkpoint(kernel, args);
+    }
     // MEM-AGENT: defaults to the caller; over TCP it is always the caller
     // (forced by the session — see fill_identity)
     let subject_name = subject_of(args).name;
@@ -149,6 +152,151 @@ pub(crate) fn tool_agent_memory(kernel: &Kernel, args: &J) -> Result<J, String> 
         "count": memories.len(),
         "expired_dropped": expired_dropped
     }))
+}
+
+const CHECKPOINT_TYPE: &str = "aikoql:memory_checkpoint";
+
+fn tool_checkpoint(kernel: &Kernel, args: &J) -> Result<J, String> {
+    let identity = subject_of(args);
+    let agent = identity.name.clone();
+    let tenant = identity.tenant.as_deref();
+    let bounded_string = |field: &str, max: usize| {
+        args.get(field)
+            .and_then(J::as_str)
+            .filter(|value| !value.trim().is_empty() && value.len() <= max)
+            .ok_or_else(|| {
+                format!("checkpoint {field} must be a non-empty string of at most {max} bytes")
+            })
+    };
+    let key = bounded_string("key", 128)?;
+    let revision = bounded_string("revision", 160)?;
+    let index_key = format!(
+        "agent-checkpoint:{}:{agent}:{}:{key}:{revision}",
+        agent.len(),
+        key.len()
+    );
+    let resolved = kernel
+        .resolve_idempotency_scoped(tenant, &index_key)
+        .map_err(|e| e.to_string())?;
+    let found = match resolved {
+        Some((koid, _, _)) => match kernel.get(identity.clone(), &koid) {
+            Ok(ko)
+                if ko.metadata.type_name == CHECKPOINT_TYPE
+                    && ko.security.owner == agent
+                    && ko.metadata.tenant.as_deref() == tenant
+                    && ko.lifecycle.state != aikoql_kernel::LifecycleState::Deleted
+                    && text_prop(&ko, "key") == key
+                    && text_prop(&ko, "revision") == revision =>
+            {
+                Some(ko)
+            }
+            Ok(_)
+            | Err(
+                aikoql_kernel::KError::NotFound(_) | aikoql_kernel::KError::AccessDenied { .. },
+            ) => None,
+            Err(error) => return Err(error.to_string()),
+        },
+        None => None,
+    };
+    let now = kernel.clock_now();
+    let live = found.as_ref().filter(|ko| {
+        matches!(ko.properties.get("expires_ms"), Some(Value::Int(ms)) if u64::try_from(*ms).is_ok_and(|ms| ms > now))
+    });
+    if args.get("value").is_none() {
+        if args.get("expected_version").is_some() || args.get("ttl").is_some() {
+            return Err("checkpoint reads accept key and revision only".into());
+        }
+        let checkpoint = live.map(|ko| {
+            let value = aikoql_ingestion::redact_text(&text_prop(ko, "value"));
+            let fence = Fence::new();
+            json!({"version": ko.version, "value": fence.wrap(&value), "fence": fence.json()})
+        });
+        return Ok(json!({"checkpoint": checkpoint}));
+    }
+
+    let value = aikoql_ingestion::redact_credentials(bounded_string("value", 2048)?);
+    let expected = args
+        .get("expected_version")
+        .and_then(J::as_u64)
+        .ok_or("checkpoint writes require an unsigned expected_version")?;
+    let ttl = match args.get("ttl") {
+        Some(value) => value
+            .as_u64()
+            .filter(|seconds| (1..=86400).contains(seconds))
+            .ok_or("checkpoint ttl must be between 1 and 86400 seconds")?,
+        None => 3600,
+    };
+    if let Some(ko) = live {
+        if text_prop(ko, "write_version") == expected.to_string()
+            && text_prop(ko, "value") == value
+            && ko.properties.get("ttl") == Some(&Value::Int(ttl as i64))
+        {
+            return Ok(json!({"stored": true, "version": ko.version}));
+        }
+    }
+    if expected != live.map_or(0, |ko| ko.version) {
+        return Err("checkpoint version conflict; read the checkpoint before retrying".into());
+    }
+    if resolved.is_some() && found.is_none() {
+        return Err("checkpoint key is unavailable".into());
+    }
+    let expires_ms = now
+        .checked_add(ttl * 1000)
+        .and_then(|ms| i64::try_from(ms).ok())
+        .ok_or("checkpoint expiry out of range")?;
+    let properties = PropertyMap::from([
+        ("key".into(), Value::Text(key.into())),
+        ("revision".into(), Value::Text(revision.into())),
+        ("value".into(), Value::Text(value.clone())),
+        ("ttl".into(), Value::Int(ttl as i64)),
+        ("expires_ms".into(), Value::Int(expires_ms)),
+        ("write_version".into(), Value::Text(expected.to_string())),
+    ]);
+    let saved = kernel
+        .remember(RememberRequest {
+            context: identity.clone().into(),
+            koid: found.as_ref().map(|ko| ko.koid),
+            expected_version: Some(found.as_ref().map_or(0, |ko| ko.version)),
+            idempotency_key: found.is_none().then_some(index_key),
+            metadata: Metadata {
+                type_name: CHECKPOINT_TYPE.into(),
+                tenant: identity.tenant.clone(),
+                schema_version: 1,
+                tags: vec![],
+            },
+            properties,
+            semantic: None,
+            relationships: vec![],
+            security: Some(SecurityDescriptor {
+                owner: agent.clone(),
+                acl: vec![],
+                classification: None,
+            }),
+            extensions: ExtensionMap::new(),
+            origin: Origin::Human,
+            note: None,
+            referential_policy: ReferentialPolicy::Permissive,
+        })
+        .map_err(|e| e.to_string())?;
+    if found.is_none() {
+        // The create retry key protects identity, not properties. Two callers
+        // racing to create the same key can receive the same commit receipt.
+        let original = kernel
+            .get_at(identity, &saved.koid, saved.commit_ts)
+            .map_err(|error| error.to_string())?;
+        if original.metadata.type_name != CHECKPOINT_TYPE
+            || original.security.owner != agent
+            || text_prop(&original, "key") != key
+            || text_prop(&original, "revision") != revision
+            || text_prop(&original, "value") != value
+            || original.properties.get("ttl") != Some(&Value::Int(ttl as i64))
+        {
+            return Err(
+                "checkpoint version conflict; another writer created this checkpoint".into(),
+            );
+        }
+    }
+    Ok(json!({"stored": true, "version": saved.version}))
 }
 
 // ---- Memory Tools (MRFC-0070) ------------------------------------------
@@ -408,6 +556,17 @@ pub(crate) fn in_this_session(ko: &crate::KnowledgeObject, args: &J) -> bool {
 }
 
 /// AG-11: the memory scope, validated.
+pub(crate) fn workstream_arg(args: &J) -> Result<Option<&str>, String> {
+    args.get("workstream")
+        .map(|value| {
+            value
+                .as_str()
+                .filter(|name| !name.trim().is_empty() && name.len() <= 128)
+                .ok_or_else(|| "workstream must be a non-empty string of at most 128 bytes".into())
+        })
+        .transpose()
+}
+
 fn scope_arg(args: &J) -> Result<Option<&str>, String> {
     match args.get("scope").and_then(|v| v.as_str()) {
         None => Ok(None),
@@ -473,6 +632,13 @@ fn mirror(
     };
     let mut props = json!({"name": name, "description": description, "content": content,
         "memory_type": mtype, "scope": scope, "session": session});
+    let workstream = workstream_arg(args)?
+        .map(str::to_owned)
+        .or_else(|| existing.as_ref().map(|ko| text_prop(ko, "workstream")))
+        .filter(|name| !name.is_empty());
+    if let Some(name) = workstream {
+        props["workstream"] = json!(name);
+    }
     // the entities this memory mentions, when a model is loaded: ids, not names, so no text path (search, embedding,
     // reranking) reads them. A memory with none from the current model is stored again to get them.
     let extractor = crate::tools::query::entity_extractor();
@@ -481,9 +647,16 @@ fn mirror(
         .map(|e| entity_graph::model_key(&e.model_id()));
     let mut req = args.clone();
     if let Some(ko) = &existing {
-        let same = ["description", "content", "memory_type", "scope", "session"]
-            .iter()
-            .all(|key| text_prop(ko, key) == props[*key].as_str().unwrap_or(""))
+        let same = [
+            "description",
+            "content",
+            "memory_type",
+            "scope",
+            "session",
+            "workstream",
+        ]
+        .iter()
+        .all(|key| text_prop(ko, key) == props[*key].as_str().unwrap_or(""))
             && ko.trust_class() == trust
             && model.is_none_or(|m| {
                 ko.properties.get(entity_graph::ENTITIES_MODEL) == Some(&Value::Int(m))
@@ -1092,6 +1265,80 @@ mod tests {
         let read = tool_agent_memory(&k, &who).unwrap();
         assert_eq!(read["count"], 0, "expired 2 s after it was stored: {read}");
         assert_eq!(read["expired_dropped"], 1, "{read}");
+    }
+
+    #[test]
+    fn checkpoint_expires_at_its_deadline_and_duplicate_write_does_not_refresh_it() {
+        let clock = Arc::new(ManualClock::new(10_000));
+        let k = Kernel::open(Arc::new(MemoryEngine::new()), clock.clone(), 0xBEEF).unwrap();
+        let write = json!({
+            "subject": "alice", "tenant": "acme", "key": "task", "revision": "head1",
+            "expected_version": 0, "value": "source state", "ttl": 1
+        });
+        let read =
+            json!({"subject": "alice", "tenant": "acme", "key": "task", "revision": "head1"});
+        assert_eq!(tool_agent_memory(&k, &write).unwrap()["version"], 1);
+        let mut other = read.clone();
+        other["subject"] = json!("bob");
+        other["agent_id"] = json!("alice");
+        assert!(tool_agent_memory(&k, &other).unwrap()["checkpoint"].is_null());
+        let mut other_tenant = read.clone();
+        other_tenant["tenant"] = json!("other");
+        assert!(tool_agent_memory(&k, &other_tenant).unwrap()["checkpoint"].is_null());
+        clock.tick(999);
+        assert!(tool_agent_memory(&k, &read).unwrap()["checkpoint"].is_object());
+        assert_eq!(tool_agent_memory(&k, &write).unwrap()["version"], 1);
+        clock.tick(1);
+        assert!(tool_agent_memory(&k, &read).unwrap()["checkpoint"].is_null());
+        assert_eq!(tool_agent_memory(&k, &write).unwrap()["version"], 2);
+        assert_eq!(tool_agent_memory(&k, &write).unwrap()["version"], 2);
+    }
+
+    #[test]
+    fn concurrent_checkpoint_creates_cannot_both_claim_different_values() {
+        use aikoql_kernel::Clock;
+        use std::{cell::Cell, sync::Barrier};
+        thread_local! { static WAIT_ONCE: Cell<bool> = const { Cell::new(false) }; }
+        struct CreateClock(Barrier);
+        impl Clock for CreateClock {
+            fn millis(&self) -> u64 {
+                if WAIT_ONCE.with(|wait| wait.replace(false)) {
+                    self.0.wait();
+                }
+                10_000
+            }
+        }
+        let k = Arc::new(
+            Kernel::open(
+                Arc::new(MemoryEngine::new()),
+                Arc::new(CreateClock(Barrier::new(2))),
+                0xBEEF,
+            )
+            .unwrap(),
+        );
+        let writers = ["first", "second"].map(|value| {
+            let k = k.clone();
+            std::thread::spawn(move || {
+                WAIT_ONCE.with(|wait| wait.set(true));
+                tool_agent_memory(
+                    &k,
+                    &json!({
+                        "subject": "alice", "key": "task", "revision": "head1",
+                        "expected_version": 0, "value": value,
+                    }),
+                )
+            })
+        });
+        let outcomes = writers.map(|writer| writer.join().unwrap());
+        assert_eq!(
+            outcomes.iter().filter(|outcome| outcome.is_ok()).count(),
+            1,
+            "{outcomes:?}"
+        );
+        assert!(outcomes
+            .iter()
+            .flatten()
+            .any(|outcome| outcome["version"] == 1));
     }
 
     use crate::tools::query::TEST_STATICS as EXTRACTOR;

@@ -236,12 +236,27 @@ fn r05_recall_replaces_find_similar_in_the_core_profile() {
 #[test]
 fn r06_compact_recall_fits_two_late_facts_in_the_requested_workstream() {
     let mut m = Mcp::serve("compact", &[]);
+    let tools = m.call("tools/list", json!({}));
+    let advertised = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "recall")
+        .expect("recall is advertised");
+    assert_eq!(
+        advertised["outputSchema"]["required"],
+        json!(["items", "truncated"])
+    );
+    assert_eq!(
+        advertised["outputSchema"]["anyOf"][1]["required"],
+        json!(["format"])
+    );
     let seed = |m: &mut Mcp, scope: &str, body: String| {
         m.tool(
-            "remember",
+            "observe",
             json!({"subject": "admin", "type_name": "note", "properties": {
                 "body": body, "workstream": scope
-            }}),
+            }, "evidence": [{"source_artifact": "approval.md", "method": "human_provided"}]}),
         )["koid"]
             .as_str()
             .expect("seed note")
@@ -273,7 +288,10 @@ fn r06_compact_recall_fits_two_late_facts_in_the_requested_workstream() {
     for (koid, expected) in [(code, "linen-38"), (owner, "falcon-24")] {
         let item = find(&recall, &koid).unwrap_or_else(|| panic!("{recall} missing {koid}"));
         let snippet = item["snippet"].as_str().unwrap();
-        assert!(snippet.contains(expected), "{item}");
+        assert!(
+            snippet.contains(expected) && snippet.contains("approval.md"),
+            "{item}"
+        );
         assert!(snippet.starts_with(recall["fence"]["open"].as_str().unwrap()));
         assert!(snippet.ends_with(recall["fence"]["close"].as_str().unwrap()));
         assert_eq!(item["version"], 1);
@@ -323,10 +341,7 @@ fn r07_checkpoint_reads_one_key_and_rejects_stale_writes() {
     let updated = write(&mut m, "sprint/a", 1, "review the results");
     assert_eq!(updated["version"], 2, "{updated}");
     let stale = write(&mut m, "sprint/a", 1, "competing update");
-    assert!(
-        stale.as_str().unwrap_or_default().contains("version"),
-        "{stale}"
-    );
+    assert_eq!(stale["error"]["code"], "VERSION_CONFLICT", "{stale}");
     assert_eq!(
         read(&mut m, "sprint/a", "repo@v1")["checkpoint"]["version"],
         2

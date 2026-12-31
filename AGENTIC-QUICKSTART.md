@@ -125,6 +125,30 @@ status, authority, a short provenance line (`why`) and any open conflict
 about it. `max_tokens` (default 2000) bounds the answer; `fusion: "rrf"`
 adds keyword matching for exact identifiers.
 
+**Compact recall for recurring work**. Set `format: "compact"` and a small
+`max_tokens` (minimum 128) to get query-matching excerpts with KOID,
+version, trust, and any conflict or source references. Set `workstream`
+to an exact label previously saved with `memory_store` or `memory_update`
+to limit candidates inside your authorized scope. Check `truncated` before
+treating missing evidence as absent. The budget estimates the inner response, before MCP framing and client context overhead. Use full recall or retrieve a cited version when you
+need more context.
+
+**Resume from a small checkpoint**. With the same authenticated project
+and agent, use `agent_memory` with a workflow key and source revision.
+For example, write:
+
+```json
+{"key":"release/smoke","revision":"commit-or-branch-revision","expected_version":0,"ttl":3600,"value":"Run release smoke tests; review any failures."}
+```
+
+Read with the same `key` and `revision` before starting the next model
+turn if your client supports that integration. The response carries the
+version and a fenced checkpoint value, or a null checkpoint when no
+current value is available for that key. Use the returned version as
+`expected_version` when updating. A stale writer must reread the current
+checkpoint. TTL controls checkpoint lookup visibility. It does not erase
+stored history. Keep checkpoints small and omit credentials and raw logs.
+
 **Stored data is marked as data (AG-33)**: every object carries a trust
 class of its source — `trust: "user"` (or `"system"`) for content you can
 vouch for, `"tool_output"` / `"web"` / `"document"` otherwise; an object

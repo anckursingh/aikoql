@@ -935,6 +935,11 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
         .and_then(J::as_str)
         .filter(|q| !q.trim().is_empty())
         .ok_or("missing argument: query")?;
+    let compact = args.get("format").and_then(J::as_str) == Some("compact");
+    let workstream = crate::tools::memory::workstream_arg(args)?;
+    if compact && query.len() > 4096 {
+        return Err("compact recall query exceeds 4096 bytes".into());
+    }
     let memory_type_want = parse_memory_type(args)?;
     let k_req = args.get("k").and_then(J::as_u64).unwrap_or(10).clamp(1, 50) as usize;
     let max_tokens = args
@@ -942,15 +947,21 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
         .and_then(J::as_u64)
         .unwrap_or(2000)
         .max(100) as usize;
+    if compact && max_tokens < 128 {
+        return Err("compact recall needs a max_tokens budget of at least 128".into());
+    }
     // an agent recalls right after it remembers: wait briefly by default
-    wait_fresh(
-        k,
-        args.get("wait_for_freshness_ms")
-            .and_then(J::as_u64)
-            .unwrap_or(1000),
-    );
+    let wait = args
+        .get("wait_for_freshness_ms")
+        .and_then(J::as_u64)
+        .unwrap_or(1000);
+    wait_fresh(k, if compact { wait.min(5000) } else { wait });
     let subject = subject_of(args);
-    let (vector, mut semantic_note) = embed_query(k, query);
+    let (vector, mut semantic_note) = if compact && args["fusion"] == "text" {
+        (None, None)
+    } else {
+        embed_query(k, query)
+    };
     // While the background pass is still embedding (a first start, or a changed model), some
     // entries have no vector yet: say so instead of presenting a partly keyword-led answer as whole.
     if vector.is_some()
@@ -965,7 +976,10 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
     let semantic = vector.is_some();
     let q = SimilarityQuery {
         context: subject.clone().into(),
-        filter: None,
+        filter: workstream.map(|name| aikoql_kernel::PropertyFilter {
+            required: vec![("workstream".into(), Value::Text(name.into()))],
+            ..Default::default()
+        }),
         text: Some(query.to_string()),
         vector,
         // only this model's vectors: another model's, left from before a switch, mean nothing
@@ -1055,7 +1069,22 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
     if let Some(ref note) = semantic_note {
         envelope["semantic_note"] = json!(note);
     }
-    let baseline_tokens = count_tokens_approx(&envelope.to_string());
+    if compact {
+        envelope
+            .as_object_mut()
+            .expect("recall envelope")
+            .remove("query");
+        envelope["format"] = json!("compact");
+        // Diagnostics belong to full recall. They can otherwise consume a small evidence budget.
+        envelope
+            .as_object_mut()
+            .expect("recall envelope")
+            .remove("semantic_note");
+    }
+    let baseline_tokens = count_tokens_approx(&envelope.to_string()) + usize::from(compact) * 4;
+    let query_words = compact.then(|| {
+        aikoql_kernel::knowledge::scoring::tokenize(&aikoql_ingestion::content_words(query))
+    });
     let (mut items, mut used, mut truncated, mut seen) =
         (Vec::new(), baseline_tokens, false, Vec::new());
     for hit in hits {
@@ -1071,6 +1100,24 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
             break;
         }
         let koid = ko.koid.to_hex();
+        let conflicts = || {
+            open.iter()
+                .filter(|(_, a, b)| *a == koid || *b == koid)
+                .map(|(c, _, _)| c)
+                .collect::<Vec<_>>()
+        };
+        if let Some(words) = &query_words {
+            let item = compact_recall_item(ko, &koid, words, &fence, conflicts());
+            let size = count_tokens_approx(&item.to_string()) + 1;
+            if used + size > budget {
+                truncated = true;
+                continue;
+            }
+            used += size;
+            items.push(item);
+            seen.push(ko.koid);
+            continue;
+        }
         let why = match (ko.derivation(), ko.evidence().first()) {
             (Some(d), _) => format!(
                 "{} from {} source(s){}",
@@ -1117,7 +1164,7 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
             "trust": trust,
             "snippet": snippet,
             "why": why,
-            "conflicts": open.iter().filter(|(_, a, b)| *a == koid || *b == koid).map(|(c, _, _)| c).collect::<Vec<_>>(),
+            "conflicts": conflicts(),
             "related": ko.relationships.iter().take(5).map(|r| json!({"rel_type": r.rel_type, "target": r.target.to_hex()})).collect::<Vec<_>>(),
         });
         let size = count_tokens_approx(&item.to_string()) + 1;
@@ -1140,20 +1187,67 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
     if !open.is_empty() {
         crate::observability::record_recall(crate::observability::RecallOutcome::Conflict);
     }
-    let mut out = json!({
-        "query": query,
-        "semantic": semantic,
-        "items": items,
-        "truncated": truncated,
-        "tokens_used": used,
-        "token_budget": max_tokens,
-    });
-    // AG-33: the fence this response used, so a caller can strip it exactly
-    out["fence"] = fence.json();
-    if let Some(note) = semantic_note {
-        out["semantic_note"] = json!(note);
+    envelope["items"] = json!(items);
+    envelope["truncated"] = json!(truncated);
+    envelope["tokens_used"] = json!(used);
+    Ok(envelope)
+}
+
+fn compact_recall_item(
+    ko: &crate::KnowledgeObject,
+    koid: &str,
+    query_words: &std::collections::BTreeSet<String>,
+    fence: &Fence,
+    conflicts: Vec<&String>,
+) -> J {
+    let protect = |text: &str| {
+        if trust_is_untrusted(ko.trust_class()) {
+            fence.wrap(text)
+        } else {
+            text.to_owned()
+        }
+    };
+    let body = ["content", "body", "statement"]
+        .iter()
+        .find_map(|key| match ko.properties.get(*key) {
+            Some(Value::Text(text)) if !text.is_empty() => Some(text.as_str()),
+            _ => None,
+        })
+        .map(str::to_owned)
+        .unwrap_or_else(|| aikoql_kernel::knowledge::scoring::ko_text(ko));
+    let body = aikoql_ingestion::redact_text(&body);
+    let mut best = String::new();
+    let mut best_score = 0;
+    for sentence in body.split_inclusive(['\n', '.', '!', '?']) {
+        let words: Vec<_> = sentence.split_whitespace().collect();
+        for start in (0..words.len()).step_by(8) {
+            let window = words[start..(start + 16).min(words.len())].join(" ");
+            let excerpt: String = window.chars().take(105).collect();
+            let score = aikoql_kernel::knowledge::scoring::tokenize(&excerpt)
+                .intersection(query_words)
+                .count();
+            if best.is_empty() || score > best_score {
+                best = excerpt;
+                best_score = score;
+            }
+        }
     }
-    Ok(out)
+    if let Some(evidence) = ko.evidence().first() {
+        let source = aikoql_ingestion::redact_text(&evidence.source_artifact);
+        best.push_str(" | ");
+        best.extend(source.chars().take(80));
+    }
+    let mut item = json!({
+        "koid": koid, "version": ko.version, "status": ko.epistemic_status().as_str(),
+        "trust": ko.trust_class(), "snippet": protect(&best),
+    });
+    if let Some(authority) = ko.authority() {
+        item["authority"] = json!(authority.as_str());
+    }
+    if !conflicts.is_empty() {
+        item["conflicts"] = json!(conflicts);
+    }
+    item
 }
 
 pub(crate) fn tool_trace(k: &Kernel, args: &J) -> Result<J, String> {
