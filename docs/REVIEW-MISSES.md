@@ -164,3 +164,4 @@ miss only, not design detail.
 | 2026-12-31 | #131 (strict architecture review) | Generation verification trusted derived membership and capacity that could both omit canonical records | Independent completeness proof | Item 7 and matching inventory/capacity corruption and proof-reuse tests |
 | 2026-12-31 | #131 (CI) | An HA restart fixture declared a standby before opening its database | Production lifecycle fidelity | Item 3 and lease-claim test with a persisted standby sequence |
 | 2026-12-31 | #131 (CI follow-up) | Reading a missing lease file could create sidecars before the database opened | Fresh-store admission ordering | Item 4 and HA startup with a nested file lease |
+| 2026-12-31 | #131 (local suite) | Replay allocation fixtures wrote a WAL before publishing the database root | Production lifecycle fidelity | Item 3 and both allocation probes reopen initialized stores |
