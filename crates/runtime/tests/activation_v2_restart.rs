@@ -213,6 +213,22 @@ fn active_memory_identity_index_survives_storage_v2_restart_and_opt_out_gap() {
     }
 }
 
+// Pin the V1 posting key envelope without exposing kernel-private fixture builders.
+fn posting_keys(scope: &[u8], generation: u64, koid: KOID, time: u64) -> [Vec<u8>; 3] {
+    [b"mt/".as_slice(), b"mte/", b"mp/"].map(|prefix| {
+        let mut key = prefix.to_vec();
+        key.push(1);
+        key.extend_from_slice(&generation.to_be_bytes());
+        key.extend_from_slice(scope);
+        if prefix != b"mp/" {
+            key.extend_from_slice(&[7; 32]);
+            key.extend_from_slice(&time.to_be_bytes());
+        }
+        key.extend_from_slice(koid.as_bytes());
+        key
+    })
+}
+
 #[test]
 fn erase_recovery_cursor_survives_storage_v2_restart() {
     use aikoql_kernel::transaction::kernel::{EraseRecoveryBudget, MemoryRecordClass};
@@ -220,22 +236,6 @@ fn erase_recovery_cursor_survives_storage_v2_restart() {
     use std::collections::BTreeSet;
 
     const CURSOR: &[u8] = b"mup/";
-
-    // Pin the V1 posting key envelope without exposing kernel-private fixture builders.
-    fn posting_keys(scope: &[u8], generation: u64, koid: KOID, time: u64) -> [Vec<u8>; 3] {
-        [b"mt/".as_slice(), b"mte/", b"mp/"].map(|prefix| {
-            let mut key = prefix.to_vec();
-            key.push(1);
-            key.extend_from_slice(&generation.to_be_bytes());
-            key.extend_from_slice(scope);
-            if prefix != b"mp/" {
-                key.extend_from_slice(&[7; 32]);
-                key.extend_from_slice(&time.to_be_bytes());
-            }
-            key.extend_from_slice(koid.as_bytes());
-            key
-        })
-    }
 
     let dir = TempDb::new("erase-recovery");
     let owner = alice();
@@ -355,6 +355,101 @@ fn erase_recovery_cursor_survives_storage_v2_restart() {
     }
     for key in live_keys {
         assert!(engine.get(&key).unwrap().is_some());
+    }
+}
+
+#[test]
+fn scoped_cleanup_resumes_on_disk_after_a_durable_page_loses_its_ack() {
+    let dir = TempDb::new("scoped-cleanup");
+    let owner = alice();
+    let open = || {
+        let config = Config::new(dir.path().to_path_buf());
+        let store = Arc::new(AikoqlStorageEngineV2::open_with_config(config).unwrap());
+        (kernel_on_v2(store.clone(), true), store)
+    };
+    let (marker, target_keys) = {
+        let (kernel, store) = open();
+        kernel
+            .append_memory_evidence(
+                owner.clone(),
+                "scoped",
+                vec![rec("source", "erase", "erase")],
+            )
+            .unwrap();
+        let meta = kernel
+            .build_memory_identity_shadow(&owner, 1, &KEY_V1)
+            .unwrap();
+        let [metadata]: [_; 1] = store.scan(b"mm/").unwrap().try_into().unwrap();
+        let scope = metadata.0.strip_prefix(b"mm/\x01").unwrap();
+        let marker = [b"mx/".as_slice(), scope].concat();
+        let posting: Vec<_> = (0u128..300)
+            .flat_map(|id| posting_keys(scope, meta.generation, KOID(id.to_be_bytes()), 1))
+            .collect();
+        let mut fixture = WriteBatch::new();
+        fixture.put(marker.clone(), vec![1]);
+        for key in &posting {
+            fixture.put(key.clone(), Vec::new());
+        }
+        store.write_batch(&fixture).unwrap();
+
+        // The adapter reports the acknowledgement failure after persisting the reverse page.
+        let reverse_before = store.scan(b"mr/").unwrap().len();
+        assert!(reverse_before > 0);
+        store.db().set_commit_gate(Box::new(
+            |_| Err("cleanup page acknowledgement lost".into()),
+        ));
+        let err = kernel
+            .reconcile_memory_identity_cleanup(&owner)
+            .unwrap_err();
+        assert!(
+            matches!(err, KError::Store(message) if message.contains("cleanup page acknowledgement lost"))
+        );
+        (marker, posting)
+    };
+    let (kernel, store) = open();
+    assert!(store.scan(b"mr/").unwrap().is_empty());
+    let saved = store.get(&marker).unwrap().unwrap();
+    assert_eq!(saved[0], 2);
+    assert!(store.get(&target_keys[0]).unwrap().is_some());
+    let last_chronological = target_keys
+        .iter()
+        .rev()
+        .find(|key| key.starts_with(b"mt/"))
+        .unwrap();
+    let mut skipped: serde_json::Value = serde_json::from_slice(&saved[1..]).unwrap();
+    skipped["family"] = serde_json::json!(3);
+    skipped["after"] = serde_json::json!(last_chronological);
+    let mut encoded = vec![2];
+    serde_json::to_writer(&mut encoded, &skipped).unwrap();
+    let mut fixture = WriteBatch::new();
+    fixture.put(marker.clone(), encoded);
+    store.write_batch(&fixture).unwrap();
+    drop(kernel);
+    drop(store);
+
+    let (kernel, store) = open();
+    assert!(matches!(
+        kernel.reconcile_memory_identity_cleanup(&owner),
+        Err(KError::Codec(_))
+    ));
+    drop(kernel);
+    drop(store);
+
+    let (kernel, store) = open();
+    assert!(store.get(&marker).unwrap().is_some());
+    assert!(store.get(&target_keys[0]).unwrap().is_some());
+    let mut repair = WriteBatch::new();
+    repair.put(marker.clone(), saved);
+    store.write_batch(&repair).unwrap();
+    assert!(kernel.reconcile_memory_identity_cleanup(&owner).unwrap());
+    drop(kernel);
+    drop(store);
+
+    let (kernel, store) = open();
+    assert!(!kernel.reconcile_memory_identity_cleanup(&owner).unwrap());
+    assert!(store.get(&marker).unwrap().is_none());
+    for key in target_keys {
+        assert!(store.get(&key).unwrap().is_none());
     }
 }
 

@@ -174,6 +174,9 @@ Answer each item for the change, with the test that pins the answer:
    obligations when metadata or reverse locators cannot enumerate every affected key family.
    Restart with real engine storage at each new recovery phase and inject a pre-commit
    write failure before retiring its cursor or obligation.
+   Before retiring destructive progress, independently check the authoritative inventory
+   for work a validly encoded cursor could skip. Limit consecutive invalidations of plans
+   made outside a lock and test that a writer finishes while the underlying read is held.
 6. **Cross-tenant signals.** Can errors, counts, sizes, budgets, ordering or timing reveal another
    tenant's data or existence, or reveal an unreadable object within the same tenant? Preflight
    a type-wide Read Deny before walking an index, including for an empty result. Authorize the
@@ -331,6 +334,8 @@ Answer each item for the change, with the test that pins the answer:
 17. **Build-stage isolation.** Does a test or local build load publishing-only extensions or
     plugins while reading its project model? Keep packaging and signing tools in an explicit
     release profile, and pin both the ordinary build and release activation in a local gate.
+    Isolate process-wide resource measurements in a dedicated test executable. Before sampling
+    after asynchronous shutdown, check the worker-exit condition with a deadline.
     Fuzz target assertions must use the public decoder's contract for malformed field types;
     add each minimized crash input as a deterministic seed so a short smoke catches it.
 

@@ -528,6 +528,7 @@ struct HeadScanHookEngine {
     fail_ack_probe: AtomicBool,
     fail_journal_read: AtomicBool,
     after_failed_ack: Mutex<Option<AckHook>>,
+    before_evidence_probe: Mutex<Option<AckHook>>,
     on_head_scan: Mutex<Option<(&'static [u8], ScanHook)>>,
 }
 
@@ -542,6 +543,7 @@ impl HeadScanHookEngine {
             fail_ack_probe: AtomicBool::new(false),
             fail_journal_read: AtomicBool::new(false),
             after_failed_ack: Mutex::new(None),
+            before_evidence_probe: Mutex::new(None),
             on_head_scan: Mutex::new(None),
         }
     }
@@ -571,6 +573,12 @@ impl StorageEngine for HeadScanHookEngine {
     fn get(&self, key: &[u8]) -> KResult<Option<Vec<u8>>> {
         if key == b"meta/journal" && self.fail_journal_read.swap(false, Ordering::SeqCst) {
             return Err(KError::Store("injected journal read failure".into()));
+        }
+        if key.starts_with(b"me/") {
+            let hook = self.before_evidence_probe.lock().unwrap().take();
+            if let Some(hook) = hook {
+                hook(&self.inner)?;
+            }
         }
         self.inner.get(key)
     }
@@ -778,6 +786,84 @@ fn r2_01_same_batch_replay_during_concurrent_erase_is_idempotent() {
         );
         assert!(hooked.count() >= 3, "the replay erase hook must run");
     }
+}
+
+fn cleanup_marker_for_single_projection(engine: &dyn StorageEngine) -> Vec<u8> {
+    let metadata = engine.scan(b"mm/").unwrap();
+    assert_eq!(metadata.len(), 1);
+    let scope = metadata[0].0.strip_prefix(b"mm/\x01").unwrap();
+    assert_eq!(scope.len(), 36);
+    [b"mx/".as_slice(), scope].concat()
+}
+
+#[test]
+fn captured_indexed_append_retries_capacity_after_scoped_cleanup() {
+    let (kernel, store, owner) = open_hooked_kernel(true);
+    let records = vec![ev_record("source", "original", "keep this", 10)];
+    kernel
+        .append_memory_evidence(owner.clone(), "original", records.clone())
+        .unwrap();
+    promote_active(&kernel, &owner);
+
+    let (key, mut raw) = store
+        .scan(b"mc/")
+        .unwrap()
+        .into_iter()
+        .find(|(key, _)| key.last() == Some(&(MemoryRecordClass::Evidence as u8)))
+        .unwrap();
+    assert_eq!(raw[0], 1);
+    raw[1..9].copy_from_slice(&100_000u64.to_be_bytes());
+    let mut fixture = WriteBatch::new();
+    fixture.put(key, raw);
+    store.write_batch(&fixture).unwrap();
+
+    let marker = cleanup_marker_for_single_projection(&*store);
+    let cleaner = kernel.clone_handle();
+    let subject = owner.clone();
+    *store.before_evidence_probe.lock().unwrap() = Some(Box::new(move |engine| {
+        let mut fixture = WriteBatch::new();
+        fixture.put(marker, vec![1]);
+        engine.write_batch(&fixture)?;
+        assert!(cleaner.reconcile_memory_identity_cleanup(&subject)?);
+        Ok(())
+    }));
+
+    let duplicate = kernel
+        .append_memory_evidence(owner, "new-batch", records)
+        .unwrap();
+    assert_eq!(duplicate.inserted, 0);
+    assert_eq!(duplicate.deduplicated, 1);
+    assert!(kernel.memory_identity_metrics().fence_retries > 0);
+}
+
+#[test]
+fn captured_indexed_replay_survives_scoped_cleanup() {
+    let (kernel, store, owner) = open_hooked_kernel(true);
+    let records = vec![ev_record("source", "original", "keep this", 10)];
+    let original = kernel
+        .append_memory_evidence(owner.clone(), "replay", records.clone())
+        .unwrap();
+    promote_active(&kernel, &owner);
+    let marker = cleanup_marker_for_single_projection(&*store);
+    let cleaner = kernel.clone_handle();
+    let subject = owner.clone();
+    store.set_hook(b"auth/head/", move |count, engine| {
+        if count == 1 {
+            let mut fixture = WriteBatch::new();
+            fixture.put(marker.clone(), vec![1]);
+            engine.write_batch(&fixture)?;
+            assert!(cleaner.reconcile_memory_identity_cleanup(&subject)?);
+        }
+        Ok(())
+    });
+    let head = kernel.journal_head().unwrap();
+    let replayed = kernel
+        .append_memory_evidence(owner, "replay", records)
+        .unwrap();
+    assert_eq!(replayed.inserted, original.inserted);
+    assert_eq!(replayed.deduplicated, original.deduplicated);
+    assert_eq!(kernel.journal_head().unwrap(), head);
+    assert!(kernel.memory_identity_metrics().fence_retries > 0);
 }
 
 #[test]

@@ -4,7 +4,7 @@
 //! Never stores raw tenant or owner identifiers in persisted storage keys.
 
 /// Opaque persisted owner scope shared by identity/capacity (`me/`, `mb/`, `mc/`, `mr/`)
-/// and temporal posting (`mt/`, `mx/`, `mp/`) index keys.
+/// and temporal posting (`mt/`, `mte/`, `mp/`) index keys.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PersistedOwnerScope {
     pub key_version: u32,

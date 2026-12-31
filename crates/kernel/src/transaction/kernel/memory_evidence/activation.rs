@@ -20,7 +20,7 @@
 use super::identity::{
     decode_capacity_value, decode_identity_key, encode_capacity_key, encode_identity_key,
     encode_reverse_key, IndexPhase, MemoryRecordClass, OwnerCapacity, OwnerScope,
-    PersistedOwnerScope,
+    PersistedOwnerScope, IDENTITY_FORMAT_V1, P_MEM_REVERSE,
 };
 use super::identity_ops::{
     decode_forward_value, decode_reverse_value, identity_prefix_for, DeleteExpectation,
@@ -31,13 +31,64 @@ use super::postings::{
     posting_scope_prefix, POSTING_PREFIXES, P_MEM_ENTITY, P_MEM_POSTING_REV, P_MEM_TIME,
 };
 use super::shadow::{
-    decode_hex_32, encode_shadow_meta_key, encode_shadow_meta_value, read_shadow_meta,
-    truncate_utf8_bytes, ShadowIndexMeta, MAX_DIRTY_REASON_BYTES, P_MEM_META,
+    decode_hex_32, encode_global_gen_hw_key, encode_shadow_meta_key, encode_shadow_meta_value,
+    read_shadow_meta, scope_prefix, truncate_utf8_bytes, ShadowIndexMeta, MAX_DIRTY_REASON_BYTES,
+    P_MEM_META,
 };
 use super::*;
 use crate::storage::store::WriteBatch;
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
+
+const SCOPED_CLEANUP_PAGE_ROWS: usize = 256;
+const MAX_SCOPED_CLEANUP_INVALIDATIONS: usize = 8;
+
+enum ScopedCleanupPage {
+    Absent,
+    Progress,
+    Invalidated,
+    Finished,
+}
+
+// Version 1 markers have no cursor. Version 2 stores progress in the marker itself.
+#[derive(Default, serde::Deserialize, serde::Serialize)]
+struct ScopedCleanupCursor {
+    registry_after: u64,
+    legacy_generation: u64,
+    generation: u64,
+    registered: bool,
+    family: usize,
+    after: Vec<u8>,
+}
+
+impl ScopedCleanupCursor {
+    fn decode(raw: &[u8]) -> KResult<Self> {
+        let payload = raw
+            .strip_prefix(&[2])
+            .ok_or_else(|| KError::Codec("unknown scoped cleanup cursor format".into()))?;
+        let cursor: Self = serde_json::from_slice(payload)
+            .map_err(|err| KError::Codec(format!("invalid scoped cleanup cursor: {err}")))?;
+        if cursor.family >= 6
+            || (cursor.generation == 0
+                && (cursor.registered || cursor.family != 0 || !cursor.after.is_empty()))
+            || (cursor.registered && cursor.generation <= cursor.registry_after)
+            || (!cursor.registered
+                && cursor.generation != 0
+                && cursor.generation != cursor.legacy_generation)
+        {
+            return Err(KError::Codec("inconsistent scoped cleanup cursor".into()));
+        }
+        Ok(cursor)
+    }
+
+    fn encode(&self) -> KResult<Vec<u8>> {
+        let mut raw = vec![2];
+        serde_json::to_writer(&mut raw, self).map_err(|err| {
+            KError::Codec(format!("could not encode scoped cleanup cursor: {err}"))
+        })?;
+        Ok(raw)
+    }
+}
 
 /// Prefix for durable cleanup-pending markers written when an erase encounters
 /// unreadable `mm/` metadata (R11-02). Prevents the affected scope from regaining
@@ -1030,7 +1081,16 @@ impl Kernel {
 
     /// Validate a captured [`MemoryProjectionFence`] under `self.pipe`.
     pub(crate) fn check_projection_fence(&self, fence: &MemoryProjectionFence) -> KResult<()> {
-        let current = read_shadow_meta(self.repo.engine(), &fence.scope)?;
+        let engine = self.repo.engine();
+        if engine
+            .get(&encode_cleanup_pending_key(&fence.scope))?
+            .is_some()
+        {
+            return Err(KError::Retryable(
+                "memory identity projection changed".into(),
+            ));
+        }
+        let current = read_shadow_meta(engine, &fence.scope)?;
         validate_projection_fence(&current, fence)
     }
 
@@ -1174,6 +1234,10 @@ impl Kernel {
                 key_version,
                 owner_token,
             };
+            if engine.get(&encode_cleanup_pending_key(&scope))?.is_some() {
+                stage_owner_watermark(batch, &scope, final_seq);
+                continue;
+            }
             // read_shadow_meta returns Ok(default) when mm/ is absent; Err is a real
             // store/codec/key-version error — fail closed so Active cannot drift silently.
             let meta = read_shadow_meta(engine, &scope)?;
@@ -1379,6 +1443,11 @@ impl Kernel {
             owner: head.security.owner.clone(),
         }
         .derive_persisted(cfg.key_version, cfg.key());
+        if engine.get(&encode_cleanup_pending_key(&scope))?.is_some() {
+            stage_mu_once(batch, &head.koid, final_seq);
+            stage_owner_watermark(batch, &scope, final_seq);
+            return Ok(false);
+        }
         // Until postings have generation-local maintenance, derived rows can
         // outlive their metadata or locator. Queue key-independent cleanup.
         for family in POSTING_PREFIXES {
@@ -1728,77 +1797,264 @@ impl Kernel {
         })
     }
 
-    /// R12-04 / R13-01: Reconcile and clear a durable `mx/` cleanup-pending marker for `subject`.
-    /// Removes identity, capacity, and posting rows for every registered generation before
-    /// clearing the generation registry (`gn/`) and cleanup marker (`mx/`) atomically
-    /// under `self.pipe`. Preserves `mx/` and `gn/` on any storage or reverse-inventory error.
-    /// Returns `Ok(true)` if a pending marker was cleared, `Ok(false)` if none existed.
+    /// Reconcile a durable `mx/` marker, releasing the writer mutex between page commits.
+    /// Each successful page removes rows durably. The marker stays until every registered
+    /// generation and the legacy metadata generation have been drained.
+    /// Returns true if this call cleared the marker.
     pub fn reconcile_memory_identity_cleanup(&self, subject: &Subject) -> KResult<bool> {
         let cfg = self
             .memory_scope_key
             .as_ref()
             .ok_or_else(|| invalid("memory scope key is not configured"))?;
-        let _pipe = self.pipe.lock().unwrap();
-        let engine = self.repo.engine();
         let scope = OwnerScope::from_subject(subject).derive_persisted(cfg.key_version, cfg.key());
-        let mx_key = encode_cleanup_pending_key(&scope);
-        if engine.get(&mx_key)?.is_none() {
-            return Ok(false);
+        let mut invalidations = 0;
+        loop {
+            match self.reconcile_memory_identity_cleanup_page(&scope)? {
+                ScopedCleanupPage::Absent => return Ok(false),
+                ScopedCleanupPage::Progress => invalidations = 0,
+                ScopedCleanupPage::Invalidated => {
+                    invalidations += 1;
+                    if invalidations >= MAX_SCOPED_CLEANUP_INVALIDATIONS {
+                        return Err(KError::Retryable(
+                            "scoped cleanup repeatedly invalidated".into(),
+                        ));
+                    }
+                }
+                ScopedCleanupPage::Finished => return Ok(true),
+            }
         }
-        // R13-01: Only treat Codec errors as corrupt mm/; propagate genuine Store/IO errors.
-        let current_gen = match read_shadow_meta(engine, &scope) {
-            Ok(meta) => meta.generation,
-            Err(KError::Codec(_)) => 0,
-            Err(err) => return Err(err),
+    }
+
+    fn reconcile_memory_identity_cleanup_page(
+        &self,
+        scope: &PersistedOwnerScope,
+    ) -> KResult<ScopedCleanupPage> {
+        let engine = self.repo.engine();
+        let mx_key = encode_cleanup_pending_key(scope);
+        let hw_key = encode_global_gen_hw_key();
+        let high_water = engine.get(&hw_key)?;
+        let Some(marker) = engine.get(&mx_key)? else {
+            return Ok(ScopedCleanupPage::Absent);
         };
-        let generations = list_owner_generations(engine, &scope, current_gen)?;
-        let mut batch = WriteBatch::default();
-        for gen in generations {
-            // R13-01: Delete ALL reverse (mr/) records for this generation atomically before
-            // removing gn/ and mx/. Propagate errors so mx/ and gn/ stay intact on failure.
-            let (events, receipts) =
-                super::shadow::reverse_inventory_for_generation(engine, gen, &scope)?;
-            for koid in events.keys().chain(receipts.keys()) {
-                batch.dels.push(encode_reverse_key(gen, koid));
-            }
-            for prefix in [
-                identity_prefix_for(MemoryRecordClass::Evidence),
-                identity_prefix_for(MemoryRecordClass::Receipt),
-            ] {
-                let mut p = Vec::with_capacity(prefix.len() + 1 + 8 + 4 + 32);
-                p.extend_from_slice(prefix);
-                p.push(super::identity::IDENTITY_FORMAT_V1);
-                p.extend_from_slice(&gen.to_be_bytes());
-                p.extend_from_slice(&scope.key_version.to_be_bytes());
-                p.extend_from_slice(&scope.owner_token);
-                for (k, _) in engine.scan(&p)? {
-                    batch.dels.push(k);
-                }
-            }
-            for class in [MemoryRecordClass::Evidence, MemoryRecordClass::Receipt] {
-                batch.dels.push(encode_capacity_key(gen, &scope, class));
-            }
-            for family in POSTING_PREFIXES {
-                for (key, _) in engine.scan(&posting_scope_prefix(family, gen, &scope))? {
-                    batch.dels.push(key);
-                }
-            }
-            batch.dels.push(encode_owner_generation_key(&scope, gen));
+        let planned = Self::plan_scoped_cleanup_page(engine, scope, &mx_key, &marker);
+        let _pipe = self.pipe.lock().unwrap();
+        // Another cleanup may have advanced the marker. The generation high-water
+        // also fences an old plan if cleanup completed and the scope was rebuilt.
+        if engine.get(&mx_key)?.as_ref() != Some(&marker) || engine.get(&hw_key)? != high_water {
+            return Ok(ScopedCleanupPage::Invalidated);
         }
-        batch.puts.push((
-            encode_shadow_meta_key(&scope),
+        let (batch, progress) = planned?;
+        engine.write_batch(&batch)?;
+        Ok(progress)
+    }
+
+    fn validate_scoped_cleanup_key(key: &[u8], prefix: &[u8], family: usize) -> KResult<()> {
+        let suffix = key
+            .strip_prefix(prefix)
+            .ok_or_else(|| KError::Codec("scoped cleanup key prefix mismatch".into()))?;
+        match family {
+            0 if suffix.len() == 16 => Ok(()),
+            0 => Err(KError::Codec("invalid reverse KOID key length".into())),
+            1 => decode_identity_key(identity_prefix_for(MemoryRecordClass::Evidence), key)
+                .map(|_| ()),
+            2 => decode_identity_key(identity_prefix_for(MemoryRecordClass::Receipt), key)
+                .map(|_| ()),
+            3 => decode_time_posting_key(key).map(|_| ()),
+            4 => decode_entity_posting_key(key).map(|_| ()),
+            5 => decode_posting_reverse_key(key).map(|_| ()),
+            _ => Err(KError::Codec("invalid scoped cleanup key family".into())),
+        }
+    }
+
+    fn scoped_cleanup_ranges(generation: u64, scope: &PersistedOwnerScope) -> [Vec<u8>; 6] {
+        let reverse = [
+            P_MEM_REVERSE,
+            &[IDENTITY_FORMAT_V1],
+            &generation.to_be_bytes(),
+        ]
+        .concat();
+        let [time, entity, posting_reverse] =
+            POSTING_PREFIXES.map(|family| posting_scope_prefix(family, generation, scope));
+        [
+            reverse,
+            scope_prefix(
+                identity_prefix_for(MemoryRecordClass::Evidence),
+                generation,
+                scope,
+            ),
+            scope_prefix(
+                identity_prefix_for(MemoryRecordClass::Receipt),
+                generation,
+                scope,
+            ),
+            time,
+            entity,
+            posting_reverse,
+        ]
+    }
+
+    fn require_empty_cleanup_ranges(engine: &dyn StorageEngine, ranges: &[Vec<u8>]) -> KResult<()> {
+        for prefix in ranges {
+            if !engine.scan_page(prefix, None, 1)?.is_empty() {
+                return Err(KError::Codec(
+                    "scoped cleanup cursor skipped remaining rows".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn readable_cleanup_generation(
+        engine: &dyn StorageEngine,
+        scope: &PersistedOwnerScope,
+    ) -> KResult<u64> {
+        match read_shadow_meta(engine, scope) {
+            Ok(meta) => Ok(meta.generation),
+            Err(KError::Codec(_)) => Ok(0),
+            Err(err) => Err(err),
+        }
+    }
+
+    fn stage_scoped_capacity_deletes(
+        batch: &mut WriteBatch,
+        generation: u64,
+        scope: &PersistedOwnerScope,
+    ) {
+        for class in [MemoryRecordClass::Evidence, MemoryRecordClass::Receipt] {
+            batch.del(encode_capacity_key(generation, scope, class));
+        }
+    }
+
+    fn plan_scoped_cleanup_page(
+        engine: &dyn StorageEngine,
+        scope: &PersistedOwnerScope,
+        mx_key: &[u8],
+        marker: &[u8],
+    ) -> KResult<(WriteBatch, ScopedCleanupPage)> {
+        let mut cursor = if marker == [1] {
+            let legacy_generation = Self::readable_cleanup_generation(engine, scope)?;
+            ScopedCleanupCursor {
+                legacy_generation,
+                ..Default::default()
+            }
+        } else {
+            ScopedCleanupCursor::decode(marker)?
+        };
+
+        if cursor.generation != 0
+            && engine
+                .get(&encode_owner_generation_key(scope, cursor.generation))?
+                .is_some()
+                != cursor.registered
+        {
+            return Err(KError::Codec(
+                "scoped cleanup generation registration changed".into(),
+            ));
+        }
+        if cursor.generation == 0 {
+            let registry_prefix = encode_owner_generation_prefix(scope);
+            let after = (cursor.registry_after != 0)
+                .then(|| encode_owner_generation_key(scope, cursor.registry_after));
+            let registration = engine
+                .scan_page(&registry_prefix, after.as_deref(), 1)?
+                .into_iter()
+                .next();
+            if let Some((key, _)) = registration {
+                let bytes = key
+                    .strip_prefix(registry_prefix.as_slice())
+                    .and_then(|suffix| suffix.try_into().ok())
+                    .ok_or_else(|| KError::Codec("invalid cleanup generation key".into()))?;
+                cursor.generation = u64::from_be_bytes(bytes);
+                if cursor.generation <= cursor.registry_after {
+                    return Err(KError::Codec("invalid cleanup generation order".into()));
+                }
+                cursor.registered = true;
+            } else {
+                cursor.generation = cursor.legacy_generation;
+            }
+        }
+
+        let mut batch = WriteBatch::new();
+        let generation = cursor.generation;
+        if generation != 0 {
+            let prefixes = Self::scoped_cleanup_ranges(generation, scope);
+            for (family, prefix) in prefixes.iter().enumerate().skip(cursor.family) {
+                let after = (family == cursor.family && !cursor.after.is_empty())
+                    .then_some(cursor.after.as_slice());
+                if let Some(after) = after {
+                    Self::validate_scoped_cleanup_key(after, prefix, family)?;
+                }
+                let page = engine.scan_page(prefix, after, SCOPED_CLEANUP_PAGE_ROWS)?;
+                if page.is_empty() {
+                    continue;
+                }
+                let mut last_valid = after.map_or_else(Vec::new, <[u8]>::to_vec);
+                for (key, value) in page {
+                    if !key.starts_with(prefix) {
+                        return Err(KError::Codec("scoped cleanup key prefix mismatch".into()));
+                    }
+                    let shape = Self::validate_scoped_cleanup_key(&key, prefix, family);
+                    if family == 0 {
+                        shape?;
+                        if decode_reverse_value(&value)?.scope != *scope {
+                            return Err(KError::Codec("reverse generation scope mismatch".into()));
+                        }
+                        last_valid.clone_from(&key);
+                    } else if shape.is_ok() {
+                        last_valid.clone_from(&key);
+                    }
+                    // Scope-prefixed rows can be removed even when their suffix
+                    // is corrupt. Resume from the last structurally valid key.
+                    batch.del(key);
+                }
+                cursor.family = family;
+                cursor.after = last_valid;
+                batch.put(mx_key.to_vec(), cursor.encode()?);
+                return Ok((batch, ScopedCleanupPage::Progress));
+            }
+            // The seek records progress; it cannot prove the earlier rows are gone.
+            Self::require_empty_cleanup_ranges(engine, &prefixes)?;
+            Self::stage_scoped_capacity_deletes(&mut batch, generation, scope);
+        }
+        if cursor.registered {
+            batch.del(encode_owner_generation_key(scope, generation));
+            let next = ScopedCleanupCursor {
+                registry_after: generation,
+                legacy_generation: if cursor.legacy_generation == generation {
+                    0
+                } else {
+                    cursor.legacy_generation
+                },
+                ..Default::default()
+            };
+            batch.put(mx_key.to_vec(), next.encode()?);
+            return Ok((batch, ScopedCleanupPage::Progress));
+        }
+        let registry_prefix = encode_owner_generation_prefix(scope);
+        if !engine.scan_page(&registry_prefix, None, 1)?.is_empty() {
+            return Err(KError::Codec(
+                "scoped cleanup cursor skipped a generation".into(),
+            ));
+        }
+        let metadata_generation = Self::readable_cleanup_generation(engine, scope)?;
+        if metadata_generation != 0 && metadata_generation != generation {
+            let prefixes = Self::scoped_cleanup_ranges(metadata_generation, scope);
+            Self::require_empty_cleanup_ranges(engine, &prefixes)?;
+            Self::stage_scoped_capacity_deletes(&mut batch, metadata_generation, scope);
+        }
+        batch.put(
+            encode_shadow_meta_key(scope),
             encode_shadow_meta_value(&ShadowIndexMeta {
                 generation: 0,
                 revision: 1,
                 phase: IndexPhase::Dirty,
-                key_version: cfg.key_version,
+                key_version: scope.key_version,
                 verified_at_head: 0,
                 dirty_reason: Some("cleanup reconciled; rebuild required".into()),
             })?,
-        ));
-        batch.dels.push(mx_key);
-        engine.write_batch(&batch)?;
-        Ok(true)
+        );
+        batch.del(mx_key.to_vec());
+        Ok((batch, ScopedCleanupPage::Finished))
     }
 }
 
@@ -2783,6 +3039,472 @@ mod tests {
             .promote_memory_identity_index(&a, v2.generation, v2.revision, IndexPhase::Active)
             .unwrap();
         assert_eq!(promoted.phase, IndexPhase::Active);
+    }
+
+    #[test]
+    fn scoped_cleanup_rejects_well_formed_cursors_that_skip_live_rows() {
+        for case in ["seek", "family", "registry", "legacy metadata"] {
+            let (kernel, store) = kernel_with_key();
+            let owner = alice();
+            let scope = OwnerScope::from_subject(&owner).derive_persisted(1, &KEY_V1);
+            let generation = kernel
+                .build_memory_identity_shadow(&owner, 1, &KEY_V1)
+                .unwrap()
+                .generation;
+            let first = posting_keys(generation, scope, KOID(1u128.to_be_bytes()))[0].clone();
+            let last = posting_keys(generation, scope, KOID(2u128.to_be_bytes()))[0].clone();
+            let marker = encode_cleanup_pending_key(&scope);
+            let registration = encode_owner_generation_key(&scope, generation);
+            let capacity = encode_capacity_key(generation, &scope, MemoryRecordClass::Evidence);
+            let cursor = match case {
+                "seek" => ScopedCleanupCursor {
+                    generation,
+                    registered: true,
+                    family: 3,
+                    after: last.clone(),
+                    ..Default::default()
+                },
+                "family" => ScopedCleanupCursor {
+                    generation,
+                    registered: true,
+                    family: 4,
+                    ..Default::default()
+                },
+                "registry" => ScopedCleanupCursor {
+                    registry_after: generation,
+                    ..Default::default()
+                },
+                _ => ScopedCleanupCursor::default(),
+            }
+            .encode()
+            .unwrap();
+            let mut fixtures = WriteBatch::new();
+            fixtures.put(marker.clone(), cursor.clone());
+            fixtures.put(first.clone(), Vec::new());
+            if case == "legacy metadata" {
+                fixtures.del(registration.clone());
+            }
+            store.write_batch(&fixtures).unwrap();
+
+            let result = kernel.reconcile_memory_identity_cleanup(&owner);
+            assert!(
+                matches!(result, Err(KError::Codec(_))),
+                "{case}: {result:?}"
+            );
+            drop(kernel);
+            let reopened = Kernel::open(store.clone(), Arc::new(ManualClock::new(20_000)), 11)
+                .unwrap()
+                .with_memory_scope_key(MemoryScopeKeyConfig::new(1, KEY_V1).unwrap());
+            assert_eq!(store.get(&marker).unwrap(), Some(cursor));
+            assert!(store.get(&first).unwrap().is_some(), "{case}");
+            assert!(store.get(&capacity).unwrap().is_some(), "{case}");
+            assert_eq!(
+                store.get(&registration).unwrap().is_some(),
+                case != "legacy metadata"
+            );
+
+            let mut reset = WriteBatch::new();
+            reset.put(marker.clone(), vec![1]);
+            store.write_batch(&reset).unwrap();
+            assert!(reopened.reconcile_memory_identity_cleanup(&owner).unwrap());
+            assert!(store.get(&first).unwrap().is_none());
+            assert!(store.get(&capacity).unwrap().is_none());
+            assert!(store.get(&marker).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn scoped_cleanup_clears_capacity_of_readable_unregistered_metadata() {
+        let (kernel, store) = kernel_with_key();
+        let owner = alice();
+        let scope = OwnerScope::from_subject(&owner).derive_persisted(1, &KEY_V1);
+        let generation = kernel
+            .build_memory_identity_shadow(&owner, 1, &KEY_V1)
+            .unwrap()
+            .generation;
+        let marker = encode_cleanup_pending_key(&scope);
+        let mut fixture = WriteBatch::new();
+        fixture.del(encode_owner_generation_key(&scope, generation));
+        fixture.put(
+            marker.clone(),
+            ScopedCleanupCursor::default().encode().unwrap(),
+        );
+        store.write_batch(&fixture).unwrap();
+
+        let capacities = [MemoryRecordClass::Evidence, MemoryRecordClass::Receipt]
+            .map(|class| encode_capacity_key(generation, &scope, class));
+        for key in &capacities {
+            assert!(store.get(key).unwrap().is_some());
+        }
+        assert!(kernel.reconcile_memory_identity_cleanup(&owner).unwrap());
+        for key in capacities {
+            assert!(store.get(&key).unwrap().is_none());
+        }
+        assert!(store.get(&marker).unwrap().is_none());
+    }
+
+    type CleanupScanHook = Box<dyn Fn(&[u8]) -> KResult<()> + Send + Sync>;
+
+    #[derive(Default)]
+    struct CleanupHookEngine {
+        inner: MemoryEngine,
+        before_page: Option<CleanupScanHook>,
+    }
+
+    impl StorageEngine for CleanupHookEngine {
+        fn get(&self, key: &[u8]) -> KResult<Option<Vec<u8>>> {
+            self.inner.get(key)
+        }
+        fn scan(&self, prefix: &[u8]) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
+            self.inner.scan(prefix)
+        }
+        fn scan_page(
+            &self,
+            prefix: &[u8],
+            after: Option<&[u8]>,
+            limit: usize,
+        ) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
+            if let Some(hook) = &self.before_page {
+                hook(prefix)?;
+            }
+            self.inner.scan_page(prefix, after, limit)
+        }
+        fn write_batch(&self, batch: &WriteBatch) -> KResult<()> {
+            self.inner.write_batch(batch)
+        }
+    }
+
+    fn register_cleanup_fixture(
+        engine: Arc<CleanupHookEngine>,
+    ) -> (Kernel, Subject, Vec<u8>, Vec<u8>) {
+        let kernel = Kernel::open(engine.clone(), Arc::new(ManualClock::new(10_000)), 11)
+            .unwrap()
+            .with_memory_scope_key(MemoryScopeKeyConfig::new(1, KEY_V1).unwrap());
+        let owner = alice();
+        let scope = OwnerScope::from_subject(&owner).derive_persisted(1, &KEY_V1);
+        let gen = kernel
+            .build_memory_identity_shadow(&owner, 1, &KEY_V1)
+            .unwrap()
+            .generation;
+        let marker = encode_cleanup_pending_key(&scope);
+        let row = posting_keys(gen, scope, KOID(1u128.to_be_bytes()))[0].clone();
+        let mut fixture = WriteBatch::new();
+        fixture.put(marker.clone(), vec![1]);
+        fixture.put(row.clone(), Vec::new());
+        engine.write_batch(&fixture).unwrap();
+        (kernel, owner, marker, row)
+    }
+
+    #[test]
+    fn scoped_cleanup_stops_after_repeated_unrelated_builds() {
+        use std::sync::{atomic::AtomicUsize, Mutex};
+
+        let driver = Arc::new(Mutex::new(None::<Kernel>));
+        let allocations = Arc::new(AtomicUsize::new(0));
+        let driver_hook = driver.clone();
+        let allocations_hook = allocations.clone();
+        let engine = Arc::new(CleanupHookEngine {
+            inner: MemoryEngine::new(),
+            before_page: Some(Box::new(move |prefix| {
+                if prefix.starts_with(P_MEM_TIME) {
+                    let driver = driver_hook.lock().unwrap();
+                    if let Some(kernel) = driver
+                        .as_ref()
+                        .filter(|_| allocations_hook.load(Ordering::SeqCst) < 10)
+                    {
+                        let n = allocations_hook.fetch_add(1, Ordering::SeqCst);
+                        let other = Subject::new(&format!("other-{n}"));
+                        kernel.build_memory_identity_shadow(&other, 1, &KEY_V1)?;
+                    }
+                }
+                Ok(())
+            })),
+        });
+        let (kernel, owner, marker, row) = register_cleanup_fixture(engine.clone());
+        *driver.lock().unwrap() = Some(kernel.clone_handle());
+        let result = kernel.reconcile_memory_identity_cleanup(&owner);
+        driver.lock().unwrap().take();
+        assert!(matches!(result, Err(KError::Retryable(_))), "{result:?}");
+        assert_eq!(allocations.load(Ordering::SeqCst), 8);
+        assert_eq!(engine.get(&marker).unwrap(), Some(vec![1]));
+        assert!(engine.get(&row).unwrap().is_some());
+        assert!(kernel.reconcile_memory_identity_cleanup(&owner).unwrap());
+        assert!(engine.get(&row).unwrap().is_none());
+    }
+
+    #[test]
+    fn scoped_cleanup_scan_allows_a_cloned_writer_to_finish() {
+        use std::sync::{mpsc, Mutex};
+        use std::time::Duration;
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let pause = Arc::new(Mutex::new(None::<(mpsc::Sender<()>, mpsc::Receiver<()>)>));
+        let pause_hook = pause.clone();
+        let engine = Arc::new(CleanupHookEngine {
+            inner: MemoryEngine::new(),
+            before_page: Some(Box::new(move |prefix| {
+                if prefix.starts_with(P_MEM_TIME) {
+                    let pause = pause_hook.lock().unwrap().take();
+                    if let Some((entered, release)) = pause {
+                        entered.send(()).unwrap();
+                        release.recv().unwrap();
+                    }
+                }
+                Ok(())
+            })),
+        });
+        let (kernel, owner, marker, row) = register_cleanup_fixture(engine.clone());
+        *pause.lock().unwrap() = Some((entered_tx, release_rx));
+        let cleaner = kernel.clone_handle();
+        let cleanup = std::thread::spawn(move || cleaner.reconcile_memory_identity_cleanup(&owner));
+        let timeout = Duration::from_secs(10);
+        entered_rx
+            .recv_timeout(timeout)
+            .expect("cleanup did not reach the held scan");
+        let (done_tx, done_rx) = mpsc::channel();
+        let writer = kernel.clone_handle();
+        let writer_thread = std::thread::spawn(move || {
+            let result = writer.append_memory_evidence(
+                Subject::new("other-writer"),
+                "while-paused",
+                vec![rec("source", "new", "new")],
+            );
+            done_tx.send(result).unwrap();
+        });
+
+        let written_while_paused = done_rx.recv_timeout(timeout);
+        release_tx.send(()).unwrap();
+        writer_thread.join().unwrap();
+        assert!(cleanup.join().unwrap().unwrap());
+        assert_eq!(
+            written_while_paused
+                .expect("writer blocked behind scan")
+                .unwrap()
+                .inserted,
+            1
+        );
+        assert!(engine.get(&marker).unwrap().is_none());
+        assert!(engine.get(&row).unwrap().is_none());
+    }
+
+    #[test]
+    fn scoped_cleanup_commits_small_pages_and_resumes_after_write_failure() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize};
+
+        #[derive(Default)]
+        struct MeteredCleanup {
+            inner: MemoryEngine,
+            watch: AtomicBool,
+            fail_entity_page: AtomicBool,
+            posting_batches: AtomicUsize,
+            time_starts: std::sync::Mutex<std::collections::BTreeSet<Vec<u8>>>,
+        }
+
+        impl StorageEngine for MeteredCleanup {
+            fn get(&self, key: &[u8]) -> KResult<Option<Vec<u8>>> {
+                self.inner.get(key)
+            }
+
+            fn scan(&self, prefix: &[u8]) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
+                if self.watch.load(Ordering::SeqCst)
+                    && [
+                        b"gn/".as_slice(),
+                        b"mr/",
+                        b"me/",
+                        b"mb/",
+                        b"mt/",
+                        b"mte/",
+                        b"mp/",
+                    ]
+                    .iter()
+                    .any(|family| prefix.starts_with(family))
+                {
+                    return Err(KError::Store("full scoped recovery scan".into()));
+                }
+                self.inner.scan(prefix)
+            }
+
+            fn scan_page(
+                &self,
+                prefix: &[u8],
+                after: Option<&[u8]>,
+                limit: usize,
+            ) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
+                if self.watch.load(Ordering::SeqCst)
+                    && limit > 1
+                    && prefix.starts_with(P_MEM_TIME)
+                    && after.is_none()
+                {
+                    assert!(
+                        self.time_starts.lock().unwrap().insert(prefix.to_vec()),
+                        "cleanup restarted a chronological range"
+                    );
+                }
+                self.inner.scan_page(prefix, after, limit.min(97))
+            }
+
+            fn write_batch(&self, batch: &WriteBatch) -> KResult<()> {
+                if self.watch.load(Ordering::SeqCst) {
+                    assert!(batch.dels.len() <= 256, "oversized scoped recovery batch");
+                    if batch.dels.iter().any(|key| key.starts_with(P_MEM_ENTITY))
+                        && self.fail_entity_page.swap(false, Ordering::SeqCst)
+                    {
+                        return Err(KError::Store("injected entity cleanup failure".into()));
+                    }
+                    if batch
+                        .dels
+                        .iter()
+                        .any(|key| POSTING_PREFIXES.iter().any(|p| key.starts_with(p)))
+                    {
+                        self.posting_batches.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+                self.inner.write_batch(batch)
+            }
+        }
+
+        let engine = Arc::new(MeteredCleanup::default());
+        let open = || {
+            Kernel::open(engine.clone(), Arc::new(ManualClock::new(10_000)), 11)
+                .unwrap()
+                .with_memory_scope_key(MemoryScopeKeyConfig::new(1, KEY_V1).unwrap())
+        };
+        let kernel = open();
+        let owner = alice();
+        let scope = OwnerScope::from_subject(&owner).derive_persisted(1, &KEY_V1);
+        let other_scope =
+            OwnerScope::from_subject(&Subject::new("other")).derive_persisted(1, &KEY_V1);
+        kernel
+            .append_memory_evidence(
+                owner.clone(),
+                "scoped-recovery",
+                vec![rec("s1", "erase", "erase")],
+            )
+            .unwrap();
+        let first = kernel
+            .build_memory_identity_shadow(&owner, 1, &KEY_V1)
+            .unwrap()
+            .generation;
+        let second = kernel
+            .build_memory_identity_shadow(&owner, 1, &KEY_V1)
+            .unwrap()
+            .generation;
+        let target = kernel.owned_memory(&owner, MEMORY_EVIDENCE_TYPE).unwrap()[0].koid;
+        let mut fixture = WriteBatch::new();
+        // Keep current-generation metadata valid but omit its registry row to exercise legacy recovery.
+        fixture.del(encode_owner_generation_key(&scope, second));
+        let unrelated = posting_keys(first, other_scope, target);
+        for key in &unrelated {
+            fixture.put(key.clone(), Vec::new());
+        }
+        let mut target_keys = Vec::new();
+        for generation in [first, second] {
+            for id in 0u128..300 {
+                target_keys.extend(posting_keys(generation, scope, KOID(id.to_be_bytes())));
+            }
+        }
+        // The exact scoped prefix proves ownership even if a posting key's suffix is corrupt.
+        let mut malformed_row = posting_keys(first, scope, KOID(300u128.to_be_bytes()))[0].clone();
+        malformed_row.push(0xFF);
+        target_keys.push(malformed_row);
+        for key in &target_keys {
+            fixture.put(key.clone(), Vec::new());
+        }
+        // A corrupt historical forward contribution raises mx/ through the real erase entry point.
+        let record = kernel
+            .owned_memory(&owner, MEMORY_EVIDENCE_TYPE)
+            .unwrap()
+            .remove(0);
+        let identity = text_value(&record.extensions, KEY).unwrap();
+        let reverse = encode_reverse_key(first, &target);
+        fixture.del(reverse);
+        fixture.put(
+            encode_identity_key(
+                identity_prefix_for(MemoryRecordClass::Evidence),
+                first,
+                &scope,
+                identity,
+            ),
+            vec![0xFF],
+        );
+        engine.write_batch(&fixture).unwrap();
+        kernel
+            .forget(&owner, &target, ForgetMode::Erase, None, None)
+            .unwrap();
+
+        let marker = encode_cleanup_pending_key(&scope);
+        let registered = encode_owner_generation_key(&scope, first);
+        assert!(engine.get(&marker).unwrap().is_some());
+        engine.fail_entity_page.store(true, Ordering::SeqCst);
+        engine.watch.store(true, Ordering::SeqCst);
+        let err = kernel
+            .reconcile_memory_identity_cleanup(&owner)
+            .unwrap_err();
+        assert!(
+            matches!(err, KError::Store(message) if message == "injected entity cleanup failure")
+        );
+        assert!(engine.posting_batches.load(Ordering::SeqCst) > 0);
+        assert!(engine.get(&marker).unwrap().is_some());
+        assert!(engine.get(&registered).unwrap().is_some());
+        assert!(engine.get(&target_keys[1]).unwrap().is_some());
+
+        let saved = engine.get(&marker).unwrap().unwrap();
+        let mut malformed = ScopedCleanupCursor::decode(&saved).unwrap();
+        malformed.after.push(0xFF);
+        let malformed = malformed.encode().unwrap();
+        let mut fixture = WriteBatch::new();
+        fixture.put(marker.clone(), malformed.clone());
+        engine.write_batch(&fixture).unwrap();
+        assert!(matches!(
+            kernel.reconcile_memory_identity_cleanup(&owner),
+            Err(KError::Codec(_))
+        ));
+        assert_eq!(engine.get(&marker).unwrap(), Some(malformed));
+        assert!(engine.get(&registered).unwrap().is_some());
+        assert!(engine.get(&target_keys[1]).unwrap().is_some());
+        let mut fixture = WriteBatch::new();
+        fixture.put(marker.clone(), saved);
+        engine.write_batch(&fixture).unwrap();
+
+        drop(kernel);
+        let kernel = open();
+        let other = Subject::new("other");
+        for (writer, event) in [(&owner, "between-pages"), (&other, "other-owner")] {
+            let append = kernel
+                .append_memory_evidence(writer.clone(), event, vec![rec("s1", event, "keep")])
+                .unwrap();
+            assert_eq!(append.inserted, 1);
+        }
+        let current = kernel.owned_memory(&owner, MEMORY_EVIDENCE_TYPE).unwrap();
+        assert_eq!(current.len(), 1);
+        let canonical = &current[0];
+        let identity = text_value(&canonical.extensions, KEY).unwrap();
+        let lookup = kernel
+            .lookup_memory_identity_with_fallback(
+                &owner,
+                MemoryRecordClass::Evidence,
+                identity,
+                1,
+                &KEY_V1,
+            )
+            .unwrap();
+        assert_eq!(lookup.koid, Some(canonical.koid));
+        assert!(lookup.fell_back);
+        assert!(engine
+            .get(&encode_reverse_key(second, &canonical.koid))
+            .unwrap()
+            .is_none());
+
+        assert!(kernel.reconcile_memory_identity_cleanup(&owner).unwrap());
+        assert!(!kernel.reconcile_memory_identity_cleanup(&owner).unwrap());
+        for key in target_keys {
+            assert!(engine.get(&key).unwrap().is_none());
+        }
+        for key in unrelated {
+            assert!(engine.get(&key).unwrap().is_some());
+        }
+        assert!(engine.get(&registered).unwrap().is_none());
     }
 
     #[test]
