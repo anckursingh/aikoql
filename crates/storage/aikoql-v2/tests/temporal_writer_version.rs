@@ -55,6 +55,9 @@ fn posting_replication_and_snapshot_keep_the_writer_fence() {
         leader.put(key, b"value").unwrap();
     }
 
+    // Send retained frames after flush has removed them from the active WAL.
+    leader.flush().unwrap();
+    assert_eq!(version(&leader_path), 2);
     for frame in leader.log_since(0, 4).unwrap() {
         let bytes = encode_frame(frame.seq, &frame.ops).unwrap();
         let wanted = if frame.seq == 1 { 1 } else { 2 };
@@ -89,8 +92,7 @@ fn posting_replication_and_snapshot_keep_the_writer_fence() {
         Some(b"value".as_slice())
     );
 
-    // Both flush and compaction publish a new CURRENT.
-    leader.flush().unwrap();
+    // Compaction publishes another CURRENT after the posting is deleted.
     leader.write(&[Op::Delete(b"mp/posting".to_vec())]).unwrap();
     leader.flush().unwrap();
     leader.compact().unwrap();
