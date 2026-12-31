@@ -349,3 +349,77 @@ fn r07_checkpoint_reads_one_key_and_rejects_stale_writes() {
     let list = m.tool("agent_memory", json!({"subject": "admin"}));
     assert_eq!(list["count"], 0, "{list}");
 }
+
+#[test]
+fn r08_compact_recall_keeps_both_conflicting_sources_under_duplicate_pressure() {
+    let mut m = Mcp::serve("compact-duplicate-pressure", &[]);
+    let seed = |m: &mut Mcp, workstream: &str, body: &str, source: &str| {
+        let saved = m.tool(
+            "observe",
+            json!({"subject": "admin", "type_name": "note", "properties": {
+                "body": body, "workstream": workstream
+            }, "evidence": [{"source_artifact": source, "method": "human_provided"}]}),
+        );
+        saved["koid"]
+            .as_str()
+            .expect("observe succeeded")
+            .to_owned()
+    };
+    let padding = "Archive intake metadata only. Verified staging checks were attached to the original ticket. ".repeat(4);
+    let first = seed(
+        &mut m,
+        "routing",
+        &format!("{padding}\nApproved East sign-off: failover code flint-17."),
+        "east-decision.md",
+    );
+    let second = seed(
+        &mut m,
+        "routing",
+        &format!("{padding}\nApproved West sign-off: failover code chalk-21."),
+        "west-decision.md",
+    );
+    // These records all match the request more closely than either short decision.
+    let boilerplate = "Checklist for the current approved failover code and competing sign-offs. This placeholder records no decision.";
+    let duplicate_ids: Vec<_> = (0..10)
+        .map(|index| {
+            seed(
+                &mut m,
+                "routing",
+                boilerplate,
+                &format!("checklist-{index}.md"),
+            )
+        })
+        .collect();
+    let outside = seed(&mut m, "other", boilerplate, "other-workstream.md");
+    let result = m.recall(json!({
+        "query": "current approved failover code and competing sign-offs",
+        "format": "compact", "workstream": "routing", "fusion": "text",
+        "k": 4, "max_tokens": 768
+    }));
+    assert!(result["tokens_used"].as_u64().unwrap() <= 768, "{result}");
+    assert!(items(&result).len() <= 4, "{result}");
+    for (id, value, source) in [
+        (first, "flint-17", "east-decision.md"),
+        (second, "chalk-21", "west-decision.md"),
+    ] {
+        let snippet = find(&result, &id).unwrap_or_else(|| panic!("missing {source}: {result}"))
+            ["snippet"]
+            .as_str()
+            .unwrap();
+        assert!(
+            snippet.contains(value) && snippet.contains(source),
+            "{snippet}"
+        );
+        assert!(snippet.starts_with(result["fence"]["open"].as_str().unwrap()));
+        assert!(snippet.ends_with(result["fence"]["close"].as_str().unwrap()));
+    }
+    assert!(find(&result, &outside).is_none());
+    assert_eq!(
+        duplicate_ids
+            .iter()
+            .filter(|id| find(&result, id).is_some())
+            .count(),
+        2,
+        "distinct sources still backfill spare result slots: {result}"
+    );
+}
