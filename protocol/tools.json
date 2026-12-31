@@ -3,7 +3,7 @@
  "api_major": 1,
  "minimum_server_version": "0.5.2",
  "server_version": "0.5.2",
- "digest": "sha256:d016e538699d6491b552068835c2068abdaa4a59799ea5de6e6a73e005f2fe55",
+ "digest": "sha256:b435d56b39a86f57c48098a7a013a43442c6336ef4652be8baecaae59adc7ba7",
  "tools": [
   {
    "name": "abi_version",
@@ -66,13 +66,22 @@
   },
   {
    "name": "agent_memory",
-   "description": "Store or retrieve agent memories with TTL. Write: key + value. Read: no key. agent_id defaults to the caller; over TCP it is always the token's agent. (MRFC-0040)",
+   "description": "Store or retrieve agent memories with TTL. Write: key + value. Read: no key. agent_id defaults to the caller; network identity is assigned by the token. Pass revision to read one versioned workflow checkpoint. Write checkpoints with expected_version (0 to create). (MRFC-0040)",
    "inputSchema": {
     "properties": {
      "agent_id": {
       "type": "string"
      },
+     "expected_version": {
+      "description": "Required for checkpoint writes; 0 creates or replaces an expired checkpoint",
+      "minimum": 0,
+      "type": "integer"
+     },
      "key": {
+      "type": "string"
+     },
+     "revision": {
+      "description": "Pin the checkpoint to a source revision; with key, selects checkpoint mode",
       "type": "string"
      },
      "ttl": {
@@ -2204,6 +2213,10 @@
        "reference"
       ],
       "type": "string"
+     },
+     "workstream": {
+      "description": "Exact workstream label for scoped recall",
+      "type": "string"
      }
     },
     "required": [
@@ -2252,6 +2265,10 @@
        "project",
        "reference"
       ],
+      "type": "string"
+     },
+     "workstream": {
+      "description": "Exact workstream label for scoped recall",
       "type": "string"
      }
     },
@@ -3000,6 +3017,14 @@
    "description": "Hybrid text + semantic recall with status, memory_type, authority, trust, provenance, conflicts (fits max_tokens). Untrusted content is nonce-fenced.",
    "inputSchema": {
     "properties": {
+     "format": {
+      "description": "Compact returns short relevant excerpts and source versions within the budget",
+      "enum": [
+       "full",
+       "compact"
+      ],
+      "type": "string"
+     },
      "fusion": {
       "description": "Default: vector if embedded else text; rrf adds keywords",
       "enum": [
@@ -3046,6 +3071,10 @@
      "wait_for_freshness_ms": {
       "description": "Freshness wait ms (default 1000)",
       "type": "integer"
+     },
+     "workstream": {
+      "description": "Exact stored workstream label, within the caller’s existing access",
+      "type": "string"
      }
     },
     "required": [
