@@ -1007,6 +1007,7 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
         (None, false) => k.find_similar(q),
     }
     .map_err(|e| e.to_string())?;
+    let candidate_limit_reached = compact && hits.len() >= candidate_limit;
     let trust_want = args.get("trust").and_then(J::as_str);
     let eligible = |h: &crate::ScoredKO| {
         let ko = &h.ko;
@@ -1088,6 +1089,9 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
             .expect("recall envelope")
             .remove("query");
         envelope["format"] = json!("compact");
+        if candidate_limit_reached {
+            envelope["candidate_limit_reached"] = json!(true);
+        }
         // Diagnostics belong to full recall. They can otherwise consume a small evidence budget.
         envelope
             .as_object_mut()
@@ -1201,7 +1205,7 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
         crate::observability::record_recall(crate::observability::RecallOutcome::Conflict);
     }
     envelope["items"] = json!(items);
-    envelope["truncated"] = json!(truncated);
+    envelope["truncated"] = json!(truncated || candidate_limit_reached);
     envelope["tokens_used"] = json!(used);
     Ok(envelope)
 }
@@ -1274,19 +1278,46 @@ fn compact_recall_item(
     let body = aikoql_ingestion::redact_text(&body);
     let mut best = String::new();
     let mut best_score = 0;
-    for sentence in body.split_inclusive(['\n', '.', '!', '?']) {
-        let words: Vec<_> = sentence.split_whitespace().collect();
-        for start in (0..words.len()).step_by(8) {
-            let window = words[start..(start + 16).min(words.len())].join(" ");
-            let excerpt: String = window.chars().take(105).collect();
-            let score = aikoql_kernel::knowledge::scoring::tokenize(&excerpt)
-                .intersection(query_words)
-                .count();
-            if best.is_empty() || score > best_score {
-                best = excerpt;
-                best_score = score;
+    for line in body.lines() {
+        let words: Vec<_> = line.split_whitespace().collect();
+        for sentence in words.split_inclusive(|word| word.ends_with(['.', '!', '?'])) {
+            let mut start = 0;
+            while start < sentence.len() {
+                let mut excerpt = String::new();
+                let mut used = 0;
+                let mut words_used = 0;
+                for word in sentence[start..].iter().take(16) {
+                    let separator = usize::from(!excerpt.is_empty());
+                    let size = word.chars().count();
+                    if used + separator + size > 105 {
+                        break;
+                    }
+                    if separator != 0 {
+                        excerpt.push(' ');
+                    }
+                    excerpt.push_str(word);
+                    used += separator + size;
+                    words_used += 1;
+                }
+                start += (words_used / 2).max(1);
+                if excerpt.is_empty() {
+                    continue;
+                }
+                let score = aikoql_kernel::knowledge::scoring::tokenize(&excerpt)
+                    .intersection(query_words)
+                    .count();
+                if best.is_empty() || score > best_score {
+                    best = excerpt;
+                    best_score = score;
+                }
             }
         }
+    }
+    if !best.split_whitespace().eq(body.split_whitespace()) {
+        if !best.is_empty() {
+            best.push(' ');
+        }
+        best.push('…');
     }
     if let Some(evidence) = ko.evidence().first() {
         let source = aikoql_ingestion::redact_text(&evidence.source_artifact);

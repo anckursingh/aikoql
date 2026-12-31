@@ -42,6 +42,7 @@ impl Mcp {
             .arg(&db)
             // no embedding model: recall must answer text-only
             .env("HOME", db.with_extension("home"))
+            .env("AIKOQL_MEMORY_DIR", db.join("test-memory"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -458,18 +459,51 @@ fn r09_compact_recall_preserves_complete_technical_values() {
         assert!(snippet.ends_with(response["fence"]["close"].as_str().unwrap()));
         assert_eq!(item["version"], 1);
     }
-    let long_value = format!("artifact-{}.toml", "界".repeat(115));
-    let koid = m.note(&format!(
-        "Approved technical value is {long_value}. Recovery procedure follows."
-    ));
-    let response = m.recall(
-        json!({"query": "approved technical value", "format": "compact", "max_tokens": 384}),
-    );
-    let snippet = find(&response, &koid).unwrap()["snippet"].as_str().unwrap();
+    let long_value = "0123456789abcdef".repeat(8);
+    let record = m.tool("remember", json!({
+        "subject": "admin", "type_name": "note", "properties": {
+            "workstream": "oversized-value",
+            "body": format!("Approved technical value is {long_value}. Recovery procedure follows."),
+        }
+    }));
+    let koid = record["koid"].as_str().unwrap();
+    let response = m.recall(json!({
+        "query": "approved technical value", "format": "compact",
+        "workstream": "oversized-value", "k": 1, "max_tokens": 384
+    }));
+    let snippet = find(&response, koid).unwrap()["snippet"].as_str().unwrap();
     assert!(
-        snippet.contains('…') && !snippet.contains("artifact-"),
+        snippet.contains('…') && !snippet.contains("0123456789abcdef"),
         "{response}"
     );
+    let updated = m.tool(
+        "remember",
+        json!({
+            "subject": "admin", "type_name": "note", "koid": koid, "expected_version": 1,
+            "properties": {"body": "The artifact reference was replaced."}
+        }),
+    );
+    assert_eq!(updated["version"], 2, "{updated}");
+    let cited = find(&response, koid).unwrap();
+    let exact = m.tool(
+        "get",
+        json!({"subject": "admin", "koid": koid, "version": cited["version"]}),
+    );
+    assert_eq!(exact["version"], 1, "{exact}");
+    assert!(
+        exact["properties"]["body"]
+            .as_str()
+            .unwrap()
+            .contains(&long_value),
+        "{exact}"
+    );
+    let body = exact["properties"]["body"].as_str().unwrap();
+    assert!(body.starts_with(
+        exact["fence"]["open"]
+            .as_str()
+            .expect("untrusted exact read is fenced")
+    ));
+    assert!(body.ends_with(exact["fence"]["close"].as_str().unwrap()));
 }
 
 #[test]
@@ -565,7 +599,7 @@ fn r11_coding_profiles_list_and_run_their_tools() {
             assert_eq!(fetched["version"], moved["version"], "{fetched}");
             let checkpoint = m.tool(
                 "agent_memory",
-                json!({"workstream":"release", "key":"position",
+                json!({"key":"position",
                     "revision":"abc", "expected_version":0, "value":"backup complete", "ttl":60
                 }),
             );

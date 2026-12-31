@@ -592,6 +592,9 @@ fn memory_body(raw: &str) -> String {
         .unwrap_or_else(|| raw.trim().to_string())
 }
 
+// Named writes share a Markdown index and must keep the database commit and file update ordered.
+pub(crate) static MEMORY_WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Upsert the memory into the knowledge base: a new KO, a new version when
 /// something changed, nothing when it did not. A new memory is private
 /// unless a scope is given; an existing one keeps its scope. AG-33: the
@@ -604,20 +607,18 @@ fn mirror(
     description: &str,
     content: &str,
     mtype: &str,
-    scope: Option<&str>,
+    existing: Option<&crate::KnowledgeObject>,
     trust: Option<&str>,
 ) -> Result<J, String> {
-    let existing = memory_ko(k, args, name)?;
     let trust = trust
         .map(str::to_string)
         .filter(|t| !t.is_empty())
-        .or_else(|| existing.as_ref().map(|ko| ko.trust_class().to_string()))
+        .or_else(|| existing.map(|ko| ko.trust_class().to_string()))
         .unwrap_or_else(|| "undeclared".into());
-    let scope = scope
+    let scope = scope_arg(args)?
         .map(String::from)
         .or_else(|| {
             existing
-                .as_ref()
                 .map(|ko| text_prop(ko, "scope"))
                 .filter(|s| !s.is_empty())
         })
@@ -634,7 +635,7 @@ fn mirror(
         "memory_type": mtype, "scope": scope, "session": session});
     let workstream = workstream_arg(args)?
         .map(str::to_owned)
-        .or_else(|| existing.as_ref().map(|ko| text_prop(ko, "workstream")))
+        .or_else(|| existing.map(|ko| text_prop(ko, "workstream")))
         .filter(|name| !name.is_empty());
     if let Some(name) = workstream {
         props["workstream"] = json!(name);
@@ -646,7 +647,7 @@ fn mirror(
         .as_ref()
         .map(|e| entity_graph::model_key(&e.model_id()));
     let mut req = args.clone();
-    if let Some(ko) = &existing {
+    if let Some(ko) = existing {
         let same = [
             "description",
             "content",
@@ -662,6 +663,17 @@ fn mirror(
                 ko.properties.get(entity_graph::ENTITIES_MODEL) == Some(&Value::Int(m))
             });
         if same {
+            let current = k
+                .get(subject_of(args), &ko.koid)
+                .map_err(|e| e.to_string())?;
+            if current.version != ko.version {
+                return Err(aikoql_kernel::KError::VersionConflict {
+                    koid: ko.koid,
+                    expected: ko.version,
+                    found: current.version,
+                }
+                .to_string());
+            }
             return Ok(json!({
                 "koid": ko.koid.to_hex(), "version": ko.version, "scope": scope,
                 "trust": trust,
@@ -980,6 +992,17 @@ pub(crate) fn tool_memory_store(k: &Kernel, args: &J) -> Result<J, String> {
         .get("type")
         .and_then(|v| v.as_str())
         .unwrap_or("project");
+    let dir = memory_dir_for(args)?;
+    let _guard = MEMORY_WRITES.lock().map_err(|e| e.to_string())?;
+    let existing = memory_ko(k, args, name)?;
+    if let (Some(ko), Some(workstream)) = (&existing, workstream_arg(args)?) {
+        let current = text_prop(ko, "workstream");
+        if !current.is_empty() && current != workstream {
+            return Err(
+                "memory belongs to another workstream; use memory_update to move it".into(),
+            );
+        }
+    }
     // the knowledge base first: a file never claims a memory it does not hold
     let ko = mirror(
         k,
@@ -988,11 +1011,10 @@ pub(crate) fn tool_memory_store(k: &Kernel, args: &J) -> Result<J, String> {
         description,
         content,
         mtype,
-        scope_arg(args)?,
+        existing.as_ref(),
         args.get("trust").and_then(|v| v.as_str()),
     )?;
     let trust = ko["trust"].as_str().unwrap_or("undeclared");
-    let dir = memory_dir_for(args)?;
     let filepath = write_memory_file(&dir, name, description, mtype, content, trust)?;
     Ok(json!({
         "stored": true,
@@ -1010,6 +1032,7 @@ pub(crate) fn tool_memory_store(k: &Kernel, args: &J) -> Result<J, String> {
 pub(crate) fn tool_memory_update(k: &Kernel, args: &J) -> Result<J, String> {
     let name = slug(args)?;
     let dir = memory_dir_for(args)?;
+    let _guard = MEMORY_WRITES.lock().map_err(|e| e.to_string())?;
     let existing = memory_ko(k, args, name)?;
     update_from_snapshot(k, args, name, &dir, existing.as_ref())
 }
@@ -1069,7 +1092,7 @@ fn update_from_snapshot(
         &desc,
         &content,
         &mtype,
-        scope_arg(args)?,
+        existing,
         cur_trust.as_deref(),
     )?;
     let trust = ko["trust"].as_str().unwrap_or("undeclared");
@@ -1088,6 +1111,7 @@ fn update_from_snapshot(
 pub(crate) fn tool_memory_delete(k: &Kernel, args: &J) -> Result<J, String> {
     let name = slug(args)?;
     let dir = memory_dir_for(args)?;
+    let _guard = MEMORY_WRITES.lock().map_err(|e| e.to_string())?;
     let filename = format!("{}.md", name);
     let filepath = std::path::PathBuf::from(&dir).join(&filename);
     let ko = memory_ko(k, args, name)?;
@@ -1156,6 +1180,7 @@ pub(crate) fn remove_memory_file(dir: &str, name: &str) -> Result<String, String
 /// whose memory is unchanged adds nothing, a changed one a new version.
 /// Returns how many memories were created or updated.
 pub(crate) fn import_memory_dir(k: &Kernel, dir: &str) -> Result<usize, String> {
+    let _guard = MEMORY_WRITES.lock().map_err(|e| e.to_string())?;
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Ok(0); // no directory yet: nothing to import
     };
@@ -1178,7 +1203,7 @@ pub(crate) fn import_memory_dir(k: &Kernel, dir: &str) -> Result<usize, String> 
         } else {
             mtype
         };
-        let before = memory_ko(k, &args, &name)?.map(|ko| ko.version);
+        let existing = memory_ko(k, &args, &name)?;
         let after = mirror(
             k,
             &args,
@@ -1186,14 +1211,14 @@ pub(crate) fn import_memory_dir(k: &Kernel, dir: &str) -> Result<usize, String> 
             &desc,
             &memory_body(&raw),
             &mtype,
-            None,
+            existing.as_ref(),
             if trust.is_empty() {
                 None
             } else {
                 Some(trust.as_str())
             },
         )?;
-        if before != after["version"].as_u64() {
+        if existing.as_ref().map(|ko| ko.version) != after["version"].as_u64() {
             changed += 1;
         }
     }
@@ -1284,7 +1309,7 @@ mod tests {
             stale.join().unwrap()
         });
         let error = stale_result.unwrap_err();
-        assert!(error.to_lowercase().contains("version conflict"), "{error}");
+        assert!(error.starts_with("VERSION_CONFLICT:"), "{error}");
         let head = memory_ko(&k, &initial, name).unwrap().unwrap();
         assert_eq!(head.version, 2);
         assert_eq!(text_prop(&head, "content"), "revised runbook");

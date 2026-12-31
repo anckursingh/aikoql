@@ -471,7 +471,14 @@ fn main() {
     // PRR-3: local model store override (default ~/.aikoql/models).
     // AG-01: once per process (serve runs once)
     crate::tool_registry::CORE_PROFILE.get_or_init(|| cfg.tool_profile == "core");
-    crate::tool_registry::CODE_PROFILE.get_or_init(|| cfg.tool_profile == "code");
+    let coding_tools = match cfg.tool_profile.as_str() {
+        "code" => Some(crate::tool_registry::CODE_TOOLS),
+        "code-memory" => Some(crate::tool_registry::CODE_MEMORY_TOOLS),
+        _ => None,
+    };
+    if let Some(tools) = coding_tools {
+        crate::tool_registry::CODING_TOOLS.get_or_init(|| tools);
+    }
     crate::tools::ingestion::INGEST_POLICY.get_or_init(|| cfg.ingestion_policy.clone());
     crate::sources::install(&cfg.sources);
     crate::metric_query::install(cfg.metric_limits.clone());

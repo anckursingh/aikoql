@@ -3,7 +3,7 @@
  "api_major": 1,
  "minimum_server_version": "0.5.2",
  "server_version": "0.5.2",
- "digest": "sha256:b435d56b39a86f57c48098a7a013a43442c6336ef4652be8baecaae59adc7ba7",
+ "digest": "sha256:5995e81e76b3014bdbd9d55ad948a1fbbd33b6799eddef7a3fd76742ab39335c",
  "tools": [
   {
    "name": "abi_version",
@@ -1743,7 +1743,7 @@
   },
   {
    "name": "get",
-   "description": "Fetch a knowledge object by KOID.",
+   "description": "Fetch a knowledge object by KOID. Pass version to retrieve the exact cited version.",
    "inputSchema": {
     "properties": {
      "koid": {
@@ -1753,6 +1753,10 @@
      "subject": {
       "description": "calling principal (default: mcp-agent)",
       "type": "string"
+     },
+     "version": {
+      "minimum": 1,
+      "type": "integer"
      }
     },
     "required": [
@@ -2215,7 +2219,7 @@
       "type": "string"
      },
      "workstream": {
-      "description": "Exact workstream label for scoped recall",
+      "description": "Workstream label for scoped recall. Memory names are unique per owner within a tenant",
       "type": "string"
      }
     },
@@ -2268,7 +2272,7 @@
       "type": "string"
      },
      "workstream": {
-      "description": "Exact workstream label for scoped recall",
+      "description": "Workstream label for scoped recall. Memory names are unique per owner within a tenant",
       "type": "string"
      }
     },
@@ -3018,7 +3022,7 @@
    "inputSchema": {
     "properties": {
      "format": {
-      "description": "Compact returns short relevant excerpts and source versions within the budget",
+      "description": "Compact adds … when the excerpt omits text. Use get with koid and version for the cited record. candidate_limit_reached is present when the search filled its candidate pool",
       "enum": [
        "full",
        "compact"

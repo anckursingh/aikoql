@@ -127,15 +127,27 @@ adds keyword matching for exact identifiers.
 
 **Compact recall for recurring work**. Set `format: "compact"` and a small
 `max_tokens` (minimum 128) to get query-matching excerpts with KOID,
-version, trust, and any conflict or source references. Set `workstream`
-to an exact label previously saved with `memory_store` or `memory_update`
-to limit candidates inside your authorized scope. Scoped compact recall
-uses a bounded candidate pool and prefers distinct records. Exact copies
-with different citations can fill spare slots. Check `truncated` before
-treating missing evidence as absent. The budget estimates the inner response, before MCP framing and client context overhead. Use full recall or retrieve a cited version when you
-need more context. When a historical decision or required citation is
-missing, retry with a narrower question or a larger `k` and token budget
-before concluding that no evidence exists.
+version, trust, and any conflict or source references. An ellipsis marks
+omitted text. Use `get {"koid": "...", "version": 1}` to read the exact
+authorized version before relying on an incomplete technical value.
+The versioned read fences untrusted text in the returned object.
+
+Set `workstream` to an exact label previously saved with `memory_store`
+or `memory_update` to limit candidates inside your authorized scope.
+Memory names are unique per owner within a tenant. Use different names
+for different workstreams or call `memory_update` to move a memory
+explicitly. An omitted workstream keeps the existing label. If a
+concurrent write returns a version conflict, reread the current memory
+before retrying a partial update.
+
+Scoped compact recall uses a bounded candidate pool and prefers distinct
+records. Exact copies with different citations can fill spare slots.
+`candidate_limit_reached: true` means the candidate pool filled before
+eligibility filtering. Compact responses omit the field otherwise.
+Check `truncated` before treating missing evidence as absent. The budget
+estimates the inner response before MCP framing and client context overhead.
+When a historical decision or required citation is missing, narrow the
+query or use a larger `k` and token budget.
 
 **Resume from a small checkpoint**. With the same authenticated project
 and agent, use `agent_memory` with a workflow key and source revision.
@@ -164,6 +176,13 @@ content from untrusted classes in a fence (`⟦untrusted <nonce>⟧ …
 cannot be mistaken for yours. The injection corpus
 (`crates/services/api/mcp/tests/injection_corpus.rs`) keeps zero
 untrusted text outside its fence.
+
+**Coding-agent memory tools**. Start the server with
+`--tool-profile code-memory` or `AIKOQL_TOOL_PROFILE=code-memory` to
+advertise `compile_context`, `recall`, `agent_memory`, `memory_store`,
+`memory_update`, `get`, and `health`. The `code` profile retains its
+four tools. Both profiles affect discovery and use the server's usual
+authorization rules.
 
 **A smaller tool surface**: `serve --tool-profile core` lists 13 tools
 (session_init, remember, get, find_similar, relate, traverse, forget,

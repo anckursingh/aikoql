@@ -419,6 +419,15 @@ pub(crate) fn tool_forget_at(k: &Kernel, args: &J, db_path: Option<&str>) -> Res
         other => return Err(format!("invalid forget mode: {}", other)),
     };
     let koid = koid_of(args)?;
+    let _memory_write = if matches!(mode, ForgetMode::Erase) {
+        Some(
+            crate::tools::memory::MEMORY_WRITES
+                .lock()
+                .map_err(|e| e.to_string())?,
+        )
+    } else {
+        None
+    };
     // AK-7: an erased memory's file goes with it (read first: the record is gone after the erase); the directory is the
     // record's tenant's, not the caller's (an untenanted admin erasing a tenant's memory)
     let memory_file = match mode {
@@ -959,10 +968,43 @@ pub(crate) fn tool_resolve_conflict_by_authority(k: &Kernel, args: &J) -> Result
 }
 
 pub(crate) fn tool_get(k: &Kernel, args: &J) -> Result<J, String> {
-    let ko = k
-        .get(subject_of(args), &koid_of(args)?)
-        .map_err(|e| e.to_string())?;
-    Ok(ko_json(&ko))
+    let subject = subject_of(args);
+    let koid = koid_of(args)?;
+    let version = args
+        .get("version")
+        .map(|value| {
+            value
+                .as_u64()
+                .filter(|v| *v > 0)
+                .ok_or("version must be a positive integer")
+        })
+        .transpose()?;
+    let mut ko = k.get(subject.clone(), &koid).map_err(|e| e.to_string())?;
+    if let Some(version) = version.filter(|version| *version != ko.version) {
+        ko = k
+            .history(subject, &koid)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find_map(|(_, record)| (record.version == version).then_some(record))
+            .ok_or_else(|| format!("version {version} not found for {koid}"))?;
+    }
+    if version.is_some() && !crate::tools::memory::in_this_session(&ko, args) {
+        return Err(format!("version {} not found for {koid}", ko.version));
+    }
+    let mut result = ko_json(&ko);
+    if version.is_some() {
+        let fence = trust_is_untrusted(ko.trust_class()).then(Fence::new);
+        for field in ["properties", "extensions", "semantic"] {
+            mask_credentials(&mut result[field]);
+            if let Some(fence) = &fence {
+                fence_text_values(&mut result[field], fence);
+            }
+        }
+        if let Some(fence) = fence {
+            result["fence"] = fence.json();
+        }
+    }
+    Ok(result)
 }
 
 /// Dogfood (EI ingest, 2026-09-29): the adapter's external-id lookup ran a
@@ -1099,7 +1141,7 @@ fn find_experience_evidence(k: &Kernel, args: &J, task: &str, limit: usize) -> R
             ko.properties.get(key).map(value_to_json).map(|mut value| {
                 mask_credentials(&mut value);
                 if trust_is_untrusted(ko.trust_class()) {
-                    fence_experience_text(&mut value, &fence);
+                    fence_text_values(&mut value, &fence);
                 }
                 value
             })
@@ -1121,7 +1163,7 @@ fn find_experience_evidence(k: &Kernel, args: &J, task: &str, limit: usize) -> R
                 for item in items {
                     for field in ["source_artifact", "location", "revision"] {
                         if let Some(value) = item.get_mut(field) {
-                            fence_experience_text(value, &fence);
+                            fence_text_values(value, &fence);
                         }
                     }
                 }
@@ -1132,12 +1174,15 @@ fn find_experience_evidence(k: &Kernel, args: &J, task: &str, limit: usize) -> R
     Ok(json!({"task": task, "mode": "evidence", "matches": rows, "fence": fence.json()}))
 }
 
-fn fence_experience_text(value: &mut J, fence: &Fence) {
+fn fence_text_values(value: &mut J, fence: &Fence) {
     match value {
         J::String(text) => *text = fence.wrap(text),
         J::Array(items) => items
             .iter_mut()
-            .for_each(|item| fence_experience_text(item, fence)),
+            .for_each(|item| fence_text_values(item, fence)),
+        J::Object(fields) => fields
+            .values_mut()
+            .for_each(|field| fence_text_values(field, fence)),
         _ => {}
     }
 }
@@ -1285,14 +1330,14 @@ fn memory_passage_json(ko: &KnowledgeObject, fence: &Fence) -> J {
     );
     for key in ["content", "event_id", "entities"] {
         if let Some(value) = row.get_mut(key) {
-            fence_experience_text(value, fence);
+            fence_text_values(value, fence);
         }
     }
     if let Some(items) = row.get_mut("evidence").and_then(J::as_array_mut) {
         for item in items {
             for key in ["source_artifact", "location", "revision"] {
                 if let Some(value) = item.get_mut(key) {
-                    fence_experience_text(value, fence);
+                    fence_text_values(value, fence);
                 }
             }
         }
@@ -1318,7 +1363,7 @@ pub(crate) fn tool_search_memory_evidence(k: &Kernel, args: &J) -> Result<J, Str
         .map(|hit| {
             let mut source = json!(hit.source_id);
             mask_credentials(&mut source);
-            fence_experience_text(&mut source, &fence);
+            fence_text_values(&mut source, &fence);
             let passages: Vec<_> = hit
                 .passages
                 .iter()
@@ -1344,7 +1389,7 @@ pub(crate) fn tool_walk_memory_context(k: &Kernel, args: &J) -> Result<J, String
     let nodes:Vec<_>=result.nodes.into_iter().map(|node| {
         let mut entities=json!(node.shared_entities);
         mask_credentials(&mut entities);
-        fence_experience_text(&mut entities,&fence);
+        fence_text_values(&mut entities,&fence);
         json!({"evidence":memory_passage_json(&node.evidence,&fence),"source_key":node.source_key,"parent_koid":node.parent_koid.map(|id|id.to_hex()),"relation":node.relation,"hop":node.hop,"shared_entities":entities})
     }).collect();
     Ok(json!({"nodes":nodes,"fence":fence.json()}))
