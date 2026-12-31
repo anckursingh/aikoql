@@ -4104,6 +4104,188 @@ mod tests {
     }
 
     #[test]
+    fn configured_erase_atomically_removes_known_generation_postings() {
+        use super::super::postings_ops::stage_posting_put;
+        use std::sync::atomic::AtomicBool;
+
+        #[derive(Default)]
+        struct PostingEraseStore {
+            inner: MemoryEngine,
+            fail_posting_batch: AtomicBool,
+        }
+
+        impl StorageEngine for PostingEraseStore {
+            fn get(&self, key: &[u8]) -> KResult<Option<Vec<u8>>> {
+                self.inner.get(key)
+            }
+            fn scan(&self, prefix: &[u8]) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
+                self.inner.scan(prefix)
+            }
+            fn scan_page(
+                &self,
+                prefix: &[u8],
+                after: Option<&[u8]>,
+                limit: usize,
+            ) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
+                self.inner.scan_page(prefix, after, limit)
+            }
+            fn write_batch(&self, batch: &WriteBatch) -> KResult<()> {
+                if batch
+                    .dels
+                    .iter()
+                    .any(|key| key.starts_with(P_MEM_POSTING_REV))
+                    && self.fail_posting_batch.swap(false, Ordering::SeqCst)
+                {
+                    return Err(KError::Store("injected posting erase batch failure".into()));
+                }
+                self.inner.write_batch(batch)
+            }
+        }
+
+        let store = Arc::new(PostingEraseStore::default());
+        let kernel = Kernel::open(store.clone(), Arc::new(ManualClock::new(10_000)), 11)
+            .unwrap()
+            .with_memory_scope_key(MemoryScopeKeyConfig::new(1, KEY_V1).unwrap());
+        let owner = alice();
+        let other_owner = Subject::new("other");
+        let scope = OwnerScope::from_subject(&owner).derive_persisted(1, &KEY_V1);
+        let other_scope = OwnerScope::from_subject(&other_owner).derive_persisted(1, &KEY_V1);
+        kernel
+            .append_memory_evidence(
+                owner.clone(),
+                "erase-postings",
+                vec![rec("source", "ev", "target")],
+            )
+            .unwrap();
+        kernel
+            .append_memory_evidence(
+                other_owner.clone(),
+                "keep-postings",
+                vec![rec("source", "ev", "keep")],
+            )
+            .unwrap();
+        let target = kernel.owned_memory(&owner, MEMORY_EVIDENCE_TYPE).unwrap()[0].koid;
+        let live = kernel
+            .owned_memory(&other_owner, MEMORY_EVIDENCE_TYPE)
+            .unwrap()[0]
+            .koid;
+        let historical = kernel
+            .build_memory_identity_shadow(&owner, 1, &KEY_V1)
+            .unwrap()
+            .generation;
+        let corrupt = kernel
+            .build_memory_identity_shadow(&owner, 1, &KEY_V1)
+            .unwrap()
+            .generation;
+        let active = kernel
+            .build_memory_identity_shadow(&owner, 1, &KEY_V1)
+            .unwrap()
+            .generation;
+        let verified = kernel
+            .verify_memory_identity_shadow(&owner, 1, &KEY_V1)
+            .unwrap();
+        kernel
+            .promote_memory_identity_index(
+                &owner,
+                verified.generation,
+                verified.revision,
+                IndexPhase::Active,
+            )
+            .unwrap();
+
+        let mut fixture = WriteBatch::new();
+        for generation in [historical, active] {
+            stage_posting_put(
+                &mut fixture,
+                generation,
+                &scope,
+                "source",
+                1000,
+                &target,
+                &["Cedar"],
+            );
+        }
+        let known: Vec<_> = fixture.puts.iter().map(|(key, _)| key.clone()).collect();
+        let deferred = posting_keys(corrupt, scope, target);
+        for key in &deferred {
+            fixture.put(key.clone(), Vec::new());
+        }
+        let orphan = posting_keys(active, scope, target)[0].clone();
+        assert!(
+            !known.contains(&orphan),
+            "fixture needs a forward row not named by its locator"
+        );
+        fixture.put(orphan.clone(), Vec::new());
+
+        let mut control = WriteBatch::new();
+        stage_posting_put(
+            &mut control,
+            active,
+            &other_scope,
+            "source",
+            1000,
+            &live,
+            &["Cedar"],
+        );
+        let live_keys: Vec<_> = control.puts.iter().map(|(key, _)| key.clone()).collect();
+        fixture.puts.extend(control.puts);
+        let record = kernel
+            .owned_memory(&owner, MEMORY_EVIDENCE_TYPE)
+            .unwrap()
+            .remove(0);
+        let identity = text_value(&record.extensions, KEY).unwrap();
+        fixture.del(encode_reverse_key(historical, &target));
+        fixture.del(encode_identity_key(
+            identity_prefix_for(MemoryRecordClass::Evidence),
+            historical,
+            &scope,
+            identity,
+        ));
+        store.write_batch(&fixture).unwrap();
+
+        let head = kernel.journal_head().unwrap();
+        store.fail_posting_batch.store(true, Ordering::SeqCst);
+        let failed = kernel.forget(&owner, &target, ForgetMode::Erase, None, None);
+        assert!(
+            matches!(failed, Err(KError::Store(message)) if message == "injected posting erase batch failure")
+        );
+        assert_eq!(kernel.journal_head().unwrap(), head);
+        assert!(kernel.get(owner.clone(), &target).is_ok());
+        assert!(!kernel.has_pending_memory_erases().unwrap());
+        for key in &known {
+            assert!(store.get(key).unwrap().is_some());
+        }
+
+        kernel
+            .erase_many(owner.clone(), &[target])
+            .remove(0)
+            .1
+            .unwrap();
+        assert!(kernel.get(owner, &target).is_err());
+        assert!(kernel.has_pending_memory_erases().unwrap());
+        for key in known {
+            assert!(
+                store.get(&key).unwrap().is_none(),
+                "known posting survived erase"
+            );
+        }
+        for key in deferred.iter().chain([&orphan]).chain(&live_keys) {
+            assert!(store.get(key).unwrap().is_some());
+        }
+
+        let result = kernel
+            .reconcile_unconfigured_memory_erases(EraseRecoveryBudget::default())
+            .unwrap();
+        assert_eq!(result.completed, 1);
+        for key in deferred.iter().chain([&orphan]) {
+            assert!(store.get(key).unwrap().is_none());
+        }
+        for key in live_keys {
+            assert!(store.get(&key).unwrap().is_some());
+        }
+    }
+
+    #[test]
     fn short_storage_pages_keep_recovery_rows_and_unselected_work_visible() {
         struct ShortPages(MemoryEngine);
 
