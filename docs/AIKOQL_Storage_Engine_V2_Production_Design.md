@@ -213,7 +213,8 @@ batch. The same rule covers replicated writes. If the fence cannot be
 published, the write fails before its posting frame is appended. Once
 published, the fence survives restart, compaction, snapshot and restore,
 including after all postings have been removed. Opening a version 1 store
-with existing raw posting rows upgrades its CURRENT before serving traffic.
+with reserved keys in its active WAL or referenced segments upgrades
+CURRENT before serving traffic, including keys shadowed by tombstones.
 
 Older binaries refuse CURRENT version 2. Upgrade followers before sending
 posting batches, which use WAL frame version 2. A native snapshot from a
