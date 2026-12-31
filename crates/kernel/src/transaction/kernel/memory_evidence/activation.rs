@@ -26,9 +26,13 @@ use super::identity_ops::{
     decode_forward_value, decode_reverse_value, identity_prefix_for, DeleteExpectation,
     IdentityMutationContext, ReverseContribution,
 };
+use super::postings::{
+    decode_entity_posting_key, decode_posting_reverse_key, decode_time_posting_key,
+    posting_scope_prefix, POSTING_PREFIXES, P_MEM_ENTITY, P_MEM_POSTING_REV, P_MEM_TIME,
+};
 use super::shadow::{
     decode_hex_32, encode_shadow_meta_key, encode_shadow_meta_value, read_shadow_meta,
-    truncate_utf8_bytes, ShadowIndexMeta, MAX_DIRTY_REASON_BYTES,
+    truncate_utf8_bytes, ShadowIndexMeta, MAX_DIRTY_REASON_BYTES, P_MEM_META,
 };
 use super::*;
 use crate::storage::store::WriteBatch;
@@ -40,9 +44,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// authoritative status until rebuilt/verified.
 const CLEANUP_PENDING_PREFIX: &[u8] = b"mx/";
 const OWNER_GEN_PREFIX: &[u8] = b"gn/";
-/// R13-03: Key-independent durable erase obligation written when `ForgetMode::Erase` runs
-/// without `memory_scope_key` configured (or with a mismatched key, R14-01) on a store that
-/// has derived `mm/` projections.
+/// R13-03: Durable obligation to sweep for derived rows when scoped erasure cannot
+/// establish completeness.
 const UNCONFIGURED_ERASE_PREFIX: &[u8] = b"mu/";
 /// R14-01: Store-level single-key activation binding (never stores raw key material).
 const ACTIVATION_BINDING_KEY: &[u8] = b"mbd/";
@@ -171,19 +174,25 @@ pub(super) fn stage_activation_binding(batch: &mut WriteBatch, key_version: u32,
         .push((ACTIVATION_BINDING_KEY.to_vec(), binding.encode()));
 }
 
-/// R17-01: Bounded check for whether the store contains any derived identity rows
-/// (`mr/`, `me/`, or `mb/`).
+/// R17-01: Bounded check for derived rows left by any key or generation.
 fn has_derived_rows(engine: &dyn StorageEngine) -> KResult<bool> {
     for prefix in [
         super::identity::P_MEM_REVERSE,
         super::identity::P_MEM_EVENT,
         super::identity::P_MEM_BATCH,
-    ] {
+    ]
+    .into_iter()
+    .chain(POSTING_PREFIXES)
+    {
         if !engine.scan_page(prefix, None, 1)?.is_empty() {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+fn has_projection_state(engine: &dyn StorageEngine) -> KResult<bool> {
+    Ok(!engine.scan_page(P_MEM_META, None, 1)?.is_empty() || has_derived_rows(engine)?)
 }
 
 /// R17-01: Stage a deduplicated durable `mu/<koid>` erase obligation in `batch`.
@@ -252,6 +261,9 @@ enum EraseRecoveryPhase {
     Reverse = 0,
     EvidenceForward = 1,
     ReceiptForward = 2,
+    PostingTime = 3,
+    PostingEntity = 4,
+    PostingReverse = 5,
 }
 
 impl EraseRecoveryPhase {
@@ -260,6 +272,9 @@ impl EraseRecoveryPhase {
             0 => Ok(Self::Reverse),
             1 => Ok(Self::EvidenceForward),
             2 => Ok(Self::ReceiptForward),
+            3 => Ok(Self::PostingTime),
+            4 => Ok(Self::PostingEntity),
+            5 => Ok(Self::PostingReverse),
             _ => Err(KError::Codec("invalid erase recovery phase byte".into())),
         }
     }
@@ -269,6 +284,9 @@ impl EraseRecoveryPhase {
             Self::Reverse => super::identity::P_MEM_REVERSE,
             Self::EvidenceForward => identity_prefix_for(MemoryRecordClass::Evidence),
             Self::ReceiptForward => identity_prefix_for(MemoryRecordClass::Receipt),
+            Self::PostingTime => P_MEM_TIME,
+            Self::PostingEntity => P_MEM_ENTITY,
+            Self::PostingReverse => P_MEM_POSTING_REV,
         }
     }
 
@@ -276,7 +294,10 @@ impl EraseRecoveryPhase {
         match self {
             Self::Reverse => Some(Self::EvidenceForward),
             Self::EvidenceForward => Some(Self::ReceiptForward),
-            Self::ReceiptForward => None,
+            Self::ReceiptForward => Some(Self::PostingTime),
+            Self::PostingTime => Some(Self::PostingEntity),
+            Self::PostingEntity => Some(Self::PostingReverse),
+            Self::PostingReverse => None,
         }
     }
 }
@@ -427,6 +448,12 @@ pub(crate) fn encode_unconfigured_erase_key(koid: &KOID) -> Vec<u8> {
     out.extend_from_slice(UNCONFIGURED_ERASE_PREFIX);
     out.extend_from_slice(&koid.0);
     out
+}
+
+fn decode_unconfigured_erase_key(key: &[u8]) -> KResult<[u8; 16]> {
+    key.strip_prefix(UNCONFIGURED_ERASE_PREFIX)
+        .and_then(|id| id.try_into().ok())
+        .ok_or_else(|| KError::Codec("malformed unconfigured erase obligation key".into()))
 }
 
 /// R13-02: Stage exactly one `mx/` cleanup-pending marker per scope in `batch`.
@@ -1319,10 +1346,8 @@ impl Kernel {
             // P0·3G / R11-01: Advance the store-wide opt-out watermark so every
             // Active projection falls back canonically until re-verified.
             stage_opt_out_watermark(batch, final_seq);
-            // R13-03: If any mm/ projection metadata exists on disk, record a durable
-            // key-independent mu/ erase obligation so unconfigured erases cannot silently
-            // abandon derived identity records.
-            if !engine.scan_page(b"mm/", None, 1)?.is_empty() {
+            // R13-03: Metadata can be absent while orphaned derived rows remain.
+            if has_projection_state(engine)? {
                 stage_mu_once(batch, &head.koid, final_seq);
             }
             return Ok(false);
@@ -1354,6 +1379,14 @@ impl Kernel {
             owner: head.security.owner.clone(),
         }
         .derive_persisted(cfg.key_version, cfg.key());
+        // Until postings have generation-local maintenance, derived rows can
+        // outlive their metadata or locator. Queue key-independent cleanup.
+        for family in POSTING_PREFIXES {
+            if !engine.scan_page(family, None, 1)?.is_empty() {
+                stage_mu_once(batch, &head.koid, final_seq);
+                break;
+            }
+        }
         let meta = match read_shadow_meta(engine, &scope) {
             Ok(m) => m,
             Err(_) => {
@@ -1366,9 +1399,8 @@ impl Kernel {
             }
         };
         if meta.generation == 0 {
-            // R14-01: Pre-binding store where mm/ metadata exists under another key/scope:
-            // record a durable mu/ obligation instead of silently returning Ok(false).
-            if !engine.scan_page(b"mm/", None, 1)?.is_empty() {
+            // R14-01: Other key scopes and metadata-less orphans need key-independent recovery.
+            if has_projection_state(engine)? {
                 stage_mu_once(batch, &head.koid, final_seq);
             }
             return Ok(false);
@@ -1496,8 +1528,7 @@ impl Kernel {
         Ok(false)
     }
 
-    /// R13-03: Count durable key-independent `mu/` erase obligations created by erases
-    /// performed without `memory_scope_key` configured (or with a mismatched key).
+    /// R13-03: Count durable key-independent `mu/` erase obligations.
     pub fn pending_memory_erase_obligations(&self) -> KResult<usize> {
         Ok(self.repo.engine().scan(UNCONFIGURED_ERASE_PREFIX)?.len())
     }
@@ -1513,11 +1544,11 @@ impl Kernel {
 
     /// R14-02: Bounded administrative recovery for key-independent `mu/` erase obligations.
     ///
-    /// Discovers and physically removes matching reverse (`mr/`) and forward (`me/`/`mb/`)
-    /// entries for up to `budget.max_obligations` pending erased KOIDs across **all**
-    /// generations and key versions (without needing the original plaintext owner or old key),
-    /// invalidates any affected `mm/` projections to `Dirty`, and retires the `mu/` markers
-    /// atomically only after the bounded sweep completes cleanly without errors.
+    /// A new sweep selects erased KOIDs up to the obligation limit and keeps that set
+    /// across restarts. Each call performs a bounded sweep of identity and temporal posting
+    /// rows across generations and key versions without needing the original owner or key.
+    /// Zero budgets are rounded up to one. The final batch marks affected projections
+    /// Dirty and retires the selected obligations.
     pub fn reconcile_unconfigured_memory_erases(
         &self,
         budget: EraseRecoveryBudget,
@@ -1535,17 +1566,10 @@ impl Kernel {
                 if pending.is_empty() {
                     return Ok(EraseRecoveryReport::default());
                 }
-                let mut target_koids = Vec::with_capacity(pending.len());
-                for (k, _) in pending {
-                    if k.len() != UNCONFIGURED_ERASE_PREFIX.len() + 16 {
-                        return Err(KError::Codec(
-                            "malformed unconfigured erase obligation key".into(),
-                        ));
-                    }
-                    let mut raw = [0u8; 16];
-                    raw.copy_from_slice(&k[UNCONFIGURED_ERASE_PREFIX.len()..]);
-                    target_koids.push(raw);
-                }
+                let target_koids = pending
+                    .into_iter()
+                    .map(|(key, _)| decode_unconfigured_erase_key(&key))
+                    .collect::<KResult<Vec<_>>>()?;
                 EraseRecoveryCursor::new(target_koids)
             }
         };
@@ -1576,7 +1600,6 @@ impl Kernel {
                     }
                 }
             }
-            let full_page = page.len() == page_limit;
             rows_seen += page.len();
             let last_key = page.last().unwrap().0.clone();
 
@@ -1620,23 +1643,33 @@ impl Kernel {
                         }
                     }
                 }
-            }
-
-            if !full_page {
-                // Short page proves EOF for this phase.
-                match cursor.phase.next() {
-                    Some(next_phase) => {
-                        cursor.phase = next_phase;
-                        cursor.last_key = None;
-                    }
-                    None => {
-                        all_phases_done = true;
-                        break;
+                phase => {
+                    // Forward-only rows can survive a missing or corrupt locator.
+                    for (key, _) in page {
+                        let (generation, scope, koid) = match phase {
+                            EraseRecoveryPhase::PostingTime => {
+                                let row = decode_time_posting_key(&key)?;
+                                (row.generation, row.scope, row.koid)
+                            }
+                            EraseRecoveryPhase::PostingEntity => {
+                                let row = decode_entity_posting_key(&key)?;
+                                (row.generation, row.scope, row.koid)
+                            }
+                            EraseRecoveryPhase::PostingReverse => decode_posting_reverse_key(&key)?,
+                            _ => unreachable!("identity phases handled above"),
+                        };
+                        if target_set.contains(&koid.0) {
+                            batch.dels.push(key);
+                            cursor.cleaned_gens.insert(generation);
+                            cursor
+                                .affected_scopes
+                                .insert((scope.key_version, scope.owner_token), scope);
+                        }
                     }
                 }
-            } else {
-                cursor.last_key = Some(last_key);
             }
+
+            cursor.last_key = Some(last_key);
         }
 
         let completed = if all_phases_done {
@@ -1671,8 +1704,17 @@ impl Kernel {
         // R16-04: Compute has_more BEFORE write_batch so a post-commit read failure can never
         // make an already-committed recovery appear unsuccessful.
         let has_more = if all_phases_done {
-            let check = engine.scan_page(UNCONFIGURED_ERASE_PREFIX, None, examined + 1)?;
-            check.len() > examined
+            let mut after = None;
+            loop {
+                let page = engine.scan_page(UNCONFIGURED_ERASE_PREFIX, after.as_deref(), 1)?;
+                let Some((key, _)) = page.into_iter().next() else {
+                    break false;
+                };
+                if !target_set.contains(&decode_unconfigured_erase_key(&key)?) {
+                    break true;
+                }
+                after = Some(key);
+            }
         } else {
             true
         };
@@ -1687,8 +1729,8 @@ impl Kernel {
     }
 
     /// R12-04 / R13-01: Reconcile and clear a durable `mx/` cleanup-pending marker for `subject`.
-    /// Removes **all** derived forward (`me/`/`mb/`), reverse (`mr/`), capacity (`mc/`), and
-    /// generation (`gn/`) rows across every registered generation before clearing `mx/` atomically
+    /// Removes identity, capacity, and posting rows for every registered generation before
+    /// clearing the generation registry (`gn/`) and cleanup marker (`mx/`) atomically
     /// under `self.pipe`. Preserves `mx/` and `gn/` on any storage or reverse-inventory error.
     /// Returns `Ok(true)` if a pending marker was cleared, `Ok(false)` if none existed.
     pub fn reconcile_memory_identity_cleanup(&self, subject: &Subject) -> KResult<bool> {
@@ -1735,6 +1777,11 @@ impl Kernel {
             }
             for class in [MemoryRecordClass::Evidence, MemoryRecordClass::Receipt] {
                 batch.dels.push(encode_capacity_key(gen, &scope, class));
+            }
+            for family in POSTING_PREFIXES {
+                for (key, _) in engine.scan(&posting_scope_prefix(family, gen, &scope))? {
+                    batch.dels.push(key);
+                }
             }
             batch.dels.push(encode_owner_generation_key(&scope, gen));
         }
@@ -2682,11 +2729,23 @@ mod tests {
         let old_reverse = encode_reverse_key(ver.generation, &ko.koid);
         assert!(store.get(&old_reverse).unwrap().is_some());
 
+        let posting =
+            super::super::postings::encode_posting_reverse_key(ver.generation, &scope, &ko.koid);
+        let other_scope =
+            OwnerScope::from_subject(&Subject::new("other")).derive_persisted(1, &KEY_V1);
+        let other_posting = super::super::postings::encode_posting_reverse_key(
+            ver.generation,
+            &other_scope,
+            &ko.koid,
+        );
+
         // Corrupt mm/ metadata before erase -> writes durable mx/ marker.
         let mut corrupt = WriteBatch::default();
         corrupt
             .puts
             .push((encode_shadow_meta_key(&scope), vec![0xFF, 0x01]));
+        corrupt.puts.push((posting.clone(), vec![]));
+        corrupt.puts.push((other_posting.clone(), vec![]));
         store.write_batch(&corrupt).unwrap();
         k.forget(&a, &ko.koid, ForgetMode::Erase, None, None)
             .unwrap();
@@ -2706,7 +2765,16 @@ mod tests {
             .get(&encode_cleanup_pending_key(&scope))
             .unwrap()
             .is_none());
+        assert!(store.get(&posting).unwrap().is_none());
+        assert!(store.get(&other_posting).unwrap().is_some());
         assert!(!k.reconcile_memory_identity_cleanup(&a).unwrap());
+
+        assert!(k.has_pending_memory_erases().unwrap());
+        let report = k
+            .reconcile_unconfigured_memory_erases(EraseRecoveryBudget::default())
+            .unwrap();
+        assert_eq!(report.completed, 1);
+        assert!(store.get(&other_posting).unwrap().is_none());
 
         k.build_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
         let v2 = k.verify_memory_identity_shadow(&a, 1, &KEY_V1).unwrap();
@@ -3288,6 +3356,234 @@ mod tests {
         assert!(k.has_pending_memory_erases().unwrap());
     }
 
+    fn posting_keys(generation: u64, scope: PersistedOwnerScope, koid: KOID) -> [Vec<u8>; 3] {
+        use super::super::postings::{
+            encode_entity_posting_key, encode_posting_reverse_key, encode_time_posting_key,
+            EntityPostingKey, EntityToken, SourceToken, TemporalPostingKey,
+        };
+
+        [
+            encode_time_posting_key(&TemporalPostingKey {
+                generation,
+                scope,
+                source_token: SourceToken([1; 32]),
+                observed_ms: 1000,
+                koid,
+            }),
+            encode_entity_posting_key(&EntityPostingKey {
+                generation,
+                scope,
+                entity_token: EntityToken([2; 32]),
+                observed_ms: 1000,
+                koid,
+            }),
+            encode_posting_reverse_key(generation, &scope, &koid),
+        ]
+    }
+
+    #[test]
+    fn short_storage_pages_keep_recovery_rows_and_unselected_work_visible() {
+        struct ShortPages(MemoryEngine);
+
+        impl StorageEngine for ShortPages {
+            fn get(&self, key: &[u8]) -> KResult<Option<Vec<u8>>> {
+                self.0.get(key)
+            }
+
+            fn scan(&self, prefix: &[u8]) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
+                self.0.scan(prefix)
+            }
+
+            fn scan_page(
+                &self,
+                prefix: &[u8],
+                after: Option<&[u8]>,
+                limit: usize,
+            ) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
+                self.0.scan_page(prefix, after, limit.min(1))
+            }
+
+            fn write_batch(&self, batch: &WriteBatch) -> KResult<()> {
+                self.0.write_batch(batch)
+            }
+        }
+
+        let store = Arc::new(ShortPages(MemoryEngine::new()));
+        let k = Kernel::open(store.clone(), Arc::new(ManualClock::new(10_000)), 11).unwrap();
+        let owner = alice();
+        let scope = OwnerScope::from_subject(&owner).derive_persisted(1, &KEY_V1);
+        k.append_memory_evidence(
+            owner.clone(),
+            "short-pages",
+            vec![
+                rec("s1", "one", "live"),
+                rec("s1", "two", "first"),
+                rec("s1", "three", "second"),
+            ],
+        )
+        .unwrap();
+        let mut ids: Vec<_> = k
+            .owned_memory(&owner, MEMORY_EVIDENCE_TYPE)
+            .unwrap()
+            .into_iter()
+            .map(|object| object.koid)
+            .collect();
+        ids.sort();
+        let [live, second, first] = ids.try_into().unwrap();
+        let live_keys = posting_keys(1, scope, live);
+        let first_keys = posting_keys(1, scope, first);
+        let second_keys = posting_keys(1, scope, second);
+        let mut fixture = WriteBatch::new();
+        for key in live_keys.iter().chain(&first_keys).chain(&second_keys) {
+            fixture.put(key.clone(), Vec::new());
+        }
+        store.write_batch(&fixture).unwrap();
+
+        k.forget(&owner, &first, ForgetMode::Erase, None, None)
+            .unwrap();
+        let initial = k
+            .reconcile_unconfigured_memory_erases(EraseRecoveryBudget {
+                max_obligations: 1,
+                max_rows: 1,
+            })
+            .unwrap();
+        assert_eq!(initial.completed, 0);
+        // The newer obligation sorts before the target already frozen in the cursor.
+        k.forget(&owner, &second, ForgetMode::Erase, None, None)
+            .unwrap();
+        let budget = EraseRecoveryBudget {
+            max_obligations: 1,
+            max_rows: 16,
+        };
+        let report = k.reconcile_unconfigured_memory_erases(budget).unwrap();
+        assert_eq!(report.completed, 1);
+        for key in first_keys {
+            assert!(
+                store.get(&key).unwrap().is_none(),
+                "short page skipped an erased row"
+            );
+        }
+        assert!(report.has_more, "short obligation page hid pending work");
+        assert!(store
+            .get(&encode_unconfigured_erase_key(&second))
+            .unwrap()
+            .is_some());
+        assert_eq!(
+            k.reconcile_unconfigured_memory_erases(budget)
+                .unwrap()
+                .completed,
+            1
+        );
+        for key in second_keys {
+            assert!(store.get(&key).unwrap().is_none());
+        }
+        for key in live_keys {
+            assert!(store.get(&key).unwrap().is_some());
+        }
+        assert!(!k.has_pending_memory_erases().unwrap());
+    }
+
+    #[test]
+    fn configured_erase_queues_forward_orphans_with_active_or_corrupt_metadata() {
+        for corrupt_meta in [false, true] {
+            let (k, store) = kernel_with_key();
+            let owner = alice();
+            let scope = OwnerScope::from_subject(&owner).derive_persisted(1, &KEY_V1);
+            k.append_memory_evidence(
+                owner.clone(),
+                "configured-orphans",
+                vec![rec("s1", "one", "target"), rec("s1", "two", "live")],
+            )
+            .unwrap();
+            k.build_memory_identity_shadow(&owner, 1, &KEY_V1).unwrap();
+            let verified = k.verify_memory_identity_shadow(&owner, 1, &KEY_V1).unwrap();
+            k.promote_memory_identity_index(
+                &owner,
+                verified.generation,
+                verified.revision,
+                IndexPhase::Active,
+            )
+            .unwrap();
+            let rows = k.owned_memory(&owner, MEMORY_EVIDENCE_TYPE).unwrap();
+            let [target, live] = [rows[0].koid, rows[1].koid];
+            let [target_time, target_entity, _] = posting_keys(verified.generation, scope, target);
+            // Put the control in an unrelated owner scope so it survives scoped cleanup.
+            let other_scope =
+                OwnerScope::from_subject(&Subject::new("other")).derive_persisted(1, &KEY_V1);
+            let [live_time, live_entity, _] = posting_keys(verified.generation, other_scope, live);
+            let mut fixture = WriteBatch::new();
+            for key in [&target_time, &target_entity, &live_time, &live_entity] {
+                fixture.put(key.clone(), Vec::new());
+            }
+            if corrupt_meta {
+                fixture.put(encode_shadow_meta_key(&scope), vec![0xFF]);
+                fixture.del(encode_owner_generation_key(&scope, verified.generation));
+            }
+            store.write_batch(&fixture).unwrap();
+
+            k.forget(&owner, &target, ForgetMode::Erase, None, None)
+                .unwrap();
+            assert!(
+                k.has_pending_memory_erases().unwrap(),
+                "forward orphan has no recovery obligation"
+            );
+            if corrupt_meta {
+                assert!(k.reconcile_memory_identity_cleanup(&owner).unwrap());
+                assert!(
+                    k.has_pending_memory_erases().unwrap(),
+                    "scoped cleanup retired key-independent work"
+                );
+            }
+            let report = k
+                .reconcile_unconfigured_memory_erases(EraseRecoveryBudget::default())
+                .unwrap();
+            assert_eq!(report.completed, 1);
+            assert!(!report.has_more);
+            for key in [target_time, target_entity] {
+                assert!(store.get(&key).unwrap().is_none());
+            }
+            for key in [live_time, live_entity] {
+                assert!(store.get(&key).unwrap().is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn erasing_posting_only_orphans_queues_key_independent_cleanup() {
+        for configured in [false, true] {
+            let (k, store) = kernel_with_key();
+            let owner = alice();
+            k.append_memory_evidence(owner.clone(), "orphan", vec![rec("s1", "e1", "memory")])
+                .unwrap();
+            let target = k.owned_memory(&owner, MEMORY_EVIDENCE_TYPE).unwrap()[0].koid;
+            let scope = OwnerScope::from_subject(&owner).derive_persisted(1, &KEY_V1);
+            let posting = super::super::postings::encode_posting_reverse_key(1, &scope, &target);
+            let mut fixtures = WriteBatch::default();
+            stage_activation_binding(&mut fixtures, 1, &KEY_V1);
+            fixtures.puts.push((posting.clone(), vec![]));
+            store.write_batch(&fixtures).unwrap();
+            assert!(store.scan(P_MEM_META).unwrap().is_empty());
+
+            let eraser = if configured {
+                k
+            } else {
+                Kernel::open(store.clone(), Arc::new(ManualClock::new(20_000)), 11).unwrap()
+            };
+            eraser
+                .forget(&owner, &target, ForgetMode::Erase, None, None)
+                .unwrap();
+            assert!(eraser.has_pending_memory_erases().unwrap());
+            assert_eq!(
+                eraser
+                    .reconcile_unconfigured_memory_erases(EraseRecoveryBudget::default())
+                    .unwrap()
+                    .completed,
+                1
+            );
+            assert!(store.get(&posting).unwrap().is_none());
+        }
+    }
+
     #[test]
     fn r15_04_recovery_makes_progress_with_one_row_budget_and_restart() {
         let store = Arc::new(MemoryEngine::new());
@@ -3316,6 +3612,51 @@ mod tests {
         );
         let target_rev = encode_reverse_key(built.generation, &target.koid);
 
+        use super::super::postings::{
+            encode_entity_posting_key, encode_posting_reverse_key, encode_time_posting_key,
+            EntityPostingKey, EntityToken, SourceToken, TemporalPostingKey, P_MEM_ENTITY,
+        };
+
+        let time_key = |koid| {
+            encode_time_posting_key(&TemporalPostingKey {
+                generation: built.generation,
+                scope,
+                source_token: SourceToken([1; 32]),
+                observed_ms: 1000,
+                koid,
+            })
+        };
+        let entity_key = |koid| {
+            encode_entity_posting_key(&EntityPostingKey {
+                generation: built.generation,
+                scope,
+                entity_token: EntityToken([2; 32]),
+                observed_ms: 1000,
+                koid,
+            })
+        };
+        let target_rows = [time_key(target.koid), entity_key(target.koid)];
+        let live = k
+            .owned_memory(&a, MEMORY_EVIDENCE_TYPE)
+            .unwrap()
+            .into_iter()
+            .find(|obj| obj.koid != target.koid)
+            .unwrap()
+            .koid;
+        let live_rows = [time_key(live), entity_key(live)];
+        let target_locator = encode_posting_reverse_key(built.generation + 1, &scope, &target.koid);
+        let mut postings = WriteBatch::default();
+        for row in target_rows
+            .iter()
+            .chain(&live_rows)
+            .chain([&target_locator])
+        {
+            postings.puts.push((row.clone(), vec![]));
+        }
+        // The target has forward-only rows in the current generation. Its retired
+        // generation locator is corrupt, so recovery must use the keys themselves.
+        store.write_batch(&postings).unwrap();
+
         let k_un = Kernel::open(store.clone(), Arc::new(ManualClock::new(20_000)), 11).unwrap();
         k_un.forget(&a, &target.koid, ForgetMode::Erase, None, None)
             .unwrap();
@@ -3341,6 +3682,16 @@ mod tests {
         assert!(store.get(&target_fwd).unwrap().is_none());
         assert!(store.get(&target_rev).unwrap().is_none());
         assert!(store.get(RECOVERY_CURSOR_KEY).unwrap().is_none());
+        for row in target_rows.iter().chain([&target_locator]) {
+            assert!(store.get(row).unwrap().is_none(), "erased posting survived");
+        }
+        for row in live_rows {
+            assert!(
+                store.get(&row).unwrap().is_some(),
+                "unrelated posting removed"
+            );
+        }
+        assert_ne!(P_MEM_ENTITY, CLEANUP_PENDING_PREFIX);
     }
 
     #[test]

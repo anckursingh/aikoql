@@ -154,3 +154,6 @@ miss only, not design detail.
 | 2026-12-17 | #90 (CI) | A Java fuzz property coerced a malformed message value unlike the public decoder | Fuzz oracle drift | Item 17 and minimized malformed-message seed |
 | 2026-12-30 | #127 (strict architecture review) | Ordinary journal writers could return a lost acknowledgement without advancing the live journal state | Commit outcome consistency | Item 7 and public journal-writer acknowledgement matrix |
 | 2026-12-30 | #127 (strict architecture review) | Authorization validated individual index entries without verifying the inventory | Completeness of indexed authorization | Item 7 and missing and historical pointer regressions |
+| 2026-12-30 | #128 (strict architecture review) | Recovery treated a short nonempty page as exhaustion | Pagination completeness | Item 5 and short-page adapter with an inserted pending key |
+| 2026-12-30 | #128 (strict architecture review) | Cleanup work depended on an incomplete derived inventory | Durable obligation coverage | Item 5 and configured erase with missing locator or registry |
+| 2026-12-30 | #128 (strict architecture review) | The disk restart test did not enter the newly added recovery phases | Durable restart and failure coverage | Item 5 and Storage V2 restart with a failed intermediate WAL append |

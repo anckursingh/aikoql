@@ -1,5 +1,5 @@
 #![allow(dead_code)] // P1-5b persistent temporal postings ops; wired into context.rs behind IndexPhase gate next.
-//! P1-5b (LLD §2) — persistent temporal neighbor postings operations (`mt/`, `mx/`, `mp/`),
+//! P1-5b (LLD §2) — persistent temporal neighbor postings operations (`mt/`, `mte/`, `mp/`),
 //! domain-separated token derivation, atomic `WriteBatch` staging, `predecessor`/`scan_page`
 //! seek-based neighbor lookup, and red-team/equivalence tests.
 //!
@@ -47,7 +47,7 @@ pub fn derive_entity_token(scope: &PersistedOwnerScope, normalized_entity: &str)
     EntityToken(out)
 }
 
-/// Reverse locator stored under `mp/` so erasure removes every `mt/` and `mx/` posting cleanly.
+/// Reverse locator stored under `mp/` so erasure removes every `mt/` and `mte/` posting cleanly.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReversePostingLocator {
     pub source_token: SourceToken,
@@ -138,8 +138,8 @@ pub fn entity_posting_prefix(
     out
 }
 
-/// Stage `mt/`, `mx/`, and `mp/` writes into `batch` for one memory observation.
-/// Stores `source_token` as the `mx/` posting value so cross-source filtering happens
+/// Stage `mt/`, `mte/`, and `mp/` writes into `batch` for one memory observation.
+/// Stores `source_token` as the `mte/` posting value so cross-source filtering happens
 /// **before** limiting (P0-07).
 pub fn stage_posting_put(
     batch: &mut WriteBatch,
@@ -184,7 +184,7 @@ pub fn stage_posting_put(
     batch.puts.push((rev_key, rev_val));
 }
 
-/// Stage removal of `mt/`, every `mx/`, and `mp/` into `batch` for an erased KOID.
+/// Stage removal of `mt/`, every `mte/`, and `mp/` into `batch` for an erased KOID.
 pub fn stage_posting_delete(
     engine: &dyn StorageEngine,
     batch: &mut WriteBatch,
@@ -239,7 +239,7 @@ struct PendingPostingEntry {
 ///
 /// Tracks the initial committed reverse locator and final desired posting state for every
 /// mutated KOID so sequences like insert→delete, delete→reinsert, duplicate insert, source/
-/// timestamp/entity changes, and repeated mutations emit **no** orphan `mt/` or `mx/` postings
+/// timestamp/entity changes, and repeated mutations emit **no** orphan `mt/` or `mte/` postings
 /// and always leave `mp/` consistent.
 pub struct PostingMutationContext {
     generation: u64,
@@ -312,7 +312,7 @@ impl PostingMutationContext {
     }
 
     /// Emit net deletes (excluding any key overwritten by a put) and net puts into `batch`.
-    /// This avoids `puts`-before-`dels` engines erasing a replaced `mt/`, `mx/`, or `mp/` key.
+    /// This avoids `puts`-before-`dels` engines erasing a replaced `mt/`, `mte/`, or `mp/` key.
     pub fn finalize(self, batch: &mut WriteBatch) {
         let mut dels: Vec<Vec<u8>> = Vec::new();
         let mut puts: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
@@ -854,7 +854,7 @@ mod tests {
         .neighbors
         .is_empty());
 
-        // Delete removes mt/, mx/, and mp/ cleanly.
+        // Delete removes mt/, mte/, and mp/ cleanly.
         let mut del = WriteBatch::default();
         assert!(stage_posting_delete(&engine, &mut del, 1, &victim, &kv).unwrap());
         engine.write_batch(&del).unwrap();
@@ -1000,7 +1000,7 @@ mod tests {
         assert_eq!(shared.neighbors.len(), 3);
         assert_eq!(shared.examined_entries, 4);
 
-        // R2-05: malformed mx/ source token length fails loudly.
+        // R2-05: malformed mte/ source token length fails loudly.
         let mut bad_batch = WriteBatch::default();
         bad_batch.puts.push((
             encode_entity_posting_key(&EntityPostingKey {

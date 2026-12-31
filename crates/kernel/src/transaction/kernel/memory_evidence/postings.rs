@@ -1,7 +1,7 @@
 #![allow(dead_code)] // P1-5a phase-a foundation codec; wired into context.rs in P1-5b.
 //! P1-5a (LLD §2) — temporal neighbor postings codec & `NeighborReader` interface.
 //!
-//! Uses distinct, collision-checked key family prefixes (`mt/`, `mx/`, `mp/`),
+//! Uses distinct, collision-checked key family prefixes (`mt/`, `mte/`, `mp/`),
 //! format byte `1`, big-endian fixed integers (`observed_ms` BE64 so lexicographic
 //! order matches chronological order), length-delimited tokens, and fixed 16-byte
 //! canonical KOIDs. Decoders strictly reject trailing bytes and unknown versions.
@@ -11,8 +11,22 @@ use super::*;
 
 pub const POSTINGS_FORMAT_V1: u8 = 1;
 pub const P_MEM_TIME: &[u8] = b"mt/";
-pub const P_MEM_ENTITY: &[u8] = b"mx/";
+pub const P_MEM_ENTITY: &[u8] = b"mte/";
 pub const P_MEM_POSTING_REV: &[u8] = b"mp/";
+pub(super) const POSTING_PREFIXES: [&[u8]; 3] = [P_MEM_TIME, P_MEM_ENTITY, P_MEM_POSTING_REV];
+
+pub(super) fn posting_scope_prefix(
+    family: &[u8],
+    generation: u64,
+    scope: &PersistedOwnerScope,
+) -> Vec<u8> {
+    let mut prefix = Vec::with_capacity(family.len() + 1 + 8 + 4 + 32);
+    prefix.extend_from_slice(family);
+    prefix.push(POSTINGS_FORMAT_V1);
+    prefix.extend_from_slice(&generation.to_be_bytes());
+    push_scope(&mut prefix, scope);
+    prefix
+}
 
 pub use super::scope::PersistedOwnerScope;
 
@@ -34,7 +48,7 @@ pub struct TemporalPostingKey {
     pub koid: KOID,
 }
 
-/// Strongly typed entity-bridge posting key (`mx/`).
+/// Strongly typed entity-bridge posting key (`mte/`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EntityPostingKey {
     pub generation: u64,
@@ -143,8 +157,8 @@ pub fn decode_time_posting_key(raw: &[u8]) -> KResult<TemporalPostingKey> {
     })
 }
 
-/// Encode an `mx/` entity-bridge posting key:
-/// `mx/ | fmt | gen BE64 | key_ver BE32 | owner_token(32) | entity_token(32) | observed_ms BE64 | KOID(16)`.
+/// Encode an `mte/` entity-bridge posting key:
+/// `mte/ | fmt | gen BE64 | key_ver BE32 | owner_token(32) | entity_token(32) | observed_ms BE64 | KOID(16)`.
 pub fn encode_entity_posting_key(key: &EntityPostingKey) -> Vec<u8> {
     let mut out = Vec::with_capacity(P_MEM_ENTITY.len() + 1 + 8 + 4 + 32 + 32 + 8 + 16);
     out.extend_from_slice(P_MEM_ENTITY);
@@ -157,7 +171,7 @@ pub fn encode_entity_posting_key(key: &EntityPostingKey) -> Vec<u8> {
     out
 }
 
-/// Strictly decode an `mx/` entity-bridge posting key.
+/// Strictly decode an `mte/` entity-bridge posting key.
 pub fn decode_entity_posting_key(raw: &[u8]) -> KResult<EntityPostingKey> {
     let mut buf = raw
         .strip_prefix(P_MEM_ENTITY)
@@ -204,13 +218,24 @@ pub fn encode_posting_reverse_key(
     scope: &PersistedOwnerScope,
     koid: &KOID,
 ) -> Vec<u8> {
-    let mut out = Vec::with_capacity(P_MEM_POSTING_REV.len() + 1 + 8 + 4 + 32 + 16);
-    out.extend_from_slice(P_MEM_POSTING_REV);
-    out.push(POSTINGS_FORMAT_V1);
-    out.extend_from_slice(&generation.to_be_bytes());
-    push_scope(&mut out, scope);
+    let mut out = posting_scope_prefix(P_MEM_POSTING_REV, generation, scope);
     out.extend_from_slice(koid.as_bytes());
     out
+}
+
+pub(super) fn decode_posting_reverse_key(raw: &[u8]) -> KResult<(u64, PersistedOwnerScope, KOID)> {
+    let body = raw
+        .strip_prefix(P_MEM_POSTING_REV)
+        .and_then(|row| row.strip_prefix(&[POSTINGS_FORMAT_V1]))
+        .filter(|row| row.len() == 8 + 4 + 32 + 16)
+        .ok_or_else(|| KError::Codec("invalid reverse posting key".into()))?;
+    let (generation, mut scope_and_koid) = body.split_at(8);
+    let scope = read_scope(&mut scope_and_koid)?;
+    Ok((
+        u64::from_be_bytes(generation.try_into().unwrap()),
+        scope,
+        KOID(scope_and_koid.try_into().unwrap()),
+    ))
 }
 
 /// Reader interface decoupling temporal BFS traversal (`context.rs`) from
