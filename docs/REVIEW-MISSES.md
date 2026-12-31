@@ -159,3 +159,4 @@ miss only, not design detail.
 | 2026-12-30 | #128 (strict architecture review) | The disk restart test did not enter the newly added recovery phases | Durable restart and failure coverage | Item 5 and Storage V2 restart with a failed intermediate WAL append |
 | 2026-12-31 | #129 (strict architecture review) | Structurally valid progress could hide unprocessed records at finalization | Independent completeness proof | Item 5 and valid-cursor recovery regressions |
 | 2026-12-31 | #129 (strict architecture review) | Stale plans were counted as progress and retried without a limit | Bounded retry and writer concurrency | Item 5 and build-churn and held-scan regressions |
+| 2026-12-31 | #129 (CI) | Process-wide resource checks raced sibling fixtures and asynchronous worker shutdown | Resource-test isolation and teardown | Item 17 and a dedicated embedded index resource test |

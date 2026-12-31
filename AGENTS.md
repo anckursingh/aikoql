@@ -334,6 +334,8 @@ Answer each item for the change, with the test that pins the answer:
 17. **Build-stage isolation.** Does a test or local build load publishing-only extensions or
     plugins while reading its project model? Keep packaging and signing tools in an explicit
     release profile, and pin both the ordinary build and release activation in a local gate.
+    Isolate process-wide resource measurements in a dedicated test executable. Before sampling
+    after asynchronous shutdown, check the worker-exit condition with a deadline.
     Fuzz target assertions must use the public decoder's contract for malformed field types;
     add each minimized crash input as a deterministic seed so a short smoke catches it.
 
