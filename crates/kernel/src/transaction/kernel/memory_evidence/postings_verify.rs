@@ -413,6 +413,43 @@ mod tests {
     }
 
     #[test]
+    fn posting_generation_rejects_coordinated_inventory_and_capacity_loss() {
+        use super::super::identity::{encode_capacity_key, encode_capacity_value};
+
+        let f = fixture();
+        let scope = OwnerScope::from_subject(&f.owner).derive_persisted(1, &KEY_V1);
+        let class = MemoryRecordClass::Evidence;
+        let prefix = scope_prefix(identity_prefix_for(class), f.index.generation, &scope);
+        let mut batch = WriteBatch::new();
+        for (key, _) in f.store.scan(&prefix).unwrap() {
+            batch.del(key);
+        }
+        assert_eq!(batch.dels.len(), 2);
+        let capacity =
+            read_verified_capacity(f.store.as_ref(), f.index.generation, &scope, class).unwrap();
+        batch.put(
+            encode_capacity_key(f.index.generation, &scope, class),
+            encode_capacity_value(&OwnerCapacity {
+                count: 0,
+                encoded_bytes: 0,
+                ..capacity
+            }),
+        );
+        f.store.write_batch(&batch).unwrap();
+        assert_eq!(
+            f.kernel
+                .owned_memory(&f.owner, MEMORY_EVIDENCE_TYPE)
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(
+            f.verify().is_err(),
+            "empty derived state hid canonical evidence"
+        );
+    }
+
+    #[test]
     fn posting_generation_rejects_extras_and_incomplete_identity_inventory() {
         let f = fixture();
         f.store.write_batch(&f.postings).unwrap();
