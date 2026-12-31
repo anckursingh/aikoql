@@ -533,7 +533,7 @@ impl Db {
         // never references staged files).
         sweep_compact_staging(&config.dir);
         let current_path = config.dir.join("CURRENT");
-        let current = match Current::read(&current_path) {
+        let mut current = match Current::read(&current_path) {
             Ok(c) => c,
             Err(FormatError::Io(_)) => {
                 // Fresh database: publish the empty pair FIRST, so the
@@ -780,7 +780,11 @@ impl Db {
         // decodes into this apply closure (no per-frame Vec<Op>). The ops
         // are owned here, so keys and values move into the memtable
         // instead of being cloned out of a materialized frame.
+        let mut legacy_postings = false;
         let (consumed, wal_end) = replay_reader(&mut wal, |seq, op| {
+            legacy_postings = legacy_postings
+                || (current.format_version == FORMAT_VERSION
+                    && frame_version(std::slice::from_ref(&op)) == TEMPORAL_WRITER_VERSION);
             match op {
                 Op::Put(k, v) => active.apply(k, seq, Some(v)),
                 Op::Delete(k) => active.apply(k, seq, None),
@@ -835,6 +839,25 @@ impl Db {
             replay_max = replay_max.max(seq);
             Ok(())
         })?;
+        if current.format_version == FORMAT_VERSION {
+            // Raw scans hide object rows and versions shadowed by tombstones.
+            'prefixes: for prefix in TEMPORAL_POSTING_PREFIXES {
+                if legacy_postings {
+                    break;
+                }
+                let end = prefix_end(prefix);
+                for segment in &segments {
+                    if segment.has_stored_key(prefix, end.as_deref())? {
+                        legacy_postings = true;
+                        break 'prefixes;
+                    }
+                }
+            }
+            if legacy_postings {
+                current.format_version = TEMPORAL_WRITER_VERSION;
+                Current::publish_with_writer_fence(&current_path, &current)?;
+            }
+        }
         if consumed != wal_end {
             // torn tail: drop the partial final frame (it was never acked)
             wal.set_len(consumed)
@@ -983,7 +1006,7 @@ impl Db {
         wstats.wal_replay_bytes.store(consumed, Ordering::Relaxed);
         let wal_fail_next_armed = config.wal_fail_next;
         let wal_sync_fail_next_armed = config.wal_sync_fail_next;
-        let db = Db {
+        Ok(Db {
             config,
             _lock: lock,
             wal,
@@ -1004,17 +1027,7 @@ impl Db {
             fenced,
             admit: RwLock::new(()),
             commit_gate: std::sync::OnceLock::new(),
-        };
-        // Upgrade stores seeded through the raw API before the fence existed.
-        if current.format_version == FORMAT_VERSION {
-            for prefix in TEMPORAL_POSTING_PREFIXES {
-                if !db.scan_page(prefix, None, 1)?.is_empty() {
-                    db.require_temporal_writer()?;
-                    break;
-                }
-            }
-        }
-        Ok(db)
+        })
     }
 
     pub(crate) fn require_temporal_writer(&self) -> Result<(), FormatError> {

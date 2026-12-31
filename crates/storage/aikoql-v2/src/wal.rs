@@ -108,11 +108,10 @@ fn op_encoded_len(op: &Op) -> Result<usize, FormatError> {
 }
 
 pub(crate) fn frame_version(ops: &[Op]) -> u16 {
-    if ops.iter().any(|op| match op {
-        Op::Put(key, _) | Op::PutObject(_, key, _) => TEMPORAL_POSTING_PREFIXES
+    if ops.iter().any(|op| {
+        TEMPORAL_POSTING_PREFIXES
             .iter()
-            .any(|prefix| key.starts_with(prefix)),
-        _ => false,
+            .any(|prefix| op.key().starts_with(prefix))
     }) {
         TEMPORAL_WRITER_VERSION
     } else {
