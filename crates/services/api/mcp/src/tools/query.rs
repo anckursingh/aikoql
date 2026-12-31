@@ -974,6 +974,15 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
         );
     }
     let semantic = vector.is_some();
+    let diversify = compact && workstream.is_some();
+    let mut candidate_limit = k_req * 2;
+    if diversify {
+        // Leave room for distinct records behind copies while keeping the result budget fixed.
+        candidate_limit = (k_req * 4).max(24);
+    }
+    if semantic && args.get("fusion").is_none() && reranker().is_some() {
+        candidate_limit = candidate_limit.max(RERANK_POOL * 2);
+    }
     let q = SimilarityQuery {
         context: subject.clone().into(),
         filter: workstream.map(|name| aikoql_kernel::PropertyFilter {
@@ -984,12 +993,7 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
         vector,
         // only this model's vectors: another model's, left from before a switch, mean nothing
         embedding_model: crate::helpers::current_vector_model(),
-        // headroom for the system records and statuses filtered below, and a full pool for the reranker
-        k: if semantic && args.get("fusion").is_none() && reranker().is_some() {
-            (k_req * 2).max(RERANK_POOL * 2)
-        } else {
-            k_req * 2
-        },
+        k: candidate_limit,
         fusion: crate::Fusion::TextOnly,
     };
     // vector and keyword lists fused by reciprocal rank, the keyword leg on content words only (`vector_led`), with
@@ -1034,6 +1038,15 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
         .unwrap_or(args.get("fusion").is_none());
     let hits = if graph_boost {
         graph_boost_hits(hits)
+    } else {
+        hits
+    };
+    let hits = if diversify {
+        prefer_distinct_compact_hits(
+            hits.into_iter()
+                .filter(|hit| hit.score > 0.0 && eligible(hit))
+                .collect(),
+        )
     } else {
         hits
     };
@@ -1193,6 +1206,54 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
     Ok(envelope)
 }
 
+fn compact_body(ko: &crate::KnowledgeObject) -> Option<&str> {
+    ["content", "body", "statement"]
+        .iter()
+        .find_map(|key| match ko.properties.get(*key) {
+            Some(Value::Text(text)) if !text.is_empty() => Some(text.as_str()),
+            _ => None,
+        })
+}
+
+fn prefer_distinct_compact_hits(hits: Vec<crate::ScoredKO>) -> Vec<crate::ScoredKO> {
+    let repeated: Vec<bool> = {
+        let mut by_body = std::collections::HashMap::<&str, Vec<&crate::KnowledgeObject>>::new();
+        hits.iter()
+            .map(|hit| {
+                let ko = &hit.ko;
+                let Some(body) = compact_body(ko).filter(|body| !body.trim().is_empty()) else {
+                    return false;
+                };
+                let earlier = by_body.entry(body).or_default();
+                if earlier.iter().any(|first| {
+                    first.metadata.type_name == ko.metadata.type_name
+                        && first.properties == ko.properties
+                        && first.epistemic_status() == ko.epistemic_status()
+                        && first.authority() == ko.authority()
+                        && first.trust_class() == ko.trust_class()
+                        && first.relationships == ko.relationships
+                }) {
+                    return true;
+                }
+                earlier.push(ko);
+                false
+            })
+            .collect()
+    };
+    // These can still carry independent citations, so keep them as backfill.
+    let mut distinct = Vec::with_capacity(hits.len());
+    let mut duplicates = Vec::new();
+    for (hit, repeat) in hits.into_iter().zip(repeated) {
+        if repeat {
+            duplicates.push(hit);
+        } else {
+            distinct.push(hit);
+        }
+    }
+    distinct.extend(duplicates);
+    distinct
+}
+
 fn compact_recall_item(
     ko: &crate::KnowledgeObject,
     koid: &str,
@@ -1207,12 +1268,7 @@ fn compact_recall_item(
             text.to_owned()
         }
     };
-    let body = ["content", "body", "statement"]
-        .iter()
-        .find_map(|key| match ko.properties.get(*key) {
-            Some(Value::Text(text)) if !text.is_empty() => Some(text.as_str()),
-            _ => None,
-        })
+    let body = compact_body(ko)
         .map(str::to_owned)
         .unwrap_or_else(|| aikoql_kernel::knowledge::scoring::ko_text(ko));
     let body = aikoql_ingestion::redact_text(&body);

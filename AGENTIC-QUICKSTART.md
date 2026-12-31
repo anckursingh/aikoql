@@ -129,9 +129,13 @@ adds keyword matching for exact identifiers.
 `max_tokens` (minimum 128) to get query-matching excerpts with KOID,
 version, trust, and any conflict or source references. Set `workstream`
 to an exact label previously saved with `memory_store` or `memory_update`
-to limit candidates inside your authorized scope. Check `truncated` before
+to limit candidates inside your authorized scope. Scoped compact recall
+uses a bounded candidate pool and prefers distinct records. Exact copies
+with different citations can fill spare slots. Check `truncated` before
 treating missing evidence as absent. The budget estimates the inner response, before MCP framing and client context overhead. Use full recall or retrieve a cited version when you
-need more context.
+need more context. When a historical decision or required citation is
+missing, retry with a narrower question or a larger `k` and token budget
+before concluding that no evidence exists.
 
 **Resume from a small checkpoint**. With the same authenticated project
 and agent, use `agent_memory` with a workflow key and source revision.
