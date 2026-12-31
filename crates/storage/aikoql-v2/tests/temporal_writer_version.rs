@@ -202,3 +202,43 @@ fn restoring_snapshot_with_no_remaining_postings_carries_the_fence() {
     assert_eq!(version(&path), 2);
     assert_eq!(target.last_seq(), 0);
 }
+
+#[test]
+fn legacy_stores_fence_posting_bytes_hidden_from_raw_scans() {
+    for typed in [false, true] {
+        let path = dir("temporal-writer-legacy-hidden");
+        let mut config = Config::new(path.clone());
+        config.compact_background = false;
+        let db = Db::open(config.clone()).unwrap();
+        let key = b"mt/legacy";
+        if typed {
+            let oid = db.create_object().unwrap();
+            db.put_object(oid, key, b"value").unwrap();
+            db.flush().unwrap();
+        } else {
+            db.put(key, b"value").unwrap();
+            db.flush().unwrap();
+            db.delete(key).unwrap();
+            db.flush().unwrap();
+        }
+        assert!(db.scan(b"mt/").unwrap().is_empty());
+        drop(db);
+
+        // Segment bytes and the manifest layout are shared with the v1 writer.
+        let current_path = path.join("CURRENT");
+        let current = Current::read(&current_path).unwrap();
+        Current::publish(&current_path, &Current::new(1, current.manifest_generation)).unwrap();
+        let db = Db::open(config).unwrap();
+        assert_eq!(version(&path), 2);
+        assert!(db.scan(b"mt/").unwrap().is_empty());
+    }
+}
+
+#[test]
+fn deletes_in_a_reserved_namespace_are_fenced() {
+    let path = dir("temporal-writer-delete");
+    let db = Db::open(Config::new(path.clone())).unwrap();
+    db.delete(b"mte/posting").unwrap();
+    assert_eq!(version(&path), 2);
+    assert_eq!(db.get(b"mte/posting").unwrap(), None);
+}
