@@ -1,0 +1,28 @@
+{
+  "namespace": "pr104-history-9a8d469a",
+  "context": "kind-aikoql-dev",
+  "candidate_sha256": "46f1cca710649988fd2d61d578ec2b63e483f02a73ad3fe32c869fe2304f3e82",
+  "pod_images": {
+    "aikoql-history-0": "docker.io/library/import-2026-12-31@sha256:20a1483fb9c7dba785ec16252bb4191be1b985500cc1ed53ba035aa58e442be2",
+    "aikoql-history-1": "docker.io/library/import-2026-12-31@sha256:20a1483fb9c7dba785ec16252bb4191be1b985500cc1ed53ba035aa58e442be2"
+  },
+  "initial_leader": "aikoql-history-0",
+  "memory_records": 1025,
+  "concurrent_reads": {
+    "workers": 4,
+    "completed": 40,
+    "p50_ms": 29.5,
+    "p95_ms": 36.1
+  },
+  "standby_historical_read": true,
+  "promoted_leader": "aikoql-history-1",
+  "lease_promotion_ms": 1329,
+  "history_survived_failover": true,
+  "write_after_failover": true,
+  "reconnected_after_promotion": true,
+  "passed": true,
+  "test_namespace_removed": true,
+  "source_commit": "047e2d398779191747767f905d96ce10626299d4",
+  "platform": "linux/arm64; debug; FP16 compiler target feature",
+  "validation": "one local kind node, two pods, production Helm HA chart"
+}

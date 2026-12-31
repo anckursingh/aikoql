@@ -10,10 +10,10 @@ The recommendations assessed d9eff24. This review also checked the changes alrea
 | Adaptive retrieval and completeness | Scoped compact recalls can opt into one bounded expansion when a saturated pool leaves distinct results or required evidence missing. Expansion keeps the caller's scope and output limits. Bounded required KOIDs enable evidence status in the response. That status describes the selected records and visible conflicts. |
 | Context encodings | Full, compact and single-fence handoff already existed. References mode adds citation-only output. Auto chooses the smaller estimated context between equivalent compact and handoff outputs. Estimates include the response metadata and exclude client framing and prompt overhead. |
 | Markdown recovery and writer concurrency | Named managed writes mark the canonical record. A bounded startup page and a periodic online worker reconstruct missing or stale projections. The same owner serializes writes. Different owners can proceed independently, and erasure and recovery share an exclusive maintenance lock. Explicit external roots also serialize to cover directory aliases. |
-| Temporal retrieval | A bounded historical read by known KOID is available through recall. Current and historical authorization both apply. Bounded workstream discovery is described below. Corpus-wide retrieval and historical conflict graph reconstruction remain open. |
+| Temporal retrieval | A bounded historical read by known KOID is available through recall. Current and historical authorization both apply. Discovery now searches the complete authorized Memory partition. Historical conflict graph reconstruction remains open. |
 | Owner and conflict indexes, projection jobs, and caching | Named memories and unresolved conflicts now have commit-maintained lookup entries. Reads reauthorize current records and fall back when the index is stale or field encryption is enabled. Shared-name lookup for an unscoped administrator also uses the authorized scan. Online projection repair uses the committed markers as its durable work list. Provider-scoped embedding caching is described below. Authorized retrieval-result caching remains open. |
 | Repository handoff, engineering ontology and onboarding | Handoff receipts now carry optional repository, revision, branch, work status and failed-attempt context. Native checkpoints, workstream labels, procedural memory and MCP setup already exist. The MCP connection check is described below. A standalone engineering ontology, handoff acknowledgement lifecycle, and dedicated install and evaluation commands remain open. |
-| Independent benchmarks and governance | Existing runs cover frozen synthetic retrieval cases and Codex handoff. The public LongMemEval-S retrieval results are below. Production cluster concurrency and the enterprise stress matrix remain open. |
+| Independent benchmarks and governance | Existing runs cover frozen synthetic retrieval cases and Codex handoff. The public LongMemEval-S results and local HA rehearsal are below. Live production validation and the enterprise stress matrix remain open. |
 
 ## Retrieval regression
 
@@ -41,7 +41,7 @@ Online repair is eventually consistent. It scans existing memory type entries in
 
 The Windows, Linux, performance and coverage CI jobs exposed a bootstrap incompatibility. The index backfill used a bounded-scan method that the workload counter and metric-query storage adapters did not implement. Backfill now uses the shared cursor API. The storage workload and all 23 metric-query tests passed locally after the change.
 
-Historical recall can now discover named `Memory` records in an exact workstream without pre-known KOIDs. The search examines the first 256 index entries in the caller's tenant partition and ranks masked historical text. It checks access and run scope at both times, keeps current records in the exact tenant partition, and rejects scans while standby authorization is catching up. Discovery always reports incomplete coverage. Explicit KOIDs still select exact historical versions.
+Historical recall can discover `Memory` records across the caller's entire tenant partition without pre-known KOIDs. An optional workstream narrows matches at the historical time. Reads check access and run scope at both times, including records that were retyped after the requested time. Discovery returns a retryable error on a journal change, a stale standby checkpoint or a 10-second scan deadline. A completed scan reports its ranked response window separately from the token limit. Explicit KOIDs still select exact historical versions.
 
 Query embeddings can be reused for 30 seconds within one installed provider, model, tenant, principal, and run. The cache stores at most 64 finite vectors. Every request still selects records and checks authorization from current state. `aikoql mcp-check URL` can verify an HTTP MCP handshake using a supplied bearer credential and report memory tools advertised on the first page.
 
@@ -67,3 +67,23 @@ AIKOQL_MODEL_AUTO_INSTALL=0 AIKOQL_EMBEDDING_PROVIDER=candle \
   python longmemeval_retrieval.py --data longmemeval_s.json --binary /path/to/aikoql \
     --per-family 500 --workers 4 --out longmemeval.json
 ```
+
+
+## Full historical recall and local HA rehearsal
+
+The historical scan pages through the exact tenant partition. It keeps only the best ranked candidates between pages and reports its `k + 1` packing window. Decision intent breaks equal-relevance ties by authority and evidence confidence. The tests cover evidence beyond the former 256-row boundary, historical type changes, no-workstream discovery, and rejection when the journal changes mid-scan.
+
+The local rehearsal used the repository's two-pod Helm HA chart with separate PVCs, a TLS replication stream, and an isolated namespace on one ARM64 kind node. Both running binaries matched the checksum from the source build. The test verified TLS against the chart-generated CA, rejection of an invalid bearer, and authenticated MCP reads and writes. The namespace and synthetic test data were removed after the rehearsal.
+
+| Check | Observed result |
+| --- | --- |
+| Corpus size | 1,025 Memory records within the test partition |
+| Historical read past the old cutoff | Returned the original version after 1,024 earlier rows |
+| Concurrent discovery | Four clients completed 40 reads. Median 29.5 ms, p95 36.1 ms |
+| Standby before failover | Returned the same historical version |
+| Lease transfer after evicting the test leader | Observed the other pod as holder after 1.33 s |
+| Promoted node | Returned the historical version and committed a new write using a fresh MCP session |
+
+The ARM64 debug candidate used the normal feature set with FP16 enabled for the local target. The measured lease time ends at observing the new holder. MCP verification followed a fresh port-forward after promotion. These measurements describe the local rehearsal. Live AWS behavior and production capacity remain unverified.
+
+The 84-case retrieval regression preserved prior required-source coverage. The Windows redirect fixture now consumes the HTTP request body before closing its socket. [Cluster evidence](historical-ha-evidence.json)
