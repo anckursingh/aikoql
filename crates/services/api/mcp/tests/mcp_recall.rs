@@ -870,6 +870,10 @@ fn r15_historical_workstream_discovers_and_ranks_previous_memory_without_ids() {
             }),
         )
     };
+    for ordinal in 0..260 {
+        let noise = seed(&mut m, "flight", &format!("catering inventory {ordinal}"));
+        assert!(noise["koid"].is_string(), "{noise}");
+    }
     let other = seed(&mut m, "private-notes", "Orchid runway clearance approved.");
     let irrelevant = seed(&mut m, "flight", "Weekly catering inventory.");
     let approved = seed(&mut m, "flight", "Orchid runway clearance approved.");
@@ -878,7 +882,7 @@ fn r15_historical_workstream_discovers_and_ranks_previous_memory_without_ids() {
     let updated = m.tool(
         "remember",
         json!({
-            "subject":"admin","type_name":"Memory","koid":approved["koid"],"expected_version":1,
+            "subject":"admin","type_name":"note","koid":approved["koid"],"expected_version":1,
             "properties":{"content":"Runway shifted to cedar.","workstream":"closed-flight","scope":"private"}
         }),
     );
@@ -887,8 +891,9 @@ fn r15_historical_workstream_discovers_and_ranks_previous_memory_without_ids() {
         "query":"Orchid runway clearance","as_of_ms":at,"workstream":"flight",
         "format":"compact","max_tokens":768
     }));
-    assert_eq!(result["historical_scope"], "bounded_memory", "{result}");
-    assert_eq!(result["historical_complete"], false, "{result}");
+    assert_eq!(result["historical_scope"], "memory_corpus", "{result}");
+    assert_eq!(result["historical_complete"], true, "{result}");
+    assert_eq!(result["historical_rank_window"], 11, "{result}");
     assert_eq!(
         items(&result).first().unwrap_or_else(|| panic!("{result}"))["koid"],
         approved["koid"],
@@ -902,4 +907,21 @@ fn r15_historical_workstream_discovers_and_ranks_previous_memory_without_ids() {
         "{result}"
     );
     assert!(!result.to_string().contains("cedar"), "{result}");
+    let entire = m.recall(json!({
+        "query":"Orchid runway clearance","as_of_ms":at,
+        "format":"references","max_tokens":768
+    }));
+    assert_eq!(entire["historical_complete"], true, "{entire}");
+    assert!(
+        items(&entire)
+            .iter()
+            .any(|item| item["koid"] == approved["koid"]),
+        "{entire}"
+    );
+    assert!(
+        items(&entire)
+            .iter()
+            .any(|item| item["koid"] == other["koid"]),
+        "{entire}"
+    );
 }

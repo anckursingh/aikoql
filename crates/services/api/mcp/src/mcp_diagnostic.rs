@@ -190,9 +190,16 @@ mod tests {
             let (mut socket, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(&mut socket);
             let mut line = String::new();
+            let mut content_length = 0;
             while reader.read_line(&mut line).unwrap() > 0 && line != "\r\n" {
+                if let Some((name, value)) = line.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") {
+                        content_length = value.trim().parse().unwrap();
+                    }
+                }
                 line.clear();
             }
+            std::io::copy(&mut reader.take(content_length), &mut std::io::sink()).unwrap();
             socket.write_all(b"HTTP/1.1 302 Found\r\nLocation: /elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
         });
         let result = check(&format!("http://{addr}/mcp"), None);

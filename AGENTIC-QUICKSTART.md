@@ -196,14 +196,21 @@ timestamp in milliseconds together with `required_koids`. The current
 and historical versions must both be visible to the caller. The result
 describes those record versions at the requested time.
 
-With no known KOIDs, pair `as_of_ms` with an exact `workstream`.
-Discovery checks the first 256 `Memory` index entries in the caller's
-tenant partition, including the untenanted partition for local use. It
-ranks matching text from historical records that the caller can still
-read and that were in scope at the requested time. The response declares
-`historical_scope: "bounded_memory"` and `historical_complete: false`.
-Use a versioned citation or explicit KOID when you need an exact historical
-record. A missing match does not establish that the wider corpus lacked it.
+Without known KOIDs, `as_of_ms` searches the entire `Memory` corpus in
+the caller's tenant partition. An optional exact `workstream` narrows the
+historical matches. The server walks the index in 256-row pages and
+keeps the highest-ranked eligible records. Text relevance comes first.
+Decision intent uses authority and confidence to break equal-relevance
+ties, followed by KOID for deterministic ordering.
+
+A response with `historical_scope: "memory_corpus"` and
+`historical_complete: true` has exhausted that partition's authorized
+index scan. The response packs evidence from the highest `k + 1` matches,
+reported as `historical_rank_window`. If those items exceed the token
+budget, the result can contain fewer than `k` items. The server stops
+and returns a retryable error if the scan exceeds 10 seconds, the journal
+changes during discovery, or the standby is catching up. Keep or fetch
+versioned citations for exact evidence.
 
 Recall and memory search can reuse a successful query embedding for 30
 seconds within the same provider installation, tenant, principal, and run.

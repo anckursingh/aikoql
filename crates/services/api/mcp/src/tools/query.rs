@@ -970,9 +970,10 @@ fn historical_recall(
     k: &Kernel,
     args: &J,
     required: Option<&std::collections::BTreeSet<crate::KOID>>,
-    query: &str,
     at: u64,
     workstream: Option<&str>,
+    eligible: impl Fn(&crate::ScoredKO) -> bool,
+    limit: usize,
 ) -> Result<Vec<crate::ScoredKO>, String> {
     let checkpoint = k
         .bounded_read_checkpoint()
@@ -986,41 +987,25 @@ fn historical_recall(
     };
     use aikoql_kernel::knowledge::scoring::{ko_text, tokenize};
     let discovered = required.is_none();
-    let ids = match required {
-        Some(ids) => ids.iter().copied().collect(),
-        // shortcut: the window is ordered by KOID, use temporal postings for corpus-wide discovery.
-        None => {
-            k.tenant_type_koids_page(
-                subject.tenant.as_deref(),
-                crate::tools::memory::MEMORY_TYPE,
-                None,
-                256,
-            )
-            .map_err(|error| error.to_string())?
-            .koids
-        }
-    };
+    let query = args["query"].as_str().unwrap_or_default();
     let terms = tokenize(&aikoql_ingestion::content_words(query));
-    let mut hits = Vec::new();
-    for id in &ids {
+    let lookup = |id: &crate::KOID| -> Result<Option<crate::ScoredKO>, String> {
         // Require today's authorization as well as access to the selected historical version.
         let current = match k.get(subject.clone(), id) {
             Ok(ko) => ko,
-            Err(error) if hidden(&error) => continue,
+            Err(error) if hidden(&error) => return Ok(None),
             Err(error) => return Err(error.to_string()),
         };
-        if (discovered
-            && (current.metadata.tenant != subject.tenant
-                || current.metadata.type_name != crate::tools::memory::MEMORY_TYPE))
+        if (discovered && current.metadata.tenant != subject.tenant)
             || current.lifecycle.state == aikoql_kernel::LifecycleState::Deleted
             || !crate::tools::memory::in_this_session(&current, args)
         {
-            continue;
+            return Ok(None);
         }
         let historical = match k.get_as_of(subject.clone(), id, at) {
             Ok(Some(ko)) => ko,
-            Ok(None) => continue,
-            Err(error) if hidden(&error) => continue,
+            Ok(None) => return Ok(None),
+            Err(error) if hidden(&error) => return Ok(None),
             Err(error) => return Err(error.to_string()),
         };
         if (!discovered || historical.metadata.type_name == crate::tools::memory::MEMORY_TYPE)
@@ -1038,15 +1023,86 @@ fn historical_recall(
                 1.0
             };
             if score == 0.0 {
-                continue;
+                return Ok(None);
             }
-            hits.push(crate::ScoredKO {
+            return Ok(Some(crate::ScoredKO {
                 ko: historical,
                 score,
                 vector_score: None,
                 text_score: None,
                 index_lag_ms: 0,
+            }));
+        }
+        Ok(None)
+    };
+    let mut hits = Vec::new();
+    if let Some(required) = required {
+        for id in required {
+            hits.extend(lookup(id)?);
+        }
+    } else {
+        const PAGE: usize = 256;
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let journal = k.journal_head().map_err(|error| error.to_string())?;
+        let check_deadline = || {
+            if std::time::Instant::now() >= deadline {
+                return Err(KError::Retryable(
+                    "historical corpus scan exceeded its time budget".into(),
+                )
+                .to_string());
+            }
+            Ok(())
+        };
+        let decision_rank = |hit: &crate::ScoredKO| {
+            let authority = hit.ko.authority().map_or(0, |value| value.rank());
+            let confidence = hit
+                .ko
+                .evidence()
+                .iter()
+                .map(|item| item.confidence)
+                .fold(0.0, f32::max);
+            (authority, confidence.to_bits())
+        };
+        let decision = args["intent"] == "decision";
+        let mut cursor = None;
+        loop {
+            check_deadline()?;
+            let page = k
+                .tenant_type_koids_page(
+                    subject.tenant.as_deref(),
+                    crate::tools::memory::MEMORY_TYPE,
+                    cursor.as_deref(),
+                    PAGE,
+                )
+                .map_err(|error| error.to_string())?;
+            if page.examined == 0 {
+                break;
+            }
+            for id in &page.koids {
+                check_deadline()?;
+                hits.extend(lookup(id)?.filter(&eligible));
+            }
+            hits.sort_by(|a, b| {
+                b.score
+                    .total_cmp(&a.score)
+                    .then_with(|| {
+                        if decision {
+                            decision_rank(b).cmp(&decision_rank(a))
+                        } else {
+                            std::cmp::Ordering::Equal
+                        }
+                    })
+                    .then_with(|| a.ko.koid.cmp(&b.ko.koid))
             });
+            hits.truncate(limit);
+            cursor = page.last;
+        }
+        check_deadline()?;
+        if k.journal_head().map_err(|error| error.to_string())? != journal {
+            return Err(
+                KError::Retryable("journal advanced during historical corpus scan".into())
+                    .to_string(),
+            );
         }
     }
     if k.bounded_read_checkpoint()
@@ -1056,13 +1112,6 @@ fn historical_recall(
         return Err(
             KError::Retryable("standby advanced during historical recall".into()).to_string(),
         );
-    }
-    if discovered {
-        hits.sort_by(|a, b| {
-            b.score
-                .total_cmp(&a.score)
-                .then_with(|| a.ko.koid.cmp(&b.ko.koid))
-        });
     }
     Ok(hits)
 }
@@ -1097,9 +1146,6 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
         .as_ref()
         .filter(|required| !required.is_empty());
     let historical_discovery = as_of.is_some() && required_history.is_none();
-    if historical_discovery && workstream.is_none() {
-        return Err("as_of_ms requires required_koids or an exact workstream".into());
-    }
     if historical_discovery && query.len() > 4096 {
         return Err("historical workstream query exceeds 4096 bytes".into());
     }
@@ -1175,16 +1221,7 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
         (None, true) => vector_led(k, q),
         (None, false) => k.find_similar(q),
     };
-    let retrieval_started = std::time::Instant::now();
-    let hits = if let Some(at) = as_of {
-        historical_recall(k, args, required_history, query, at, workstream)?
-    } else {
-        search(q.clone()).map_err(|error| error.to_string())?
-    };
-    let search_saturated = as_of.is_none() && compact && hits.len() >= candidate_limit;
     let in_session = |h: &crate::ScoredKO| crate::tools::memory::in_this_session(&h.ko, args);
-    let mut candidate_limit_reached =
-        search_saturated && hits.iter().filter(|hit| in_session(hit)).count() >= candidate_limit;
     let trust_want = args.get("trust").and_then(J::as_str);
     let eligible = |h: &crate::ScoredKO| {
         let ko = &h.ko;
@@ -1199,6 +1236,23 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
             && trust_want.is_none_or(|w| w == ko.trust_class())
             && memory_type_want.is_none_or(|want| want == classify_memory_type(ko))
     };
+    let retrieval_started = std::time::Instant::now();
+    let hits = if let Some(at) = as_of {
+        historical_recall(
+            k,
+            args,
+            required_history,
+            at,
+            workstream,
+            eligible,
+            k_req + 1,
+        )?
+    } else {
+        search(q.clone()).map_err(|error| error.to_string())?
+    };
+    let search_saturated = as_of.is_none() && compact && hits.len() >= candidate_limit;
+    let mut candidate_limit_reached =
+        search_saturated && hits.iter().filter(|hit| in_session(hit)).count() >= candidate_limit;
     let graph_boost = args
         .get("graph_boost")
         .and_then(J::as_bool)
@@ -1312,7 +1366,7 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
             pool_counts = (candidates, distinct);
         }
     }
-    if intent == Some("decision") {
+    if intent == Some("decision") && !historical_discovery {
         // Use authority and evidence inside a comparable relevance band.
         let strongest = hits
             .iter()
@@ -1392,8 +1446,9 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
     if let Some(at) = as_of {
         envelope["as_of_ms"] = json!(at);
         if historical_discovery {
-            envelope["historical_scope"] = json!("bounded_memory");
-            envelope["historical_complete"] = json!(false);
+            envelope["historical_scope"] = json!("memory_corpus");
+            envelope["historical_complete"] = json!(true);
+            envelope["historical_rank_window"] = json!(k_req + 1);
         }
     }
     if let Some(required) = &requirements {
@@ -2163,15 +2218,62 @@ mod tests {
         primary.remember(req).unwrap();
         let Err(error) = historical_recall(
             &standby,
-            &json!({"subject":"alice"}),
+            &json!({"subject":"alice","query":"Orchid runway"}),
             None,
-            "Orchid runway",
             10_000,
             Some("release"),
+            |_| true,
+            2,
         ) else {
             panic!("replicated heads must wait for cached authorization");
         };
         assert!(error.contains("standby is catching up"), "{error}");
+    }
+
+    #[test]
+    fn historical_corpus_does_not_return_hits_after_its_journal_changes() {
+        let clock = std::sync::Arc::new(aikoql_kernel::ManualClock::new(10_000));
+        let k = Kernel::open(
+            std::sync::Arc::new(aikoql_kernel::MemoryEngine::new()),
+            clock,
+            111,
+        )
+        .unwrap();
+        let seed = || {
+            let mut req = RememberRequest::create(
+                crate::Subject::new("alice"),
+                Metadata {
+                    type_name: "Memory".into(),
+                    tenant: None,
+                    schema_version: 1,
+                    tags: vec![],
+                },
+            );
+            req.properties.insert(
+                "content".into(),
+                Value::Text("Orchid runway clearance".into()),
+            );
+            req.properties
+                .insert("scope".into(), Value::Text("private".into()));
+            k.remember(req).unwrap();
+        };
+        seed();
+        let changed = std::cell::Cell::new(false);
+        let result = historical_recall(
+            &k,
+            &json!({"subject":"alice","query":"orchid runway"}),
+            None,
+            10_000,
+            None,
+            |_| {
+                if !changed.replace(true) {
+                    seed();
+                }
+                true
+            },
+            2,
+        );
+        assert!(result.unwrap_err().contains("journal advanced"));
     }
 
     /// A healthy-but-lagging maintainer whose wait_caught_up reproduces the
