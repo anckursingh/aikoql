@@ -935,7 +935,9 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
         .and_then(J::as_str)
         .filter(|q| !q.trim().is_empty())
         .ok_or("missing argument: query")?;
-    let compact = args.get("format").and_then(J::as_str) == Some("compact");
+    let format = args.get("format").and_then(J::as_str);
+    let handoff = format == Some("handoff");
+    let compact = matches!(format, Some("compact" | "handoff"));
     let workstream = crate::tools::memory::workstream_arg(args)?;
     if compact && query.len() > 4096 {
         return Err("compact recall query exceeds 4096 bytes".into());
@@ -1042,15 +1044,6 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
     } else {
         hits
     };
-    let hits = if diversify {
-        prefer_distinct_compact_hits(
-            hits.into_iter()
-                .filter(|hit| hit.score > 0.0 && eligible(hit))
-                .collect(),
-        )
-    } else {
-        hits
-    };
     // shortcut: open conflicts by a scan of the conflict records (no claim →
     // conflict index), add one when conflicts number in the thousands
     let open: Vec<(String, String, String)> = k
@@ -1068,6 +1061,26 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
             (c.koid.to_hex(), side("claim_a"), side("claim_b"))
         })
         .collect();
+    let protected: std::collections::BTreeSet<_> = open
+        .iter()
+        .flat_map(|(_, a, b)| [a.as_str(), b.as_str()])
+        .collect();
+    let hits = if diversify {
+        prefer_distinct_compact_hits(
+            hits.into_iter()
+                .filter(|hit| hit.score > 0.0 && eligible(hit))
+                .collect(),
+            query,
+            &protected,
+        )
+    } else {
+        hits
+    };
+    let conflict_candidate = compact
+        && !protected.is_empty()
+        && hits
+            .iter()
+            .any(|hit| protected.contains(hit.ko.koid.to_hex().as_str()));
     let budget = max_tokens;
     // AG-33: agents may filter by trust class; untrusted content is fenced
     let fence = Fence::new();
@@ -1088,7 +1101,10 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
             .as_object_mut()
             .expect("recall envelope")
             .remove("query");
-        envelope["format"] = json!("compact");
+        envelope["format"] = json!(if handoff { "handoff" } else { "compact" });
+        if conflict_candidate {
+            envelope["conflict_evidence_incomplete"] = json!(true);
+        }
         if candidate_limit_reached {
             envelope["candidate_limit_reached"] = json!(true);
         }
@@ -1193,6 +1209,28 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
         items.push(item);
         seen.push(ko.koid);
     }
+    if handoff {
+        while !items.is_empty() {
+            let (metadata, text) = render_compact_handoff(&items, &fence);
+            let mut projected = envelope.clone();
+            projected["items"] = json!(metadata);
+            projected["handoff"] = json!(text);
+            // Reserve digits and a possible boolean change in the final counters.
+            let size = count_tokens_approx(&projected.to_string()) + 4;
+            if size <= budget {
+                items = metadata;
+                envelope["handoff"] = projected["handoff"].take();
+                used = size;
+                break;
+            }
+            items.pop();
+            seen.pop();
+            truncated = true;
+        }
+        if items.is_empty() {
+            used = baseline_tokens;
+        }
+    }
     // AG-13: the agent saw these — bump their access counts so the decay
     // job's salience refresh keeps hot memories alive.
     k.record_access(&seen);
@@ -1204,10 +1242,50 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
     if !open.is_empty() {
         crate::observability::record_recall(crate::observability::RecallOutcome::Conflict);
     }
+    if conflict_candidate {
+        let returned: std::collections::BTreeSet<_> =
+            seen.iter().map(|koid| koid.to_hex()).collect();
+        if !open
+            .iter()
+            .any(|(_, a, b)| returned.contains(a) != returned.contains(b))
+        {
+            envelope
+                .as_object_mut()
+                .expect("recall envelope")
+                .remove("conflict_evidence_incomplete");
+        }
+    }
     envelope["items"] = json!(items);
     envelope["truncated"] = json!(truncated || candidate_limit_reached);
     envelope["tokens_used"] = json!(used);
     Ok(envelope)
+}
+
+fn render_compact_handoff(items: &[J], fence: &Fence) -> (Vec<J>, String) {
+    let open = format!("{} ", fence.open());
+    let close = format!(" {}", fence.close());
+    let mut metadata = items.to_vec();
+    let mut passages = String::new();
+    for (index, item) in metadata.iter_mut().enumerate() {
+        let snippet = item
+            .as_object_mut()
+            .expect("compact object")
+            .remove("snippet")
+            .expect("compact snippet");
+        let text = snippet.as_str().expect("compact snippet text");
+        let text = text
+            .strip_prefix(&open)
+            .and_then(|text| text.strip_suffix(&close))
+            .unwrap_or(text);
+        // A multiline source artifact must stay on the passage's numbered row.
+        let text = text.replace(
+            |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'),
+            " ",
+        );
+        use std::fmt::Write;
+        writeln!(passages, "[{}] {text}", index + 1).expect("write to string");
+    }
+    (metadata, fence.wrap(passages.trim_end()))
 }
 
 fn compact_body(ko: &crate::KnowledgeObject) -> Option<&str> {
@@ -1219,43 +1297,150 @@ fn compact_body(ko: &crate::KnowledgeObject) -> Option<&str> {
         })
 }
 
-fn prefer_distinct_compact_hits(hits: Vec<crate::ScoredKO>) -> Vec<crate::ScoredKO> {
-    let repeated: Vec<bool> = {
-        let mut by_body = std::collections::HashMap::<&str, Vec<&crate::KnowledgeObject>>::new();
-        hits.iter()
-            .map(|hit| {
-                let ko = &hit.ko;
-                let Some(body) = compact_body(ko).filter(|body| !body.trim().is_empty()) else {
-                    return false;
-                };
-                let earlier = by_body.entry(body).or_default();
-                if earlier.iter().any(|first| {
-                    first.metadata.type_name == ko.metadata.type_name
-                        && first.properties == ko.properties
-                        && first.epistemic_status() == ko.epistemic_status()
-                        && first.authority() == ko.authority()
-                        && first.trust_class() == ko.trust_class()
-                        && first.relationships == ko.relationships
-                }) {
-                    return true;
-                }
-                earlier.push(ko);
-                false
-            })
-            .collect()
-    };
-    // These can still carry independent citations, so keep them as backfill.
-    let mut distinct = Vec::with_capacity(hits.len());
-    let mut duplicates = Vec::new();
-    for (hit, repeat) in hits.into_iter().zip(repeated) {
-        if repeat {
-            duplicates.push(hit);
-        } else {
-            distinct.push(hit);
-        }
+fn same_compact_governance(a: &crate::KnowledgeObject, b: &crate::KnowledgeObject) -> bool {
+    a.metadata.type_name == b.metadata.type_name
+        && a.metadata.tenant == b.metadata.tenant
+        && a.security.owner == b.security.owner
+        && a.lifecycle == b.lifecycle
+        && a.version == b.version
+        && compact_effective_start(a) == compact_effective_start(b)
+        && a.valid_to() == b.valid_to()
+        && a.epistemic_status() == b.epistemic_status()
+        && a.authority() == b.authority()
+        && a.trust_class() == b.trust_class()
+        && a.relationships == b.relationships
+}
+
+fn compact_effective_start(ko: &crate::KnowledgeObject) -> Option<u64> {
+    // Observe stamps the write clock when there is no separate effective date.
+    ko.valid_from().filter(|start| {
+        ko.epistemic_status() != crate::EpistemicStatus::Observed
+            || start.abs_diff(commit_ts_millis(ko.commit_ts)) > 1_000
+    })
+}
+
+fn compact_template_body<'a>(
+    text: &'a str,
+    query_words: &std::collections::BTreeSet<String>,
+) -> Option<&'a str> {
+    let candidate = text.trim().trim_end_matches(['.', ';']);
+    let (body, footer) = candidate.rsplit_once(['.', ';', '\n'])?;
+    let (label, ordinal) = footer.trim().rsplit_once(char::is_whitespace)?;
+    let label = label.trim().to_ascii_lowercase();
+    // Only formatting ordinals qualify. Decision text, dates and values remain exact.
+    if !matches!(
+        label.as_str(),
+        "batch" | "copy" | "filing number" | "page" | "sequence"
+    ) || ordinal.is_empty()
+        || !ordinal.bytes().all(|byte| byte.is_ascii_digit())
+        || query_words.contains(ordinal)
+        || label
+            .split_whitespace()
+            .any(|word| query_words.contains(word))
+    {
+        return None;
     }
-    distinct.extend(duplicates);
+    Some(body.trim_end())
+}
+
+fn prefer_distinct_compact_hits(
+    mut hits: Vec<crate::ScoredKO>,
+    query: &str,
+    protected: &std::collections::BTreeSet<&str>,
+) -> Vec<crate::ScoredKO> {
+    hits.sort_by_cached_key(|hit| {
+        (
+            std::cmp::Reverse(hit.score.to_bits()),
+            hit.ko
+                .evidence()
+                .into_iter()
+                .next()
+                .map(|evidence| evidence.source_artifact),
+        )
+    });
+    let words = recall_passage_words(query);
+    let repeated = {
+        let templates: Vec<_> = hits
+            .iter()
+            .map(|hit| compact_template_body(compact_body(&hit.ko).unwrap_or_default(), &words))
+            .collect();
+        let protected: Vec<_> = hits
+            .iter()
+            .map(|hit| protected.contains(hit.ko.koid.to_hex().as_str()))
+            .collect();
+        let mut deferred = vec![false; hits.len()];
+        for (i, first) in hits.iter().enumerate() {
+            if deferred[i] || protected[i] || compact_body(&first.ko).is_none() {
+                continue;
+            }
+            let mut similar = Vec::new();
+            for (j, other) in hits.iter().enumerate().skip(i + 1) {
+                if deferred[j] || protected[j] || !same_compact_governance(&first.ko, &other.ko) {
+                    continue;
+                }
+                if first.ko.properties == other.ko.properties {
+                    deferred[j] = true;
+                    continue;
+                }
+                if templates[i].is_some()
+                    && templates[i] == templates[j]
+                    && first
+                        .ko
+                        .properties
+                        .iter()
+                        .filter(|(key, _)| {
+                            !matches!(key.as_str(), "body" | "content" | "statement")
+                        })
+                        .eq(other.ko.properties.iter().filter(|(key, _)| {
+                            !matches!(key.as_str(), "body" | "content" | "statement")
+                        }))
+                {
+                    similar.push(j);
+                }
+            }
+            // Two similar records can be separate approvals. Defer only substantial template families.
+            if similar.len() >= 2 {
+                for j in similar {
+                    deferred[j] = true;
+                }
+            }
+        }
+        deferred
+    };
+    let (mut distinct, duplicates): (Vec<_>, Vec<_>) = hits
+        .into_iter()
+        .zip(repeated)
+        .partition(|(_, repeated)| !repeated);
+    if !duplicates.is_empty() {
+        // Keep topical lines ahead of whole-document matches under duplicate pressure.
+        distinct.sort_by_cached_key(|(hit, _)| {
+            std::cmp::Reverse(
+                compact_body(&hit.ko)
+                    .unwrap_or_default()
+                    .split(['\n', ';', '!', '?'])
+                    .take(64)
+                    .map(|passage| recall_passage_words(passage).intersection(&words).count())
+                    .max()
+                    .unwrap_or(0),
+            )
+        });
+    }
     distinct
+        .into_iter()
+        .chain(duplicates)
+        .map(|(hit, _)| hit)
+        .collect()
+}
+
+fn recall_passage_words(text: &str) -> std::collections::BTreeSet<String> {
+    text.split_whitespace()
+        .take(256)
+        .map(|word| {
+            word.trim_matches(|c: char| !c.is_alphanumeric())
+                .to_lowercase()
+        })
+        .filter(|word| !aikoql_ingestion::content_words(word).is_empty())
+        .collect()
 }
 
 fn compact_recall_item(

@@ -157,13 +157,23 @@ concurrent write returns a version conflict, reread the current memory
 before retrying a partial update.
 
 Scoped compact recall uses a bounded candidate pool and prefers distinct
-records. Exact copies with different citations can fill spare slots.
+records. Exact copies and repeated templates with different filing
+ordinals can fill spare slots. Distinct decision text stays eligible.
 `candidate_limit_reached: true` means the candidate pool filled before
 eligibility filtering. Compact responses omit the field otherwise.
 Check `truncated` before treating missing evidence as absent. The budget
 estimates the inner response before MCP framing and client context overhead.
 When a historical decision or required citation is missing, narrow the
 query or use a larger `k` and token budget.
+
+**Handoff recall for agent context.** Use `format: "handoff"` with the same
+workstream and budget. If recall returns evidence, `handoff` contains one
+fenced block of numbered excerpts with their source references. Match each
+number to the same position in `items`, starting at 1. The item gives you
+the KOID, version, status and trust class for that excerpt. Fetch the exact
+record with `get` if you need more detail. If
+`conflict_evidence_incomplete: true`, the result includes only one side of
+a visible unresolved conflict. Fetch the remaining evidence before deciding.
 
 **Resume from a small checkpoint**. With the same authenticated project
 and agent, use `agent_memory` with a workflow key and source revision.

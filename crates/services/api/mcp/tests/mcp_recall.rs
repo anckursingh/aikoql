@@ -195,6 +195,8 @@ fn r03_a_contested_claim_carries_its_open_conflict() {
             .all(|i| i["type_name"] != "aikoql:conflict"),
         "conflict records are not answers: {r}"
     );
+    let compact = m.recall(json!({"query": "API limit requests", "format": "compact", "k": 1}));
+    assert_eq!(compact["conflict_evidence_incomplete"], true, "{compact}");
 }
 
 #[test]
@@ -422,6 +424,90 @@ fn r08_compact_recall_keeps_both_conflicting_sources_under_duplicate_pressure() 
             .count(),
         2,
         "distinct sources still backfill spare result slots: {result}"
+    );
+    let overlapping_ids: Vec<_> = (0..8)
+        .map(|index| {
+            seed(
+                &mut m,
+                "routing-next",
+                &format!("{boilerplate} Filing number {index}."),
+                &format!("routing-template-{index}.md"),
+            )
+        })
+        .collect();
+    let east = seed(
+        &mut m,
+        "routing-next",
+        &format!("{padding}\nApproved East sign-off: failover code flint-17."),
+        "routing-east.md\nappendix",
+    );
+    let west = seed(
+        &mut m,
+        "routing-next",
+        &format!("{padding}\nApproved West sign-off: failover code chalk-21."),
+        "routing-west.md",
+    );
+    let request = json!({
+        "query": "current approved failover code and competing sign-offs",
+        "format": "compact", "workstream": "routing-next", "fusion": "text",
+        "k": 4, "max_tokens": 768
+    });
+    let result = m.recall(request.clone());
+    assert!(find(&result, &east).is_some(), "{result}");
+    assert!(find(&result, &west).is_some(), "{result}");
+    assert!(
+        overlapping_ids.iter().any(|id| find(&result, id).is_some()),
+        "{result}"
+    );
+    let repeated = m.recall(request);
+    let ids = |result: &J| {
+        items(result)
+            .iter()
+            .map(|item| item["koid"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&result), ids(&repeated));
+    let handoff = m.recall(json!({
+        "query": "current approved failover code and competing sign-offs",
+        "format": "handoff", "workstream": "routing-next", "fusion": "text",
+        "k": 4, "max_tokens": 768
+    }));
+    assert_eq!(ids(&handoff), ids(&result));
+    assert!(items(&handoff)
+        .iter()
+        .all(|item| item.get("snippet").is_none()));
+    let text = handoff["handoff"].as_str().unwrap();
+    let open = handoff["fence"]["open"].as_str().unwrap();
+    let close = handoff["fence"]["close"].as_str().unwrap();
+    assert!(text.starts_with(open) && text.ends_with(close));
+    assert_eq!(text.matches(open).count(), 1);
+    assert_eq!(text.matches(close).count(), 1);
+    assert!(
+        text.contains("flint-17") && text.contains("routing-west.md"),
+        "{text}"
+    );
+    assert!(text.contains("routing-east.md appendix"), "{text}");
+    assert_eq!(text.lines().count(), items(&handoff).len());
+    assert!(handoff["tokens_used"].as_u64().unwrap() <= 768);
+    let approvals: Vec<_> = [
+        ("October 3", "quartz-18"),
+        ("October 4", "slate-26"),
+        ("October 5", "topaz-41"),
+    ].into_iter().map(|(date, code)| {
+        seed(
+            &mut m, "routing-next",
+            &format!("{padding}\n{date} decision of the release board: authorized routing code is {code}."),
+            &format!("approval-{code}.md"),
+        )
+    }).collect();
+    let result = m.recall(json!({
+        "query": "authorized routing code decision of the release board",
+        "format": "compact", "workstream": "routing-next", "fusion": "text",
+        "k": 4, "max_tokens": 768
+    }));
+    assert!(
+        approvals.iter().all(|id| find(&result, id).is_some()),
+        "{result}"
     );
 }
 

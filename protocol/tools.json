@@ -3,7 +3,7 @@
  "api_major": 1,
  "minimum_server_version": "0.5.2",
  "server_version": "0.5.2",
- "digest": "sha256:5628287c54c757cd5a8fe7e0db5726725705658c4937f0f74d4ae533a94a7c0f",
+ "digest": "sha256:8793778bce1d8f9a8cbc42410255f5d5295ebe648497cd7c72913b96b230eb35",
  "tools": [
   {
    "name": "abi_version",
@@ -3022,10 +3022,11 @@
    "inputSchema": {
     "properties": {
      "format": {
-      "description": "Compact marks omissions with …. Use get with koid and version.",
+      "description": "Compact marks omissions with …. Handoff places numbered excerpts under one trust fence. Each number refers to the same position in items (starting at 1). Use get with koid and version.",
       "enum": [
        "full",
-       "compact"
+       "compact",
+       "handoff"
       ],
       "type": "string"
      },
