@@ -284,6 +284,20 @@ fn s04_a_session_memory_stays_in_its_session() {
         let other_run = m.tool("alice", "acme", "get", request.clone());
         assert!(other_run.to_string().contains("not found"), "{other_run}");
     }
+    for (tool, args) in [
+        (
+            "memory_store",
+            json!({"name":"scratch","description":"replacement","content":"new"}),
+        ),
+        ("memory_update", json!({"name":"scratch","scope":"shared"})),
+        ("memory_delete", json!({"name":"scratch"})),
+    ] {
+        let refused = m.tool("alice", "acme", tool, args);
+        assert!(
+            refused.to_string().contains("not found"),
+            "{tool}: {refused}"
+        );
+    }
     m.session("run-1");
     assert_eq!(
         m.search("alice", "acme", "q3 forecast"),

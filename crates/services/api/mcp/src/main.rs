@@ -1043,7 +1043,8 @@ fn main() {
             ),
         }
         if let Some(dir) = MEMORY_DIR.get() {
-            match crate::tools::import_memory_dir(&kernel, dir) {
+            let local = listen_addr.is_none() && metrics_addr.is_none() && native_addr.is_none();
+            match crate::tools::import_memory_dir(&kernel, dir, local) {
                 Ok(0) => {}
                 Ok(n) => {
                     info!(dir = %dir, imported = n, "memory directory imported into the knowledge base")

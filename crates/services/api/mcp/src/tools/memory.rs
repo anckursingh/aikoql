@@ -309,34 +309,50 @@ fn configured_memory_dir() -> String {
         .unwrap_or_else(|| "./memory".into())
 }
 
-/// The memory directory for this call. A local (stdio) caller may name any
-/// directory; a network caller (the session forces `confine_paths`) may only
-/// name one inside the server's own memory directory.
-pub(crate) fn memory_dir_for(args: &J) -> Result<String, String> {
-    if !crate::confine::is_confined(args) {
-        return Ok(tenant_dir(resolve_memory_dir(args), args));
+/// Resolve the same mirror directory for a writer and for authorized erasure of its record.
+pub(crate) fn memory_dir_for_owner(
+    args: &J,
+    tenant: Option<&str>,
+    owner: &str,
+) -> Result<String, String> {
+    let confined = crate::confine::is_confined(args);
+    let base = if confined {
+        configured_memory_dir()
+    } else {
+        resolve_memory_dir(args)
+    };
+    let base = owner_root(std::path::Path::new(&base), tenant, owner);
+    if confined {
+        if let Some(requested) = args.get("memory_dir").and_then(J::as_str) {
+            let path = crate::confine::within(&base, requested)?;
+            // A network mirror has one directory so a later erase can locate it by identity.
+            let absolute = std::path::absolute(&base).map_err(|error| error.to_string())?;
+            crate::confine::within(&path, &absolute.to_string_lossy())?;
+        }
     }
-    // a network caller is confined to the server's memory directory; a tenant-scoped one to its own directory inside it, so naming the server's
-    // directory, or another tenant's, is refused (not nested under the caller's own)
-    let base = std::path::PathBuf::from(tenant_dir(configured_memory_dir(), args));
-    match args.get("memory_dir").and_then(|v| v.as_str()) {
-        None => Ok(base.to_string_lossy().into_owned()),
-        Some(req) => crate::confine::within(&base, req).map(|p| p.to_string_lossy().into_owned()),
+    Ok(base.to_string_lossy().into_owned())
+}
+
+fn memory_dir_for(args: &J) -> Result<String, String> {
+    let subject = subject_of(args);
+    memory_dir_for_owner(args, subject.tenant.as_deref(), &subject.name)
+}
+
+const DEFAULT_LOCAL_OWNER: &str = "mcp-agent";
+
+fn tenant_root(root: &std::path::Path, tenant: Option<&str>) -> std::path::PathBuf {
+    match tenant {
+        Some(tenant) => root.join("tenants").join(tenant_segment(tenant)),
+        None => root.to_path_buf(),
     }
 }
 
-/// A tenant-scoped caller's memory files live in their own directory, `<dir>/tenants/t-<encoded tenant>`. A network caller is confined to it (see
-/// `memory_dir_for`); a local caller's `memory_dir` gets the tenant directory appended. Found by the tenant-isolation probe: the files were one directory
-/// keyed by name, so a tenant's write replaced another's file, its delete removed it, and a file search with `memory_dir` set to the server's directory
-/// read every tenant's memories past the knowledge base's access control. An untenanted caller keeps `<dir>/<name>.md`.
-fn tenant_dir(dir: String, args: &J) -> String {
-    match args.get("tenant").and_then(|v| v.as_str()) {
-        Some(t) if !t.is_empty() => std::path::PathBuf::from(dir)
-            .join("tenants")
-            .join(tenant_segment(t))
-            .to_string_lossy()
-            .into_owned(),
-        _ => dir,
+fn owner_root(root: &std::path::Path, tenant: Option<&str>, owner: &str) -> std::path::PathBuf {
+    let root = tenant_root(root, tenant);
+    if tenant.is_none() && owner == DEFAULT_LOCAL_OWNER {
+        root
+    } else {
+        root.join("owners").join(tenant_segment(owner))
     }
 }
 
@@ -479,18 +495,14 @@ fn search_memory_files(args: &J) -> Result<J, String> {
 
         if score > 0.0 {
             // Extract snippet: first line in body that matches a query token
-            let body_start = raw.find("\n---").map(|i| i + 4).unwrap_or(0);
-            let body_text = &raw[body_start..];
-            let snippet = body_text
+            let body = memory_body(&raw);
+            let snippet = body
                 .lines()
                 .find(|l| query_tokens.iter().any(|qt| l.to_lowercase().contains(qt)))
-                .unwrap_or_else(|| body_text.lines().next().unwrap_or(""))
-                .trim()
-                .to_string();
-            // MEM-SECRET: never hand a stored secret back raw
-            let snippet = aikoql_ingestion::redact_text(&snippet);
-            let snippet = if snippet.len() > 200 {
-                format!("{}...", &snippet[..200])
+                .unwrap_or_else(|| body.lines().next().unwrap_or(""));
+            let snippet = aikoql_ingestion::redact_text(snippet);
+            let snippet = if let Some((end, _)) = snippet.char_indices().nth(200) {
+                format!("{}…", &snippet[..end])
             } else {
                 snippet
             };
@@ -533,7 +545,11 @@ fn memory_ko(k: &Kernel, args: &J, name: &str) -> Result<Option<crate::Knowledge
     Ok(k.scan_by_type(&subject, MEMORY_TYPE)
         .map_err(|e| e.to_string())?
         .into_iter()
-        .find(|ko| ko.security.owner == subject.name && text_prop(ko, "name") == name))
+        .find(|ko| {
+            ko.security.owner == subject.name
+                && ko.metadata.tenant == subject.tenant
+                && text_prop(ko, "name") == name
+        }))
 }
 
 /// Whether `name` is a memory the caller can read but does not own (a shared
@@ -553,6 +569,17 @@ pub(crate) fn in_this_session(ko: &crate::KnowledgeObject, args: &J) -> bool {
         return true;
     }
     args.get("run_id").and_then(|r| r.as_str()) == Some(text_prop(ko, "session").as_str())
+}
+
+fn check_memory_write(
+    ko: Option<&crate::KnowledgeObject>,
+    args: &J,
+    name: &str,
+) -> Result<(), String> {
+    if ko.is_some_and(|ko| !in_this_session(ko, args)) {
+        return Err(format!("memory '{name}' not found among your memories"));
+    }
+    Ok(())
 }
 
 /// AG-11: the memory scope, validated.
@@ -733,6 +760,7 @@ fn write_memory_file(
     mtype: &str,
     content: &str,
     trust: &str,
+    koid: &str,
 ) -> Result<std::path::PathBuf, String> {
     std::fs::create_dir_all(dir)
         .map_err(|e| format!("cannot create memory dir '{}': {}", dir, e))?;
@@ -740,8 +768,8 @@ fn write_memory_file(
     let filepath = std::path::PathBuf::from(dir).join(&filename);
     let frontmatter =
         format!(
-        "---\nname: {}\ndescription: \"{}\"\nmetadata:\n  type: {}\n  trust: {}\n  modified: {}\n---\n\n{}\n",
-        name, description, mtype, trust, system_time_iso8601(), content
+        "---\nname: {}\ndescription: \"{}\"\nmetadata:\n  type: {}\n  trust: {}\n  mirror_koid: {}\n  modified: {}\n---\n\n{}\n",
+        name, description, mtype, trust, koid, system_time_iso8601(), content
     );
     std::fs::write(&filepath, &frontmatter)
         .map_err(|e| format!("cannot write memory '{}': {}", filepath.display(), e))?;
@@ -771,16 +799,19 @@ fn slug(args: &J) -> Result<&str, String> {
         .get("name")
         .and_then(|v| v.as_str())
         .ok_or("missing: name")?;
-    if name.is_empty()
-        || name.contains(char::is_whitespace)
-        || name.contains('\\')
-        || name.contains('/')
-    {
+    if !valid_slug(name) {
         return Err(
             "name must be a kebab-case slug (no whitespace, slashes, or backslashes)".into(),
         );
     }
     Ok(name)
+}
+
+pub(crate) fn valid_slug(name: &str) -> bool {
+    !name.is_empty()
+        && !name.eq_ignore_ascii_case("MEMORY")
+        && !name.contains(char::is_whitespace)
+        && !name.contains(['\\', '/', ':', '\0'])
 }
 
 /// memory_search: the knowledge base's Memory KOs (semantic when the model
@@ -995,6 +1026,8 @@ pub(crate) fn tool_memory_store(k: &Kernel, args: &J) -> Result<J, String> {
     let dir = memory_dir_for(args)?;
     let _guard = MEMORY_WRITES.lock().map_err(|e| e.to_string())?;
     let existing = memory_ko(k, args, name)?;
+    check_memory_write(existing.as_ref(), args, name)?;
+    check_flat_mirror(args, &dir, name, existing.as_ref())?;
     if let (Some(ko), Some(workstream)) = (&existing, workstream_arg(args)?) {
         let current = text_prop(ko, "workstream");
         if !current.is_empty() && current != workstream {
@@ -1015,7 +1048,8 @@ pub(crate) fn tool_memory_store(k: &Kernel, args: &J) -> Result<J, String> {
         args.get("trust").and_then(|v| v.as_str()),
     )?;
     let trust = ko["trust"].as_str().unwrap_or("undeclared");
-    let filepath = write_memory_file(&dir, name, description, mtype, content, trust)?;
+    let koid = ko["koid"].as_str().ok_or("missing committed memory id")?;
+    let filepath = write_memory_file(&dir, name, description, mtype, content, trust, koid)?;
     Ok(json!({
         "stored": true,
         "name": name,
@@ -1034,6 +1068,10 @@ pub(crate) fn tool_memory_update(k: &Kernel, args: &J) -> Result<J, String> {
     let dir = memory_dir_for(args)?;
     let _guard = MEMORY_WRITES.lock().map_err(|e| e.to_string())?;
     let existing = memory_ko(k, args, name)?;
+    check_memory_write(existing.as_ref(), args, name)?;
+    if existing.is_some() {
+        check_flat_mirror(args, &dir, name, existing.as_ref())?;
+    }
     update_from_snapshot(k, args, name, &dir, existing.as_ref())
 }
 
@@ -1055,7 +1093,7 @@ fn update_from_snapshot(
         // the file fallback is for a local user's own hand-edited files; for a network caller a file of that name is some agent's mirror, and `someone_elses`
         // only sees the memories the caller can read, so adopting it would copy another agent's private text into the caller's own memory
         None if filepath.exists()
-            && !crate::confine::is_confined(args)
+            && can_use_file_fallback(args)
             && !someone_elses(k, args, name)? =>
         {
             let raw = std::fs::read_to_string(&filepath)
@@ -1096,7 +1134,8 @@ fn update_from_snapshot(
         cur_trust.as_deref(),
     )?;
     let trust = ko["trust"].as_str().unwrap_or("undeclared");
-    write_memory_file(dir, name, &desc, &mtype, &content, trust)?;
+    let koid = ko["koid"].as_str().ok_or("missing committed memory id")?;
+    write_memory_file(dir, name, &desc, &mtype, &content, trust, koid)?;
     Ok(json!({
         "updated": true,
         "name": name,
@@ -1115,7 +1154,11 @@ pub(crate) fn tool_memory_delete(k: &Kernel, args: &J) -> Result<J, String> {
     let filename = format!("{}.md", name);
     let filepath = std::path::PathBuf::from(&dir).join(&filename);
     let ko = memory_ko(k, args, name)?;
-    if ko.is_none() && crate::confine::is_confined(args) {
+    check_memory_write(ko.as_ref(), args, name)?;
+    if ko.is_some() {
+        check_flat_mirror(args, &dir, name, ko.as_ref())?;
+    }
+    if ko.is_none() && !can_use_file_fallback(args) {
         // a network caller deletes only a memory it owns: a file of that name may be another agent's mirror, and removing it is not this caller's to do
         return Err(format!("memory '{name}' not found among your memories"));
     }
@@ -1160,9 +1203,10 @@ pub(crate) fn remove_memory_file(dir: &str, name: &str) -> Result<String, String
     if index_path.exists() {
         let existing = std::fs::read_to_string(&index_path)
             .map_err(|e| format!("cannot read MEMORY.md: {}", e))?;
+        let link = format!("]({filename})");
         let cleaned: String = existing
             .lines()
-            .filter(|l| !l.contains(&filename))
+            .filter(|l| !l.contains(&link))
             .collect::<Vec<_>>()
             .join("\n");
         let cleaned = if cleaned.is_empty() {
@@ -1176,50 +1220,199 @@ pub(crate) fn remove_memory_file(dir: &str, name: &str) -> Result<String, String
     Ok(description)
 }
 
-/// AG-10: import a memory directory into the knowledge base once — a file
-/// whose memory is unchanged adds nothing, a changed one a new version.
-/// Returns how many memories were created or updated.
-pub(crate) fn import_memory_dir(k: &Kernel, dir: &str) -> Result<usize, String> {
-    let _guard = MEMORY_WRITES.lock().map_err(|e| e.to_string())?;
+fn flat_default(args: &J) -> bool {
+    let subject = subject_of(args);
+    subject.tenant.is_none() && subject.name == DEFAULT_LOCAL_OWNER
+}
+
+fn can_use_file_fallback(args: &J) -> bool {
+    !crate::confine::is_confined(args)
+        && (!flat_default(args) || resolve_memory_dir(args) != configured_memory_dir())
+}
+
+fn mirror_id(raw: &str) -> Option<&str> {
+    let (frontmatter, _) = raw.strip_prefix("---\n")?.split_once("\n---")?;
+    frontmatter
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("mirror_koid:").map(str::trim))
+}
+
+fn matches_legacy_file(ko: &crate::KnowledgeObject, raw: &str) -> bool {
+    mirror_id(raw).is_none_or(|id| id == ko.koid.to_hex())
+        && parse_memory_frontmatter(raw).is_some_and(|(name, desc, kind, trust)| {
+            name == text_prop(ko, "name")
+                && desc == text_prop(ko, "description")
+                && (if kind.is_empty() { "project" } else { &kind }) == text_prop(ko, "memory_type")
+                && (if trust.is_empty() {
+                    "undeclared"
+                } else {
+                    &trust
+                }) == ko.trust_class()
+                && memory_body(raw) == text_prop(ko, "content").trim()
+        })
+}
+
+fn check_flat_mirror(
+    args: &J,
+    dir: &str,
+    name: &str,
+    existing: Option<&crate::KnowledgeObject>,
+) -> Result<(), String> {
+    if flat_default(args) {
+        let path = std::path::Path::new(dir).join(format!("{name}.md"));
+        match std::fs::read_to_string(&path) {
+            Ok(raw)
+                if !existing.is_some_and(|ko| {
+                    mirror_id(&raw).is_some_and(|id| id == ko.koid.to_hex())
+                        || matches_legacy_file(ko, &raw)
+                }) =>
+            {
+                return Err(format!(
+                    "legacy memory file '{}' needs an owner before it can be replaced",
+                    path.display()
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("cannot read '{}': {error}", path.display())),
+        }
+    }
+    Ok(())
+}
+
+fn legacy_markdown(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     let Ok(entries) = std::fs::read_dir(dir) else {
-        return Ok(0); // no directory yet: nothing to import
+        return Vec::new();
     };
+    entries
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension().is_some_and(|e| e == "md")
+                && path.file_name().is_some_and(|name| name != "MEMORY.md")
+        })
+        .collect()
+}
+
+/// Reconcile older flat mirrors at startup. Owner-scoped files are projections of database records.
+pub(crate) fn import_memory_dir(
+    k: &Kernel,
+    dir: &str,
+    allow_local_import: bool,
+) -> Result<usize, String> {
+    let _guard = MEMORY_WRITES.lock().map_err(|e| e.to_string())?;
+    let root = std::path::Path::new(dir);
+    let mut files = legacy_markdown(root);
+    if let Ok(tenants) = std::fs::read_dir(root.join("tenants")) {
+        for entry in tenants
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        {
+            files.extend(legacy_markdown(&entry.path()));
+        }
+    }
+    if files.is_empty() {
+        return Ok(0);
+    }
+    let operator = crate::Subject::scoped("memory-migration".into(), vec!["admin".into()], None);
+    let mut by_path = std::collections::BTreeMap::<_, Vec<_>>::new();
+    for ko in k
+        .scan_by_type(&operator, MEMORY_TYPE)
+        .map_err(|e| e.to_string())?
+    {
+        let name = text_prop(&ko, "name");
+        if valid_slug(&name) {
+            let flat = tenant_root(root, ko.metadata.tenant.as_deref()).join(format!("{name}.md"));
+            by_path.entry(flat).or_default().push(ko);
+        }
+    }
     let args = json!({});
     let mut changed = 0;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let is_memory = path.extension().is_some_and(|e| e == "md")
-            && path.file_name().is_some_and(|n| n != "MEMORY.md");
-        if !is_memory {
+    for path in files {
+        let raw = std::fs::read_to_string(&path)
+            .map_err(|e| format!("cannot read '{}': {e}", path.display()))?;
+        let Some((name, desc, kind, trust)) = parse_memory_frontmatter(&raw) else {
+            continue;
+        };
+        if !valid_slug(&name) || !path.file_stem().is_some_and(|stem| stem == name.as_str()) {
             continue;
         }
-        let raw = std::fs::read_to_string(&path)
-            .map_err(|e| format!("cannot read '{}': {}", path.display(), e))?;
-        let Some((name, desc, mtype, trust)) = parse_memory_frontmatter(&raw) else {
-            continue; // not a memory file
-        };
-        let mtype = if mtype.is_empty() {
-            "project".to_string()
-        } else {
-            mtype
-        };
-        let existing = memory_ko(k, &args, &name)?;
-        let after = mirror(
-            k,
-            &args,
-            &name,
-            &desc,
-            &memory_body(&raw),
-            &mtype,
-            existing.as_ref(),
-            if trust.is_empty() {
-                None
-            } else {
-                Some(trust.as_str())
-            },
-        )?;
-        if existing.as_ref().map(|ko| ko.version) != after["version"].as_u64() {
-            changed += 1;
+        let stored = by_path.get(&path).map(Vec::as_slice).unwrap_or_default();
+        let kind = if kind.is_empty() { "project" } else { &kind };
+        if let [ko] = stored {
+            let destination = owner_root(root, ko.metadata.tenant.as_deref(), &ko.security.owner);
+            if path.parent() != Some(destination.as_path()) {
+                if matches_legacy_file(ko, &raw) {
+                    let dir = destination.to_string_lossy();
+                    if !destination.join(format!("{name}.md")).exists() {
+                        write_memory_file(
+                            &dir,
+                            &name,
+                            &desc,
+                            kind,
+                            &text_prop(ko, "content"),
+                            ko.trust_class(),
+                            &ko.koid.to_hex(),
+                        )?;
+                    }
+                    remove_memory_file(
+                        &path
+                            .parent()
+                            .expect("legacy file has a parent")
+                            .to_string_lossy(),
+                        &name,
+                    )?;
+                    changed += 1;
+                    continue;
+                }
+            }
+        }
+        // A generated mirror can update its original record, but cannot recreate an erased record.
+        if let Some(id) = mirror_id(&raw) {
+            if !matches!(stored, [ko] if id == ko.koid.to_hex()) {
+                continue;
+            }
+        }
+        let belongs_to_default =
+            stored.is_empty() || matches!(stored, [ko] if ko.security.owner == DEFAULT_LOCAL_OWNER);
+        if path.parent() == Some(root) && !belongs_to_default {
+            let isolated = root.join("legacy-unassigned");
+            std::fs::create_dir_all(&isolated).map_err(|error| error.to_string())?;
+            let saved = isolated.join(format!("{name}.md"));
+            if saved.exists() {
+                return Err(format!(
+                    "cannot archive another legacy file at '{}'",
+                    saved.display()
+                ));
+            }
+            std::fs::rename(&path, &saved).map_err(|error| error.to_string())?;
+            remove_memory_file(dir, &name)?;
+            continue;
+        }
+        // Only the standalone default owner imports hand-edited flat files as knowledge.
+        if allow_local_import && path.parent() == Some(root) && stored.len() < 2 {
+            let existing = stored.first();
+            if existing.is_some_and(|ko| text_prop(ko, "scope") == "session") {
+                continue;
+            }
+            let after = mirror(
+                k,
+                &args,
+                &name,
+                &desc,
+                &memory_body(&raw),
+                kind,
+                existing,
+                if trust.is_empty() {
+                    None
+                } else {
+                    Some(trust.as_str())
+                },
+            )?;
+            if existing.map(|ko| ko.version) != after["version"].as_u64() {
+                changed += 1;
+            }
         }
     }
     Ok(changed)
@@ -1464,23 +1657,21 @@ mod tests {
                     "memory_dir": dir.to_str().unwrap()}),
         )
         .unwrap();
-        assert!(dir.join("secret-note.md").exists());
+        let file = std::path::PathBuf::from(r["path"].as_str().unwrap());
+        assert!(file.exists());
         crate::tools::tool_forget(
             &k,
             &json!({"subject": "alice", "koid": r["koid"], "mode": "erase", "memory_dir": dir.to_str().unwrap()}),
         )
         .unwrap();
-        assert!(
-            !dir.join("secret-note.md").exists(),
-            "the erased memory's file stayed"
-        );
-        let index = std::fs::read_to_string(dir.join("MEMORY.md")).unwrap_or_default();
+        assert!(!file.exists(), "the erased memory's file stayed");
+        let index = std::fs::read_to_string(file.with_file_name("MEMORY.md")).unwrap_or_default();
         assert!(
             !index.contains("CANARY"),
             "MEMORY.md still names the erased memory: {index}"
         );
         assert_eq!(
-            import_memory_dir(&k, dir.to_str().unwrap()).unwrap(),
+            import_memory_dir(&k, dir.to_str().unwrap(), true).unwrap(),
             0,
             "the import brought it back"
         );
@@ -1536,8 +1727,9 @@ mod tests {
         )
         .unwrap();
         // a directory where the file was: removing it as a file fails
-        std::fs::remove_file(dir.join("stuck.md")).unwrap();
-        std::fs::create_dir(dir.join("stuck.md")).unwrap();
+        let file = std::path::Path::new(r["path"].as_str().unwrap());
+        std::fs::remove_file(file).unwrap();
+        std::fs::create_dir(file).unwrap();
         let out = crate::tools::tool_forget(
             &k,
             &json!({"subject": "alice", "koid": r["koid"], "mode": "erase", "memory_dir": dir.to_str().unwrap()}),
@@ -1945,19 +2137,23 @@ mod tests {
         tool_memory_store(&k, &call(Some("acme"), "ACME only")).unwrap();
         tool_memory_store(&k, &call(Some("globex"), "GLOBEX only")).unwrap();
         tool_memory_store(&k, &call(None, "UNTENANTED only")).unwrap();
-        assert!(read("tenants/t-acme/customer-notes.md").contains("ACME only"));
-        assert!(read("tenants/t-globex/customer-notes.md").contains("GLOBEX only"));
+        assert!(read("tenants/t-acme/owners/t-mcp-agent/customer-notes.md").contains("ACME only"));
+        assert!(
+            read("tenants/t-globex/owners/t-mcp-agent/customer-notes.md").contains("GLOBEX only")
+        );
         assert!(read("customer-notes.md").contains("UNTENANTED only"));
-        assert!(!read("tenants/t-acme/customer-notes.md").contains("GLOBEX"));
+        assert!(!read("tenants/t-acme/owners/t-mcp-agent/customer-notes.md").contains("GLOBEX"));
         // an update and a delete by one tenant leave the others' files alone
         let mut upd = call(Some("globex"), "GLOBEX changed");
         upd["content"] = json!("GLOBEX changed");
         tool_memory_update(&k, &upd).unwrap();
-        assert!(read("tenants/t-acme/customer-notes.md").contains("ACME only"));
+        assert!(read("tenants/t-acme/owners/t-mcp-agent/customer-notes.md").contains("ACME only"));
         tool_memory_delete(&k, &call(Some("globex"), "")).unwrap();
-        assert!(!dir.join("tenants/t-globex/customer-notes.md").exists());
+        assert!(!dir
+            .join("tenants/t-globex/owners/t-mcp-agent/customer-notes.md")
+            .exists());
         assert!(
-            read("tenants/t-acme/customer-notes.md").contains("ACME only"),
+            read("tenants/t-acme/owners/t-mcp-agent/customer-notes.md").contains("ACME only"),
             "globex's delete removed acme's file"
         );
         assert!(read("customer-notes.md").contains("UNTENANTED only"));

@@ -99,11 +99,25 @@ tenant keep their private memories apart; on stdio, the session is trusted and y
 `memory_delete` keep each memory as a `Memory` object in the knowledge
 base — versioned, traceable, found by `recall` — and still write the
 Markdown file and its `MEMORY.md` line, so tools that read the directory
-keep working. A memory directory that already exists is imported once at
-startup; an unchanged file adds nothing on later starts.
+keep working. Tenant-scoped mirrors use
+`<memory_dir>/tenants/<tenant>/owners/<owner>/`, with encoded
+directory names. Unscoped named owners use `<memory_dir>/owners/<owner>/`.
+The default unscoped `mcp-agent` retains the flat layout.
+
+At startup, a legacy mirror moves to its owner folder only if one
+canonical record matches its contents. Ambiguous tenant files stay
+in the legacy directory and file search skips them. Ambiguous files
+in the root are preserved under `legacy-unassigned/`. A standalone
+stdio server can still import unattached, hand-written default notes
+from the root. Generated mirrors carry their record ID and never
+create a record during import.
+
 A memory's `scope` says who sees it: `private` (the default — only you),
 `shared` (everyone in your tenant can read it; only you can change it)
 or `session` (only you, in this session — `session_init {"run_id": …}`).
+Current and cited reads and named mutations use the active run for
+session-scoped memory. Over the network, select the run with
+`session_init` before calling memory tools.
 `memory_update {"scope": "shared"}` shares an existing memory as a new
 version. Any object can be shared the same way with
 `remember {"visibility": "shared"}`.

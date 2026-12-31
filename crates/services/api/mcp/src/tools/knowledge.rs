@@ -436,18 +436,19 @@ pub(crate) fn tool_forget_at(k: &Kernel, args: &J, db_path: Option<&str>) -> Res
             .ok()
             .filter(|ko| ko.metadata.type_name == crate::tools::memory::MEMORY_TYPE)
             .and_then(|ko| match ko.properties.get("name") {
-                Some(Value::Text(n)) => Some((n.clone(), ko.metadata.tenant.clone())),
+                Some(Value::Text(n)) if crate::tools::memory::valid_slug(n) => {
+                    Some((n.clone(), ko.metadata.tenant, ko.security.owner))
+                }
                 _ => None,
             }),
         ForgetMode::Tombstone => None,
     };
     // resolved before the erase: a directory the caller may not use refuses the erase, rather than failing after it
     let memory_file = match memory_file {
-        Some((name, tenant)) => {
-            let mut at = args.clone();
-            at["tenant"] = json!(tenant);
-            Some((crate::tools::memory::memory_dir_for(&at)?, name))
-        }
+        Some((name, tenant, owner)) => Some((
+            crate::tools::memory::memory_dir_for_owner(args, tenant.as_deref(), &owner)?,
+            name,
+        )),
         None => None,
     };
     // read before the erase: its edges and the document go with it
@@ -999,11 +1000,10 @@ pub(crate) fn tool_get(k: &Kernel, args: &J) -> Result<J, String> {
         }
         ko = record;
     }
-    if version.is_some()
-        && (ko.lifecycle.state == aikoql_kernel::LifecycleState::Deleted
-            || !crate::tools::memory::in_this_session(&ko, args))
+    if !crate::tools::memory::in_this_session(&ko, args)
+        || (version.is_some() && ko.lifecycle.state == aikoql_kernel::LifecycleState::Deleted)
     {
-        return Err(format!("version {} not found for {koid}", ko.version));
+        return Err(format!("object {koid} not found"));
     }
     let mut result = ko_json(&ko);
     if version.is_some() {
@@ -1042,6 +1042,9 @@ pub(crate) fn tool_get_by_idem(k: &Kernel, args: &J) -> Result<J, String> {
     {
         Some((koid, _, _)) => {
             let ko = k.get(subject_of(args), &koid).map_err(|e| e.to_string())?;
+            if !crate::tools::memory::in_this_session(&ko, args) {
+                return Err(format!("not found: idempotency key '{key}'"));
+            }
             Ok(ko_json(&ko))
         }
         None => Err(format!("not found: idempotency key '{key}'")),
