@@ -232,3 +232,105 @@ fn r05_recall_replaces_find_similar_in_the_core_profile() {
         "{names:?}"
     );
 }
+
+#[test]
+fn r06_compact_recall_fits_two_late_facts_in_the_requested_workstream() {
+    let mut m = Mcp::serve("compact", &[]);
+    let seed = |m: &mut Mcp, scope: &str, body: String| {
+        m.tool(
+            "remember",
+            json!({"subject": "admin", "type_name": "note", "properties": {
+                "body": body, "workstream": scope
+            }}),
+        )["koid"]
+            .as_str()
+            .expect("seed note")
+            .to_owned()
+    };
+    let padding = "The checklist contains an unrelated rehearsal note. ".repeat(24);
+    let code = seed(
+        &mut m,
+        "linden",
+        format!("{padding}\nApproved configuration code is linen-38."),
+    );
+    let owner = seed(
+        &mut m,
+        "linden",
+        format!("{padding}\nAssigned on-call alias is falcon-24."),
+    );
+    for _ in 0..8 {
+        m.note("Approved configuration code and assigned on-call alias in a different project.");
+    }
+    let recall = m.recall(json!({
+        "query": "approved configuration code and assigned on-call alias",
+        "format": "compact",
+        "workstream": "linden",
+        "max_tokens": 384,
+        "k": 3
+    }));
+    assert_eq!(items(&recall).len(), 2, "{recall}");
+    assert!(recall["tokens_used"].as_u64().unwrap() <= 384, "{recall}");
+    for (koid, expected) in [(code, "linen-38"), (owner, "falcon-24")] {
+        let item = find(&recall, &koid).unwrap_or_else(|| panic!("{recall} missing {koid}"));
+        let snippet = item["snippet"].as_str().unwrap();
+        assert!(snippet.contains(expected), "{item}");
+        assert!(snippet.starts_with(recall["fence"]["open"].as_str().unwrap()));
+        assert!(snippet.ends_with(recall["fence"]["close"].as_str().unwrap()));
+        assert_eq!(item["version"], 1);
+    }
+    let missing = m.recall(json!({
+        "query": "approved configuration code",
+        "format": "compact",
+        "workstream": "does-not-exist",
+        "max_tokens": 384
+    }));
+    assert!(items(&missing).is_empty(), "{missing}");
+    assert_eq!(missing["truncated"], false);
+}
+
+#[test]
+fn r07_checkpoint_reads_one_key_and_rejects_stale_writes() {
+    let mut m = Mcp::serve("checkpoint", &[]);
+    let write = |m: &mut Mcp, key: &str, version: u64, value: &str| {
+        m.tool(
+            "agent_memory",
+            json!({"subject": "admin", "key": key, "revision": "repo@v1",
+                   "expected_version": version, "value": value, "ttl": 3600}),
+        )
+    };
+    let read = |m: &mut Mcp, key: &str, revision: &str| {
+        m.tool(
+            "agent_memory",
+            json!({"subject": "admin", "key": key, "revision": revision}),
+        )
+    };
+    let first = write(&mut m, "sprint/a", 0, "finish the tests");
+    assert_eq!(first["version"], 1, "{first}");
+    assert_eq!(
+        write(&mut m, "sprint/a", 0, "finish the tests")["version"],
+        1
+    );
+    assert_eq!(write(&mut m, "sprint/b", 0, "second task")["version"], 1);
+    assert!(read(&mut m, "sprint/a", "repo@v2")["checkpoint"].is_null());
+    assert!(read(&mut m, "missing", "repo@v1")["checkpoint"].is_null());
+    let current = read(&mut m, "sprint/a", "repo@v1");
+    assert_eq!(current["checkpoint"]["version"], 1, "{current}");
+    assert!(current["checkpoint"]["value"]
+        .as_str()
+        .unwrap()
+        .contains("finish the tests"));
+    assert!(!current.to_string().contains("second task"));
+    let updated = write(&mut m, "sprint/a", 1, "review the results");
+    assert_eq!(updated["version"], 2, "{updated}");
+    let stale = write(&mut m, "sprint/a", 1, "competing update");
+    assert!(
+        stale.as_str().unwrap_or_default().contains("version"),
+        "{stale}"
+    );
+    assert_eq!(
+        read(&mut m, "sprint/a", "repo@v1")["checkpoint"]["version"],
+        2
+    );
+    let list = m.tool("agent_memory", json!({"subject": "admin"}));
+    assert_eq!(list["count"], 0, "{list}");
+}
