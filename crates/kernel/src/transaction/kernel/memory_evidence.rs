@@ -11,6 +11,7 @@ mod identity;
 mod identity_ops;
 mod postings;
 mod postings_ops;
+mod postings_verify;
 mod scope;
 mod shadow;
 pub(crate) use activation::{
