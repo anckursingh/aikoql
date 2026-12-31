@@ -174,6 +174,9 @@ Answer each item for the change, with the test that pins the answer:
    obligations when metadata or reverse locators cannot enumerate every affected key family.
    Restart with real engine storage at each new recovery phase and inject a pre-commit
    write failure before retiring its cursor or obligation.
+   Before retiring destructive progress, independently check the authoritative inventory
+   for work a validly encoded cursor could skip. Limit consecutive invalidations of plans
+   made outside a lock and test that a writer finishes while the underlying read is held.
 6. **Cross-tenant signals.** Can errors, counts, sizes, budgets, ordering or timing reveal another
    tenant's data or existence, or reveal an unreadable object within the same tenant? Preflight
    a type-wide Read Deny before walking an index, including for an empty result. Authorize the

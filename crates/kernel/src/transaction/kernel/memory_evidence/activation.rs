@@ -41,10 +41,12 @@ use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const SCOPED_CLEANUP_PAGE_ROWS: usize = 256;
+const MAX_SCOPED_CLEANUP_INVALIDATIONS: usize = 8;
 
 enum ScopedCleanupPage {
     Absent,
     Progress,
+    Invalidated,
     Finished,
 }
 
@@ -1805,10 +1807,19 @@ impl Kernel {
             .as_ref()
             .ok_or_else(|| invalid("memory scope key is not configured"))?;
         let scope = OwnerScope::from_subject(subject).derive_persisted(cfg.key_version, cfg.key());
+        let mut invalidations = 0;
         loop {
             match self.reconcile_memory_identity_cleanup_page(&scope)? {
                 ScopedCleanupPage::Absent => return Ok(false),
-                ScopedCleanupPage::Progress => {}
+                ScopedCleanupPage::Progress => invalidations = 0,
+                ScopedCleanupPage::Invalidated => {
+                    invalidations += 1;
+                    if invalidations >= MAX_SCOPED_CLEANUP_INVALIDATIONS {
+                        return Err(KError::Retryable(
+                            "scoped cleanup repeatedly invalidated".into(),
+                        ));
+                    }
+                }
                 ScopedCleanupPage::Finished => return Ok(true),
             }
         }
@@ -1830,7 +1841,7 @@ impl Kernel {
         // Another cleanup may have advanced the marker. The generation high-water
         // also fences an old plan if cleanup completed and the scope was rebuilt.
         if engine.get(&mx_key)?.as_ref() != Some(&marker) || engine.get(&hw_key)? != high_water {
-            return Ok(ScopedCleanupPage::Progress);
+            return Ok(ScopedCleanupPage::Invalidated);
         }
         let (batch, progress) = planned?;
         engine.write_batch(&batch)?;
@@ -1855,6 +1866,65 @@ impl Kernel {
         }
     }
 
+    fn scoped_cleanup_ranges(generation: u64, scope: &PersistedOwnerScope) -> [Vec<u8>; 6] {
+        let reverse = [
+            P_MEM_REVERSE,
+            &[IDENTITY_FORMAT_V1],
+            &generation.to_be_bytes(),
+        ]
+        .concat();
+        let [time, entity, posting_reverse] =
+            POSTING_PREFIXES.map(|family| posting_scope_prefix(family, generation, scope));
+        [
+            reverse,
+            scope_prefix(
+                identity_prefix_for(MemoryRecordClass::Evidence),
+                generation,
+                scope,
+            ),
+            scope_prefix(
+                identity_prefix_for(MemoryRecordClass::Receipt),
+                generation,
+                scope,
+            ),
+            time,
+            entity,
+            posting_reverse,
+        ]
+    }
+
+    fn require_empty_cleanup_ranges(engine: &dyn StorageEngine, ranges: &[Vec<u8>]) -> KResult<()> {
+        for prefix in ranges {
+            if !engine.scan_page(prefix, None, 1)?.is_empty() {
+                return Err(KError::Codec(
+                    "scoped cleanup cursor skipped remaining rows".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn readable_cleanup_generation(
+        engine: &dyn StorageEngine,
+        scope: &PersistedOwnerScope,
+    ) -> KResult<u64> {
+        match read_shadow_meta(engine, scope) {
+            Ok(meta) => Ok(meta.generation),
+            Err(KError::Codec(_)) => Ok(0),
+            Err(err) => Err(err),
+        }
+    }
+
+    fn stage_scoped_capacity_deletes(
+        batch: &mut WriteBatch,
+        generation: u64,
+        scope: &PersistedOwnerScope,
+    ) {
+        for class in [MemoryRecordClass::Evidence, MemoryRecordClass::Receipt] {
+            batch.del(encode_capacity_key(generation, scope, class));
+        }
+    }
+
     fn plan_scoped_cleanup_page(
         engine: &dyn StorageEngine,
         scope: &PersistedOwnerScope,
@@ -1862,11 +1932,7 @@ impl Kernel {
         marker: &[u8],
     ) -> KResult<(WriteBatch, ScopedCleanupPage)> {
         let mut cursor = if marker == [1] {
-            let legacy_generation = match read_shadow_meta(engine, scope) {
-                Ok(meta) => meta.generation,
-                Err(KError::Codec(_)) => 0,
-                Err(err) => return Err(err),
-            };
+            let legacy_generation = Self::readable_cleanup_generation(engine, scope)?;
             ScopedCleanupCursor {
                 legacy_generation,
                 ..Default::default()
@@ -1911,43 +1977,23 @@ impl Kernel {
         let mut batch = WriteBatch::new();
         let generation = cursor.generation;
         if generation != 0 {
-            let reverse_prefix = [
-                P_MEM_REVERSE,
-                &[IDENTITY_FORMAT_V1],
-                &generation.to_be_bytes(),
-            ]
-            .concat();
-            let prefixes = [
-                reverse_prefix,
-                scope_prefix(
-                    identity_prefix_for(MemoryRecordClass::Evidence),
-                    generation,
-                    scope,
-                ),
-                scope_prefix(
-                    identity_prefix_for(MemoryRecordClass::Receipt),
-                    generation,
-                    scope,
-                ),
-            ]
-            .into_iter()
-            .chain(POSTING_PREFIXES.map(|family| posting_scope_prefix(family, generation, scope)));
-            for (family, prefix) in prefixes.enumerate().skip(cursor.family) {
+            let prefixes = Self::scoped_cleanup_ranges(generation, scope);
+            for (family, prefix) in prefixes.iter().enumerate().skip(cursor.family) {
                 let after = (family == cursor.family && !cursor.after.is_empty())
                     .then_some(cursor.after.as_slice());
                 if let Some(after) = after {
-                    Self::validate_scoped_cleanup_key(after, &prefix, family)?;
+                    Self::validate_scoped_cleanup_key(after, prefix, family)?;
                 }
-                let page = engine.scan_page(&prefix, after, SCOPED_CLEANUP_PAGE_ROWS)?;
+                let page = engine.scan_page(prefix, after, SCOPED_CLEANUP_PAGE_ROWS)?;
                 if page.is_empty() {
                     continue;
                 }
                 let mut last_valid = after.map_or_else(Vec::new, <[u8]>::to_vec);
                 for (key, value) in page {
-                    if !key.starts_with(&prefix) {
+                    if !key.starts_with(prefix) {
                         return Err(KError::Codec("scoped cleanup key prefix mismatch".into()));
                     }
-                    let shape = Self::validate_scoped_cleanup_key(&key, &prefix, family);
+                    let shape = Self::validate_scoped_cleanup_key(&key, prefix, family);
                     if family == 0 {
                         shape?;
                         if decode_reverse_value(&value)?.scope != *scope {
@@ -1966,9 +2012,9 @@ impl Kernel {
                 batch.put(mx_key.to_vec(), cursor.encode()?);
                 return Ok((batch, ScopedCleanupPage::Progress));
             }
-            for class in [MemoryRecordClass::Evidence, MemoryRecordClass::Receipt] {
-                batch.del(encode_capacity_key(generation, scope, class));
-            }
+            // The seek records progress; it cannot prove the earlier rows are gone.
+            Self::require_empty_cleanup_ranges(engine, &prefixes)?;
+            Self::stage_scoped_capacity_deletes(&mut batch, generation, scope);
         }
         if cursor.registered {
             batch.del(encode_owner_generation_key(scope, generation));
@@ -1983,6 +2029,18 @@ impl Kernel {
             };
             batch.put(mx_key.to_vec(), next.encode()?);
             return Ok((batch, ScopedCleanupPage::Progress));
+        }
+        let registry_prefix = encode_owner_generation_prefix(scope);
+        if !engine.scan_page(&registry_prefix, None, 1)?.is_empty() {
+            return Err(KError::Codec(
+                "scoped cleanup cursor skipped a generation".into(),
+            ));
+        }
+        let metadata_generation = Self::readable_cleanup_generation(engine, scope)?;
+        if metadata_generation != 0 && metadata_generation != generation {
+            let prefixes = Self::scoped_cleanup_ranges(metadata_generation, scope);
+            Self::require_empty_cleanup_ranges(engine, &prefixes)?;
+            Self::stage_scoped_capacity_deletes(&mut batch, metadata_generation, scope);
         }
         batch.put(
             encode_shadow_meta_key(scope),
@@ -3055,6 +3113,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn scoped_cleanup_clears_capacity_of_readable_unregistered_metadata() {
+        let (kernel, store) = kernel_with_key();
+        let owner = alice();
+        let scope = OwnerScope::from_subject(&owner).derive_persisted(1, &KEY_V1);
+        let generation = kernel
+            .build_memory_identity_shadow(&owner, 1, &KEY_V1)
+            .unwrap()
+            .generation;
+        let marker = encode_cleanup_pending_key(&scope);
+        let mut fixture = WriteBatch::new();
+        fixture.del(encode_owner_generation_key(&scope, generation));
+        fixture.put(
+            marker.clone(),
+            ScopedCleanupCursor::default().encode().unwrap(),
+        );
+        store.write_batch(&fixture).unwrap();
+
+        let capacities = [MemoryRecordClass::Evidence, MemoryRecordClass::Receipt]
+            .map(|class| encode_capacity_key(generation, &scope, class));
+        for key in &capacities {
+            assert!(store.get(key).unwrap().is_some());
+        }
+        assert!(kernel.reconcile_memory_identity_cleanup(&owner).unwrap());
+        for key in capacities {
+            assert!(store.get(&key).unwrap().is_none());
+        }
+        assert!(store.get(&marker).unwrap().is_none());
+    }
+
     type CleanupScanHook = Box<dyn Fn(&[u8]) -> KResult<()> + Send + Sync>;
 
     #[derive(Default)]
@@ -3244,6 +3332,7 @@ mod tests {
                 limit: usize,
             ) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
                 if self.watch.load(Ordering::SeqCst)
+                    && limit > 1
                     && prefix.starts_with(P_MEM_TIME)
                     && after.is_none()
                 {
