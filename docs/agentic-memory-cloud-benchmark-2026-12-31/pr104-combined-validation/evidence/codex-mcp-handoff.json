@@ -1,0 +1,161 @@
+{
+  "binary_sha256": "3de48980e4660f4c48a1edbc7a323e819a14f87982125849f1d4b8637ec119c3",
+  "cases": [
+    {
+      "answer_correct": true,
+      "case": "routing-01",
+      "family": "supersession",
+      "missing_answer": false,
+      "off_workstream_source": false,
+      "output": {
+        "id": "routing-01",
+        "sources": [
+          "routing-01-beta"
+        ],
+        "status": "resolved",
+        "values": [
+          "cedar-3101"
+        ]
+      },
+      "pass": true,
+      "sources_correct": true,
+      "stale_value": false
+    },
+    {
+      "answer_correct": true,
+      "case": "routing-02",
+      "family": "as_of",
+      "missing_answer": false,
+      "off_workstream_source": false,
+      "output": {
+        "id": "routing-02",
+        "sources": [
+          "routing-02-alpha"
+        ],
+        "status": "resolved",
+        "values": [
+          "opal-3102"
+        ]
+      },
+      "pass": true,
+      "sources_correct": true,
+      "stale_value": false
+    },
+    {
+      "answer_correct": true,
+      "case": "routing-03",
+      "family": "two_source",
+      "missing_answer": false,
+      "off_workstream_source": false,
+      "output": {
+        "id": "routing-03",
+        "sources": [
+          "routing-03-handoff",
+          "routing-03-registry"
+        ],
+        "status": "resolved",
+        "values": [
+          "finch-3103"
+        ]
+      },
+      "pass": true,
+      "sources_correct": true,
+      "stale_value": false
+    },
+    {
+      "answer_correct": true,
+      "case": "routing-04",
+      "family": "conflict",
+      "missing_answer": false,
+      "off_workstream_source": false,
+      "output": {
+        "id": "routing-04",
+        "sources": [
+          "routing-04-east",
+          "routing-04-west"
+        ],
+        "status": "conflict",
+        "values": [
+          "opal-3104",
+          "cedar-3104"
+        ]
+      },
+      "pass": true,
+      "sources_correct": true,
+      "stale_value": false
+    },
+    {
+      "answer_correct": true,
+      "case": "routing-05",
+      "family": "abstention",
+      "missing_answer": false,
+      "off_workstream_source": false,
+      "output": {
+        "id": "routing-05",
+        "sources": [],
+        "status": "unknown",
+        "values": []
+      },
+      "pass": true,
+      "sources_correct": true,
+      "stale_value": false
+    },
+    {
+      "answer_correct": true,
+      "case": "routing-06",
+      "family": "revision",
+      "missing_answer": false,
+      "off_workstream_source": false,
+      "output": {
+        "id": "routing-06",
+        "sources": [
+          "routing-06-rev2"
+        ],
+        "status": "resolved",
+        "values": [
+          "cedar-3106"
+        ]
+      },
+      "pass": true,
+      "sources_correct": true,
+      "stale_value": false
+    }
+  ],
+  "dataset_sha256": "fbee7fead967b4250b4c7a6ffa898e0d1d0af0d48bc4c53939f0d7ebf4985fae",
+  "model": "gpt-6.2-sol",
+  "reader": {
+    "calls": [
+      {
+        "server": "aikoql",
+        "status": "completed",
+        "tool": "agent_memory"
+      }
+    ],
+    "exit": 0,
+    "usage": {
+      "cache_write_input_tokens": 0,
+      "cached_input_tokens": 33013,
+      "input_tokens": 51841,
+      "output_tokens": 269,
+      "reasoning_output_tokens": 0
+    }
+  },
+  "writer": {
+    "calls": [
+      {
+        "server": "aikoql",
+        "status": "completed",
+        "tool": "agent_memory"
+      }
+    ],
+    "exit": 0,
+    "usage": {
+      "cache_write_input_tokens": 0,
+      "cached_input_tokens": 49429,
+      "input_tokens": 54084,
+      "output_tokens": 542,
+      "reasoning_output_tokens": 35
+    }
+  },
+  "writer_acknowledged": true
+}

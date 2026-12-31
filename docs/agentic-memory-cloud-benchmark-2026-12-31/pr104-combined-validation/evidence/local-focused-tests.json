@@ -1,0 +1,31 @@
+{
+  "revision": "31f3fde58c0082fde6848db94770c3f35637277a",
+  "studio_browser": "passed",
+  "suites": {
+    "mcp_http": {
+      "failed": 0,
+      "ignored": 0,
+      "passed": 32
+    },
+    "mcp_memory_scopes": {
+      "failed": 0,
+      "ignored": 0,
+      "passed": 12
+    },
+    "mcp_recall": {
+      "failed": 0,
+      "ignored": 0,
+      "passed": 11
+    },
+    "mcp_stdio": {
+      "failed": 0,
+      "ignored": 0,
+      "passed": 29
+    },
+    "tenant_probe": {
+      "failed": 0,
+      "ignored": 0,
+      "passed": 10
+    }
+  }
+}
