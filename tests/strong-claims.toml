@@ -996,13 +996,13 @@ evidence = "t10_cross_source_filter_runs_before_limiting"
 
 [[claim]]
 file = "crates/kernel/src/transaction/kernel/memory_evidence/postings_ops.rs"
-line = 232
+line = 236
 text = "/// Committed reverse locator read from storage at most once per KOID."
 evidence = "r2_06_posting_mutation_context_handles_all_transitions_without_orphans"
 
 [[claim]]
 file = "crates/kernel/src/transaction/kernel/memory_evidence/postings_ops.rs"
-line = 513
+line = 517
 text = "/// bounded by `candidate_budget`. Applies time bounds, `exclude_koids`, `exclude_source`, and"
 evidence = "t10_cross_source_filter_runs_before_limiting"
 
