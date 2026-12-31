@@ -112,6 +112,7 @@ async function main() {
     const benchmark = page.locator('details').filter({ hasText: 'Cloud memory benchmark' });
     const benchmarkSummary = benchmark.locator('summary');
     await benchmarkSummary.waitFor();
+    await benchmarkSummary.getByText('75% fewer total input tokens').waitFor();
     assert.match(await benchmarkSummary.innerText(), /75% fewer total input tokens.*on-demand AIKOQL MCP/);
     await benchmarkSummary.press('Enter');
     const benchmarkTable = benchmark.getByRole('table', { name: 'Codex recall benchmark results' });
@@ -146,6 +147,16 @@ async function main() {
     }
     await benchmarkSummary.press('Space');
     assert.equal(await benchmarkTable.isVisible(), false);
+
+    const alternate = structuredClone(manifest);
+    for (const row of alternate.attempts) {
+      if (row.arm === 'cloud_prefetch') row.usage.input_tokens *= 2;
+    }
+    await page.route('**/studio-next/agent-memory-benchmark-2026-12-31.json', route =>
+      route.fulfill({ json: alternate }));
+    await page.reload();
+    await page.getByRole('button', { name: 'Agent Memory', exact: true }).click();
+    await benchmarkSummary.getByText('49% fewer total input tokens').waitFor();
 
     const date = page.getByLabel('AS_OF date and time (UTC)');
     await date.waitFor();
