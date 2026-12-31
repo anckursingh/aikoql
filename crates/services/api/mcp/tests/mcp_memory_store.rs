@@ -299,4 +299,26 @@ fn m07_restart_repairs_a_stale_generated_mirror_without_replaying_it() {
     assert!(std::fs::read_to_string(&path)
         .unwrap()
         .contains("Revised checklist"));
+    let pre_upgrade = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("Revised checklist", "Older pre-upgrade checklist");
+    let unstamped = pre_upgrade
+        .lines()
+        .filter(|line| !line.contains("mirror_koid:"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(&path, &unstamped).unwrap();
+    drop(m);
+
+    let mut m = Mcp::serve(&root);
+    let current = m.tool("get", json!({"koid":initial["koid"]}));
+    assert_eq!(current["version"], 2, "{current}");
+    assert_eq!(
+        current["properties"]["content"], "Revised checklist",
+        "{current}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("memory/legacy-unassigned/handoff.md")).unwrap(),
+        unstamped
+    );
 }

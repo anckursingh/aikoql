@@ -66,7 +66,13 @@ export function MemoryBenchmarkCard() {
         if (!response.ok) throw new Error("Benchmark manifest unavailable");
         return response.json() as Promise<BenchmarkManifest>;
       })
-      .then(setManifest)
+      .then(data => {
+        if (!Array.isArray(data.attempts) || !Array.isArray(data.questions?.held_out) ||
+            !Array.isArray(data.corpus) || !data.arms || !data.client?.model) {
+          throw new Error("Invalid benchmark manifest");
+        }
+        setManifest(data);
+      })
       .catch(() => { if (!request.signal.aborted) setUnavailable(true); });
     return () => request.abort();
   }, []);

@@ -109,8 +109,10 @@ canonical record matches its contents. Ambiguous tenant files stay
 in the legacy directory and file search skips them. Ambiguous files
 in the root are preserved under `legacy-unassigned/`. A standalone
 stdio server can still import unattached, hand-written default notes
-from the root. Generated mirrors carry their record ID and never
-create a record during import.
+from the root when no record exists. An unmarked file that disagrees
+with a current root record is preserved separately. Generated mirrors
+carry their record ID and never create or replace a database revision
+during import.
 
 A memory's `scope` says who sees it: `private` (the default — only you),
 `shared` (everyone in your tenant can read it; only you can change it)

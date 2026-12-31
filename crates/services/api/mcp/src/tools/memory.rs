@@ -1493,8 +1493,10 @@ pub(crate) fn import_memory_dir(
             }
             continue;
         }
-        let belongs_to_default =
-            stored.is_empty() || matches!(stored, [ko] if ko.security.owner == DEFAULT_LOCAL_OWNER);
+        let matches_default = matches!(stored, [ko]
+            if ko.security.owner == DEFAULT_LOCAL_OWNER && matches_legacy_file(ko, &raw)
+        );
+        let belongs_to_default = stored.is_empty() || matches_default;
         if path.parent() == Some(root) && !belongs_to_default {
             let isolated = root.join("legacy-unassigned");
             std::fs::create_dir_all(&isolated).map_err(|error| error.to_string())?;
@@ -1509,29 +1511,23 @@ pub(crate) fn import_memory_dir(
             remove_memory_file(dir, &name)?;
             continue;
         }
-        // Only the standalone default owner imports hand-edited flat files as knowledge.
-        if allow_local_import && path.parent() == Some(root) && stored.len() < 2 {
-            let existing = stored.first();
-            if existing.is_some_and(|ko| text_prop(ko, "scope") == "session") {
-                continue;
-            }
-            let after = mirror(
+        // A standalone default owner may import a hand-written note with no database record.
+        if allow_local_import && path.parent() == Some(root) && stored.is_empty() {
+            mirror(
                 k,
                 &args,
                 &name,
                 &desc,
                 &memory_body(&raw),
                 kind,
-                existing,
+                None,
                 if trust.is_empty() {
                     None
                 } else {
                     Some(trust.as_str())
                 },
             )?;
-            if existing.map(|ko| ko.version) != after["version"].as_u64() {
-                changed += 1;
-            }
+            changed += 1;
         }
     }
     Ok(changed)
