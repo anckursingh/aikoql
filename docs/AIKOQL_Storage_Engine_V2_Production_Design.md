@@ -225,8 +225,8 @@ with CURRENT version 1 and ordinary WAL batches still use frame version 1.
 The storage engine checks CURRENT and its manifest under the directory
 lock before sweeping staging files. Its direct opener can resume an
 interrupted empty genesis with an intact initial manifest when the WAL
-has yet to be created. The CLI continues to require CURRENT when opening a
-pre-existing directory. A missing root in an existing store or a read
+has yet to be created. The standalone CLI opener requires CURRENT when
+opening a pre-existing directory. A missing root in an existing store or a read
 error requires recovery of the original metadata. The engine leaves the
 existing data files available for that recovery.
 

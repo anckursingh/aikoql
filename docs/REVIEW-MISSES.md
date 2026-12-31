@@ -162,3 +162,5 @@ miss only, not design detail.
 | 2026-12-31 | #129 (CI) | Process-wide resource checks raced sibling fixtures and asynchronous worker shutdown | Resource-test isolation and teardown | Item 17 and a dedicated embedded index resource test |
 | 2026-12-31 | #131 (strict architecture review) | Opening a store classified unavailable root metadata as fresh initialization | Fail-closed root recovery | Item 4 and storage reopen tests with missing and unreadable CURRENT |
 | 2026-12-31 | #131 (strict architecture review) | Generation verification trusted derived membership and capacity that could both omit canonical records | Independent completeness proof | Item 7 and matching inventory/capacity corruption and proof-reuse tests |
+| 2026-12-31 | #131 (CI) | An HA restart fixture declared a standby before opening its database | Production lifecycle fidelity | Item 3 and lease-claim test with a persisted standby sequence |
+| 2026-12-31 | #131 (CI follow-up) | Reading a missing lease file could create sidecars before the database opened | Fresh-store admission ordering | Item 4 and HA startup with a nested file lease |
