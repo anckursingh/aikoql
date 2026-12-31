@@ -59,10 +59,22 @@ export function MemoryBenchmarkCard() {
           </table>
         </div>
         <p>
+          All five approaches reached 9/9 under the table’s scoring rule. Compared with scoped
+          Markdown prefetch, Cloud prefetch used 1% fewer total input tokens and 45% more uncached
+          input tokens. Median elapsed time was 14.58 s for Cloud and 4.94 s for scoped Markdown.
+        </p>
+        <p>
           Total input includes cached tokens. Median times include model and retrieval latency during the run.
           On-demand AIKOQL MCP completed 8 of 9 first attempts. The table includes the successful retry and
           excludes the timed-out attempt, which reported no token usage.
         </p>
+        <a
+          className="inline-block text-[var(--text)] underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+          href="/studio-next/agent-memory-benchmark-2026-12-31.json"
+          download
+        >
+          Benchmark manifest (JSON)
+        </a>
       </div>
     </details>
   );

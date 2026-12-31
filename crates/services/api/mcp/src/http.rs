@@ -2134,6 +2134,11 @@ pub(crate) fn handle_http(
             "text/css; charset=utf-8",
             studio::STUDIO_NEXT_CSS.to_string(),
         ),
+        "/studio-next/agent-memory-benchmark-2026-12-31.json" => (
+            "200 OK",
+            "application/json; charset=utf-8",
+            studio::STUDIO_NEXT_MEMORY_BENCHMARK.to_string(),
+        ),
         "/studio-next/ask-widget.js" => (
             "200 OK",
             "application/javascript; charset=utf-8",

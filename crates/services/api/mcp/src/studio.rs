@@ -12,6 +12,9 @@ pub(crate) const STUDIO_NEXT_ASK_WIDGET_JS: &str =
     include_str!("../assets/studio-next/ask-widget.js");
 pub(crate) const STUDIO_NEXT_VIS_JS: &str = include_str!("../assets/studio-next/vis-network.js");
 
+pub(crate) const STUDIO_NEXT_MEMORY_BENCHMARK: &str =
+    include_str!("../assets/studio-next/agent-memory-benchmark-2026-12-31.json");
+
 /// Security headers for the Studio page itself (`GET /`, `/studio`, and
 /// `/studio-next/`). Everything the page loads is same-origin (bundled scripts
 /// and `/api/*`), so scripts and connections are confined to the origin.
