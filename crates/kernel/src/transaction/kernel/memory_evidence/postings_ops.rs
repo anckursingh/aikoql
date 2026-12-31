@@ -184,19 +184,23 @@ pub fn stage_posting_put(
     batch.puts.push((rev_key, rev_val));
 }
 
-/// Stage removal of `mt/`, every `mte/`, and `mp/` into `batch` for an erased KOID.
+/// Stage one complete locator's deletions if they fit the remaining row budget.
 pub fn stage_posting_delete(
     engine: &dyn StorageEngine,
     batch: &mut WriteBatch,
     generation: u64,
     scope: &PersistedOwnerScope,
     koid: &KOID,
+    remaining_rows: usize,
 ) -> KResult<bool> {
     let rev_key = encode_posting_reverse_key(generation, scope, koid);
     let Some(raw_rev) = engine.get(&rev_key)? else {
         return Ok(false);
     };
     let loc = decode_reverse_locator(&raw_rev)?;
+    if loc.entity_tokens.len() + 2 > remaining_rows {
+        return Ok(false);
+    }
     batch
         .dels
         .push(encode_time_posting_key(&TemporalPostingKey {
@@ -856,7 +860,9 @@ mod tests {
 
         // Delete removes mt/, mte/, and mp/ cleanly.
         let mut del = WriteBatch::default();
-        assert!(stage_posting_delete(&engine, &mut del, 1, &victim, &kv).unwrap());
+        assert!(!stage_posting_delete(&engine, &mut del, 1, &victim, &kv, 2).unwrap());
+        assert!(del.is_empty());
+        assert!(stage_posting_delete(&engine, &mut del, 1, &victim, &kv, 3).unwrap());
         engine.write_batch(&del).unwrap();
         let v_ent = derive_entity_token(&victim, "secret-entity");
         assert!(engine

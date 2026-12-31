@@ -30,6 +30,7 @@ use super::postings::{
     decode_entity_posting_key, decode_posting_reverse_key, decode_time_posting_key,
     posting_scope_prefix, POSTING_PREFIXES, P_MEM_ENTITY, P_MEM_POSTING_REV, P_MEM_TIME,
 };
+use super::postings_ops::stage_posting_delete;
 use super::shadow::{
     decode_hex_32, encode_global_gen_hw_key, encode_shadow_meta_key, encode_shadow_meta_value,
     read_shadow_meta, scope_prefix, truncate_utf8_bytes, ShadowIndexMeta, MAX_DIRTY_REASON_BYTES,
@@ -40,6 +41,8 @@ use crate::storage::store::WriteBatch;
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+const INLINE_POSTING_ERASE_GENERATIONS: usize = 8;
+const INLINE_POSTING_ERASE_ROWS: usize = 1_024;
 const SCOPED_CLEANUP_PAGE_ROWS: usize = 256;
 const MAX_SCOPED_CLEANUP_INVALIDATIONS: usize = 8;
 
@@ -1448,11 +1451,13 @@ impl Kernel {
             stage_owner_watermark(batch, &scope, final_seq);
             return Ok(false);
         }
-        // Until postings have generation-local maintenance, derived rows can
-        // outlive their metadata or locator. Queue key-independent cleanup.
+        // A locator can identify its own rows, but absence or a stale locator cannot
+        // prove completeness across scopes and generations. Keep the durable sweep.
+        let mut postings_present = false;
         for family in POSTING_PREFIXES {
             if !engine.scan_page(family, None, 1)?.is_empty() {
                 stage_mu_once(batch, &head.koid, final_seq);
+                postings_present = true;
                 break;
             }
         }
@@ -1490,6 +1495,26 @@ impl Kernel {
         // R12-01: Clean every registered generation (including retired/abandoned generations),
         // not only meta.generation.
         let generations = list_owner_generations(engine, &scope, meta.generation)?;
+        if postings_present {
+            let priority_order = std::iter::once(meta.generation).chain(
+                generations
+                    .iter()
+                    .copied()
+                    .filter(|&gen| gen != meta.generation),
+            );
+            let mut remaining = INLINE_POSTING_ERASE_ROWS;
+            for gen in priority_order.take(INLINE_POSTING_ERASE_GENERATIONS) {
+                if remaining < 2 {
+                    break;
+                }
+                let before = batch.dels.len();
+                // Missing, oversized, and unreadable locators stay covered by the queued sweep.
+                match stage_posting_delete(engine, batch, gen, &scope, &head.koid, remaining) {
+                    Ok(true) => remaining -= batch.dels.len() - before,
+                    Ok(false) | Err(_) => {}
+                }
+            }
+        }
         let mut current_ok = false;
         let mut current_err: Option<KError> = None;
         for gen in generations {
@@ -4106,16 +4131,22 @@ mod tests {
     #[test]
     fn configured_erase_atomically_removes_known_generation_postings() {
         use super::super::postings_ops::stage_posting_put;
-        use std::sync::atomic::AtomicBool;
+        use std::sync::{atomic::AtomicBool, Mutex};
 
         #[derive(Default)]
         struct PostingEraseStore {
             inner: MemoryEngine,
             fail_posting_batch: AtomicBool,
+            unreadable_locator: Mutex<Option<Vec<u8>>>,
         }
 
         impl StorageEngine for PostingEraseStore {
             fn get(&self, key: &[u8]) -> KResult<Option<Vec<u8>>> {
+                let mut fault = self.unreadable_locator.lock().unwrap();
+                if fault.as_deref() == Some(key) {
+                    fault.take();
+                    return Err(KError::Store("injected locator read failure".into()));
+                }
                 self.inner.get(key)
             }
             fn scan(&self, prefix: &[u8]) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
@@ -4177,6 +4208,10 @@ mod tests {
             .build_memory_identity_shadow(&owner, 1, &KEY_V1)
             .unwrap()
             .generation;
+        let unavailable = kernel
+            .build_memory_identity_shadow(&owner, 1, &KEY_V1)
+            .unwrap()
+            .generation;
         let active = kernel
             .build_memory_identity_shadow(&owner, 1, &KEY_V1)
             .unwrap()
@@ -4206,10 +4241,24 @@ mod tests {
             );
         }
         let known: Vec<_> = fixture.puts.iter().map(|(key, _)| key.clone()).collect();
-        let deferred = posting_keys(corrupt, scope, target);
-        for key in &deferred {
+        let mut unreadable = WriteBatch::new();
+        stage_posting_put(
+            &mut unreadable,
+            unavailable,
+            &scope,
+            "source",
+            1000,
+            &target,
+            &["Cedar"],
+        );
+        let failed_locator = unreadable.puts.last().unwrap().0.clone();
+        let mut deferred: Vec<_> = unreadable.puts.iter().map(|(key, _)| key.clone()).collect();
+        fixture.puts.extend(unreadable.puts);
+        let invalid = posting_keys(corrupt, scope, target);
+        for key in &invalid {
             fixture.put(key.clone(), Vec::new());
         }
+        deferred.extend(invalid);
         let orphan = posting_keys(active, scope, target)[0].clone();
         assert!(
             !known.contains(&orphan),
@@ -4256,11 +4305,13 @@ mod tests {
             assert!(store.get(key).unwrap().is_some());
         }
 
+        *store.unreadable_locator.lock().unwrap() = Some(failed_locator);
         kernel
             .erase_many(owner.clone(), &[target])
             .remove(0)
             .1
             .unwrap();
+        assert!(store.unreadable_locator.lock().unwrap().is_none());
         assert!(kernel.get(owner, &target).is_err());
         assert!(kernel.has_pending_memory_erases().unwrap());
         for key in known {
