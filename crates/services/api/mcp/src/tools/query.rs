@@ -2161,16 +2161,16 @@ mod tests {
             Value::Text("Orchid runway clearance".into()),
         );
         primary.remember(req).unwrap();
-        let error = historical_recall(
+        let Err(error) = historical_recall(
             &standby,
             &json!({"subject":"alice"}),
             None,
             "Orchid runway",
             10_000,
             Some("release"),
-        )
-        .err()
-        .expect("replicated heads must wait for cached authorization");
+        ) else {
+            panic!("replicated heads must wait for cached authorization");
+        };
         assert!(error.contains("standby is catching up"), "{error}");
     }
 
