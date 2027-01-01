@@ -1725,6 +1725,7 @@ fn cli_memory_doctor_checks_existing_workstream_evidence_without_writing() {
         String::from_utf8_lossy(&output.stderr)
     );
     let report: J = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["discovery"]["workstream_support"], true);
     assert_eq!(report["workspace_workstream"], "release");
     assert_eq!(report["client_configuration"]["state"], "configured");
     assert_eq!(report["discovery"]["evidence"]["found"], true);

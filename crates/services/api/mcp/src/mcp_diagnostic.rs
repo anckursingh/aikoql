@@ -122,6 +122,16 @@ fn inspect(
         },
         "more_tools": tools["nextCursor"].is_string()
     });
+    if health {
+        report["workstream_support"] = json!(["recall", "memory_store"].iter().all(|name| {
+            first_page.iter().any(|tool| {
+                tool["name"] == *name && tool["inputSchema"]["properties"]["workstream"].is_object()
+            })
+        }));
+        if evidence.is_some() && report["workstream_support"] != true {
+            return Err("server does not advertise workstream-scoped memory; update the project engine before checking evidence".into());
+        }
+    }
     let tool = |id, name, args| {
         let response = post(
             json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":args}}),

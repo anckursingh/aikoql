@@ -301,6 +301,11 @@ fn doctor(options: &Options<'_>) -> Result<J, String> {
     {
         return Err("required memory tools are missing from the first tools page; check the server profile and grant".into());
     }
+    if scope.is_some() && discovery["workstream_support"] != true {
+        return Err(
+            "server does not advertise workstream-scoped memory; update the project engine".into(),
+        );
+    }
     Ok(json!({
         "endpoint": url.as_str(),
         "workspace_workstream": scope,

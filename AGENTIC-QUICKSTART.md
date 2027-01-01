@@ -49,7 +49,7 @@ they are no longer readable.
 
 ## Set up Aikoql Cloud in a repository
 
-In your Cloud project's Quick Connect panel, copy the project MCP URL and obtain a project agent token with memory permissions. Put the token in `AIKOQL_MCP_TOKEN` through your local secret manager or shell environment and use the exact project URL below.
+Use a Cloud project whose engine advertises workstream-scoped memory. In its Quick Connect panel, copy the project MCP URL and obtain a project agent token with memory permissions. Put the token in `AIKOQL_MCP_TOKEN` through your local secret manager or shell environment and use the exact project URL below.
 
 ```bash
 aikoql init --endpoint https://your-project.cloud.aikoql.com/mcp
