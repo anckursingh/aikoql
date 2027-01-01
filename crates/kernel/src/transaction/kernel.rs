@@ -62,11 +62,13 @@ mod ops;
 pub use ops::*;
 mod history_page;
 mod memory_evidence;
+mod memory_projection;
 pub use history_page::{
     HistoryPage, HistoryPageRequest, DEFAULT_HISTORY_PAGE_LIMIT, MAX_HISTORY_PAGE_LIMIT,
 };
 use memory_evidence::reserved_memory_type;
 pub use memory_evidence::*;
+pub use memory_projection::MemoryProjectionCleanup;
 
 // P5-M10 (ND-10): the public transaction contract (begin/stage/commit/
 // rollback + idempotent retry + metrics). Child module — same pattern as ops.
@@ -2829,6 +2831,13 @@ impl Kernel {
             note_hash,
         };
         let mut batch = WriteBatch::new();
+        if ko.lifecycle.state == LifecycleState::Deleted {
+            if let Some(previous) =
+                previous.filter(|head| head.lifecycle.state != LifecycleState::Deleted)
+            {
+                self.stage_memory_projection_cleanup(&mut batch, previous, seq)?;
+            }
+        }
         self.repo
             .put_object_version(&mut batch, &ko.koid, commit_ts, &ko);
         // Maintain relationship index: every edge in the KO gets an outbound
@@ -6980,6 +6989,7 @@ impl Kernel {
                     note_hash,
                 };
                 let mut batch = WriteBatch::new();
+                self.stage_memory_projection_cleanup(&mut batch, &head, seq)?;
                 self.repo.put_event(&mut batch, seq, &ke);
                 self.repo.put_journal(&mut batch, seq, audit, commit_ts);
                 // AG-32b: the watermark and the erased tenant's post-count

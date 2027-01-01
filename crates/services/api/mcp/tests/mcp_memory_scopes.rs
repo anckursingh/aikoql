@@ -857,6 +857,95 @@ fn startup_rebuilds_managed_owner_projection_from_the_committed_head() {
 }
 
 #[test]
+fn managed_projection_recovers_committed_deletions_across_restarts() {
+    use aikoql_kernel::{ForgetMode, Kernel, RememberRequest, Subject, SystemClock, Value, KOID};
+    use std::sync::Arc;
+
+    let root = tmp("projection-delete-restart");
+    let mut m = Mcp::serve(&root);
+    let mut cases = Vec::new();
+    for (name, mode) in [
+        ("before-unlink", ForgetMode::Tombstone),
+        ("after-unlink", ForgetMode::Tombstone),
+        ("hard-erase", ForgetMode::Erase),
+        ("replacement", ForgetMode::Erase),
+    ] {
+        let note = m.store("alice", "acme", name, "Old managed memory", None);
+        let id = KOID::from_hex(note["koid"].as_str().unwrap()).unwrap();
+        let path = PathBuf::from(note["path"].as_str().unwrap());
+        cases.push((name, mode, id, path));
+    }
+    let untouched = m.store("bob", "acme", "hard-erase", "Other owner's memory", None);
+    let untouched = PathBuf::from(untouched["path"].as_str().unwrap());
+    drop(m);
+
+    let index = cases[0].3.with_file_name("MEMORY.md");
+    let original_index = std::fs::read_to_string(&index).unwrap();
+    let kernel = Kernel::open(
+        Arc::new(aikoql_storage_v2::AikoqlStorageEngineV2::open(&root.join("db")).unwrap()),
+        Arc::new(SystemClock),
+        7,
+    )
+    .unwrap();
+    let alice = Subject::new("alice").in_tenant("acme");
+    let admin = Subject::with_roles("root", &["admin"]);
+    for (name, mode, id, path) in &cases {
+        let metadata = kernel.get(alice.clone(), id).unwrap().metadata;
+        // Commit without the MCP filesystem callback, as if interrupted immediately after commit.
+        kernel.forget(admin.clone(), id, *mode, None, None).unwrap();
+        match *name {
+            "after-unlink" => std::fs::remove_file(path).unwrap(),
+            "replacement" => {
+                let mut request = RememberRequest::create(alice.clone(), metadata);
+                request
+                    .properties
+                    .insert("name".into(), Value::Text((*name).into()));
+                let replacement = kernel.remember(request).unwrap().koid.to_hex();
+                let file = std::fs::read_to_string(path).unwrap();
+                std::fs::write(
+                    path,
+                    file.replace(&id.to_hex(), &replacement)
+                        .replace("Old managed memory", "Replacement memory"),
+                )
+                .unwrap();
+            }
+            "hard-erase" => {
+                let flat = root.join("memory/tenants/t-acme/hard-erase.md");
+                std::fs::copy(path, flat).unwrap();
+            }
+            _ => {}
+        }
+    }
+    std::fs::write(&index, format!("{original_index}Keep this note.\n")).unwrap();
+    drop(kernel);
+
+    for _ in 0..2 {
+        let m = Mcp::serve(&root);
+        let entries = std::fs::read_to_string(&index).unwrap();
+        for (name, _, _, path) in &cases[..3] {
+            assert!(!path.exists(), "{name} left a managed projection");
+            assert!(!entries.contains(&format!("]({name}.md)")), "{entries}");
+        }
+        assert!(!root.join("memory/tenants/t-acme/hard-erase.md").exists());
+        assert!(entries.contains("](replacement.md)") && entries.contains("Keep this note."));
+        assert!(std::fs::read_to_string(&cases[3].3)
+            .unwrap()
+            .contains("Replacement memory"));
+        assert!(std::fs::read_to_string(&untouched)
+            .unwrap()
+            .contains("Other owner's memory"));
+        drop(m);
+    }
+
+    let mut m = Mcp::serve(&root);
+    let reused = m.store("alice", "acme", "before-unlink", "New memory", None);
+    assert!(reused["koid"].is_string(), "{reused}");
+    assert_ne!(reused["koid"], cases[0].2.to_hex());
+    drop(m);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
 fn managed_projection_is_repaired_without_restarting() {
     let root = tmp("projection-online");
     let mut m = Mcp::serve(&root);

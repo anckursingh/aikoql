@@ -1044,6 +1044,19 @@ fn main() {
             ),
         }
         if let Some(dir) = MEMORY_DIR.get() {
+            let root = std::path::PathBuf::from(dir);
+            let mut cursor = None;
+            loop {
+                if let Err(error) =
+                    crate::tools::reconcile_projection_cleanup_page(&kernel, &root, &mut cursor)
+                {
+                    warn!(%error, "initial managed memory cleanup could not reconcile");
+                    break;
+                }
+                if cursor.is_none() {
+                    break;
+                }
+            }
             let local = listen_addr.is_none() && metrics_addr.is_none() && native_addr.is_none();
             match crate::tools::import_memory_dir(&kernel, dir, local) {
                 Ok(0) => {}
@@ -1054,7 +1067,6 @@ fn main() {
                     warn!(dir = %dir, error = %e, "memory directory import failed — the files stay as they are")
                 }
             }
-            let root = std::path::PathBuf::from(dir);
             let mut cursor = None;
             if let Err(error) = crate::tools::reconcile_projection_page(&kernel, &root, &mut cursor)
             {

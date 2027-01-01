@@ -939,6 +939,25 @@ fn ensure_memory_index(dir: &std::path::Path, name: &str, description: &str) -> 
     let previous = read_projection(&path)
         .map_err(|error| error.to_string())?
         .unwrap_or_default();
+    let description = description.lines().collect::<Vec<_>>().join(" ");
+    let title = name_to_title(name);
+    let prefix = format!("- [{title}]({filename}) — ");
+    let mut offset = 0;
+    for line in previous.split_inclusive('\n') {
+        if line.starts_with(&prefix) {
+            let text = line
+                .strip_suffix("\r\n")
+                .or_else(|| line.strip_suffix('\n'))
+                .unwrap_or(line);
+            if &text[prefix.len()..] != description {
+                let mut updated = previous.clone();
+                updated.replace_range(offset + prefix.len()..offset + text.len(), &description);
+                write_memory_projection(&path, &updated).map_err(|error| error.to_string())?;
+            }
+            return Ok(());
+        }
+        offset += line.len();
+    }
     if previous
         .lines()
         .any(|line| memory_index_has_link(line, &filename))
@@ -950,8 +969,7 @@ fn ensure_memory_index(dir: &std::path::Path, name: &str, description: &str) -> 
     } else {
         "\n"
     };
-    let title = name_to_title(name);
-    let new = format!("{previous}{separator}- [{title}]({filename}) — {description}\n");
+    let new = format!("{previous}{separator}{prefix}{description}\n");
     write_memory_projection(&path, &new).map_err(|error| error.to_string())
 }
 
@@ -1647,15 +1665,10 @@ fn migrate_memory_projection(
     sync_memory_directory(source_dir).map_err(|error| error.to_string())
 }
 
-fn reconcile_managed_projection(
+fn check_projection_directory(
     root: &std::path::Path,
-    ko: &crate::KnowledgeObject,
-) -> Result<bool, String> {
-    let name = text_prop(ko, "name");
-    let directory = owner_root(root, ko.metadata.tenant.as_deref(), &ko.security.owner);
-    let absolute = std::path::absolute(&directory).map_err(|error| error.to_string())?;
-    crate::confine::within(root, &absolute.to_string_lossy())?;
-    std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    directory: &std::path::Path,
+) -> Result<(), String> {
     let relative = directory
         .strip_prefix(root)
         .map_err(|error| error.to_string())?;
@@ -1667,6 +1680,19 @@ fn reconcile_managed_projection(
     {
         return Err("owner directory is not the expected projection path".into());
     }
+    Ok(())
+}
+
+fn reconcile_managed_projection(
+    root: &std::path::Path,
+    ko: &crate::KnowledgeObject,
+) -> Result<bool, String> {
+    let name = text_prop(ko, "name");
+    let directory = owner_root(root, ko.metadata.tenant.as_deref(), &ko.security.owner);
+    let absolute = std::path::absolute(&directory).map_err(|error| error.to_string())?;
+    crate::confine::within(root, &absolute.to_string_lossy())?;
+    std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    check_projection_directory(root, &directory)?;
     let file = directory.join(format!("{name}.md"));
     let current = read_projection(&file).map_err(|error| error.to_string())?;
     let id = ko.koid.to_hex();
@@ -1694,6 +1720,95 @@ fn reconcile_managed_projection(
         &id,
     )?;
     Ok(true)
+}
+
+fn clean_deleted_projection(
+    root: &std::path::Path,
+    directory: &std::path::Path,
+    name: &str,
+    expected_id: &str,
+    owner_directory: bool,
+) -> Result<(), String> {
+    match std::fs::symlink_metadata(directory) {
+        Ok(metadata) if metadata.is_dir() => check_projection_directory(root, directory)?,
+        Ok(_) => return Err("expected a regular memory projection directory".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::read_dir(root).map_err(|error| error.to_string())?;
+            return Ok(());
+        }
+        Err(error) => return Err(error.to_string()),
+    }
+    let filename = format!("{name}.md");
+    let file = directory.join(&filename);
+    match read_projection(&file).map_err(|error| error.to_string())? {
+        Some(raw) if mirror_id(&raw) == Some(expected_id) => {
+            if !owner_directory {
+                // In the shared legacy directory, the file is the only proof of ownership.
+                remove_memory_index(directory, &filename)?;
+                sync_memory_directory(directory).map_err(|error| error.to_string())?;
+            }
+            std::fs::remove_file(&file).map_err(|error| error.to_string())?;
+        }
+        None if owner_directory => {}
+        _ => return Ok(()),
+    }
+    if owner_directory {
+        remove_memory_index(directory, &filename)?;
+    }
+    sync_memory_directory(directory).map_err(|error| error.to_string())
+}
+
+pub(crate) fn reconcile_projection_cleanup_page(
+    k: &Kernel,
+    root: &std::path::Path,
+    cursor: &mut Option<crate::KOID>,
+) -> Result<(), String> {
+    let jobs = k
+        .memory_projection_cleanup_page(*cursor, PROJECTION_PAGE_SIZE)
+        .map_err(|error| error.to_string())?;
+    if jobs.is_empty() {
+        *cursor = None;
+        return Ok(());
+    }
+    let root = root.canonicalize().map_err(|error| error.to_string())?;
+    *cursor = jobs.last().map(|job| job.koid);
+    for job in jobs {
+        let cleanup = || {
+            let name = k
+                .memory_projection_cleanup_name(&job)
+                .map_err(|error| error.to_string())?;
+            if !valid_slug(&name) {
+                return Err("invalid managed memory name".into());
+            }
+            let owner = owner_root(&root, job.tenant(), job.owner());
+            let legacy = tenant_root(&root, job.tenant());
+            let id = job.koid.to_hex();
+            {
+                let _guard = lock_projection_owner(job.tenant(), job.owner())?;
+                if !crate::node::state().write_ready() {
+                    return Ok(());
+                }
+                clean_deleted_projection(&root, &owner, &name, &id, true)?;
+            }
+            if legacy != owner {
+                // Untenanted legacy files share the default owner's index.
+                let _guard = lock_memory_maintenance()?;
+                if !crate::node::state().write_ready() {
+                    return Ok(());
+                }
+                clean_deleted_projection(&root, &legacy, &name, &id, false)?;
+            }
+            if crate::node::state().write_ready() {
+                k.acknowledge_memory_projection_cleanup(&job)
+                    .map_err(|error| error.to_string())?;
+            }
+            Ok::<(), String>(())
+        };
+        if let Err(error) = cleanup() {
+            tracing::warn!(koid = %job.koid, %error, "managed memory cleanup will retry");
+        }
+    }
+    Ok(())
 }
 
 const PROJECTION_PAGE_SIZE: usize = 64;
@@ -1768,15 +1883,18 @@ pub(crate) fn run_projection_worker(
     mut cursor: Option<Vec<u8>>,
 ) {
     use std::time::Duration;
-    // The durable marker is the work list. Restart may replay a page safely.
+    let mut cleanup_cursor = None;
     while crate::node::state().write_ready() {
-        std::thread::sleep(if cursor.is_some() {
+        std::thread::sleep(if cursor.is_some() || cleanup_cursor.is_some() {
             Duration::from_millis(250)
         } else {
             Duration::from_secs(5)
         });
         if !crate::node::state().write_ready() {
             break;
+        }
+        if let Err(error) = reconcile_projection_cleanup_page(k, root, &mut cleanup_cursor) {
+            tracing::warn!(%error, "managed memory cleanup page could not reconcile");
         }
         if let Err(error) = reconcile_projection_page(k, root, &mut cursor) {
             tracing::warn!(%error, "managed memory projection page could not reconcile");
@@ -1970,6 +2088,52 @@ mod tests {
     use super::*;
     use aikoql_kernel::{ManualClock, MemoryEngine, KOID};
     use std::sync::Arc;
+
+    #[test]
+    fn missing_projection_root_keeps_cleanup_pending() {
+        let k = Kernel::open(
+            Arc::new(MemoryEngine::new()),
+            Arc::new(ManualClock::new(10_000)),
+            7,
+        )
+        .unwrap();
+        let owner = crate::Subject::new("alice");
+        let mut req = RememberRequest::create(
+            owner.clone(),
+            Metadata {
+                type_name: "Memory".into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec![],
+            },
+        );
+        req.properties
+            .insert("name".into(), Value::Text("handoff".into()));
+        let id = k.remember_named_memory(req, true).unwrap().koid;
+        k.forget(owner, &id, aikoql_kernel::ForgetMode::Tombstone, None, None)
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        assert!(
+            reconcile_projection_cleanup_page(&k, &dir.path().join("missing"), &mut None).is_err()
+        );
+        let pending = k.memory_projection_cleanup_page(None, 1).unwrap();
+        assert_eq!(pending[0].koid, id);
+    }
+
+    #[test]
+    fn memory_index_refreshes_the_generated_description() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("MEMORY.md");
+        let previous = "Intro\r\n- [Other](other.md) — keep\r\n- [Handoff](handoff.md) — old\r\n";
+        std::fs::write(&path, previous).unwrap();
+        for _ in 0..2 {
+            ensure_memory_index(dir.path(), "handoff", "new\nsummary").unwrap();
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                previous.replace("— old", "— new summary")
+            );
+        }
+    }
 
     #[test]
     fn memory_writes_serialize_the_owner_without_locking_other_stripes() {

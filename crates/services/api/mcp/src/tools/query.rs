@@ -978,6 +978,7 @@ fn historical_recall(
     let checkpoint = k
         .bounded_read_checkpoint()
         .map_err(|error| error.to_string())?;
+    let journal = k.journal_head().map_err(|error| error.to_string())?;
     let subject = subject_of(args);
     let hidden = |error: &aikoql_kernel::KError| {
         matches!(
@@ -1038,12 +1039,11 @@ fn historical_recall(
     let mut hits = Vec::new();
     if let Some(required) = required {
         for id in required {
-            hits.extend(lookup(id)?);
+            hits.extend(lookup(id)?.filter(&eligible));
         }
     } else {
         const PAGE: usize = 256;
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        let journal = k.journal_head().map_err(|error| error.to_string())?;
         let check_deadline = || {
             if std::time::Instant::now() >= deadline {
                 return Err(KError::Retryable(
@@ -1098,12 +1098,11 @@ fn historical_recall(
             cursor = page.last;
         }
         check_deadline()?;
-        if k.journal_head().map_err(|error| error.to_string())? != journal {
-            return Err(
-                KError::Retryable("journal advanced during historical corpus scan".into())
-                    .to_string(),
-            );
-        }
+    }
+    if k.journal_head().map_err(|error| error.to_string())? != journal {
+        return Err(
+            KError::Retryable("journal advanced during historical recall".into()).to_string(),
+        );
     }
     if k.bounded_read_checkpoint()
         .map_err(|error| error.to_string())?
@@ -2232,6 +2231,15 @@ mod tests {
 
     #[test]
     fn historical_corpus_does_not_return_hits_after_its_journal_changes() {
+        historical_recall_rejects_journal_change(false);
+    }
+
+    #[test]
+    fn historical_required_ids_do_not_return_hits_after_the_journal_changes() {
+        historical_recall_rejects_journal_change(true);
+    }
+
+    fn historical_recall_rejects_journal_change(explicit: bool) {
         let clock = std::sync::Arc::new(aikoql_kernel::ManualClock::new(10_000));
         let k = Kernel::open(
             std::sync::Arc::new(aikoql_kernel::MemoryEngine::new()),
@@ -2255,18 +2263,21 @@ mod tests {
             );
             req.properties
                 .insert("scope".into(), Value::Text("private".into()));
-            k.remember(req).unwrap();
+            k.remember(req).unwrap().koid
         };
-        seed();
-        let changed = std::cell::Cell::new(false);
+        let required = explicit.then(|| [seed(), seed()].into_iter().collect());
+        if !explicit {
+            seed();
+        }
+        let visited = std::cell::Cell::new(0);
         let result = historical_recall(
             &k,
             &json!({"subject":"alice","query":"orchid runway"}),
-            None,
+            required.as_ref(),
             10_000,
             None,
             |_| {
-                if !changed.replace(true) {
+                if visited.replace(visited.get() + 1) == 0 {
                     seed();
                 }
                 true
@@ -2274,6 +2285,9 @@ mod tests {
             2,
         );
         assert!(result.unwrap_err().contains("journal advanced"));
+        if explicit {
+            assert_eq!(visited.get(), 2);
+        }
     }
 
     /// A healthy-but-lagging maintainer whose wait_caught_up reproduces the
