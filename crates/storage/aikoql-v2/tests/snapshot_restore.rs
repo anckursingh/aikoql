@@ -1091,6 +1091,7 @@ fn restore_reopen_refuses_missing_or_replaced_published_databases() {
         "empty",
         "another db",
         "advanced db",
+        "changed WAL",
         "missing CURRENT",
         "missing WAL",
         "missing LOCK",
@@ -1118,6 +1119,21 @@ fn restore_reopen_refuses_missing_or_replaced_published_databases() {
                 std::fs::remove_file(&path).unwrap();
                 removed = Some(path);
             }
+            "changed WAL" => {
+                let other = root.join("other");
+                let db = Db::open(Config::new(other.clone())).unwrap();
+                db.put(b"ordinary", b"WRONG").unwrap();
+                db.put(b"mt/observed", b"posting").unwrap();
+                drop(db);
+                let name = aikoql_storage_v2::db::WAL_FILE;
+                let path = target.join(name);
+                let changed = std::fs::read(other.join(name)).unwrap();
+                assert_eq!(
+                    std::fs::metadata(&path).unwrap().len(),
+                    changed.len() as u64
+                );
+                std::fs::write(path, changed).unwrap();
+            }
             "advanced db" => {
                 let db = Db::open(Config::new(target.clone())).unwrap();
                 db.put(b"competitor", b"keep").unwrap();
@@ -1137,6 +1153,13 @@ fn restore_reopen_refuses_missing_or_replaced_published_databases() {
         match change {
             "moved" => assert!(!target.exists()),
             "empty" => assert!(std::fs::read_dir(&target).unwrap().next().is_none()),
+            "changed WAL" => {
+                let db = Db::open(Config::new(target)).unwrap();
+                assert_eq!(
+                    db.get(b"ordinary").unwrap().as_deref(),
+                    Some(b"WRONG".as_slice())
+                );
+            }
             "another db" | "advanced db" => {
                 let db = Db::open(Config::new(target)).unwrap();
                 assert_eq!(
