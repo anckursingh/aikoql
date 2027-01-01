@@ -142,7 +142,11 @@ impl Kernel {
     }
 
     pub fn memory_projection_erase_pending(&self) -> KResult<bool> {
-        Ok(!self.repo.engine().scan_limit(ERASE_PREFIX, 1)?.is_empty())
+        Ok(!self
+            .repo
+            .engine()
+            .scan_page(ERASE_PREFIX, None, 1)?
+            .is_empty())
     }
 
     pub fn acknowledge_memory_projection_cleanup(

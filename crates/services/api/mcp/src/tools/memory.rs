@@ -946,24 +946,58 @@ fn legacy_description_fingerprint(description: &str) -> Option<(usize, [u8; 32])
     })
 }
 
-fn ensure_memory_index(dir: &std::path::Path, name: &str, description: &str) -> Result<(), String> {
+fn legacy_index_description_len(
+    text: &str,
+    fingerprint: Option<(usize, [u8; 32])>,
+) -> Option<usize> {
+    let (len, hash) = fingerprint?;
+    let description = text.get(..len)?;
+    let ending = text.get(len..)?;
+    ((ending.starts_with('\n') || ending.starts_with("\r\n"))
+        && aikoql_kernel::kom::sha256(description.as_bytes()) == hash)
+        .then_some(len)
+}
+
+fn legacy_mirror_description(raw: &str, name: &str) -> Option<(usize, [u8; 32])> {
+    let (front, _) = memory_frontmatter(raw)?;
+    let description = front
+        .strip_prefix(&format!("name: {name}\ndescription: \""))?
+        .rsplit_once("\"\nmetadata:\n  type: ")?
+        .0;
+    legacy_description_fingerprint(description)
+}
+
+fn ensure_memory_index(
+    dir: &std::path::Path,
+    name: &str,
+    description: &str,
+    previous_description: Option<(usize, [u8; 32])>,
+) -> Result<(), String> {
     let path = dir.join("MEMORY.md");
     let filename = format!("{name}.md");
     let previous = read_projection(&path)
         .map_err(|error| error.to_string())?
         .unwrap_or_default();
+    let legacy_description = legacy_description_fingerprint(description);
     let description = description.lines().collect::<Vec<_>>().join(" ");
     let prefix = generated_index_prefix(name);
     let mut offset = 0;
     for line in previous.split_inclusive('\n') {
-        if line.starts_with(&prefix) {
-            let text = line
-                .strip_suffix("\r\n")
-                .or_else(|| line.strip_suffix('\n'))
-                .unwrap_or(line);
-            if text[prefix.len()..] != description {
+        if let Some(first_line) = line.strip_prefix(&prefix) {
+            let start = offset + prefix.len();
+            let text = &previous[start..];
+            let length = legacy_index_description_len(text, previous_description)
+                .or_else(|| legacy_index_description_len(text, legacy_description))
+                .unwrap_or_else(|| {
+                    first_line
+                        .strip_suffix("\r\n")
+                        .or_else(|| first_line.strip_suffix('\n'))
+                        .unwrap_or(first_line)
+                        .len()
+                });
+            if text[..length] != description {
                 let mut updated = previous.clone();
-                updated.replace_range(offset + prefix.len()..offset + text.len(), &description);
+                updated.replace_range(start..start + length, &description);
                 write_memory_projection(&path, &updated).map_err(|error| error.to_string())?;
             }
             return Ok(());
@@ -999,14 +1033,25 @@ fn write_memory_file(
         .map_err(|e| format!("cannot create memory dir '{}': {}", dir, e))?;
     let filename = format!("{}.md", name);
     let filepath = std::path::PathBuf::from(dir).join(&filename);
+    let previous_description = read_projection(&filepath)
+        .ok()
+        .flatten()
+        .filter(|raw| mirror_id(raw) == Some(koid))
+        .and_then(|raw| legacy_mirror_description(&raw, name));
     let frontmatter =
         format!(
         "---\nname: {}\ndescription: \"{}\"\nmetadata:\n  type: {}\n  trust: {}\n  mirror_koid: {}\n  modified: {}\n---\n\n{}\n",
         name, description, mtype, trust, koid, system_time_iso8601(), content
     );
+    let directory = std::path::Path::new(dir);
+    if previous_description.is_some() {
+        ensure_memory_index(directory, name, description, previous_description)?;
+    }
     write_memory_projection(&filepath, &frontmatter)
         .map_err(|e| format!("cannot write memory '{}': {e}", filepath.display()))?;
-    ensure_memory_index(std::path::Path::new(dir), name, description)?;
+    if previous_description.is_none() {
+        ensure_memory_index(directory, name, description, None)?;
+    }
     Ok(filepath)
 }
 
@@ -1407,16 +1452,7 @@ pub(crate) fn remove_memory_file(dir: &str, name: &str) -> Result<String, String
         description = parse_memory_frontmatter(&raw)
             .map(|(_, d, _, _)| d)
             .unwrap_or_default();
-        let fingerprint = if mirror_id(&raw).is_some() {
-            memory_frontmatter(&raw)
-                .and_then(|(front, _)| {
-                    front.strip_prefix(&format!("name: {name}\ndescription: \""))
-                })
-                .and_then(|front| front.rsplit_once("\"\nmetadata:\n  type: "))
-                .and_then(|(description, _)| legacy_description_fingerprint(description))
-        } else {
-            None
-        };
+        let fingerprint = mirror_id(&raw).and_then(|_| legacy_mirror_description(&raw, name));
         remove_memory_index(dir, name, fingerprint)?;
         std::fs::remove_file(&filepath)
             .map_err(|e| format!("cannot delete '{}': {}", filepath.display(), e))?;
@@ -1441,19 +1477,13 @@ fn remove_memory_index(
     let mut cleaned = String::with_capacity(existing.len());
     let mut remaining = existing.as_str();
     while let Some(line) = remaining.split_inclusive('\n').next() {
-        if let (Some((len, hash)), Some(description)) =
-            (legacy_description, remaining.strip_prefix(&prefix))
-        {
-            if let (Some(text), Some(tail)) = (
-                description.get(..len),
-                description
-                    .get(len..)
-                    .and_then(|tail| tail.strip_prefix('\n')),
-            ) {
-                if aikoql_kernel::kom::sha256(text.as_bytes()) == hash {
-                    remaining = tail;
-                    continue;
-                }
+        if let Some(description) = remaining.strip_prefix(&prefix) {
+            if let Some(len) = legacy_index_description_len(description, legacy_description) {
+                remaining = description[len..]
+                    .split_once('\n')
+                    .expect("verified line ending")
+                    .1;
+                continue;
             }
         }
         if !memory_index_has_link(line, &filename) {
@@ -1681,7 +1711,7 @@ fn migrate_memory_projection(
             &expected_id,
         )?;
     } else {
-        ensure_memory_index(destination, name, &description)?;
+        ensure_memory_index(destination, name, &description, None)?;
     }
     let verified = read_projection(&file)
         .map_err(|error| error.to_string())?
@@ -1761,7 +1791,7 @@ fn reconcile_managed_projection(
         .as_deref()
         .is_some_and(|raw| matches_legacy_file(ko, raw))
     {
-        ensure_memory_index(&directory, &name, &desc)?;
+        ensure_memory_index(&directory, &name, &desc, None)?;
         return Ok(false);
     }
     write_memory_file(
@@ -1797,18 +1827,13 @@ fn clean_deleted_projection(
     let file = directory.join(&filename);
     match read_projection(&file).map_err(|error| error.to_string())? {
         Some(raw) if mirror_id(&raw) == Some(expected_id) => {
-            if !owner_directory {
-                // In the shared legacy directory, the file is the only proof of ownership.
-                remove_memory_index(directory, name, legacy_description)?;
-                sync_memory_directory(directory).map_err(|error| error.to_string())?;
-            }
+            // Keep the file as ownership evidence until the legacy index entry is cleaned.
+            let description = legacy_mirror_description(&raw, name).or(legacy_description);
+            remove_memory_index(directory, name, description)?;
             std::fs::remove_file(&file).map_err(|error| error.to_string())?;
         }
-        None if owner_directory => {}
+        None if owner_directory => remove_memory_index(directory, name, legacy_description)?,
         _ => return Ok(()),
-    }
-    if owner_directory {
-        remove_memory_index(directory, name, legacy_description)?;
     }
     sync_memory_directory(directory).map_err(|error| error.to_string())
 }
@@ -2193,15 +2218,47 @@ mod tests {
     fn memory_index_refreshes_the_generated_description() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("MEMORY.md");
-        let previous = "Intro\r\n- [Other](other.md) — keep\r\n- [Handoff](handoff.md) — old\r\n";
+        let previous = "Intro\r\n- [Other](other.md) — keep\r\n- [Handoff](handoff.md) — old\ncontinuation\r\n";
         std::fs::write(&path, previous).unwrap();
+        ensure_memory_index(dir.path(), "handoff", "old\ncontinuation", None).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            previous.replace("old\ncontinuation", "old continuation")
+        );
+        std::fs::write(&path, previous).unwrap();
+        write_memory_file(
+            dir.path().to_str().unwrap(),
+            "handoff",
+            "old\ncontinuation",
+            "project",
+            "content",
+            "user",
+            "same-id",
+        )
+        .unwrap();
+        std::fs::write(&path, previous).unwrap();
+        write_memory_file(
+            dir.path().to_str().unwrap(),
+            "handoff",
+            "new\nsummary",
+            "project",
+            "content",
+            "user",
+            "same-id",
+        )
+        .unwrap();
         for _ in 0..2 {
-            ensure_memory_index(dir.path(), "handoff", "new\nsummary").unwrap();
+            ensure_memory_index(dir.path(), "handoff", "new\nsummary", None).unwrap();
             assert_eq!(
                 std::fs::read_to_string(&path).unwrap(),
-                previous.replace("— old", "— new summary")
+                previous.replace("old\ncontinuation", "new summary")
             );
         }
+        remove_memory_index(dir.path(), "handoff", None).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(path).unwrap(),
+            "Intro\r\n- [Other](other.md) — keep\r\n"
+        );
     }
 
     #[test]
