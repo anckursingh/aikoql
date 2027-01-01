@@ -3,7 +3,7 @@
  "api_major": 1,
  "minimum_server_version": "0.5.2",
  "server_version": "0.5.2",
- "digest": "sha256:92156ba812aa9165bff4a2a61d90f5643c3115ad4bfb83d79ac1af284ed72c5f",
+ "digest": "sha256:2937346d0a2dfadca06a6f70ac041cdfb005c7bcd4b715b017001386f7f176ba",
  "tools": [
   {
    "name": "abi_version",
@@ -123,6 +123,10 @@
      "query": {
       "description": "aikoql query text",
       "type": "string"
+     },
+     "read_only": {
+      "description": "Require a read-only MATCH statement",
+      "type": "boolean"
      },
      "subject": {
       "description": "Calling principal for ACL (default: query-user)",
