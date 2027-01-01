@@ -4,7 +4,7 @@ import { ApiError, apiGet, apiPost } from "@/lib/api";
 
 type FabricStatus = "checking" | "ok" | "unconfigured" | "down";
 
-export function HealthPanel({ tenant }: { tenant?: string }) {
+export function HealthPanel({ tenant, canBackup }: { tenant?: string; canBackup?: boolean }) {
   const [live, setLive] = useState<boolean | null>(null);
   const [ready, setReady] = useState<boolean | null>(null);
   const [fabricStatus, setFabricStatus] = useState<FabricStatus>("checking");
@@ -12,6 +12,9 @@ export function HealthPanel({ tenant }: { tenant?: string }) {
   const [backups, setBackups] = useState<unknown>(null);
   const [compliance, setCompliance] = useState<unknown>(null);
   const [loading, setLoading] = useState(false);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [backupStatus, setBackupStatus] = useState("");
+  const [backupError, setBackupError] = useState("");
   const reqVerRef = useRef(0);
 
   const load = useCallback(async () => {
@@ -54,6 +57,21 @@ export function HealthPanel({ tenant }: { tenant?: string }) {
       reqVerRef.current++;
     };
   }, [load]);
+
+  const createBackup = async () => {
+    setBackupBusy(true);
+    setBackupStatus("");
+    setBackupError("");
+    try {
+      await apiPost("/api/v1/backup");
+      setBackupStatus("Server backup created.");
+      await load();
+    } catch (error) {
+      setBackupError(error instanceof Error ? error.message : "Could not create backup.");
+    } finally {
+      setBackupBusy(false);
+    }
+  };
 
   const StatusCard = ({
     label,
@@ -143,6 +161,16 @@ export function HealthPanel({ tenant }: { tenant?: string }) {
       </div>
 
       <LiveMetricsStrip />
+      {canBackup && (
+        <div className="space-y-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 text-xs">
+          <button type="button" className="rounded border border-[var(--border)] px-3 py-1.5 enabled:cursor-pointer disabled:opacity-50"
+            disabled={backupBusy} onClick={createBackup}>
+            {backupBusy ? "Creating server backup…" : "Create server backup"}
+          </button>
+          {backupStatus && <p role="status">{backupStatus}</p>}
+          {backupError && <p role="alert">{backupError}</p>}
+        </div>
+      )}
       <BackupVerifyBar />
 
       {[

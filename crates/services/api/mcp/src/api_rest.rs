@@ -134,10 +134,17 @@ pub fn route_v1(
                 || msg.starts_with("invalid intelligence request:")
                 || msg.starts_with("generated query is")
                 || msg.starts_with("generated query must")
+                || msg == "read_only requires a MATCH query"
                 || msg.starts_with(crate::tool_registry::INVALID_ARGUMENT)
                 || (clean_path == "/api/v1/aikoql" && msg.starts_with("AIKOQL1"))
             {
                 400
+            } else if matches!(
+                clean_path,
+                "/api/v1/documents/commit" | "/api/v1/documents/uncommit"
+            ) && msg == "document knowledge operation already in progress"
+            {
+                409
             } else if msg.starts_with(crate::error_codes::UNKNOWN_CONCEPT) {
                 // before the keyword rules: the type name in the message is the caller's text
                 404

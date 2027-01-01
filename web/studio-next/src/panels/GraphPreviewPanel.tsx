@@ -22,6 +22,7 @@ declare global {
 
 interface GraphPreviewPanelProps {
   tenant: string;
+  documentKoid?: string | null;
   theme: ThemeMode;
   title: string;
   description: string;
@@ -79,12 +80,17 @@ function loadVisNetwork(): Promise<boolean> {
 
 export function GraphPreviewPanel({
   tenant,
+  documentKoid,
   theme,
   title,
   description,
   onInspectKoid,
   onNotify,
 }: GraphPreviewPanelProps) {
+  const [docKind, setDocKind] = useState("entity");
+  const [docOffset, setDocOffset] = useState(0);
+  const [documentView, setDocumentView] = useState<{ total?: number; next_offset?: number | null } | null>(null);
+  const [documentError, setDocumentError] = useState("");
   const [nodes, setNodes] = useState<Record<string, unknown>[]>([]);
   const [edges, setEdges] = useState<Record<string, unknown>[]>([]);
   const [ontologyClasses, setOntologyClasses] = useState<string[]>([]);
@@ -117,8 +123,19 @@ export function GraphPreviewPanel({
       setLoading(true);
       try {
         const qs = tenant ? `?tenant=${encodeURIComponent(tenant)}` : "";
+        const graphQuery = new URLSearchParams(qs);
+        if (documentKoid) {
+          graphQuery.set("document", documentKoid);
+          graphQuery.set("kind", docKind);
+          graphQuery.set("offset", String(docOffset));
+          graphQuery.set("limit", "200");
+        }
+        setDocumentError("");
         const [graphData, ontData] = await Promise.all([
-          apiGet<Record<string, unknown>>(`/api/graph${qs}`).catch(() => null),
+          apiGet<Record<string, unknown>>(`/api/graph?${graphQuery}`).catch((error: unknown) => {
+            if (documentKoid && !cancelled) setDocumentError(error instanceof Error ? error.message : "Could not load document graph.");
+            return null;
+          }),
           apiGet<{
             data?: {
               properties?: {
@@ -134,6 +151,7 @@ export function GraphPreviewPanel({
           }>(`/api/v1/ontology${qs}`).catch(() => null),
         ]);
         if (!cancelled) {
+          setDocumentView((graphData?.view as typeof documentView | undefined) ?? null);
           if (graphData) {
             const norm = normalizeRows(graphData?.nodes ?? graphData);
             setNodes(norm.rows);
@@ -170,7 +188,7 @@ export function GraphPreviewPanel({
     return () => {
       cancelled = true;
     };
-  }, [tenant]);
+  }, [tenant, documentKoid, docKind, docOffset]);
 
   const highlightClassSet = useMemo(
     () => new Set((highlight?.classes ?? []).map((c) => c.toLowerCase())),
@@ -662,6 +680,22 @@ export function GraphPreviewPanel({
         </span>
       </div>
 
+      {documentKoid && (
+        <div className="flex flex-wrap items-center gap-3 text-xs">
+          <label>Document graph objects
+            <select className="ml-2 rounded border border-[var(--border)] bg-[var(--surface)] p-1.5" value={docKind}
+              onChange={(event) => { setDocKind(event.target.value); setDocOffset(0); }}>
+              {["entity", "chunk", "page", "fact", "fragment"].map((kind) => <option key={kind}>{kind}</option>)}
+            </select>
+          </label>
+          <button type="button" disabled={loading || docOffset === 0} onClick={() => setDocOffset(Math.max(0, docOffset - 200))}>Previous</button>
+          <span>{documentView?.total ?? 0} objects</span>
+          <button type="button" disabled={loading || documentView?.next_offset == null}
+            onClick={() => { if (documentView?.next_offset != null) setDocOffset(documentView.next_offset); }}>Next</button>
+          <a className="text-[var(--accent)]" href="#/graph">All knowledge</a>
+          {documentError && <p role="alert">{documentError}</p>}
+        </div>
+      )}
       {viewMode === "canvas" ? (
         <div className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]">
           {canvasError ? (

@@ -24,6 +24,7 @@ export function AdminPanel({ onNotify }: AdminPanelProps) {
   const multiUser = license?.features?.includes("multi-user") ?? false;
   const [loading, setLoading] = useState(false);
   const [usersError, setUsersError] = useState<string | null>(null);
+  const [exportingAudit, setExportingAudit] = useState(false);
   const reqVerRef = useRef(0);
 
   const [newUser, setNewUser] = useState("");
@@ -69,6 +70,21 @@ export function AdminPanel({ onNotify }: AdminPanelProps) {
       reqVerRef.current++;
     };
   }, [load]);
+
+  const exportAudit = async () => {
+    setExportingAudit(true);
+    const version = reqVerRef.current;
+    try {
+      const audit = await apiGet<string>("/api/audit-export");
+      if (version === reqVerRef.current && typeof audit === "string") {
+        downloadText("aikoql-audit.jsonl", audit, "application/x-ndjson");
+      }
+    } catch (error) {
+      onNotify("error", error instanceof Error ? error.message : "Audit export failed");
+    } finally {
+      setExportingAudit(false);
+    }
+  };
 
   const createUser = async (e: FormEvent) => {
     e.preventDefault();
@@ -200,6 +216,12 @@ export function AdminPanel({ onNotify }: AdminPanelProps) {
         </Tabs.Content>
 
         <Tabs.Content value="audit" className="space-y-3">
+          {license?.features?.includes("audit-export") && (
+            <button type="button" disabled={exportingAudit} onClick={exportAudit}
+              className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs enabled:cursor-pointer disabled:opacity-50">
+              {exportingAudit ? "Exporting…" : "Download server audit log (JSONL)"}
+            </button>
+          )}
           <AuditTabContent auditRows={auditRows} onNotify={onNotify} />
         </Tabs.Content>
 

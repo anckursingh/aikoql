@@ -14,7 +14,14 @@ export type PanelId =
   | "fabric"
   | "ask"
   | "admin"
-  | "health";
+  | "health"
+  | "schema"
+  | "timeline"
+  | "provenance"
+  | "debugger"
+  | "benchmarks"
+  | "profiler"
+  | "providers";
 
 export interface SessionInfo {
   username: string;

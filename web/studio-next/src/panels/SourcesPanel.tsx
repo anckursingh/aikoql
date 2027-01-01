@@ -1,3 +1,4 @@
+import { SourceGovernance } from "@/panels/GovernanceWorkflows";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import {
@@ -767,6 +768,8 @@ export function SourcesPanel({ tenant, onNotify }: SourcesPanelProps) {
           </div>
         )}
       </section>
+
+      <SourceGovernance tenant={tenant} sources={sources} />
 
       {/* P2 Connector Catalog */}
       <section className="space-y-3">
