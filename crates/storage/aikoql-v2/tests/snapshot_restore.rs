@@ -852,3 +852,102 @@ fn r2_011_restore_peak_rss_is_file_size_independent() {
         );
     }
 }
+
+#[test]
+fn restore_publication_child() {
+    if std::env::var_os(CHILD_ENV).is_none() {
+        return;
+    }
+    if restore_from(&child_snap_dir(), child_dir()).is_err() {
+        std::process::exit(42);
+    }
+}
+
+fn wal_only_snapshot() -> (PathBuf, SnapshotInfo) {
+    let source = Db::open(Config::new(dir("restore-publication-source"))).unwrap();
+    source.put(b"ordinary", b"value").unwrap();
+    source.put(b"mt/observed", b"posting").unwrap();
+    let snapshot = dir("restore-publication-snapshot");
+    let info = source.snapshot_to(&snapshot).unwrap();
+    assert_eq!(info.last_seq, 2);
+    (snapshot, info)
+}
+
+fn restore_park_path(root: &Path) -> PathBuf {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        // Both the staged layout and the pre-fix direct-copy layout have a marker here.
+        for entry in std::fs::read_dir(root).unwrap() {
+            let path = entry.unwrap().path().join("before_restore_wal");
+            if path.is_file() {
+                return path;
+            }
+        }
+        assert!(Instant::now() < deadline, "restore never reached WAL copy");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn interrupted_wal_only_restore_leaves_no_database_at_the_destination() {
+    let (snapshot, info) = wal_only_snapshot();
+    let root = dir("interrupted-restore");
+    let target = root.join("restored");
+    let mut child = spawn_child(
+        "restore_publication_child",
+        &target,
+        &snapshot,
+        "before_restore_wal",
+    );
+    let marker = restore_park_path(&root);
+    child.kill().unwrap();
+    assert!(!child.wait().unwrap().success());
+    assert!(marker.parent().unwrap().join("CURRENT").exists());
+    assert!(
+        !target.exists(),
+        "an incomplete restore created a database at the destination"
+    );
+
+    let db = restore_from(&snapshot, target.clone()).unwrap();
+    assert_eq!(db.last_seq(), info.last_seq);
+    assert_eq!(
+        db.get(b"ordinary").unwrap().as_deref(),
+        Some(b"value".as_slice())
+    );
+    assert_eq!(
+        db.get(b"mt/observed").unwrap().as_deref(),
+        Some(b"posting".as_slice())
+    );
+    assert_eq!(
+        Current::read(&target.join("CURRENT"))
+            .unwrap()
+            .format_version,
+        2
+    );
+}
+
+#[test]
+fn restore_refuses_to_replace_a_database_opened_during_the_copy() {
+    let (snapshot, _) = wal_only_snapshot();
+    let root = dir("competing-restore");
+    let target = root.join("restored");
+    std::fs::create_dir(&target).unwrap();
+    let mut child = spawn_child(
+        "restore_publication_child",
+        &target,
+        &snapshot,
+        "before_restore_wal",
+    );
+    let marker = restore_park_path(&root);
+    let contender = Db::open(Config::new(target.clone())).unwrap();
+    contender.put(b"competitor", b"keep").unwrap();
+    std::fs::remove_file(marker).unwrap();
+    assert_eq!(child.wait().unwrap().code(), Some(42));
+    drop(contender);
+    let db = Db::open(Config::new(target)).unwrap();
+    assert_eq!(
+        db.get(b"competitor").unwrap().as_deref(),
+        Some(b"keep".as_slice())
+    );
+    assert_eq!(db.get(b"ordinary").unwrap(), None);
+}

@@ -720,6 +720,9 @@ pub fn restore_from(src: &Path, target: PathBuf) -> Result<Db, FormatError> {
         if f.name == "CURRENT" {
             continue;
         }
+        if f.name == WAL_FILE {
+            crash_park("AIKOQL_V2_SNAP_PARK", &target, "before_restore_wal");
+        }
         std::fs::copy(src.join(&f.name), target.join(&f.name))
             .map_err(|e| FormatError::Io(format!("restore {}: {e}", f.name)))?;
     }

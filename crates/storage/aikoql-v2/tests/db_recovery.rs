@@ -190,7 +190,7 @@ fn durable_files(
 
 #[test]
 fn existing_store_with_missing_or_unreadable_current_is_left_intact() {
-    for (flush, unreadable) in [(true, false), (false, false), (true, true)] {
+    for (flush, unreadable) in [(true, false), (false, false), (true, true), (false, true)] {
         let path = dir("rec-current-unavailable");
         let db = Db::open(Config::new(path.clone())).unwrap();
         db.put(b"ordinary", b"value").unwrap();
