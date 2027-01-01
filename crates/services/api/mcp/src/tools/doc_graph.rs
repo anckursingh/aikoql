@@ -613,6 +613,28 @@ fn saved(k: &Kernel, ty: &str, doc_ko: &KnowledgeObject) -> Vec<KnowledgeObject>
         .collect()
 }
 
+fn readable_document_objects(
+    k: &Kernel,
+    ty: &str,
+    doc: &KnowledgeObject,
+    subject: &Subject,
+) -> Result<Vec<KnowledgeObject>, String> {
+    let tenant = tenant_of(doc);
+    let ctx = match &tenant {
+        Some(name) => subject.clone().in_tenant(name),
+        None => subject.clone(),
+    };
+    let tag = doc_tag(&sha_of(doc)?);
+    let hex = doc.koid.to_hex();
+    let rows = k
+        .scan_by_type(&ctx, ty)
+        .map_err(|error| error.to_string())?;
+    Ok(rows
+        .into_iter()
+        .filter(|o| o.metadata.tenant == tenant && belongs(o, &tag, &hex))
+        .collect())
+}
+
 /// AK-7: every live object saved from this document (pages, fragments, chunks, entities, facts).
 pub(crate) fn saved_koids(k: &Kernel, doc_ko: &KnowledgeObject) -> Vec<KOID> {
     DOC_TYPES
@@ -865,7 +887,7 @@ pub(crate) fn list_objects(k: &Kernel, args: &J) -> Result<J, String> {
     let koid = KOID::from_hex(hex).map_err(|e| e.to_string())?;
     let subject = crate::session::subject_of(args);
     let doc_ko = k
-        .get(KnowledgeContext::from(subject), &koid)
+        .get(KnowledgeContext::from(subject.clone()), &koid)
         .map_err(|e| e.to_string())?;
     sha_of(&doc_ko)?; // a document, not any object
     let ty = match args.get("kind").and_then(J::as_str).unwrap_or("entity") {
@@ -880,18 +902,19 @@ pub(crate) fn list_objects(k: &Kernel, args: &J) -> Result<J, String> {
             ))
         }
     };
-    let offset = args.get("offset").and_then(J::as_u64).unwrap_or(0) as usize;
-    let limit = args
-        .get("limit")
-        .and_then(J::as_u64)
-        .unwrap_or(50)
-        .clamp(1, 1000) as usize;
+    // REST GET query arguments are folded into strings; MCP supplies integers.
+    let page_number = |key| {
+        args.get(key)
+            .and_then(|value| value.as_u64().or_else(|| value.as_str()?.parse().ok()))
+    };
+    let offset = usize::try_from(page_number("offset").unwrap_or(0)).unwrap_or(usize::MAX);
+    let limit = page_number("limit").unwrap_or(50).clamp(1, 1000) as usize;
     let q = args
         .get("q")
         .and_then(J::as_str)
         .map(str::to_lowercase)
         .filter(|q| !q.is_empty());
-    let mut all = saved(k, ty, &doc_ko);
+    let mut all = readable_document_objects(k, ty, &doc_ko, &subject)?;
     let get = |o: &KnowledgeObject, p: &str| match o.properties.get(p) {
         Some(Value::Text(t)) => t.clone(),
         Some(Value::Int(n)) => n.to_string(),
@@ -974,8 +997,8 @@ pub(crate) fn document_graph(
     let limit = limit.clamp(1, 2000);
     let by_ty: Vec<(&str, Vec<KnowledgeObject>)> = DOC_TYPES
         .iter()
-        .map(|t| (*t, saved(k, t, &doc_ko)))
-        .collect();
+        .map(|t| readable_document_objects(k, t, &doc_ko, subject).map(|rows| (*t, rows)))
+        .collect::<Result<_, _>>()?;
     let totals: serde_json::Map<String, J> = [
         ("page", T_PAGE),
         ("fragment", T_FRAGMENT),
@@ -1053,6 +1076,18 @@ pub(crate) fn document_graph(
 static SAVING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 struct Saving(String);
+impl Saving {
+    fn reserve(koid: &KOID) -> Result<Self, String> {
+        let id = koid.to_hex();
+        let mut active = SAVING.lock().map_err(|_| "saving lock poisoned")?;
+        if active.contains(&id) {
+            return Err("document knowledge operation already in progress".into());
+        }
+        active.push(id.clone());
+        Ok(Self(id))
+    }
+}
+
 impl Drop for Saving {
     fn drop(&mut self) {
         if let Ok(mut r) = SAVING.lock() {
@@ -1156,16 +1191,7 @@ pub(crate) fn tool_document_commit(k: &Kernel, args: &J, db_path: &str) -> Resul
     if !std::path::Path::new(&artifact).exists() {
         return Err(format!("artifact not found: {artifact}"));
     }
-    {
-        let mut r = SAVING
-            .lock()
-            .map_err(|_| "saving lock poisoned".to_string())?;
-        if r.contains(&hex.to_string()) {
-            return Err("this document is already being saved: wait for it to finish".into());
-        }
-        r.push(hex.to_string());
-    }
-    let guard = Saving(hex.to_string());
+    let guard = Saving::reserve(&koid)?;
     // the caller must be able to change this document (the kernel checks) before anything is written for it
     set_graph_checked(
         k,
@@ -1268,15 +1294,7 @@ pub(crate) fn tool_document_uncommit(k: &Kernel, args: &J) -> Result<J, String> 
         .get(KnowledgeContext::from(subject.clone()), &koid)
         .map_err(|e| e.to_string())?;
     sha_of(&ko)?; // a document: nothing is written onto any other object
-    if SAVING
-        .lock()
-        .map(|r| r.contains(&hex.to_string()))
-        .unwrap_or(false)
-    {
-        return Err(
-            "this document is being saved: wait for it to finish before removing it".into(),
-        );
-    }
+    let _guard = Saving::reserve(&koid)?;
     // the caller must be able to change this document (the kernel checks) before anything is removed
     set_graph_checked(k, &koid, &subject, &[("graph_message", text(""))])?;
     let r = remove_knowledge(k, &ko, &subject)?;
@@ -1625,6 +1643,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(q["total"], 1, "{q}");
+
+        let page = list_objects(
+            &k,
+            &json!({"koid": ko.koid.to_hex(), "kind": "page", "limit": "1", "offset": "1"}),
+        )
+        .unwrap();
+        assert_eq!(page["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(page["offset"], 1);
+        assert_eq!(page["next_offset"], 2);
     }
 
     #[test]

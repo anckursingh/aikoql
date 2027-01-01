@@ -896,6 +896,7 @@ impl KnowledgeObject {
     // ---- v0.3 K1: Epistemic status helpers (stored in extensions) ----
 
     /// Extension key for `EpistemicStatus` value.
+    pub const EXT_MANAGED_MEMORY_PROJECTION: &str = "_aikoql_managed_projection";
     pub const EXT_EPISTEMIC_STATUS: &str = "epistemic_status";
     /// Extension key for the append-only status transition history.
     pub const EXT_EPISTEMIC_HISTORY: &str = "epistemic_history";

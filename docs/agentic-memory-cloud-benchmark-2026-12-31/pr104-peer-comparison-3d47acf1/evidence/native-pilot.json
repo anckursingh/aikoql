@@ -1,0 +1,254 @@
+{
+  "embedder": "bge-m3:latest",
+  "extractor": "gemma3:4b",
+  "graphiti": {
+    "ingestion": [
+      {
+        "edges": [
+          {
+            "episodes": [
+              "8326698e-4d9a-4ccc-a483-947be07c8c39"
+            ],
+            "expired_at": null,
+            "fact": "The Kestrel Release Board approved amber-21 for Project Kestrel on October 4, 2026.",
+            "invalid_at": null,
+            "name": "approved",
+            "valid_at": "2026-10-04T00:00:00Z"
+          },
+          {
+            "episodes": [
+              "8326698e-4d9a-4ccc-a483-947be07c8c39"
+            ],
+            "expired_at": null,
+            "fact": "amber-21 is the official rollout code for Project Kestrel.",
+            "invalid_at": null,
+            "name": "uses_rollout_code",
+            "valid_at": "2026-10-04T00:00:00Z"
+          }
+        ],
+        "episode_id": "8326698e-4d9a-4ccc-a483-947be07c8c39",
+        "nodes": [
+          "Kestrel Release Board",
+          "Project Kestrel",
+          "October 4, 2026",
+          "amber-21"
+        ],
+        "seconds": 42.705,
+        "source": "approval-original"
+      },
+      {
+        "edges": [
+          {
+            "episodes": [
+              "34b89215-dbd6-481c-9cac-9c5f0412507f"
+            ],
+            "expired_at": null,
+            "fact": "The Kestrel Release Board approved rollout code linden-92 for Project Kestrel on November 12, 2026",
+            "invalid_at": null,
+            "name": "approved",
+            "valid_at": "2026-11-12T00:00:00Z"
+          },
+          {
+            "episodes": [
+              "34b89215-dbd6-481c-9cac-9c5f0412507f"
+            ],
+            "expired_at": null,
+            "fact": "linden-92 replaces and supersedes amber-21 as the official rollout code",
+            "invalid_at": null,
+            "name": "replaces",
+            "valid_at": "2026-11-12T00:00:00Z"
+          }
+        ],
+        "episode_id": "34b89215-dbd6-481c-9cac-9c5f0412507f",
+        "nodes": [
+          "Kestrel Release Board",
+          "Project Kestrel",
+          "November 12, 2026",
+          "linden-92",
+          "amber-21"
+        ],
+        "seconds": 56.057,
+        "source": "approval-change"
+      }
+    ],
+    "other_scope_hits": 0,
+    "search": [
+      {
+        "episodes": [
+          "8326698e-4d9a-4ccc-a483-947be07c8c39"
+        ],
+        "expired_at": null,
+        "fact": "amber-21 is the official rollout code for Project Kestrel.",
+        "invalid_at": null,
+        "name": "uses_rollout_code",
+        "valid_at": "2026-10-04T00:00:00Z"
+      },
+      {
+        "episodes": [
+          "34b89215-dbd6-481c-9cac-9c5f0412507f"
+        ],
+        "expired_at": null,
+        "fact": "The Kestrel Release Board approved rollout code linden-92 for Project Kestrel on November 12, 2026",
+        "invalid_at": null,
+        "name": "approved",
+        "valid_at": "2026-11-12T00:00:00Z"
+      },
+      {
+        "episodes": [
+          "34b89215-dbd6-481c-9cac-9c5f0412507f"
+        ],
+        "expired_at": null,
+        "fact": "linden-92 replaces and supersedes amber-21 as the official rollout code",
+        "invalid_at": null,
+        "name": "replaces",
+        "valid_at": "2026-11-12T00:00:00Z"
+      },
+      {
+        "episodes": [
+          "8326698e-4d9a-4ccc-a483-947be07c8c39"
+        ],
+        "expired_at": null,
+        "fact": "The Kestrel Release Board approved amber-21 for Project Kestrel on October 4, 2026.",
+        "invalid_at": null,
+        "name": "approved",
+        "valid_at": "2026-10-04T00:00:00Z"
+      }
+    ]
+  },
+  "mem0": {
+    "history": [
+      {
+        "history": [
+          {
+            "actor_id": null,
+            "created_at": "2026-12-31T19:37:35.738749+00:00",
+            "event": "ADD",
+            "id": "30c8b5e4-86df-421e-ac68-a5b742e78335",
+            "is_deleted": false,
+            "memory_id": "03ce1ee0-a903-48cc-aec7-4c2bc4afd1d7",
+            "new_memory": "The Kestrel Release Board approved rollout code linden-92 for Project Kestrel on November 12, 2026. Linden-92 replaces and supersedes amber-21 as the official rollout code",
+            "old_memory": null,
+            "role": null,
+            "updated_at": null
+          }
+        ],
+        "id": "03ce1ee0-a903-48cc-aec7-4c2bc4afd1d7"
+      },
+      {
+        "history": [
+          {
+            "actor_id": null,
+            "created_at": "2026-12-31T19:37:02.506546+00:00",
+            "event": "ADD",
+            "id": "af3bbc3e-1a36-469a-9472-ce3196f475e2",
+            "is_deleted": false,
+            "memory_id": "5503a122-ee70-471a-bef8-38550265ea13",
+            "new_memory": "The Kestrel Release Board approved rollout code amber-21 for Project Kestrel on October 4, 2026. Amber-21 is the official rollout code",
+            "old_memory": null,
+            "role": null,
+            "updated_at": null
+          }
+        ],
+        "id": "5503a122-ee70-471a-bef8-38550265ea13"
+      }
+    ],
+    "ingestion": [
+      {
+        "response": {
+          "results": [
+            {
+              "event": "ADD",
+              "id": "5503a122-ee70-471a-bef8-38550265ea13",
+              "memory": "The Kestrel Release Board approved rollout code amber-21 for Project Kestrel on October 4, 2026. Amber-21 is the official rollout code"
+            }
+          ]
+        },
+        "seconds": 30.215,
+        "source": "approval-original"
+      },
+      {
+        "response": {
+          "results": [
+            {
+              "event": "ADD",
+              "id": "03ce1ee0-a903-48cc-aec7-4c2bc4afd1d7",
+              "memory": "The Kestrel Release Board approved rollout code linden-92 for Project Kestrel on November 12, 2026. Linden-92 replaces and supersedes amber-21 as the official rollout code"
+            }
+          ]
+        },
+        "seconds": 33.223,
+        "source": "approval-change"
+      }
+    ],
+    "other_scope_hits": 0,
+    "search": [
+      {
+        "attributed_to": "user",
+        "created_at": "2026-12-31T19:37:02.506546+00:00",
+        "hash": "b1a3af862b0fda93c49589a9009e43fd",
+        "id": "5503a122-ee70-471a-bef8-38550265ea13",
+        "memory": "The Kestrel Release Board approved rollout code amber-21 for Project Kestrel on October 4, 2026. Amber-21 is the official rollout code",
+        "metadata": {
+          "reference_time": "2026-10-04T00:00:00+00:00",
+          "source_id": "approval-original"
+        },
+        "score": 0.7761986176517028,
+        "updated_at": "2026-12-31T19:37:02.506546+00:00",
+        "user_id": "akbench-native-16k"
+      },
+      {
+        "created_at": "2026-12-31T19:37:35.738749+00:00",
+        "hash": "03a6098949ac10a0a87f0241d11b28ee",
+        "id": "03ce1ee0-a903-48cc-aec7-4c2bc4afd1d7",
+        "memory": "The Kestrel Release Board approved rollout code linden-92 for Project Kestrel on November 12, 2026. Linden-92 replaces and supersedes amber-21 as the official rollout code",
+        "metadata": {
+          "reference_time": "2026-11-12T00:00:00+00:00",
+          "source_id": "approval-change"
+        },
+        "score": 0.7459426048883635,
+        "updated_at": "2026-12-31T19:37:35.738749+00:00",
+        "user_id": "akbench-native-16k"
+      }
+    ],
+    "stored": [
+      {
+        "created_at": "2026-12-31T19:37:35.738749+00:00",
+        "hash": "03a6098949ac10a0a87f0241d11b28ee",
+        "id": "03ce1ee0-a903-48cc-aec7-4c2bc4afd1d7",
+        "memory": "The Kestrel Release Board approved rollout code linden-92 for Project Kestrel on November 12, 2026. Linden-92 replaces and supersedes amber-21 as the official rollout code",
+        "metadata": {
+          "reference_time": "2026-11-12T00:00:00+00:00",
+          "source_id": "approval-change"
+        },
+        "updated_at": "2026-12-31T19:37:35.738749+00:00",
+        "user_id": "akbench-native-16k"
+      },
+      {
+        "attributed_to": "user",
+        "created_at": "2026-12-31T19:37:02.506546+00:00",
+        "hash": "b1a3af862b0fda93c49589a9009e43fd",
+        "id": "5503a122-ee70-471a-bef8-38550265ea13",
+        "memory": "The Kestrel Release Board approved rollout code amber-21 for Project Kestrel on October 4, 2026. Amber-21 is the official rollout code",
+        "metadata": {
+          "reference_time": "2026-10-04T00:00:00+00:00",
+          "source_id": "approval-original"
+        },
+        "updated_at": "2026-12-31T19:37:02.506546+00:00",
+        "user_id": "akbench-native-16k"
+      }
+    ]
+  },
+  "mem0_context_window": 16384,
+  "notes": [
+    {
+      "reference_time": "2026-10-04T00:00:00+00:00",
+      "source": "approval-original",
+      "text": "The Kestrel Release Board approved rollout code amber-21 for Project Kestrel on October 4, 2026. Amber-21 is the official rollout code."
+    },
+    {
+      "reference_time": "2026-11-12T00:00:00+00:00",
+      "source": "approval-change",
+      "text": "The Kestrel Release Board approved rollout code linden-92 for Project Kestrel on November 12, 2026. Linden-92 replaces and supersedes amber-21 as the official rollout code."
+    }
+  ]
+}

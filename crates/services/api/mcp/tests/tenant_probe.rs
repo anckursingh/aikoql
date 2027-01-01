@@ -355,23 +355,25 @@ fn naming_the_servers_memory_directory_opens_nothing_of_another_tenant() {
         }
     }
     assert!(acme_still_finds(&mut a), "acme lost its memory");
+    let acme_dir = "tenants/t-acme/owners/t-http-agent";
+    let acme_file = format!("{acme_dir}/acme-canary.md");
     assert!(
-        mem_file(&srv, "tenants/t-acme/acme-canary.md").contains(SECRET),
+        mem_file(&srv, &acme_file).contains(SECRET),
         "acme's file was changed or removed"
     );
-    assert!(!mem_file(&srv, "tenants/t-acme/acme-canary.md").contains("GLOBEX"));
-    // nothing of globex's was written into acme's tree: it holds exactly acme's file and its index
-    let mut inside: Vec<String> = std::fs::read_dir(mem.join("tenants/t-acme"))
-        .unwrap()
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .collect();
-    inside.sort();
-    assert_eq!(
-        inside,
-        ["MEMORY.md", "acme-canary.md"],
-        "globex wrote into acme's directory"
-    );
+    assert!(!mem_file(&srv, &acme_file).contains("GLOBEX"));
+    for (path, expected) in [
+        ("tenants/t-acme", &["owners"][..]),
+        ("tenants/t-acme/owners", &["t-http-agent"][..]),
+        (acme_dir, &["MEMORY.md", "acme-canary.md"][..]),
+    ] {
+        let mut inside: Vec<String> = std::fs::read_dir(mem.join(path))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        inside.sort();
+        assert_eq!(inside, expected, "globex wrote into acme's tree at {path}");
+    }
 }
 
 /// Two tenants' memories with the same name used to share one file: the later write replaced the earlier tenant's file and a delete removed it.
@@ -382,14 +384,14 @@ fn same_named_memories_of_two_tenants_keep_separate_files() {
     let mut b = Cl::new(srv.port, "b-tok");
     a.call("memory_store", json!({"name": "customer-notes", "description": "d", "content": "ACME private discount 40"}));
     b.call("memory_store", json!({"name": "customer-notes", "description": "d", "content": "GLOBEX private churn risk"}));
-    assert!(mem_file(&srv, "tenants/t-acme/customer-notes.md").contains("ACME private discount 40"));
-    assert!(
-        mem_file(&srv, "tenants/t-globex/customer-notes.md").contains("GLOBEX private churn risk")
-    );
+    let acme_file = "tenants/t-acme/owners/t-http-agent/customer-notes.md";
+    let globex_file = "tenants/t-globex/owners/t-http-agent/customer-notes.md";
+    assert!(mem_file(&srv, acme_file).contains("ACME private discount 40"));
+    assert!(mem_file(&srv, globex_file).contains("GLOBEX private churn risk"));
     let (err, text) = b.call("memory_delete", json!({"name": "customer-notes"}));
     assert!(!err, "{text}");
     assert!(
-        mem_file(&srv, "tenants/t-acme/customer-notes.md").contains("ACME private discount 40"),
+        mem_file(&srv, acme_file).contains("ACME private discount 40"),
         "globex's delete removed acme's file"
     );
     let (_, t) = a.call("memory_search", json!({"query": "private discount"}));
@@ -666,7 +668,7 @@ fn agents_of_one_tenant_do_not_read_or_remove_each_others_private_memories() {
     let mut bob = Cl::new(srv.port, "bob");
     let (err, t) = alice.call("memory_store", json!({"name": "alice-private", "description": "p", "content": format!("ALICE private {SECRET}")}));
     assert!(!err, "{t}");
-    let file = "tenants/t-acme/alice-private.md";
+    let file = "tenants/t-acme/owners/t-alice/alice-private.md";
     assert!(mem_file(&srv, file).contains(SECRET));
 
     // the file search names a directory: for a network caller it must not take the raw path at all

@@ -307,9 +307,9 @@ const LOG_LEVELS: &[&str] = &["trace", "debug", "info", "warn", "error"];
 /// AG-01: the listed tool surface, validated at every layer.
 fn tool_profile(v: &str) -> Result<String, String> {
     match v {
-        "core" | "code" | "full" => Ok(v.into()),
+        "core" | "code" | "code-memory" | "full" => Ok(v.into()),
         _ => Err(format!(
-            "tool_profile must be core, code or full, got {v:?}"
+            "tool_profile must be core, code, code-memory or full, got {v:?}"
         )),
     }
 }
@@ -888,7 +888,9 @@ pub(crate) fn load(
                     cfg.tool_profile = tool_profile(v).map_err(|e| format!("--{e}"))?;
                     i += 2;
                 }
-                None => return Err("--tool-profile requires core, code or full".into()),
+                None => {
+                    return Err("--tool-profile requires core, code, code-memory or full".into())
+                }
             },
             "--ha-ttl-ms" => match args.get(i + 1) {
                 Some(v) => {
@@ -1831,6 +1833,13 @@ employee = ["salary", "ssn"]
         let p = tmp_toml("[server]\ntool_profile = \"core\"\n");
         let file = argv(&["aikoql", "--config", &p]);
         assert_eq!(load_t(&file, None, None).unwrap().tool_profile, "core");
+        let memory = tmp_toml("[server]\ntool_profile = \"code-memory\"\n");
+        assert_eq!(
+            load_t(&argv(&["aikoql", "--config", &memory]), None, None)
+                .unwrap()
+                .tool_profile,
+            "code-memory"
+        );
         let bad = tmp_toml("[server]\ntool_profile = \"tiny\"\n");
         assert!(load_t(&argv(&["aikoql", "--config", &bad]), None, None).is_err());
         let env = |v: &str, args: &[String]| {
@@ -1845,6 +1854,10 @@ employee = ["salary", "ssn"]
             env("full", &file).unwrap().tool_profile,
             "full",
             "env > TOML"
+        );
+        assert_eq!(
+            env("code-memory", &file).unwrap().tool_profile,
+            "code-memory"
         );
         assert!(env("tiny", &argv(&["aikoql"])).is_err());
         let cli = argv(&["aikoql", "--config", &p, "--tool-profile", "full"]);

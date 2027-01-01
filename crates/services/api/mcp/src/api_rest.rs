@@ -134,10 +134,17 @@ pub fn route_v1(
                 || msg.starts_with("invalid intelligence request:")
                 || msg.starts_with("generated query is")
                 || msg.starts_with("generated query must")
+                || msg == "read_only requires a MATCH query"
                 || msg.starts_with(crate::tool_registry::INVALID_ARGUMENT)
                 || (clean_path == "/api/v1/aikoql" && msg.starts_with("AIKOQL1"))
             {
                 400
+            } else if matches!(
+                clean_path,
+                "/api/v1/documents/commit" | "/api/v1/documents/uncommit"
+            ) && msg == "document knowledge operation already in progress"
+            {
+                409
             } else if msg.starts_with(crate::error_codes::UNKNOWN_CONCEPT) {
                 // before the keyword rules: the type name in the message is the caller's text
                 404
@@ -648,11 +655,14 @@ fn route_inner(
             need_auth()?;
             // what the console offers in its tenant picker: an admin every tenant the data
             // holds, anyone else the tenants they were given
-            let tenants = match tenant_access(token, sessions) {
-                Some(TenantAccess::Only(ts)) => ts,
-                _ => tenants_in_data(k)?,
+            let (tenants, requires_tenant) = match tenant_access(token, sessions) {
+                Some(TenantAccess::Only(ts)) => {
+                    let requires_tenant = !ts.is_empty();
+                    (ts, requires_tenant)
+                }
+                _ => (tenants_in_data(k)?, false),
             };
-            Ok(json!({ "tenants": tenants }))
+            Ok(json!({ "tenants": tenants, "requires_tenant": requires_tenant }))
         }
         ("GET", "/api/v1/ontology") => {
             need_auth()?;
@@ -1774,6 +1784,9 @@ fn tenant_access(
     token: Option<&str>,
     sessions: &Mutex<HashMap<String, crate::HttpSession>>,
 ) -> Option<TenantAccess> {
+    if let Some(tenant) = crate::http::validate_token(token, sessions)?.tenant {
+        return Some(TenantAccess::Only(vec![tenant]));
+    }
     let roles = crate::http::live_roles(token, sessions)?;
     if roles.iter().any(|r| r == "admin") {
         return Some(TenantAccess::Any);
@@ -2937,6 +2950,7 @@ models:
             let sessions = Mutex::new(HashMap::from([(
                 "tok".to_owned(),
                 crate::HttpSession {
+                    cloud_tenant: None,
                     username: "admin".into(),
                     roles: vec!["admin".into()],
                     created: std::time::Instant::now(),
@@ -4948,6 +4962,7 @@ models:
         sessions.lock().unwrap().insert(
             "tok".into(),
             crate::HttpSession {
+                cloud_tenant: None,
                 username: roles.join("-"),
                 roles: roles.iter().map(|r| r.to_string()).collect(),
                 created: std::time::Instant::now(),
@@ -5991,6 +6006,7 @@ models:
         sessions.lock().unwrap().insert(
             "tok".into(),
             crate::HttpSession {
+                cloud_tenant: None,
                 username: "admin".into(),
                 roles: vec!["admin".into()],
                 created: std::time::Instant::now(),
@@ -6023,198 +6039,12 @@ models:
     }
 
     #[test]
-    fn s04_studio_prove_call_carries_the_koid() {
-        // POC-4 S-4: the studio's Prove button must send the inspected KOID
-        // and guard the empty-input case instead of a blind GET /api/v1/prove.
-        let html = crate::studio::page_for_tests();
-        assert!(
-            html.contains("/api/v1/prove?koid=' + encodeURIComponent"),
-            "studio prove must carry the koid in the query string"
-        );
-        assert!(
-            html.contains("Enter a KOID"),
-            "studio prove must guard the empty-input case"
-        );
-    }
-
-    #[test]
-    fn s03_studio_panels_render_events_with_kind_actor_note_and_formatted_times() {
-        // POC-4 S-3/S-6: provenance + timeline must render events[] with
-        // kind/actor/note/audit_hash and human-readable times (ISO + relative),
-        // plus the event-time column when the version carries valid_from.
-        let html = crate::studio::page_for_tests();
-        assert!(
-            html.contains("function fmtTime("),
-            "studio needs a time formatter"
-        );
-        assert!(
-            html.contains("data.events || data.versions"),
-            "panels must prefer events[] over versions[]"
-        );
-        assert!(
-            html.contains("event time: '"),
-            "timeline must label the event-time column"
-        );
-        assert!(
-            html.contains(";color:var(--muted);\">Actor: '"),
-            "provenance must show the actor"
-        );
-        assert!(
-            html.contains(";color:var(--muted);\">Note: '"),
-            "provenance must show the note"
-        );
-        assert!(
-            html.contains("e.audit_hash"),
-            "provenance must show the audit hash"
-        );
-        assert!(
-            html.contains("'s ago'"),
-            "formatter must render relative time"
-        );
-    }
-
-    #[test]
-    fn s04_studio_prove_renders_the_response_fields() {
-        // POC-4 S-4 follow-through: the prove panel must render the
-        // response's actual fields — the chain_valid verdict and the
-        // hex-joined head hash — not fields the response never carries.
-        let html = crate::studio::page_for_tests();
-        assert!(
-            html.contains("chain_valid"),
-            "prove panel must show the chain_valid verdict"
-        );
-        assert!(
-            html.contains("padStart(2,'0')"),
-            "prove panel must hex-join the head-hash array"
-        );
-        assert!(
-            html.contains("(data.events||0)"),
-            "prove panel must render the events count (events is a number, not an array)"
-        );
-    }
-
-    #[test]
-    fn s01_graph_nodes_style_from_epistemic_status_not_lifecycle() {
-        // POC-4 S-1: retracted rows keep lifecycle.state "draft" — the graph
-        // must style nodes from extensions.epistemic_status (superseded →
-        // dashed border + muted palette) and surface the epistemic_history
-        // transition in the tooltip.
-        let html = crate::studio::page_for_tests();
-        assert!(
-            html.contains("n.extensions&&n.extensions.epistemic_status"),
-            "node styling must read extensions.epistemic_status"
-        );
-        assert!(
-            html.contains("borderDashes:[4,3]"),
-            "superseded nodes must get a dashed border"
-        );
-        assert!(
-            html.contains("epistemic_history"),
-            "the tooltip must surface the epistemic transition"
-        );
-    }
-
-    #[test]
-    fn s02_graph_derives_virtual_retraction_edges() {
-        // POC-4 S-2: retraction creates no SUPERSEDES edge (B3-3) — the
-        // studio derives virtual "retracts" edges: same tenant + case_id +
-        // kind, with the successor's valid_from equal to the predecessor's
-        // valid_to_asserted.
-        let html = crate::studio::page_for_tests();
-        assert!(
-            html.contains("valid_to_asserted"),
-            "the virtual-edge heuristic must key on valid_to_asserted"
-        );
-        assert!(
-            html.contains("label:'retracts'"),
-            "virtual edges must be labeled retracts"
-        );
-        assert!(
-            html.contains("params.push('detail=1')"),
-            "the graph load must request detail payloads (extensions)"
-        );
-    }
-
-    #[test]
-    fn s08_editor_1030_error_surface_points_at_auto_discover() {
-        // POC-4 S-8: when the query editor surfaces an AIKOQL1030, it must
-        // point at the discovery flow instead of leaving a dead end.
-        let html = crate::studio::page_for_tests();
-        assert!(
-            html.contains("includes('AIKOQL1030')"),
-            "the editor must detect the unknown-type error"
-        );
-        assert!(
-            html.contains("run Ontology → Auto-Discover"),
-            "the editor must point at the discovery flow"
-        );
-    }
-
-    #[test]
-    fn s05_editor_labels_the_timebases() {
-        // POC-4 S-5: AS_OF (wall-clock MVCC over commit_ts) and BETWEEN
-        // (asserted event-time over valid_from/valid_to_asserted) are
-        // different timebases that the editor presented as one "time travel"
-        // — against 2023-event/2026-ingest corpora, event-anchored AS_OF
-        // always looked broken. The editor label must name each timebase.
-        let html = crate::studio::page_for_tests();
-        assert!(
-            html.contains("AS_OF = wall-clock"),
-            "the editor must label AS_OF's timebase"
-        );
-        assert!(
-            html.contains("BETWEEN = event-time"),
-            "the editor must label BETWEEN's timebase"
-        );
-    }
-
-    #[test]
-    fn s10_api_helper_401_shows_login_overlay() {
-        // POC-4 S-10: after a server restart invalidates the session, the
-        // studio kept the stale "admin (admin)" badge and printed the raw
-        // "login required" body into the results panel — a manual reload was
-        // the only way back. A 401 from the api helper must drop the stale
-        // session and return the user to the login overlay with a message.
-        let html = crate::studio::page_for_tests();
-        assert!(
-            html.contains("res.status === 401"),
-            "the api helper must detect a 401"
-        );
-        assert!(
-            html.contains("Session expired"),
-            "a 401 must explain the session expiry"
-        );
-        assert!(
-            html.contains("showLogin()"),
-            "a 401 must return the user to the login overlay"
-        );
-    }
-
-    #[test]
-    fn s13_sidebar_does_not_animate_its_width() {
-        // POC-4 S-13: the sidebar's hover expansion animated its width, so
-        // the nav buttons' hit area moved under a probing mouse — Playwright
-        // reported "element not stable / intercepts pointer events" with the
-        // sidebar div itself as the interceptor, and a slow-machine user
-        // sees the same flakiness. The audit found no overlay: the moving
-        // hit area is the width transition, so the rule must not carry one.
-        let html = crate::studio::page_for_tests();
-        assert!(
-            !html.contains("transition: width"),
-            "the sidebar must not animate its width under the cursor"
-        );
-        assert!(
-            html.contains("#sidebar:hover, #sidebar:has(:focus-visible) { width: 200px; }"),
-            "the expansion itself stays (icons → labels), on hover and on keyboard focus"
-        );
-    }
-
-    #[test]
     fn with_principal_token_overrides_body() {
         let sessions = Mutex::new(HashMap::new());
         sessions.lock().unwrap().insert(
             "tok".into(),
             crate::HttpSession {
+                cloud_tenant: None,
                 username: "admin".into(),
                 roles: vec!["admin".into()],
                 created: std::time::Instant::now(),
@@ -6234,6 +6064,7 @@ models:
         sessions.lock().unwrap().insert(
             "old".into(),
             crate::HttpSession {
+                cloud_tenant: None,
                 username: "admin".into(),
                 roles: vec!["admin".into()],
                 created: std::time::Instant::now(),
@@ -6843,6 +6674,7 @@ models:
             sessions.lock().unwrap().insert(
                 tok.into(),
                 crate::HttpSession {
+                    cloud_tenant: None,
                     username: tok.into(),
                     roles: vec![role.into()],
                     created: std::time::Instant::now(),
@@ -7376,6 +7208,7 @@ models:
             sessions.lock().unwrap().insert(
                 "tok".into(),
                 crate::HttpSession {
+                    cloud_tenant: None,
                     username: "user".into(),
                     roles: roles.iter().map(|r| r.to_string()).collect(),
                     created: std::time::Instant::now(),

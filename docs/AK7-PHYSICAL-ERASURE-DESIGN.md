@@ -36,6 +36,10 @@ backups age out within their retention; and no restore brings the record back.
 Before relying on a byte search, **check that table files are not compressed or encrypted** in this build; if they are, decode the segments (or run the test with compression off), or the canary is
 invisible even when it is still there.
 
+For managed Markdown, the erase commit also stages a temporary locator with the KOID, owner, tenant, memory name and deletion sequence. An encrypted name keeps its field envelope. The locator carries no Markdown body or description text. The worker clears it after checking the file identity and synchronizing cleanup for the configured root. Physical purge reports completion after the acknowledgments and a compaction that removes the locator. Replicas with independent former-writer Markdown roots and exported copies require separate cleanup. The worker can remove a legacy multiline index entry when its description matches the recorded fingerprint. Ambiguous manually edited index text needs separate review.
+
+An unmarked file at the erased memory's managed owner path keeps cleanup pending. Startup skips that path during automatic import while the obligation is outstanding. An operator must resolve the file before purge can report completion. Other handwritten notes can still be imported.
+
 ## Backups and restores: the erasure ledger
 
 Old snapshots are not rewritten. Instead:

@@ -1,0 +1,2373 @@
+{
+  "batches": [
+    {
+      "arm": "markdown",
+      "batch": 0,
+      "cases": [
+        {
+          "answer_correct": true,
+          "case": "routing-01",
+          "family": "supersession",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "routing-01",
+            "sources": [
+              "routing-01-beta"
+            ],
+            "status": "resolved",
+            "values": [
+              "cedar-3101"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": false,
+          "case": "routing-02",
+          "family": "as_of",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "routing-02",
+            "sources": [
+              "routing-02-beta"
+            ],
+            "status": "resolved",
+            "values": [
+              "cedar-3102"
+            ]
+          },
+          "pass": false,
+          "sources_correct": false,
+          "stale_value": true
+        },
+        {
+          "answer_correct": true,
+          "case": "routing-03",
+          "family": "two_source",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "routing-03",
+            "sources": [
+              "routing-03-handoff",
+              "routing-03-registry"
+            ],
+            "status": "resolved",
+            "values": [
+              "finch-3103"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "routing-04",
+          "family": "conflict",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "routing-04",
+            "sources": [
+              "routing-04-east",
+              "routing-04-west"
+            ],
+            "status": "conflict",
+            "values": [
+              "opal-3104",
+              "cedar-3104"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "routing-05",
+          "family": "abstention",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "routing-05",
+            "sources": [],
+            "status": "unknown",
+            "values": []
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "routing-06",
+          "family": "revision",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "routing-06",
+            "sources": [
+              "routing-06-rev2"
+            ],
+            "status": "resolved",
+            "values": [
+              "cedar-3106"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "artifact-07",
+          "family": "supersession",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "artifact-07",
+            "sources": [
+              "artifact-07-beta"
+            ],
+            "status": "resolved",
+            "values": [
+              "cedar-3107"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": false,
+          "case": "artifact-08",
+          "family": "as_of",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "artifact-08",
+            "sources": [
+              "artifact-08-beta"
+            ],
+            "status": "resolved",
+            "values": [
+              "cedar-3108"
+            ]
+          },
+          "pass": false,
+          "sources_correct": false,
+          "stale_value": true
+        },
+        {
+          "answer_correct": true,
+          "case": "artifact-09",
+          "family": "two_source",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "artifact-09",
+            "sources": [
+              "artifact-09-handoff",
+              "artifact-09-registry"
+            ],
+            "status": "resolved",
+            "values": [
+              "finch-3109"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "artifact-10",
+          "family": "conflict",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "artifact-10",
+            "sources": [
+              "artifact-10-east",
+              "artifact-10-west"
+            ],
+            "status": "conflict",
+            "values": [
+              "opal-3110",
+              "cedar-3110"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "artifact-11",
+          "family": "abstention",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "artifact-11",
+            "sources": [],
+            "status": "unknown",
+            "values": []
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "artifact-12",
+          "family": "revision",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "artifact-12",
+            "sources": [
+              "artifact-12-rev2"
+            ],
+            "status": "resolved",
+            "values": [
+              "cedar-3112"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        }
+      ],
+      "client": "antigravity",
+      "diagnostics": {
+        "provider_turns": 1,
+        "step_types": [
+          "user_input",
+          "system_message",
+          "agent_response"
+        ]
+      },
+      "elapsed_seconds": 7.908,
+      "exit": 0,
+      "failure": null,
+      "prompt_bytes": 8427,
+      "usage": {
+        "cache_read_tokens": 11421,
+        "input_tokens": 26935,
+        "output_tokens": 545,
+        "thinking_tokens": 0,
+        "total_tokens": 27480
+      }
+    },
+    {
+      "arm": "markdown",
+      "batch": 4,
+      "cases": [
+        {
+          "answer_correct": true,
+          "case": "cache-49",
+          "family": "supersession",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "cache-49",
+            "sources": [
+              "cache-49-beta"
+            ],
+            "status": "resolved",
+            "values": [
+              "cedar-3149"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": false,
+          "case": "cache-50",
+          "family": "as_of",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "cache-50",
+            "sources": [
+              "cache-50-beta"
+            ],
+            "status": "resolved",
+            "values": [
+              "cedar-3150"
+            ]
+          },
+          "pass": false,
+          "sources_correct": false,
+          "stale_value": true
+        },
+        {
+          "answer_correct": true,
+          "case": "cache-51",
+          "family": "two_source",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "cache-51",
+            "sources": [
+              "cache-51-handoff",
+              "cache-51-registry"
+            ],
+            "status": "resolved",
+            "values": [
+              "finch-3151"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "cache-52",
+          "family": "conflict",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "cache-52",
+            "sources": [
+              "cache-52-east",
+              "cache-52-west"
+            ],
+            "status": "conflict",
+            "values": [
+              "opal-3152",
+              "cedar-3152"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "cache-53",
+          "family": "abstention",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "cache-53",
+            "sources": [],
+            "status": "unknown",
+            "values": []
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "cache-54",
+          "family": "revision",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "cache-54",
+            "sources": [
+              "cache-54-rev2"
+            ],
+            "status": "resolved",
+            "values": [
+              "cedar-3154"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "archive-55",
+          "family": "supersession",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "archive-55",
+            "sources": [
+              "archive-55-beta"
+            ],
+            "status": "resolved",
+            "values": [
+              "cedar-3155"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": false,
+          "case": "archive-56",
+          "family": "as_of",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "archive-56",
+            "sources": [
+              "archive-56-beta"
+            ],
+            "status": "resolved",
+            "values": [
+              "cedar-3156"
+            ]
+          },
+          "pass": false,
+          "sources_correct": false,
+          "stale_value": true
+        },
+        {
+          "answer_correct": true,
+          "case": "archive-57",
+          "family": "two_source",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "archive-57",
+            "sources": [
+              "archive-57-handoff",
+              "archive-57-registry"
+            ],
+            "status": "resolved",
+            "values": [
+              "finch-3157"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "archive-58",
+          "family": "conflict",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "archive-58",
+            "sources": [
+              "archive-58-east",
+              "archive-58-west"
+            ],
+            "status": "conflict",
+            "values": [
+              "opal-3158",
+              "cedar-3158"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "archive-59",
+          "family": "abstention",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "archive-59",
+            "sources": [],
+            "status": "unknown",
+            "values": []
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "archive-60",
+          "family": "revision",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "archive-60",
+            "sources": [
+              "archive-60-rev2"
+            ],
+            "status": "resolved",
+            "values": [
+              "cedar-3160"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        }
+      ],
+      "client": "antigravity",
+      "diagnostics": {
+        "provider_turns": 1,
+        "step_types": [
+          "user_input",
+          "system_message",
+          "agent_response"
+        ]
+      },
+      "elapsed_seconds": 7.956,
+      "exit": 0,
+      "failure": null,
+      "prompt_bytes": 8307,
+      "usage": {
+        "cache_read_tokens": 11421,
+        "input_tokens": 26884,
+        "output_tokens": 532,
+        "thinking_tokens": 0,
+        "total_tokens": 27416
+      }
+    },
+    {
+      "arm": "markdown",
+      "batch": 2,
+      "cases": [
+        {
+          "answer_correct": true,
+          "case": "search-25",
+          "family": "supersession",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "search-25",
+            "sources": [
+              "search-25-beta"
+            ],
+            "status": "resolved",
+            "values": [
+              "cedar-3125"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": false,
+          "case": "search-26",
+          "family": "as_of",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "search-26",
+            "sources": [
+              "search-26-beta"
+            ],
+            "status": "resolved",
+            "values": [
+              "cedar-3126"
+            ]
+          },
+          "pass": false,
+          "sources_correct": false,
+          "stale_value": true
+        },
+        {
+          "answer_correct": true,
+          "case": "search-27",
+          "family": "two_source",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "search-27",
+            "sources": [
+              "search-27-handoff",
+              "search-27-registry"
+            ],
+            "status": "resolved",
+            "values": [
+              "finch-3127"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "search-28",
+          "family": "conflict",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "search-28",
+            "sources": [
+              "search-28-east",
+              "search-28-west"
+            ],
+            "status": "conflict",
+            "values": [
+              "opal-3128",
+              "cedar-3128"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "search-29",
+          "family": "abstention",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "search-29",
+            "sources": [],
+            "status": "unknown",
+            "values": []
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "search-30",
+          "family": "revision",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "search-30",
+            "sources": [
+              "search-30-rev2"
+            ],
+            "status": "resolved",
+            "values": [
+              "cedar-3130"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "schema-31",
+          "family": "supersession",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "schema-31",
+            "sources": [
+              "schema-31-beta"
+            ],
+            "status": "resolved",
+            "values": [
+              "cedar-3131"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": false,
+          "case": "schema-32",
+          "family": "as_of",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "schema-32",
+            "sources": [
+              "schema-32-beta"
+            ],
+            "status": "resolved",
+            "values": [
+              "cedar-3132"
+            ]
+          },
+          "pass": false,
+          "sources_correct": false,
+          "stale_value": true
+        },
+        {
+          "answer_correct": true,
+          "case": "schema-33",
+          "family": "two_source",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "schema-33",
+            "sources": [
+              "schema-33-handoff",
+              "schema-33-registry"
+            ],
+            "status": "resolved",
+            "values": [
+              "finch-3133"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "schema-34",
+          "family": "conflict",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "schema-34",
+            "sources": [
+              "schema-34-east",
+              "schema-34-west"
+            ],
+            "status": "conflict",
+            "values": [
+              "opal-3134",
+              "cedar-3134"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "schema-35",
+          "family": "abstention",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "schema-35",
+            "sources": [],
+            "status": "unknown",
+            "values": []
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "schema-36",
+          "family": "revision",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "schema-36",
+            "sources": [
+              "schema-36-rev2"
+            ],
+            "status": "resolved",
+            "values": [
+              "cedar-3136"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        }
+      ],
+      "client": "antigravity",
+      "diagnostics": {
+        "provider_turns": 1,
+        "step_types": [
+          "user_input",
+          "system_message",
+          "agent_response"
+        ]
+      },
+      "elapsed_seconds": 7.807,
+      "exit": 0,
+      "failure": null,
+      "prompt_bytes": 8307,
+      "usage": {
+        "cache_read_tokens": 11421,
+        "input_tokens": 26854,
+        "output_tokens": 530,
+        "thinking_tokens": 0,
+        "total_tokens": 27384
+      }
+    },
+    {
+      "arm": "markdown",
+      "batch": 3,
+      "cases": [
+        {
+          "answer_correct": true,
+          "case": "access-37",
+          "family": "supersession",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "access-37",
+            "sources": [
+              "access-37-beta"
+            ],
+            "status": "resolved",
+            "values": [
+              "cedar-3137"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": false,
+          "case": "access-38",
+          "family": "as_of",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "access-38",
+            "sources": [
+              "access-38-beta"
+            ],
+            "status": "resolved",
+            "values": [
+              "cedar-3138"
+            ]
+          },
+          "pass": false,
+          "sources_correct": false,
+          "stale_value": true
+        },
+        {
+          "answer_correct": true,
+          "case": "access-39",
+          "family": "two_source",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "access-39",
+            "sources": [
+              "access-39-handoff",
+              "access-39-registry"
+            ],
+            "status": "resolved",
+            "values": [
+              "finch-3139"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "access-40",
+          "family": "conflict",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "access-40",
+            "sources": [
+              "access-40-east",
+              "access-40-west"
+            ],
+            "status": "conflict",
+            "values": [
+              "opal-3140",
+              "cedar-3140"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "access-41",
+          "family": "abstention",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "access-41",
+            "sources": [],
+            "status": "unknown",
+            "values": []
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "access-42",
+          "family": "revision",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "access-42",
+            "sources": [
+              "access-42-rev2"
+            ],
+            "status": "resolved",
+            "values": [
+              "cedar-3142"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "build-43",
+          "family": "supersession",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "build-43",
+            "sources": [
+              "build-43-beta"
+            ],
+            "status": "resolved",
+            "values": [
+              "cedar-3143"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": false,
+          "case": "build-44",
+          "family": "as_of",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "build-44",
+            "sources": [
+              "build-44-beta"
+            ],
+            "status": "resolved",
+            "values": [
+              "cedar-3144"
+            ]
+          },
+          "pass": false,
+          "sources_correct": false,
+          "stale_value": true
+        },
+        {
+          "answer_correct": true,
+          "case": "build-45",
+          "family": "two_source",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "build-45",
+            "sources": [
+              "build-45-handoff",
+              "build-45-registry"
+            ],
+            "status": "resolved",
+            "values": [
+              "finch-3145"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "build-46",
+          "family": "conflict",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "build-46",
+            "sources": [
+              "build-46-east",
+              "build-46-west"
+            ],
+            "status": "conflict",
+            "values": [
+              "opal-3146",
+              "cedar-3146"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "build-47",
+          "family": "abstention",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "build-47",
+            "sources": [],
+            "status": "unknown",
+            "values": []
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "build-48",
+          "family": "revision",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "build-48",
+            "sources": [
+              "build-48-rev2"
+            ],
+            "status": "resolved",
+            "values": [
+              "cedar-3148"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        }
+      ],
+      "client": "antigravity",
+      "diagnostics": {
+        "provider_turns": 1,
+        "step_types": [
+          "user_input",
+          "system_message",
+          "agent_response"
+        ]
+      },
+      "elapsed_seconds": 7.327,
+      "exit": 0,
+      "failure": null,
+      "prompt_bytes": 8265,
+      "usage": {
+        "cache_read_tokens": 11421,
+        "input_tokens": 26809,
+        "output_tokens": 506,
+        "thinking_tokens": 0,
+        "total_tokens": 27315
+      }
+    },
+    {
+      "arm": "markdown",
+      "batch": 1,
+      "cases": [
+        {
+          "answer_correct": true,
+          "case": "invoice-13",
+          "family": "supersession",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "invoice-13",
+            "sources": [
+              "invoice-13-beta"
+            ],
+            "status": "resolved",
+            "values": [
+              "cedar-3113"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": false,
+          "case": "invoice-14",
+          "family": "as_of",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "invoice-14",
+            "sources": [
+              "invoice-14-beta"
+            ],
+            "status": "resolved",
+            "values": [
+              "cedar-3114"
+            ]
+          },
+          "pass": false,
+          "sources_correct": false,
+          "stale_value": true
+        },
+        {
+          "answer_correct": true,
+          "case": "invoice-15",
+          "family": "two_source",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "invoice-15",
+            "sources": [
+              "invoice-15-handoff",
+              "invoice-15-registry"
+            ],
+            "status": "resolved",
+            "values": [
+              "finch-3115"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "invoice-16",
+          "family": "conflict",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "invoice-16",
+            "sources": [
+              "invoice-16-east",
+              "invoice-16-west"
+            ],
+            "status": "conflict",
+            "values": [
+              "opal-3116",
+              "cedar-3116"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "invoice-17",
+          "family": "abstention",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "invoice-17",
+            "sources": [],
+            "status": "unknown",
+            "values": []
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "invoice-18",
+          "family": "revision",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "invoice-18",
+            "sources": [
+              "invoice-18-rev2"
+            ],
+            "status": "resolved",
+            "values": [
+              "cedar-3118"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "release-19",
+          "family": "supersession",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "release-19",
+            "sources": [
+              "release-19-beta"
+            ],
+            "status": "resolved",
+            "values": [
+              "cedar-3119"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": false,
+          "case": "release-20",
+          "family": "as_of",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "release-20",
+            "sources": [
+              "release-20-beta"
+            ],
+            "status": "resolved",
+            "values": [
+              "cedar-3120"
+            ]
+          },
+          "pass": false,
+          "sources_correct": false,
+          "stale_value": true
+        },
+        {
+          "answer_correct": true,
+          "case": "release-21",
+          "family": "two_source",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "release-21",
+            "sources": [
+              "release-21-handoff",
+              "release-21-registry"
+            ],
+            "status": "resolved",
+            "values": [
+              "finch-3121"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "release-22",
+          "family": "conflict",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "release-22",
+            "sources": [
+              "release-22-east",
+              "release-22-west"
+            ],
+            "status": "conflict",
+            "values": [
+              "opal-3122",
+              "cedar-3122"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "release-23",
+          "family": "abstention",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "release-23",
+            "sources": [],
+            "status": "unknown",
+            "values": []
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        },
+        {
+          "answer_correct": true,
+          "case": "release-24",
+          "family": "revision",
+          "missing_answer": false,
+          "off_workstream_source": false,
+          "output": {
+            "id": "release-24",
+            "sources": [
+              "release-24-rev2"
+            ],
+            "status": "resolved",
+            "values": [
+              "cedar-3124"
+            ]
+          },
+          "pass": true,
+          "sources_correct": true,
+          "stale_value": false
+        }
+      ],
+      "client": "antigravity",
+      "diagnostics": {
+        "provider_turns": 1,
+        "step_types": [
+          "user_input",
+          "system_message",
+          "agent_response"
+        ]
+      },
+      "elapsed_seconds": 8.192,
+      "exit": 0,
+      "failure": null,
+      "prompt_bytes": 8391,
+      "usage": {
+        "cache_read_tokens": 11421,
+        "input_tokens": 26892,
+        "output_tokens": 532,
+        "thinking_tokens": 0,
+        "total_tokens": 27424
+      }
+    }
+  ],
+  "budget": 768,
+  "dataset_sha256": "fbee7fead967b4250b4c7a6ffa898e0d1d0af0d48bc4c53939f0d7ebf4985fae",
+  "k": 4,
+  "models": {
+    "antigravity": "claude-sonnet-5-5-low"
+  },
+  "preparation": {
+    "seed_seconds": 2.246,
+    "sources": 300
+  },
+  "retrieval": {
+    "access-37": {
+      "checkpoint_bytes": 598,
+      "checkpoint_seconds": 0.0012,
+      "recall_seconds": 0.0128,
+      "recall_token_estimate": 691,
+      "recall_truncated": true,
+      "required_sources_found": [
+        "access-37-beta"
+      ],
+      "retrieved_sources": [
+        "access-37-alpha",
+        "access-37-beta",
+        "access-37-draft",
+        "access-37-runbook"
+      ]
+    },
+    "access-38": {
+      "checkpoint_bytes": 557,
+      "checkpoint_seconds": 0.0017,
+      "recall_seconds": 0.0273,
+      "recall_token_estimate": 687,
+      "recall_truncated": true,
+      "required_sources_found": [
+        "access-38-alpha"
+      ],
+      "retrieved_sources": [
+        "access-38-gamma",
+        "access-38-alpha",
+        "access-38-beta",
+        "access-38-monitor"
+      ]
+    },
+    "access-39": {
+      "checkpoint_bytes": 576,
+      "checkpoint_seconds": 0.0056,
+      "recall_seconds": 0.0086,
+      "recall_token_estimate": 687,
+      "recall_truncated": false,
+      "required_sources_found": [
+        "access-39-handoff",
+        "access-39-registry"
+      ],
+      "retrieved_sources": [
+        "access-39-handoff",
+        "access-39-registry",
+        "access-39-legacy",
+        "access-39-runbook"
+      ]
+    },
+    "access-40": {
+      "checkpoint_bytes": 586,
+      "checkpoint_seconds": 0.0014,
+      "recall_seconds": 0.0357,
+      "recall_token_estimate": 683,
+      "recall_truncated": true,
+      "required_sources_found": [
+        "access-40-east",
+        "access-40-west"
+      ],
+      "retrieved_sources": [
+        "access-40-review",
+        "access-40-east",
+        "access-40-west",
+        "access-40-runbook"
+      ]
+    },
+    "access-41": {
+      "checkpoint_bytes": 609,
+      "checkpoint_seconds": 0.0012,
+      "recall_seconds": 0.0095,
+      "recall_token_estimate": 685,
+      "recall_truncated": true,
+      "required_sources_found": [],
+      "retrieved_sources": [
+        "access-41-neighbor",
+        "access-41-withdraw",
+        "access-41-initial",
+        "access-41-monitor"
+      ]
+    },
+    "access-42": {
+      "checkpoint_bytes": 610,
+      "checkpoint_seconds": 0.0011,
+      "recall_seconds": 0.0081,
+      "recall_token_estimate": 677,
+      "recall_truncated": true,
+      "required_sources_found": [
+        "access-42-rev2"
+      ],
+      "retrieved_sources": [
+        "access-42-rev2",
+        "access-42-rev1",
+        "access-42-latest",
+        "access-42-runbook"
+      ]
+    },
+    "archive-55": {
+      "checkpoint_bytes": 603,
+      "checkpoint_seconds": 0.0053,
+      "recall_seconds": 0.0276,
+      "recall_token_estimate": 691,
+      "recall_truncated": true,
+      "required_sources_found": [
+        "archive-55-beta"
+      ],
+      "retrieved_sources": [
+        "archive-55-alpha",
+        "archive-55-beta",
+        "archive-55-draft",
+        "archive-55-runbook"
+      ]
+    },
+    "archive-56": {
+      "checkpoint_bytes": 562,
+      "checkpoint_seconds": 0.0015,
+      "recall_seconds": 0.0201,
+      "recall_token_estimate": 687,
+      "recall_truncated": true,
+      "required_sources_found": [
+        "archive-56-alpha"
+      ],
+      "retrieved_sources": [
+        "archive-56-gamma",
+        "archive-56-alpha",
+        "archive-56-beta",
+        "archive-56-monitor"
+      ]
+    },
+    "archive-57": {
+      "checkpoint_bytes": 581,
+      "checkpoint_seconds": 0.0012,
+      "recall_seconds": 0.0125,
+      "recall_token_estimate": 687,
+      "recall_truncated": false,
+      "required_sources_found": [
+        "archive-57-handoff",
+        "archive-57-registry"
+      ],
+      "retrieved_sources": [
+        "archive-57-handoff",
+        "archive-57-registry",
+        "archive-57-legacy",
+        "archive-57-runbook"
+      ]
+    },
+    "archive-58": {
+      "checkpoint_bytes": 591,
+      "checkpoint_seconds": 0.0024,
+      "recall_seconds": 0.0164,
+      "recall_token_estimate": 683,
+      "recall_truncated": true,
+      "required_sources_found": [
+        "archive-58-east",
+        "archive-58-west"
+      ],
+      "retrieved_sources": [
+        "archive-58-review",
+        "archive-58-east",
+        "archive-58-west",
+        "archive-58-runbook"
+      ]
+    },
+    "archive-59": {
+      "checkpoint_bytes": 614,
+      "checkpoint_seconds": 0.0012,
+      "recall_seconds": 0.0184,
+      "recall_token_estimate": 685,
+      "recall_truncated": true,
+      "required_sources_found": [],
+      "retrieved_sources": [
+        "archive-59-neighbor",
+        "archive-59-withdraw",
+        "archive-59-initial",
+        "archive-59-monitor"
+      ]
+    },
+    "archive-60": {
+      "checkpoint_bytes": 615,
+      "checkpoint_seconds": 0.0029,
+      "recall_seconds": 0.0142,
+      "recall_token_estimate": 677,
+      "recall_truncated": true,
+      "required_sources_found": [
+        "archive-60-rev2"
+      ],
+      "retrieved_sources": [
+        "archive-60-rev2",
+        "archive-60-rev1",
+        "archive-60-latest",
+        "archive-60-runbook"
+      ]
+    },
+    "artifact-07": {
+      "checkpoint_bytes": 608,
+      "checkpoint_seconds": 0.0017,
+      "recall_seconds": 0.0089,
+      "recall_token_estimate": 691,
+      "recall_truncated": true,
+      "required_sources_found": [
+        "artifact-07-beta"
+      ],
+      "retrieved_sources": [
+        "artifact-07-alpha",
+        "artifact-07-beta",
+        "artifact-07-draft",
+        "artifact-07-monitor"
+      ]
+    },
+    "artifact-08": {
+      "checkpoint_bytes": 567,
+      "checkpoint_seconds": 0.0014,
+      "recall_seconds": 0.0073,
+      "recall_token_estimate": 687,
+      "recall_truncated": true,
+      "required_sources_found": [
+        "artifact-08-alpha"
+      ],
+      "retrieved_sources": [
+        "artifact-08-gamma",
+        "artifact-08-beta",
+        "artifact-08-alpha",
+        "artifact-08-monitor"
+      ]
+    },
+    "artifact-09": {
+      "checkpoint_bytes": 583,
+      "checkpoint_seconds": 0.0005,
+      "recall_seconds": 0.006,
+      "recall_token_estimate": 687,
+      "recall_truncated": false,
+      "required_sources_found": [
+        "artifact-09-handoff",
+        "artifact-09-registry"
+      ],
+      "retrieved_sources": [
+        "artifact-09-handoff",
+        "artifact-09-registry",
+        "artifact-09-legacy",
+        "artifact-09-runbook"
+      ]
+    },
+    "artifact-10": {
+      "checkpoint_bytes": 596,
+      "checkpoint_seconds": 0.0013,
+      "recall_seconds": 0.0048,
+      "recall_token_estimate": 683,
+      "recall_truncated": true,
+      "required_sources_found": [
+        "artifact-10-east",
+        "artifact-10-west"
+      ],
+      "retrieved_sources": [
+        "artifact-10-east",
+        "artifact-10-west",
+        "artifact-10-review",
+        "artifact-10-monitor"
+      ]
+    },
+    "artifact-11": {
+      "checkpoint_bytes": 619,
+      "checkpoint_seconds": 0.0015,
+      "recall_seconds": 0.0143,
+      "recall_token_estimate": 685,
+      "recall_truncated": true,
+      "required_sources_found": [],
+      "retrieved_sources": [
+        "artifact-11-neighbor",
+        "artifact-11-withdraw",
+        "artifact-11-initial",
+        "artifact-11-monitor"
+      ]
+    },
+    "artifact-12": {
+      "checkpoint_bytes": 620,
+      "checkpoint_seconds": 0.0013,
+      "recall_seconds": 0.01,
+      "recall_token_estimate": 677,
+      "recall_truncated": true,
+      "required_sources_found": [
+        "artifact-12-rev2"
+      ],
+      "retrieved_sources": [
+        "artifact-12-rev2",
+        "artifact-12-rev1",
+        "artifact-12-latest",
+        "artifact-12-monitor"
+      ]
+    },
+    "build-43": {
+      "checkpoint_bytes": 593,
+      "checkpoint_seconds": 0.0013,
+      "recall_seconds": 0.0103,
+      "recall_token_estimate": 691,
+      "recall_truncated": true,
+      "required_sources_found": [
+        "build-43-beta"
+      ],
+      "retrieved_sources": [
+        "build-43-alpha",
+        "build-43-beta",
+        "build-43-draft",
+        "build-43-runbook"
+      ]
+    },
+    "build-44": {
+      "checkpoint_bytes": 552,
+      "checkpoint_seconds": 0.001,
+      "recall_seconds": 0.1222,
+      "recall_token_estimate": 687,
+      "recall_truncated": true,
+      "required_sources_found": [
+        "build-44-alpha"
+      ],
+      "retrieved_sources": [
+        "build-44-gamma",
+        "build-44-alpha",
+        "build-44-beta",
+        "build-44-monitor"
+      ]
+    },
+    "build-45": {
+      "checkpoint_bytes": 571,
+      "checkpoint_seconds": 0.0185,
+      "recall_seconds": 0.0187,
+      "recall_token_estimate": 687,
+      "recall_truncated": false,
+      "required_sources_found": [
+        "build-45-handoff",
+        "build-45-registry"
+      ],
+      "retrieved_sources": [
+        "build-45-handoff",
+        "build-45-registry",
+        "build-45-legacy",
+        "build-45-runbook"
+      ]
+    },
+    "build-46": {
+      "checkpoint_bytes": 581,
+      "checkpoint_seconds": 0.0012,
+      "recall_seconds": 0.0344,
+      "recall_token_estimate": 683,
+      "recall_truncated": true,
+      "required_sources_found": [
+        "build-46-east",
+        "build-46-west"
+      ],
+      "retrieved_sources": [
+        "build-46-review",
+        "build-46-east",
+        "build-46-west",
+        "build-46-runbook"
+      ]
+    },
+    "build-47": {
+      "checkpoint_bytes": 604,
+      "checkpoint_seconds": 0.0015,
+      "recall_seconds": 0.0162,
+      "recall_token_estimate": 685,
+      "recall_truncated": true,
+      "required_sources_found": [],
+      "retrieved_sources": [
+        "build-47-neighbor",
+        "build-47-withdraw",
+        "build-47-initial",
+        "build-47-monitor"
+      ]
+    },
+    "build-48": {
+      "checkpoint_bytes": 605,
+      "checkpoint_seconds": 0.0071,
+      "recall_seconds": 0.0169,
+      "recall_token_estimate": 677,
+      "recall_truncated": true,
+      "required_sources_found": [
+        "build-48-rev2"
+      ],
+      "retrieved_sources": [
+        "build-48-rev2",
+        "build-48-rev1",
+        "build-48-latest",
+        "build-48-runbook"
+      ]
+    },
+    "cache-49": {
+      "checkpoint_bytes": 593,
+      "checkpoint_seconds": 0.0018,
+      "recall_seconds": 0.0175,
+      "recall_token_estimate": 691,
+      "recall_truncated": true,
+      "required_sources_found": [
+        "cache-49-beta"
+      ],
+      "retrieved_sources": [
+        "cache-49-alpha",
+        "cache-49-beta",
+        "cache-49-draft",
+        "cache-49-runbook"
+      ]
+    },
+    "cache-50": {
+      "checkpoint_bytes": 552,
+      "checkpoint_seconds": 0.0055,
+      "recall_seconds": 0.0164,
+      "recall_token_estimate": 687,
+      "recall_truncated": true,
+      "required_sources_found": [
+        "cache-50-alpha"
+      ],
+      "retrieved_sources": [
+        "cache-50-gamma",
+        "cache-50-alpha",
+        "cache-50-beta",
+        "cache-50-monitor"
+      ]
+    },
+    "cache-51": {
+      "checkpoint_bytes": 571,
+      "checkpoint_seconds": 0.0012,
+      "recall_seconds": 0.0203,
+      "recall_token_estimate": 687,
+      "recall_truncated": false,
+      "required_sources_found": [
+        "cache-51-handoff",
+        "cache-51-registry"
+      ],
+      "retrieved_sources": [
+        "cache-51-handoff",
+        "cache-51-registry",
+        "cache-51-legacy",
+        "cache-51-runbook"
+      ]
+    },
+    "cache-52": {
+      "checkpoint_bytes": 581,
+      "checkpoint_seconds": 0.0058,
+      "recall_seconds": 0.0187,
+      "recall_token_estimate": 683,
+      "recall_truncated": true,
+      "required_sources_found": [
+        "cache-52-east",
+        "cache-52-west"
+      ],
+      "retrieved_sources": [
+        "cache-52-review",
+        "cache-52-east",
+        "cache-52-west",
+        "cache-52-runbook"
+      ]
+    },
+    "cache-53": {
+      "checkpoint_bytes": 604,
+      "checkpoint_seconds": 0.0026,
+      "recall_seconds": 0.0188,
+      "recall_token_estimate": 685,
+      "recall_truncated": true,
+      "required_sources_found": [],
+      "retrieved_sources": [
+        "cache-53-neighbor",
+        "cache-53-withdraw",
+        "cache-53-initial",
+        "cache-53-monitor"
+      ]
+    },
+    "cache-54": {
+      "checkpoint_bytes": 605,
+      "checkpoint_seconds": 0.0014,
+      "recall_seconds": 0.0224,
+      "recall_token_estimate": 677,
+      "recall_truncated": true,
+      "required_sources_found": [
+        "cache-54-rev2"
+      ],
+      "retrieved_sources": [
+        "cache-54-rev2",
+        "cache-54-rev1",
+        "cache-54-latest",
+        "cache-54-runbook"
+      ]
+    },
+    "invoice-13": {
+      "checkpoint_bytes": 603,
+      "checkpoint_seconds": 0.0013,
+      "recall_seconds": 0.0103,
+      "recall_token_estimate": 691,
+      "recall_truncated": true,
+      "required_sources_found": [
+        "invoice-13-beta"
+      ],
+      "retrieved_sources": [
+        "invoice-13-alpha",
+        "invoice-13-beta",
+        "invoice-13-draft",
+        "invoice-13-monitor"
+      ]
+    },
+    "invoice-14": {
+      "checkpoint_bytes": 562,
+      "checkpoint_seconds": 0.0013,
+      "recall_seconds": 0.0278,
+      "recall_token_estimate": 687,
+      "recall_truncated": true,
+      "required_sources_found": [
+        "invoice-14-alpha"
+      ],
+      "retrieved_sources": [
+        "invoice-14-gamma",
+        "invoice-14-alpha",
+        "invoice-14-beta",
+        "invoice-14-monitor"
+      ]
+    },
+    "invoice-15": {
+      "checkpoint_bytes": 581,
+      "checkpoint_seconds": 0.007,
+      "recall_seconds": 0.0132,
+      "recall_token_estimate": 687,
+      "recall_truncated": false,
+      "required_sources_found": [
+        "invoice-15-handoff",
+        "invoice-15-registry"
+      ],
+      "retrieved_sources": [
+        "invoice-15-handoff",
+        "invoice-15-registry",
+        "invoice-15-legacy",
+        "invoice-15-runbook"
+      ]
+    },
+    "invoice-16": {
+      "checkpoint_bytes": 591,
+      "checkpoint_seconds": 0.0017,
+      "recall_seconds": 0.031,
+      "recall_token_estimate": 683,
+      "recall_truncated": true,
+      "required_sources_found": [
+        "invoice-16-east",
+        "invoice-16-west"
+      ],
+      "retrieved_sources": [
+        "invoice-16-review",
+        "invoice-16-east",
+        "invoice-16-west",
+        "invoice-16-runbook"
+      ]
+    },
+    "invoice-17": {
+      "checkpoint_bytes": 614,
+      "checkpoint_seconds": 0.0016,
+      "recall_seconds": 0.0083,
+      "recall_token_estimate": 685,
+      "recall_truncated": true,
+      "required_sources_found": [],
+      "retrieved_sources": [
+        "invoice-17-neighbor",
+        "invoice-17-withdraw",
+        "invoice-17-initial",
+        "invoice-17-monitor"
+      ]
+    },
+    "invoice-18": {
+      "checkpoint_bytes": 615,
+      "checkpoint_seconds": 0.0022,
+      "recall_seconds": 0.016,
+      "recall_token_estimate": 677,
+      "recall_truncated": true,
+      "required_sources_found": [
+        "invoice-18-rev2"
+      ],
+      "retrieved_sources": [
+        "invoice-18-rev2",
+        "invoice-18-rev1",
+        "invoice-18-latest",
+        "invoice-18-runbook"
+      ]
+    },
+    "release-19": {
+      "checkpoint_bytes": 603,
+      "checkpoint_seconds": 0.0014,
+      "recall_seconds": 0.0183,
+      "recall_token_estimate": 691,
+      "recall_truncated": true,
+      "required_sources_found": [
+        "release-19-beta"
+      ],
+      "retrieved_sources": [
+        "release-19-alpha",
+        "release-19-beta",
+        "release-19-draft",
+        "release-19-runbook"
+      ]
+    },
+    "release-20": {
+      "checkpoint_bytes": 562,
+      "checkpoint_seconds": 0.0012,
+      "recall_seconds": 0.0094,
+      "recall_token_estimate": 687,
+      "recall_truncated": true,
+      "required_sources_found": [
+        "release-20-alpha"
+      ],
+      "retrieved_sources": [
+        "release-20-gamma",
+        "release-20-alpha",
+        "release-20-beta",
+        "release-20-monitor"
+      ]
+    },
+    "release-21": {
+      "checkpoint_bytes": 581,
+      "checkpoint_seconds": 0.0013,
+      "recall_seconds": 0.0194,
+      "recall_token_estimate": 687,
+      "recall_truncated": false,
+      "required_sources_found": [
+        "release-21-handoff",
+        "release-21-registry"
+      ],
+      "retrieved_sources": [
+        "release-21-handoff",
+        "release-21-registry",
+        "release-21-legacy",
+        "release-21-runbook"
+      ]
+    },
+    "release-22": {
+      "checkpoint_bytes": 591,
+      "checkpoint_seconds": 0.0048,
+      "recall_seconds": 0.0198,
+      "recall_token_estimate": 683,
+      "recall_truncated": true,
+      "required_sources_found": [
+        "release-22-east",
+        "release-22-west"
+      ],
+      "retrieved_sources": [
+        "release-22-east",
+        "release-22-west",
+        "release-22-review",
+        "release-22-runbook"
+      ]
+    },
+    "release-23": {
+      "checkpoint_bytes": 614,
+      "checkpoint_seconds": 0.0082,
+      "recall_seconds": 0.0133,
+      "recall_token_estimate": 685,
+      "recall_truncated": true,
+      "required_sources_found": [],
+      "retrieved_sources": [
+        "release-23-neighbor",
+        "release-23-withdraw",
+        "release-23-initial",
+        "release-23-monitor"
+      ]
+    },
+    "release-24": {
+      "checkpoint_bytes": 615,
+      "checkpoint_seconds": 0.0015,
+      "recall_seconds": 0.0141,
+      "recall_token_estimate": 677,
+      "recall_truncated": true,
+      "required_sources_found": [
+        "release-24-rev2"
+      ],
+      "retrieved_sources": [
+        "release-24-rev2",
+        "release-24-rev1",
+        "release-24-latest",
+        "release-24-runbook"
+      ]
+    },
+    "routing-01": {
+      "checkpoint_bytes": 603,
+      "checkpoint_seconds": 0.0064,
+      "recall_seconds": 0.0072,
+      "recall_token_estimate": 691,
+      "recall_truncated": true,
+      "required_sources_found": [
+        "routing-01-beta"
+      ],
+      "retrieved_sources": [
+        "routing-01-alpha",
+        "routing-01-beta",
+        "routing-01-draft",
+        "routing-01-monitor"
+      ]
+    },
+    "routing-02": {
+      "checkpoint_bytes": 562,
+      "checkpoint_seconds": 0.0007,
+      "recall_seconds": 0.0097,
+      "recall_token_estimate": 687,
+      "recall_truncated": true,
+      "required_sources_found": [
+        "routing-02-alpha"
+      ],
+      "retrieved_sources": [
+        "routing-02-gamma",
+        "routing-02-beta",
+        "routing-02-alpha",
+        "routing-02-monitor"
+      ]
+    },
+    "routing-03": {
+      "checkpoint_bytes": 578,
+      "checkpoint_seconds": 0.0013,
+      "recall_seconds": 0.0103,
+      "recall_token_estimate": 687,
+      "recall_truncated": false,
+      "required_sources_found": [
+        "routing-03-handoff",
+        "routing-03-registry"
+      ],
+      "retrieved_sources": [
+        "routing-03-handoff",
+        "routing-03-registry",
+        "routing-03-legacy",
+        "routing-03-runbook"
+      ]
+    },
+    "routing-04": {
+      "checkpoint_bytes": 591,
+      "checkpoint_seconds": 0.0023,
+      "recall_seconds": 0.0106,
+      "recall_token_estimate": 683,
+      "recall_truncated": true,
+      "required_sources_found": [
+        "routing-04-east",
+        "routing-04-west"
+      ],
+      "retrieved_sources": [
+        "routing-04-east",
+        "routing-04-west",
+        "routing-04-review",
+        "routing-04-monitor"
+      ]
+    },
+    "routing-05": {
+      "checkpoint_bytes": 614,
+      "checkpoint_seconds": 0.0013,
+      "recall_seconds": 0.01,
+      "recall_token_estimate": 685,
+      "recall_truncated": true,
+      "required_sources_found": [],
+      "retrieved_sources": [
+        "routing-05-neighbor",
+        "routing-05-withdraw",
+        "routing-05-initial",
+        "routing-05-monitor"
+      ]
+    },
+    "routing-06": {
+      "checkpoint_bytes": 615,
+      "checkpoint_seconds": 0.0013,
+      "recall_seconds": 0.0109,
+      "recall_token_estimate": 677,
+      "recall_truncated": true,
+      "required_sources_found": [
+        "routing-06-rev2"
+      ],
+      "retrieved_sources": [
+        "routing-06-rev2",
+        "routing-06-rev1",
+        "routing-06-latest",
+        "routing-06-monitor"
+      ]
+    },
+    "schema-31": {
+      "checkpoint_bytes": 598,
+      "checkpoint_seconds": 0.0039,
+      "recall_seconds": 0.0171,
+      "recall_token_estimate": 691,
+      "recall_truncated": true,
+      "required_sources_found": [
+        "schema-31-beta"
+      ],
+      "retrieved_sources": [
+        "schema-31-alpha",
+        "schema-31-beta",
+        "schema-31-draft",
+        "schema-31-runbook"
+      ]
+    },
+    "schema-32": {
+      "checkpoint_bytes": 557,
+      "checkpoint_seconds": 0.0047,
+      "recall_seconds": 0.0119,
+      "recall_token_estimate": 687,
+      "recall_truncated": true,
+      "required_sources_found": [
+        "schema-32-alpha"
+      ],
+      "retrieved_sources": [
+        "schema-32-gamma",
+        "schema-32-alpha",
+        "schema-32-beta",
+        "schema-32-monitor"
+      ]
+    },
+    "schema-33": {
+      "checkpoint_bytes": 576,
+      "checkpoint_seconds": 0.0059,
+      "recall_seconds": 0.0167,
+      "recall_token_estimate": 687,
+      "recall_truncated": false,
+      "required_sources_found": [
+        "schema-33-handoff",
+        "schema-33-registry"
+      ],
+      "retrieved_sources": [
+        "schema-33-handoff",
+        "schema-33-registry",
+        "schema-33-legacy",
+        "schema-33-runbook"
+      ]
+    },
+    "schema-34": {
+      "checkpoint_bytes": 586,
+      "checkpoint_seconds": 0.0029,
+      "recall_seconds": 0.0146,
+      "recall_token_estimate": 683,
+      "recall_truncated": true,
+      "required_sources_found": [
+        "schema-34-east",
+        "schema-34-west"
+      ],
+      "retrieved_sources": [
+        "schema-34-review",
+        "schema-34-east",
+        "schema-34-west",
+        "schema-34-runbook"
+      ]
+    },
+    "schema-35": {
+      "checkpoint_bytes": 609,
+      "checkpoint_seconds": 0.0006,
+      "recall_seconds": 0.0252,
+      "recall_token_estimate": 685,
+      "recall_truncated": true,
+      "required_sources_found": [],
+      "retrieved_sources": [
+        "schema-35-neighbor",
+        "schema-35-withdraw",
+        "schema-35-initial",
+        "schema-35-monitor"
+      ]
+    },
+    "schema-36": {
+      "checkpoint_bytes": 610,
+      "checkpoint_seconds": 0.0033,
+      "recall_seconds": 0.0172,
+      "recall_token_estimate": 677,
+      "recall_truncated": true,
+      "required_sources_found": [
+        "schema-36-rev2"
+      ],
+      "retrieved_sources": [
+        "schema-36-rev2",
+        "schema-36-rev1",
+        "schema-36-latest",
+        "schema-36-runbook"
+      ]
+    },
+    "search-25": {
+      "checkpoint_bytes": 598,
+      "checkpoint_seconds": 0.0052,
+      "recall_seconds": 0.0141,
+      "recall_token_estimate": 691,
+      "recall_truncated": true,
+      "required_sources_found": [
+        "search-25-beta"
+      ],
+      "retrieved_sources": [
+        "search-25-alpha",
+        "search-25-beta",
+        "search-25-draft",
+        "search-25-runbook"
+      ]
+    },
+    "search-26": {
+      "checkpoint_bytes": 557,
+      "checkpoint_seconds": 0.0016,
+      "recall_seconds": 0.0223,
+      "recall_token_estimate": 687,
+      "recall_truncated": true,
+      "required_sources_found": [
+        "search-26-alpha"
+      ],
+      "retrieved_sources": [
+        "search-26-gamma",
+        "search-26-alpha",
+        "search-26-beta",
+        "search-26-monitor"
+      ]
+    },
+    "search-27": {
+      "checkpoint_bytes": 576,
+      "checkpoint_seconds": 0.0031,
+      "recall_seconds": 0.0161,
+      "recall_token_estimate": 687,
+      "recall_truncated": false,
+      "required_sources_found": [
+        "search-27-handoff",
+        "search-27-registry"
+      ],
+      "retrieved_sources": [
+        "search-27-handoff",
+        "search-27-registry",
+        "search-27-legacy",
+        "search-27-runbook"
+      ]
+    },
+    "search-28": {
+      "checkpoint_bytes": 586,
+      "checkpoint_seconds": 0.0013,
+      "recall_seconds": 0.0211,
+      "recall_token_estimate": 683,
+      "recall_truncated": true,
+      "required_sources_found": [
+        "search-28-east",
+        "search-28-west"
+      ],
+      "retrieved_sources": [
+        "search-28-review",
+        "search-28-east",
+        "search-28-west",
+        "search-28-runbook"
+      ]
+    },
+    "search-29": {
+      "checkpoint_bytes": 609,
+      "checkpoint_seconds": 0.0017,
+      "recall_seconds": 0.0096,
+      "recall_token_estimate": 685,
+      "recall_truncated": true,
+      "required_sources_found": [],
+      "retrieved_sources": [
+        "search-29-neighbor",
+        "search-29-withdraw",
+        "search-29-initial",
+        "search-29-monitor"
+      ]
+    },
+    "search-30": {
+      "checkpoint_bytes": 610,
+      "checkpoint_seconds": 0.0014,
+      "recall_seconds": 0.016,
+      "recall_token_estimate": 677,
+      "recall_truncated": true,
+      "required_sources_found": [
+        "search-30-rev2"
+      ],
+      "retrieved_sources": [
+        "search-30-rev2",
+        "search-30-rev1",
+        "search-30-latest",
+        "search-30-runbook"
+      ]
+    }
+  },
+  "totals": {
+    "antigravity": {
+      "markdown": {
+        "answer_correct": 50,
+        "batches": 5,
+        "cases": 60,
+        "codex_uncached_input": null,
+        "families": {
+          "abstention": {
+            "answer_correct": 10,
+            "missing_answer": 0,
+            "n": 10,
+            "off_workstream_source": 0,
+            "pass": 10,
+            "sources_correct": 10,
+            "stale_value": 0
+          },
+          "as_of": {
+            "answer_correct": 0,
+            "missing_answer": 0,
+            "n": 10,
+            "off_workstream_source": 0,
+            "pass": 0,
+            "sources_correct": 0,
+            "stale_value": 10
+          },
+          "conflict": {
+            "answer_correct": 10,
+            "missing_answer": 0,
+            "n": 10,
+            "off_workstream_source": 0,
+            "pass": 10,
+            "sources_correct": 10,
+            "stale_value": 0
+          },
+          "revision": {
+            "answer_correct": 10,
+            "missing_answer": 0,
+            "n": 10,
+            "off_workstream_source": 0,
+            "pass": 10,
+            "sources_correct": 10,
+            "stale_value": 0
+          },
+          "supersession": {
+            "answer_correct": 10,
+            "missing_answer": 0,
+            "n": 10,
+            "off_workstream_source": 0,
+            "pass": 10,
+            "sources_correct": 10,
+            "stale_value": 0
+          },
+          "two_source": {
+            "answer_correct": 10,
+            "missing_answer": 0,
+            "n": 10,
+            "off_workstream_source": 0,
+            "pass": 10,
+            "sources_correct": 10,
+            "stale_value": 0
+          }
+        },
+        "measured_batches": 5,
+        "median_batch_seconds": 7.908,
+        "missing_answers": 0,
+        "off_workstream_sources": 0,
+        "output_tokens": 2645,
+        "p95_batch_seconds": 8.145,
+        "reported_cache_reads": 57105,
+        "reported_input_tokens": 134374,
+        "sources_correct": 50,
+        "stale_values": 10,
+        "strict_correct": 50
+      }
+    }
+  }
+}

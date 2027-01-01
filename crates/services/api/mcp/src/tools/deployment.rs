@@ -245,6 +245,7 @@ pub(crate) fn tool_list_benchmarks(k: &Kernel, args: &J) -> Result<J, String> {
             "name": b.properties.get("name").and_then(|v| match v { Value::Text(s) => Some(s.as_str()), _ => None }).unwrap_or("?"),
             "target_query": b.properties.get("target_query").and_then(|v| match v { Value::Text(s) => Some(s.as_str()), _ => None }).unwrap_or("?"),
             "iterations": b.properties.get("iterations").and_then(|v| match v { Value::Int(i) => Some(*i), _ => None }).unwrap_or(0),
+            "warmup": b.properties.get("warmup").and_then(|v| match v { Value::Int(i) => Some(*i), _ => None }).unwrap_or(0),
             "lifecycle": b.lifecycle.state.to_string(),
         })).collect::<Vec<_>>()
     }))

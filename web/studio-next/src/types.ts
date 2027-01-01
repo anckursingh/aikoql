@@ -14,12 +14,26 @@ export type PanelId =
   | "fabric"
   | "ask"
   | "admin"
-  | "health";
+  | "health"
+  | "schema"
+  | "timeline"
+  | "provenance"
+  | "debugger"
+  | "benchmarks"
+  | "profiler"
+  | "providers";
 
 export interface SessionInfo {
   username: string;
   roles?: string[];
   tenants?: string[];
+  project_org?: string | null;
+  cloud_account_url?: string | null;
+}
+
+export interface TenantOption {
+  value: string;
+  label: string;
 }
 
 export interface QueryHistoryItem {

@@ -21,25 +21,28 @@ import type { QueryHistoryItem, SavedQuery } from "@/types";
 import { DataTable } from "@/components/DataTable";
 import { SchemaSidebar } from "@/components/SchemaSidebar";
 
-const DRAFT_KEY = "aikoql.studio-next.query.draft";
-const HISTORY_KEY = "aikoql.studio-next.query.history";
-const SAVED_KEY = "aikoql.studio-next.query.saved";
 const DEFAULT_QUERY = "MATCH aikoql:ontology LIMIT 25 RETURN *";
 
 interface QueryPanelProps {
   tenant: string;
+  workspace: string;
   onInspectKoid: (koid: string) => void;
   onNotify: (kind: "info" | "success" | "error", msg: string) => void;
 }
 
 export function QueryPanel({
   tenant,
+  workspace,
   onInspectKoid,
   onNotify,
 }: QueryPanelProps) {
+  const draftKey = `${workspace}.draft`;
+  const historyKey = `${workspace}.history`;
+  const savedKey = `${workspace}.saved`;
   const [query, setQuery] = useState(() =>
-    storageGet<string>(DRAFT_KEY, DEFAULT_QUERY)
+    storageGet<string>(draftKey, DEFAULT_QUERY)
   );
+  const [rawNames, setRawNames] = useState(false);
   const [showSchema, setShowSchema] = useState(true);
   const [running, setRunning] = useState(false);
   const [mode, setMode] = useState<"results" | "explain">("results");
@@ -55,10 +58,10 @@ export function QueryPanel({
   const reqVerRef = useRef(0);
 
   const [history, setHistory] = useState<QueryHistoryItem[]>(() =>
-    storageGet<QueryHistoryItem[]>(HISTORY_KEY, [])
+    storageGet<QueryHistoryItem[]>(historyKey, [])
   );
   const [saved, setSaved] = useState<SavedQuery[]>(() =>
-    storageGet<SavedQuery[]>(SAVED_KEY, [])
+    storageGet<SavedQuery[]>(savedKey, [])
   );
 
 const AIKOQL_KEYWORDS = [
@@ -83,8 +86,10 @@ const AIKOQL_KEYWORDS = [
 type CompletionItem = { label: string; kind: "kw" | "class" | "prop" | "alias"; insert: string };
 
   useEffect(() => {
-    storageSet(DRAFT_KEY, query);
-  }, [query]);
+    storageSet(draftKey, query);
+  }, [draftKey, query]);
+
+  useEffect(() => () => { reqVerRef.current++; }, []);
 
   const [ontoTokens, setOntoTokens] = useState<CompletionItem[]>([]);
   const [cursorPos, setCursorPos] = useState(0);
@@ -181,9 +186,10 @@ type CompletionItem = { label: string; kind: "kw" | "class" | "prop" | "alias"; 
     (endpoint: string, q: string) => {
       const params = new URLSearchParams({ query: q });
       if (tenant) params.set("tenant", tenant);
+      if (rawNames && endpoint === "/api/aikoql") params.set("mode", "raw");
       return `${endpoint}?${params.toString()}`;
     },
-    [tenant]
+    [rawNames, tenant]
   );
 
   const executeQuery = useCallback(
@@ -220,7 +226,7 @@ type CompletionItem = { label: string; kind: "kw" | "class" | "prop" | "alias"; 
           };
           setHistory((prev) => {
             const next = [item, ...prev].slice(0, 50);
-            storageSet(HISTORY_KEY, next);
+            storageSet(historyKey, next);
             return next;
           });
           onNotify(
@@ -247,7 +253,7 @@ type CompletionItem = { label: string; kind: "kw" | "class" | "prop" | "alias"; 
           };
           setHistory((prev) => {
             const next = [item, ...prev].slice(0, 50);
-            storageSet(HISTORY_KEY, next);
+            storageSet(historyKey, next);
             return next;
           });
         }
@@ -256,7 +262,7 @@ type CompletionItem = { label: string; kind: "kw" | "class" | "prop" | "alias"; 
         if (reqVerRef.current === ver) setRunning(false);
       }
     },
-    [buildUrl, onNotify, tenant]
+    [buildUrl, historyKey, onNotify, tenant]
   );
 
   const execute = useCallback(
@@ -292,7 +298,7 @@ type CompletionItem = { label: string; kind: "kw" | "class" | "prop" | "alias"; 
     };
     setSaved((prev) => {
       const next = [entry, ...prev];
-      storageSet(SAVED_KEY, next);
+      storageSet(savedKey, next);
       return next;
     });
     setSaveName("");
@@ -360,7 +366,11 @@ type CompletionItem = { label: string; kind: "kw" | "class" | "prop" | "alias"; 
                 </span>
               )}
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="flex items-center gap-1 text-xs text-[var(--muted)]">
+                <input type="checkbox" checked={rawNames} onChange={(event) => setRawNames(event.target.checked)} />
+                Raw column names
+              </label>
               <button
                 type="button"
                 onClick={() => setShowSaveBar((s) => !s)}
@@ -653,7 +663,7 @@ type CompletionItem = { label: string; kind: "kw" | "class" | "prop" | "alias"; 
                   onClick={() => {
                     setSaved((prev) => {
                       const next = prev.filter((s) => s.id !== item.id);
-                      storageSet(SAVED_KEY, next);
+                      storageSet(savedKey, next);
                       return next;
                     });
                   }}

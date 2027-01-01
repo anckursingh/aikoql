@@ -62,11 +62,13 @@ mod ops;
 pub use ops::*;
 mod history_page;
 mod memory_evidence;
+mod memory_projection;
 pub use history_page::{
     HistoryPage, HistoryPageRequest, DEFAULT_HISTORY_PAGE_LIMIT, MAX_HISTORY_PAGE_LIMIT,
 };
 use memory_evidence::reserved_memory_type;
 pub use memory_evidence::*;
+pub use memory_projection::MemoryProjectionCleanup;
 
 // P5-M10 (ND-10): the public transaction contract (begin/stage/commit/
 // rollback + idempotent retry + metrics). Child module — same pattern as ops.
@@ -271,6 +273,13 @@ fn uniqueness_conflict(
 // ---------------------------------------------------------------------------
 // Public request/response types (KS-ABI Class A)
 // ---------------------------------------------------------------------------
+
+/// Filesystem projection identity for a delete-authorized Memory record.
+pub struct MemoryMirrorIdentity {
+    pub tenant: Option<String>,
+    pub owner: String,
+    pub name: String,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Subject {
@@ -489,6 +498,7 @@ impl crate::knowledge::governance::SealReads for SealView<'_> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Writer {
     Plain,
+    Coordination,
     /// Discovery: proposal, evidence and discovery run records.
     Discovery,
     /// Publication: ontology versions with their impact reports and decisions.
@@ -878,6 +888,7 @@ pub struct Kernel {
     legacy_decrypt: Arc<RwLock<HashMap<String, EncryptionPolicy>>>,
     /// Optional embedding provider for query-time ANN search (USING EMBEDDING).
     embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
+    recall_embeddings: Arc<crate::embedding::RecallEmbeddingCache>,
     /// P3-M7 — the Class-B job scheduler (MRFC-0011 §6.10–6.13): persisted
     /// job table + admission control in the raw store.
     jobs: Arc<JobScheduler>,
@@ -1009,6 +1020,7 @@ impl Kernel {
             if indexed > 0 {
                 eprintln!("tenant type index: backfilled {indexed} objects");
             }
+            repo.backfill_mcp_lookup()?;
         }
         // Prior releases found review state by scanning every DECIDES edge.
         // Backfill the ordered decision index once, in fixed pages, before any
@@ -1178,6 +1190,7 @@ impl Kernel {
             encryption_policies: Arc::new(RwLock::new(HashMap::new())),
             legacy_decrypt: Arc::new(RwLock::new(HashMap::new())),
             embedding_provider: None,
+            recall_embeddings: Arc::default(),
             jobs,
             txn_metrics: Arc::new(txn::TxnMetrics::default()),
             similarity_materializations: Arc::new(AtomicU64::new(0)),
@@ -1963,6 +1976,7 @@ impl Kernel {
             encryption_policies: self.encryption_policies.clone(),
             legacy_decrypt: self.legacy_decrypt.clone(),
             embedding_provider: self.embedding_provider.clone(),
+            recall_embeddings: self.recall_embeddings.clone(),
             jobs: self.jobs.clone(),
             txn_metrics: self.txn_metrics.clone(),
             similarity_materializations: self.similarity_materializations.clone(),
@@ -2007,6 +2021,7 @@ impl Kernel {
     /// (`MATCH ... USING EMBEDDING`).  Call after `Kernel::open()`.
     pub fn with_embedding_provider(mut self, p: Arc<dyn EmbeddingProvider>) -> Self {
         self.embedding_provider = Some(p);
+        self.recall_embeddings = Arc::default();
         self
     }
 
@@ -2029,6 +2044,44 @@ impl Kernel {
                     .into(),
             )),
         }
+    }
+
+    /// Reuse a query embedding within the same provider installation and caller run.
+    pub fn embed_recall_text(
+        &self,
+        subject: &Subject,
+        run: Option<&str>,
+        query: &str,
+    ) -> KResult<Vec<f32>> {
+        let key = run
+            .filter(|run| !run.is_empty() && run.len() <= 256)
+            .filter(|_| {
+                query.len() <= 4096
+                    && subject.name.len() <= 256
+                    && subject
+                        .tenant
+                        .as_ref()
+                        .is_none_or(|tenant| tenant.len() <= 256)
+            })
+            .and_then(|run| {
+                self.embedding_identity()
+                    .filter(|model| model.len() <= 256)
+                    .map(|model| crate::embedding::RecallEmbeddingKey {
+                        tenant: subject.tenant.clone(),
+                        subject: subject.name.clone(),
+                        run: run.into(),
+                        model,
+                        query: sha256(query.as_bytes()),
+                    })
+            });
+        if let Some(vector) = key.as_ref().and_then(|key| self.recall_embeddings.get(key)) {
+            return Ok(vector);
+        }
+        let vector = self.embed_text(query, None)?;
+        if let Some(key) = key {
+            self.recall_embeddings.insert(key, &vector);
+        }
+        Ok(vector)
     }
 
     /// Register a schema for automatic validation on `remember`.
@@ -2613,6 +2666,7 @@ impl Kernel {
             Some(AuthManager::load_replacing(&self.repo, changes, batch)?)
         };
         let previous = self.repo.journal_predecessor(pipe.seq, pipe.audit)?;
+        self.repo.advance_mcp_lookup(batch, previous.as_deref())?;
         let current = loaded.as_ref().map(|_| self.auth.write().unwrap());
         let acknowledgement_error = match self.repo.write_batch(batch) {
             Ok(()) => None,
@@ -2665,6 +2719,45 @@ impl Kernel {
 
     // ---- shared commit machinery -------------------------------------------
 
+    fn check_managed_memory_identity(
+        &self,
+        previous: Option<&KnowledgeObject>,
+        next: &KnowledgeObject,
+    ) -> KResult<()> {
+        let marker = KnowledgeObject::EXT_MANAGED_MEMORY_PROJECTION;
+        let Some(previous) =
+            previous.filter(|ko| ko.extensions.get(marker) == Some(&Value::Bool(true)))
+        else {
+            return Ok(());
+        };
+        let invalid = || KError::InvalidObject("managed memory identity is immutable".into());
+        if previous.metadata.type_name != next.metadata.type_name
+            || previous.metadata.tenant != next.metadata.tenant
+            || previous.security.owner != next.security.owner
+            || next.extensions.get(marker) != Some(&Value::Bool(true))
+        {
+            return Err(invalid());
+        }
+        if previous.properties.get("name") == next.properties.get("name") {
+            return Ok(());
+        }
+        let Some(field_crypto) = &self.field_crypto else {
+            return Err(invalid());
+        };
+        let name = |ko: &KnowledgeObject| -> KResult<String> {
+            let mut decoded = ko.clone();
+            self.decrypt_read(field_crypto, ko.metadata.tenant.as_deref(), &mut decoded)?;
+            match decoded.properties.remove("name") {
+                Some(Value::Text(name)) => Ok(name),
+                _ => Err(invalid()),
+            }
+        };
+        if name(previous)? != name(next)? {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
     /// Append one version + one KE atomically. Caller holds `pipe` lock.
     fn commit_version(
         &self,
@@ -2682,6 +2775,7 @@ impl Kernel {
         usage: Option<(&str, usize)>,
         source_commit: SourceCommit<'_>,
     ) -> KResult<(u64, u64)> {
+        self.check_managed_memory_identity(previous, &ko)?;
         let protected = is_recorded_source_type(&ko.metadata.type_name);
         let authorized = !matches!(source_commit, SourceCommit::None);
         if protected != authorized {
@@ -2737,6 +2831,13 @@ impl Kernel {
             note_hash,
         };
         let mut batch = WriteBatch::new();
+        if ko.lifecycle.state == LifecycleState::Deleted {
+            if let Some(previous) =
+                previous.filter(|head| head.lifecycle.state != LifecycleState::Deleted)
+            {
+                self.stage_memory_projection_cleanup(&mut batch, previous, seq, false)?;
+            }
+        }
         self.repo
             .put_object_version(&mut batch, &ko.koid, commit_ts, &ko);
         // Maintain relationship index: every edge in the KO gets an outbound
@@ -2789,6 +2890,8 @@ impl Kernel {
             &ko.metadata.type_name,
             &ko.koid,
         );
+        self.repo
+            .update_mcp_lookup(&mut batch, previous, Some(&ko))?;
         match source_commit {
             SourceCommit::Record(source) => {
                 self.repo
@@ -2881,6 +2984,7 @@ impl Kernel {
     /// complete enumeration — the typed-struct migration stays deferred, but
     /// every managed key lands here.
     pub const KERNEL_MANAGED_EXTENSIONS: &[&str] = &[
+        KnowledgeObject::EXT_MANAGED_MEMORY_PROJECTION,
         KnowledgeObject::EXT_EPISTEMIC_STATUS,
         KnowledgeObject::EXT_EPISTEMIC_HISTORY,
         KnowledgeObject::EXT_LIFECYCLE_HISTORY,
@@ -2947,6 +3051,7 @@ impl Kernel {
             // Carry forward epistemic/provenance metadata the caller did not
             // restate — updates used to replace the whole extension map.
             for key in [
+                KnowledgeObject::EXT_MANAGED_MEMORY_PROJECTION,
                 KnowledgeObject::EXT_EPISTEMIC_STATUS,
                 KnowledgeObject::EXT_EPISTEMIC_HISTORY,
                 KnowledgeObject::EXT_EVIDENCE,
@@ -3066,6 +3171,26 @@ impl Kernel {
     pub fn remember(&self, req: RememberRequest) -> KResult<Remembered> {
         Self::refuse_managed_extensions(&req)?;
         self.refuse_hidden_request(&req)?;
+        self.remember_trusted(req)
+    }
+
+    /// Persists whether a named memory is mirrored in the server's managed directory.
+    pub fn remember_named_memory(
+        &self,
+        mut req: RememberRequest,
+        managed_projection: bool,
+    ) -> KResult<Remembered> {
+        Self::refuse_managed_extensions(&req)?;
+        self.refuse_hidden_request(&req)?;
+        if req.metadata.type_name != "Memory" || !req.relationships.is_empty() {
+            return Err(KError::InvalidObject(
+                "expected a named memory without links".into(),
+            ));
+        }
+        req.extensions.insert(
+            KnowledgeObject::EXT_MANAGED_MEMORY_PROJECTION.into(),
+            Value::Bool(managed_projection),
+        );
         self.remember_trusted(req)
     }
 
@@ -5783,6 +5908,16 @@ impl Kernel {
                         koid: r.koid,
                     });
                 }
+                if writer == Writer::Coordination {
+                    self.refuse_hidden_request(req)?;
+                    self.auth.read().unwrap().check_create(
+                        &r.op.context.subject,
+                        &req.metadata.tenant,
+                        r.koid,
+                        &req.metadata.type_name,
+                    )?;
+                    self.tenants.check_create(req.context.tenant.as_deref())?;
+                }
                 if let Some(fresh) = &memory_auth {
                     self.refuse_hidden_request(req)?;
                     fresh.check_create(
@@ -6169,6 +6304,7 @@ impl Kernel {
                 commit_ts,
             });
             ko.validate()?;
+            self.check_managed_memory_identity(resolved[idx].head.as_ref(), &ko)?;
             let payload = codec::encode_ko(&ko);
             if writer == Writer::MemoryEvidence {
                 if let Some(cfg) = &self.memory_scope_key {
@@ -6263,6 +6399,8 @@ impl Kernel {
                 &ko.metadata.type_name,
                 &koid,
             );
+            self.repo
+                .update_mcp_lookup(&mut batch, resolved[idx].head.as_ref(), Some(&ko))?;
             if writer == Writer::MemoryEvidence {
                 self.repo.record_memory_evidence_writer(&mut batch, &koid);
                 if self.field_crypto.is_none() && ko.metadata.type_name == MEMORY_EVIDENCE_TYPE {
@@ -6851,6 +6989,7 @@ impl Kernel {
                     note_hash,
                 };
                 let mut batch = WriteBatch::new();
+                self.stage_memory_projection_cleanup(&mut batch, &head, seq, true)?;
                 self.repo.put_event(&mut batch, seq, &ke);
                 self.repo.put_journal(&mut batch, seq, audit, commit_ts);
                 // AG-32b: the watermark and the erased tenant's post-count
@@ -6879,6 +7018,7 @@ impl Kernel {
                 for r in &head.event_refs {
                     self.repo.delete_note(&mut batch, r.seq);
                 }
+                self.repo.update_mcp_lookup(&mut batch, Some(&head), None)?;
                 self.repo.delete_head(&mut batch, koid);
                 if reserved_memory_type(&head.metadata.type_name) {
                     self.repo.delete_memory_evidence_writer(&mut batch, koid);
@@ -7096,6 +7236,38 @@ impl Kernel {
             .unwrap()
             .authorize(&ctx.subject, &ko, Action::Delete)?;
         Ok(is_recorded_source_type(&ko.metadata.type_name))
+    }
+
+    /// Expose only the mirror identity needed to clean up a Memory projection after erasure.
+    pub fn memory_mirror_for_delete(
+        &self,
+        ctx: impl Into<KnowledgeContext>,
+        koid: &KOID,
+    ) -> KResult<Option<MemoryMirrorIdentity>> {
+        let ctx = ctx.into();
+        let mut ko = self.head_object(koid)?.ok_or(KError::NotFound(*koid))?;
+        self.auth
+            .read()
+            .unwrap()
+            .authorize(&ctx.subject, &ko, Action::Delete)?;
+        if ko.metadata.type_name != "Memory" {
+            return Ok(None);
+        }
+        if let (Some(crypto), Some(name @ Value::Bytes(_))) =
+            (&self.field_crypto, ko.properties.get("name").cloned())
+        {
+            ko.properties.clear();
+            ko.properties.insert("name".into(), name);
+            self.decrypt_read(crypto, ctx.tenant.as_deref(), &mut ko)?;
+        }
+        match ko.properties.get("name") {
+            Some(Value::Text(name)) => Ok(Some(MemoryMirrorIdentity {
+                tenant: ko.metadata.tenant,
+                owner: ko.security.owner,
+                name: name.clone(),
+            })),
+            _ => Ok(None),
+        }
     }
 
     // ---- v0.3 K2: temporal reads -------------------------------------------
@@ -7663,6 +7835,63 @@ impl Kernel {
             out.push(ko);
         }
         Ok(out)
+    }
+
+    /// Look up current named memories, preserving the normal Read policy and field masking.
+    pub fn named_memories(
+        &self,
+        subject: &Subject,
+        name: &str,
+        owner: Option<&str>,
+    ) -> KResult<Vec<KnowledgeObject>> {
+        let global = subject.tenant.is_none() && self.auth.read().unwrap().holds_admin(subject);
+        let candidates = if self.field_crypto.is_none() && (!global || owner.is_some()) {
+            self.repo
+                .memory_name_candidates(subject.tenant.as_deref(), name, owner)?
+        } else {
+            None
+        };
+        let mut records = match candidates {
+            Some(ids) => self.scan_by_type_range(subject, "Memory", &ids)?,
+            None => self.scan_by_type(subject, "Memory")?,
+        };
+        records.retain(|ko| {
+            matches!(ko.properties.get("name"), Some(Value::Text(value)) if value == name)
+                && owner.is_none_or(|owner| {
+                    ko.security.owner == owner && ko.metadata.tenant == subject.tenant
+                })
+        });
+        Ok(records)
+    }
+
+    /// Find visible unresolved conflicts for the supplied set of claim IDs.
+    pub fn open_conflicts_for(
+        &self,
+        subject: &Subject,
+        claims: &[KOID],
+    ) -> KResult<Vec<KnowledgeObject>> {
+        if claims.is_empty() {
+            return Ok(Vec::new());
+        }
+        let candidates = if self.field_crypto.is_none() {
+            self.repo.conflict_candidates(claims)?
+        } else {
+            None
+        };
+        let mut records = match candidates {
+            Some(ids) => self.scan_by_type_range(subject, "aikoql:conflict", &ids)?,
+            None => self.scan_by_type(subject, "aikoql:conflict")?,
+        };
+        let global = subject.tenant.is_none() && self.auth.read().unwrap().holds_admin(subject);
+        let claims: std::collections::BTreeSet<_> = claims.iter().map(KOID::to_hex).collect();
+        records.retain(|ko| {
+            (global || ko.metadata.tenant == subject.tenant)
+                && matches!(ko.extensions.get("resolution"), Some(Value::Text(r)) if r == "unresolved")
+                && ["claim_a", "claim_b"].iter().any(|field| {
+                    matches!(ko.properties.get(*field), Some(Value::Text(id)) if claims.contains(id))
+                })
+        });
+        Ok(records)
     }
 
     /// P5-M7: canonical scan for catalog metadata — walks ko/ heads (the

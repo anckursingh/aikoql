@@ -45,7 +45,11 @@ fn serve() -> common::Server {
     common::register_temp_path(&db);
     let log = std::env::temp_dir().join(format!("{tag}.log"));
     common::register_temp_path(&log);
+    // Keep this authorization sweep independent of model warm-up on the host.
+    let model_dir = db.join("no-embedding-models");
     let envs = [
+        ("AIKOQL_MODEL_DIR", model_dir.to_str().unwrap()),
+        ("AIKOQL_MODEL_AUTO_INSTALL", "0"),
         ("AIKOQL_LICENSE", lic.to_str().unwrap()),
         ("AIKOQL_LICENSE_PUBLIC_KEY", pk_b64.as_str()),
         ("AIKOQL_ADMIN_PASSWORD", "pw"),

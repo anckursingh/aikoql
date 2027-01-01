@@ -20,10 +20,11 @@ import {
   type ChatStatus,
 } from "@/panels/ModelConnectionCard";
 
-type AskMode = "smart" | "fusion" | "evidence" | "chat";
+type AskMode = "knowledge" | "smart" | "fusion" | "evidence" | "chat";
 
 interface AskPanelProps {
   tenant: string;
+  initialMode?: AskMode;
 }
 
 interface BoundaryReceipt {
@@ -44,9 +45,27 @@ interface AskTurn {
   error?: string;
 }
 
-export function AskPanel({ tenant }: AskPanelProps) {
+export function AskPanel({ tenant, initialMode = "smart" }: AskPanelProps) {
   const [question, setQuestion] = useState("");
-  const [mode, setMode] = useState<AskMode>("smart");
+  const [mode, setMode] = useState<AskMode>(initialMode);
+  const [document, setDocument] = useState("");
+  const [documents, setDocuments] = useState<{ koid: string; filename: string }[]>([]);
+  const [documentError, setDocumentError] = useState("");
+  useEffect(() => {
+    if (mode !== "evidence") return;
+    const controller = new AbortController();
+    const scope = tenant ? `?tenant=${encodeURIComponent(tenant)}` : "";
+    apiGet<{ data?: { documents?: { koid: string; filename: string }[] } }>(
+      `/api/v1/list-documents${scope}`, { signal: controller.signal }
+    ).then((result) => {
+      if (controller.signal.aborted) return;
+      setDocuments(result.data?.documents ?? []);
+      setDocumentError("");
+    }).catch((error: unknown) => {
+      if (!controller.signal.aborted) setDocumentError(error instanceof Error ? error.message : "Could not load documents");
+    });
+    return () => controller.abort();
+  }, [mode, tenant]);
   const [status, setStatus] = useState<ChatStatus | null>(null);
   const [showModelConfig, setShowModelConfig] = useState(false);
   const [turns, setTurns] = useState<AskTurn[]>([]);
@@ -166,10 +185,10 @@ export function AskPanel({ tenant }: AskPanelProps) {
     const headers = tenant ? { "X-Aikoql-Tenant": tenant } : undefined;
     try {
       let res: { data?: unknown } | unknown;
-      if (currentMode === "smart") {
+      if (currentMode === "smart" || currentMode === "knowledge") {
         res = await apiPost<{ data?: unknown }>(
           "/api/v1/intelligence/ask",
-          { question: q },
+          { question: q, mode: currentMode === "knowledge" ? "knowledge" : undefined },
           { headers, skipAuthRedirect: true }
         );
       } else if (currentMode === "fusion") {
@@ -181,7 +200,7 @@ export function AskPanel({ tenant }: AskPanelProps) {
       } else if (currentMode === "evidence") {
         res = await apiPost<{ data?: unknown }>(
           "/api/v1/intelligence/ask",
-          { question: q, mode: "documents", evidence_only: true },
+          { question: q, mode: "documents", evidence_only: true, document_koid: document || undefined },
           { headers, skipAuthRedirect: true }
         );
       } else {
@@ -217,10 +236,10 @@ export function AskPanel({ tenant }: AskPanelProps) {
   };
 
   const renderBadge = (m: AskMode) => {
-    if (m === "smart") {
+    if (m === "smart" || m === "knowledge") {
       return (
         <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
-          <ShieldCheck className="h-3 w-3" /> zero-row-exfiltration
+          <ShieldCheck className="h-3 w-3" /> {m === "knowledge" ? "knowledge answer" : "zero-row-exfiltration"}
         </span>
       );
     }
@@ -289,6 +308,7 @@ export function AskPanel({ tenant }: AskPanelProps) {
         {(
           [
             ["smart", "Smart Ask (Schema → Query)", ShieldCheck],
+            ["knowledge", "Knowledge", Sparkles],
             ["fusion", "Fusion (DB + Docs)", Sparkles],
             ["evidence", "Document Evidence Only (0 tokens)", FileText],
             ["chat", "Grounded Chat (Legacy)", MessageSquare],
@@ -297,6 +317,7 @@ export function AskPanel({ tenant }: AskPanelProps) {
           <button
             key={id}
             type="button"
+            aria-pressed={mode === id}
             onClick={() => setMode(id)}
             className={cn(
               "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-medium cursor-pointer transition",
@@ -311,6 +332,17 @@ export function AskPanel({ tenant }: AskPanelProps) {
         ))}
       </div>
 
+      {mode === "evidence" && (
+        <label className="flex flex-wrap items-center gap-2 text-xs">
+          Search documents
+          <select className="rounded border border-[var(--border)] bg-[var(--surface)] p-2"
+            value={document} onChange={(event) => setDocument(event.target.value)}>
+            <option value="">All documents</option>
+            {documents.map((doc) => <option key={doc.koid} value={doc.koid}>{doc.filename}</option>)}
+          </select>
+          {documentError && <span role="alert">{documentError}</span>}
+        </label>
+      )}
       <form onSubmit={submit} className="flex gap-2">
         <input
           value={question}

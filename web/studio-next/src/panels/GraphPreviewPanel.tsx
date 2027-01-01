@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Network, Table2, ExternalLink, ArrowRight, ArrowLeft, X, Route } from "lucide-react";
+import { Network, Table2, ArrowRight, ArrowLeft, X, Route } from "lucide-react";
 import { apiGet, apiPost, normalizeRows } from "@/lib/api";
 import { DataTable } from "@/components/DataTable";
 import { cn } from "@/lib/utils";
+import type { ThemeMode } from "@/types";
 
 declare global {
   interface Window {
@@ -21,6 +22,8 @@ declare global {
 
 interface GraphPreviewPanelProps {
   tenant: string;
+  documentKoid?: string | null;
+  theme: ThemeMode;
   title: string;
   description: string;
   onInspectKoid: (koid: string) => void;
@@ -59,7 +62,7 @@ function loadVisNetwork(): Promise<boolean> {
   if (window.vis?.Network) return Promise.resolve(true);
   return new Promise((resolve) => {
     const existing = document.querySelector(
-      'script[src="/studio/assets/vis-network.js"]'
+      'script[src="/studio-next/vis-network.js"]'
     );
     if (existing) {
       existing.addEventListener("load", () => resolve(!!window.vis?.Network));
@@ -67,7 +70,7 @@ function loadVisNetwork(): Promise<boolean> {
       return;
     }
     const script = document.createElement("script");
-    script.src = "/studio/assets/vis-network.js";
+    script.src = "/studio-next/vis-network.js";
     script.async = true;
     script.onload = () => resolve(!!window.vis?.Network);
     script.onerror = () => resolve(false);
@@ -77,11 +80,17 @@ function loadVisNetwork(): Promise<boolean> {
 
 export function GraphPreviewPanel({
   tenant,
+  documentKoid,
+  theme,
   title,
   description,
   onInspectKoid,
   onNotify,
 }: GraphPreviewPanelProps) {
+  const [docKind, setDocKind] = useState("entity");
+  const [docOffset, setDocOffset] = useState(0);
+  const [documentView, setDocumentView] = useState<{ total?: number; next_offset?: number | null } | null>(null);
+  const [documentError, setDocumentError] = useState("");
   const [nodes, setNodes] = useState<Record<string, unknown>[]>([]);
   const [edges, setEdges] = useState<Record<string, unknown>[]>([]);
   const [ontologyClasses, setOntologyClasses] = useState<string[]>([]);
@@ -92,6 +101,17 @@ export function GraphPreviewPanel({
   const [canvasError, setCanvasError] = useState<string | null>(null);
   const [highlight, setHighlight] = useState<PathHighlight | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const [systemLight, setSystemLight] = useState(
+    () => window.matchMedia("(prefers-color-scheme: light)").matches
+  );
+  const isLight = theme === "light" || (theme === "auto" && systemLight);
+
+  useEffect(() => {
+    const preference = window.matchMedia("(prefers-color-scheme: light)");
+    const update = () => setSystemLight(preference.matches);
+    preference.addEventListener("change", update);
+    return () => preference.removeEventListener("change", update);
+  }, []);
 
   useEffect(() => {
     setHighlight(null);
@@ -103,8 +123,19 @@ export function GraphPreviewPanel({
       setLoading(true);
       try {
         const qs = tenant ? `?tenant=${encodeURIComponent(tenant)}` : "";
+        const graphQuery = new URLSearchParams(qs);
+        if (documentKoid) {
+          graphQuery.set("document", documentKoid);
+          graphQuery.set("kind", docKind);
+          graphQuery.set("offset", String(docOffset));
+          graphQuery.set("limit", "200");
+        }
+        setDocumentError("");
         const [graphData, ontData] = await Promise.all([
-          apiGet<Record<string, unknown>>(`/api/graph${qs}`).catch(() => null),
+          apiGet<Record<string, unknown>>(`/api/graph?${graphQuery}`).catch((error: unknown) => {
+            if (documentKoid && !cancelled) setDocumentError(error instanceof Error ? error.message : "Could not load document graph.");
+            return null;
+          }),
           apiGet<{
             data?: {
               properties?: {
@@ -120,6 +151,7 @@ export function GraphPreviewPanel({
           }>(`/api/v1/ontology${qs}`).catch(() => null),
         ]);
         if (!cancelled) {
+          setDocumentView((graphData?.view as typeof documentView | undefined) ?? null);
           if (graphData) {
             const norm = normalizeRows(graphData?.nodes ?? graphData);
             setNodes(norm.rows);
@@ -156,7 +188,7 @@ export function GraphPreviewPanel({
     return () => {
       cancelled = true;
     };
-  }, [tenant]);
+  }, [tenant, documentKoid, docKind, docOffset]);
 
   const highlightClassSet = useMemo(
     () => new Set((highlight?.classes ?? []).map((c) => c.toLowerCase())),
@@ -341,7 +373,7 @@ export function GraphPreviewPanel({
       if (cancelled || !containerRef.current) return;
       if (!ok || !window.vis?.Network) {
         setCanvasError(
-          "Interactive canvas script (/studio/assets/vis-network.js) could not be loaded."
+          "Interactive canvas script (/studio-next/vis-network.js) could not be loaded."
         );
         return;
       }
@@ -349,13 +381,12 @@ export function GraphPreviewPanel({
       const hasHighlight = highlightClassSet.size > 0;
 
       const styles = getComputedStyle(document.documentElement);
-      const textColor = styles.getPropertyValue("--text-strong").trim() || "#f6f8fc";
-      const mutedColor = styles.getPropertyValue("--muted").trim() || "#8e98b4";
-      const borderColor = styles.getPropertyValue("--border-strong").trim() || "#39425c";
+      const textColor = styles.getPropertyValue("--text-strong").trim() || "#ededed";
+      const mutedColor = styles.getPropertyValue("--muted").trim() || "#929292";
+      const borderColor = styles.getPropertyValue("--border-strong").trim() || "#3b3b3b";
 
-      const isLight =
-        document.documentElement.getAttribute("data-theme") === "light" ||
-        document.documentElement.classList.contains("light");
+      const accentColor = styles.getPropertyValue("--accent").trim() || "#3ecf8e";
+      const surfaceColor = styles.getPropertyValue("--surface").trim() || "#161616";
       const hitFontColor = isLight ? "#78350f" : "#fef3c7";
       const hitBorderColor = isLight ? "#b45309" : "#fef3c7";
       const schemaEdgeColor = isLight ? "#6366f1" : "#818cf8";
@@ -484,7 +515,7 @@ export function GraphPreviewPanel({
                 : schemaEdgeColor,
             size: e.isHit ? 11 : 10,
             strokeWidth: 3,
-            strokeColor: isLight ? "#ffffff" : "#0b1120",
+            strokeColor: surfaceColor,
             align: "top",
           },
         }));
@@ -502,7 +533,7 @@ export function GraphPreviewPanel({
             borderWidth: 1.5,
           },
           edges: {
-            color: { color: borderColor, highlight: "#5cc3f0" },
+            color: { color: borderColor, highlight: accentColor },
             font: { color: mutedColor, size: 10, strokeWidth: 0 },
             smooth: false,
           },
@@ -528,6 +559,7 @@ export function GraphPreviewPanel({
     edges,
     highlightClassSet,
     highlightEdgeSet,
+    isLight,
     nodes,
     onInspectKoid,
     schemaOverlay,
@@ -586,12 +618,6 @@ export function GraphPreviewPanel({
               <Table2 className="h-3.5 w-3.5" /> Table
             </button>
           </div>
-          <a
-            href="/studio"
-            className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--text)] hover:border-[var(--border-strong)]"
-          >
-            <ExternalLink className="h-3.5 w-3.5" /> Classic
-          </a>
         </div>
       </div>
 
@@ -654,6 +680,22 @@ export function GraphPreviewPanel({
         </span>
       </div>
 
+      {documentKoid && (
+        <div className="flex flex-wrap items-center gap-3 text-xs">
+          <label>Document graph objects
+            <select className="ml-2 rounded border border-[var(--border)] bg-[var(--surface)] p-1.5" value={docKind}
+              onChange={(event) => { setDocKind(event.target.value); setDocOffset(0); }}>
+              {["entity", "chunk", "page", "fact", "fragment"].map((kind) => <option key={kind}>{kind}</option>)}
+            </select>
+          </label>
+          <button type="button" disabled={loading || docOffset === 0} onClick={() => setDocOffset(Math.max(0, docOffset - 200))}>Previous</button>
+          <span>{documentView?.total ?? 0} objects</span>
+          <button type="button" disabled={loading || documentView?.next_offset == null}
+            onClick={() => { if (documentView?.next_offset != null) setDocOffset(documentView.next_offset); }}>Next</button>
+          <a className="text-[var(--accent)]" href="#/graph">All knowledge</a>
+          {documentError && <p role="alert">{documentError}</p>}
+        </div>
+      )}
       {viewMode === "canvas" ? (
         <div className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]">
           {canvasError ? (

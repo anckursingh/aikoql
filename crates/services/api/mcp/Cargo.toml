@@ -26,6 +26,7 @@ aikoql-vector = { path = "../../../engines/vector" }
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
+tempfile = "3"
 sha2 = "0.10"
 # MRFC-0080 R5a-2: SigV4 for the S3 lease (already in the tree via sha2's family)
 hmac = "0.12"

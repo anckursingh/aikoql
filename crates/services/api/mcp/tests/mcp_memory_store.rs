@@ -273,3 +273,115 @@ fn m06_updating_only_the_description_keeps_the_body() {
         "{s}"
     );
 }
+
+#[test]
+fn m07_restart_repairs_a_stale_generated_mirror_without_replaying_it() {
+    let root = tmp("db-ahead");
+    let mut m = Mcp::serve(&root);
+    let initial = m.store("handoff", "handoff notes", "Original checklist");
+    let path = root.join("memory/handoff.md");
+    let prior = std::fs::read_to_string(&path).unwrap();
+    let result = m.tool(
+        "memory_update",
+        json!({"name":"handoff","content":"Revised checklist"}),
+    );
+    assert_eq!(result["version"], 2, "{result}");
+    std::fs::write(&path, prior).unwrap();
+    drop(m);
+
+    let mut m = Mcp::serve(&root);
+    let current = m.tool("get", json!({"koid":initial["koid"]}));
+    assert_eq!(current["version"], 2, "{current}");
+    assert_eq!(
+        current["properties"]["content"], "Revised checklist",
+        "{current}"
+    );
+    assert!(std::fs::read_to_string(&path)
+        .unwrap()
+        .contains("Revised checklist"));
+    let pre_upgrade = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("Revised checklist", "Older pre-upgrade checklist");
+    let unstamped = pre_upgrade
+        .lines()
+        .filter(|line| !line.contains("mirror_koid:"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(&path, &unstamped).unwrap();
+    drop(m);
+
+    let mut m = Mcp::serve(&root);
+    let current = m.tool("get", json!({"koid":initial["koid"]}));
+    assert_eq!(current["version"], 2, "{current}");
+    assert_eq!(
+        current["properties"]["content"], "Revised checklist",
+        "{current}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("memory/legacy-unassigned/handoff.md")).unwrap(),
+        unstamped
+    );
+}
+
+#[test]
+fn m08_restart_does_not_import_an_unmarked_mirror_of_a_tombstone() {
+    let root = tmp("unmarked-tombstone");
+    let mut m = Mcp::serve(&root);
+    let initial = m.store(
+        "retired",
+        "retired project note",
+        "Retired handoff checklist",
+    );
+    let path = root.join("memory/retired.md");
+    let mirror = std::fs::read_to_string(&path).unwrap();
+    let unstamped = mirror
+        .lines()
+        .filter(|line| !line.contains("mirror_koid:"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(&path, &unstamped).unwrap();
+    let retired = m.tool("forget", json!({"koid":initial["koid"],"mode":"tombstone"}));
+    assert_eq!(retired["version"], 2, "{retired}");
+    assert!(path.exists());
+    drop(m);
+
+    let pending = || {
+        let engine = aikoql_storage_v2::AikoqlStorageEngineV2::open(root.join("db")).unwrap();
+        let k = aikoql_kernel::Kernel::open(
+            std::sync::Arc::new(engine),
+            std::sync::Arc::new(aikoql_kernel::ManualClock::new(0)),
+            1,
+        )
+        .unwrap();
+        k.memory_projection_cleanup_page(None, 2)
+            .unwrap()
+            .iter()
+            .map(|job| job.koid.to_hex())
+            .collect::<Vec<_>>()
+    };
+    let id = initial["koid"].as_str().unwrap();
+    assert_eq!(pending(), [id]);
+    for _ in 0..2 {
+        let mut m = Mcp::serve(&root);
+        let search = m.tool(
+            "memory_search",
+            json!({"query":"retired handoff checklist"}),
+        );
+        assert_eq!(search["count"], 0, "{search}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), unstamped);
+        assert!(!root.join("memory/legacy-unassigned/retired.md").exists());
+        drop(m);
+        assert_eq!(pending(), [id]);
+    }
+    // A verified, restored marker lets normal startup safely finish the pending cleanup.
+    std::fs::write(&path, &mirror).unwrap();
+    let mut m = Mcp::serve(&root);
+    let search = m.tool(
+        "memory_search",
+        json!({"query":"retired handoff checklist"}),
+    );
+    assert_eq!(search["count"], 0, "{search}");
+    assert!(!path.exists());
+    drop(m);
+    assert!(pending().is_empty());
+}

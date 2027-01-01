@@ -1,0 +1,60 @@
+{
+  "browser_pass": false,
+  "command": "RUST_LOG=info CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=2 bash scripts/prepush.sh",
+  "gates": {
+    "advisories": "ok",
+    "cargo clippy": "ok",
+    "cargo fmt": "ok",
+    "cargo test": "FAILED",
+    "check-governance-bypass": "ok",
+    "check-ontology-bench": "ok",
+    "check-red-archive-tooling": "ok",
+    "check-red-archives": "ok",
+    "check-sdk-compat": "ok",
+    "check-shuffle-wiring": "ok",
+    "check-skip-drift": "ok",
+    "check-strong-claims": "ok",
+    "check-test-env-hygiene": "ok",
+    "helm lint": "ok",
+    "helm template": "ok",
+    "version stamps": "ok"
+  },
+  "git_revision": "31f3fde58c0082fde6848db94770c3f35637277a",
+  "skipped": [],
+  "workspace_tests": [
+    {
+      "failed": 0,
+      "ignored": 1,
+      "passed": 1163,
+      "status": "ok",
+      "suite": "Running unittests src/main.rs"
+    },
+    {
+      "failed": 0,
+      "ignored": 0,
+      "passed": 13,
+      "status": "ok",
+      "suite": "Running tests/admin_api.rs"
+    },
+    {
+      "failed": 0,
+      "ignored": 0,
+      "passed": 12,
+      "status": "ok",
+      "suite": "Running tests/agent_kb.rs"
+    },
+    {
+      "failed": 1,
+      "ignored": 0,
+      "passed": 9,
+      "status": "FAILED",
+      "suite": "Running tests/audit_export.rs"
+    }
+  ],
+  "workspace_total": {
+    "failed": 1,
+    "filtered": 5,
+    "ignored": 1,
+    "passed": 1197
+  }
+}

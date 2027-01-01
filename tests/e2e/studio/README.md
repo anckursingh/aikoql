@@ -1,18 +1,17 @@
 # Studio browser e2e
 
-Drives the real Studio page in Chrome against a server it starts itself (temp
-database, free port, bootstrap admin). Run by `scripts/prepush.sh` when a
-browser is available; **not** part of CI.
+The Studio Next check signs in through Chrome against a local server with a
+temporary database. It checks system appearance, saved overrides, native date
+controls, and the script content security policy. The local pre-push script
+runs it when Chrome and Playwright are available.
 
-    cd tests/e2e/studio && npm ci      # playwright-core only — uses your system Chrome
+    cd tests/e2e/studio && npm ci
+    cd ../../..
     cargo build -p aikoql
-    node tests/e2e/studio/run.js       # 0 pass · 1 fail · 77 skipped (reason printed)
+    node tests/e2e/studio/run-next.js
 
-Env: `AIKOQL_BIN` (default `target/debug/aikoql`), `CHROME_BIN`.
+Set `AIKOQL_BIN` to use a different local server binary or `CHROME_BIN` to select
+Chrome. Exit codes are 0 for pass, 1 for failure, and 77 for a missing dependency.
 
-Why it exists: the page has no inline handlers, and the CSP is
-`script-src 'self'`. A handler that was missed does not raise an error — the
-control just does nothing — so unit tests cannot see it. This test clicks every
-delegated control (it must react), runs the named flows (login, query, explorer,
-inspector, graph, ontology preview/save/CAS, backups), and fails on any CSP
-violation, `?token=` request or third-party request.
+`run.js` remains available for running the Classic Studio suite against a binary
+that serves Classic Studio.

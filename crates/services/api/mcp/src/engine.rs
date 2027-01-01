@@ -786,6 +786,7 @@ mod tests {
         sessions.lock().unwrap().insert(
             "tok".into(),
             crate::HttpSession {
+                cloud_tenant: None,
                 username: "admin".into(),
                 roles: vec!["admin".into()],
                 created: std::time::Instant::now(),

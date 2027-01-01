@@ -95,19 +95,19 @@ evidence = "comp001_physical_type_index_answers_in_one_probe"
 
 [[claim]]
 file = "crates/kernel/src/storage/repository.rs"
-line = 519
+line = 545
 text = "    /// the first index layout removes its keys in bounded pages. Historical actor names are"
 evidence = "encrypted_source_identity_requires_rediscovery_after_index_upgrade"
 
 [[claim]]
 file = "crates/kernel/src/storage/repository.rs"
-line = 1484
+line = 1670
 text = "/// P4-M4 — bounded predecessor lookup (TDD-KERNEL-002): the newest"
 evidence = "ker002_version_count_sweep_latency_cell"
 
 [[claim]]
 file = "crates/kernel/src/storage/repository.rs"
-line = 1846
+line = 2032
 text = "/// the first seq past `after_seq` — no whole-journal scan, bounded by"
 evidence = "ker003_event_replay_cell"
 
@@ -137,7 +137,7 @@ evidence = "predecessor_boundary_cases"
 
 [[claim]]
 file = "crates/kernel/src/transaction/kernel.rs"
-line = 410
+line = 419
 text = "/// Retried calls with the same key commit exactly once (MRFC-0011 req 10)."
 evidence = "t06_idempotent_retry_commits_exactly_once"
 
@@ -918,13 +918,13 @@ evidence = "run_warnings_ride_the_record_but_never_its_id"
 
 [[claim]]
 file = "crates/kernel/src/transaction/kernel.rs"
-line = 7226
+line = 7398
 text = "    /// A bounded page of source-table schema revisions. Discovery writes these with one fixed"
 evidence = "source_schema_page_seeks_and_crosses_tombstones"
 
 [[claim]]
 file = "crates/kernel/src/transaction/kernel.rs"
-line = 7748
+line = 7977
 text = "    /// An exact tenant/type page with a KOID cursor, for bounded read-only"
 evidence = "legacy_catalog_pages_past_other_sources_without_cross_tenant_rows"
 
@@ -954,7 +954,7 @@ evidence = "alias_index_rejects_excess_aliases_and_ignores_oversize_labels"
 
 [[claim]]
 file = "crates/kernel/src/transaction/kernel.rs"
-line = 1255
+line = 1268
 text = "    /// Pin the journal state for a bounded read that uses the standby's"
 evidence = "standby_bounded_read_waits_for_replicated_property_policy"
 

@@ -36,6 +36,7 @@ mod ingest;
 mod intelligence;
 mod knowledge_runtime;
 mod license;
+mod mcp_diagnostic;
 mod mcp_http;
 mod metric_query;
 mod model;
@@ -73,6 +74,7 @@ mod users;
 pub(crate) struct HttpSession {
     pub username: String,
     pub roles: Vec<String>,
+    pub cloud_tenant: Option<String>,
     pub created: Instant,
     /// P3-M1 (§53): session TTL from [auth].session_ttl_seconds (default
     /// 24h). validate_token enforces `elapsed < ttl`.
@@ -470,7 +472,14 @@ fn main() {
     // PRR-3: local model store override (default ~/.aikoql/models).
     // AG-01: once per process (serve runs once)
     crate::tool_registry::CORE_PROFILE.get_or_init(|| cfg.tool_profile == "core");
-    crate::tool_registry::CODE_PROFILE.get_or_init(|| cfg.tool_profile == "code");
+    let coding_tools = match cfg.tool_profile.as_str() {
+        "code" => Some(crate::tool_registry::CODE_TOOLS),
+        "code-memory" => Some(crate::tool_registry::CODE_MEMORY_TOOLS),
+        _ => None,
+    };
+    if let Some(tools) = coding_tools {
+        crate::tool_registry::CODING_TOOLS.get_or_init(|| tools);
+    }
     crate::tools::ingestion::INGEST_POLICY.get_or_init(|| cfg.ingestion_policy.clone());
     crate::sources::install(&cfg.sources);
     crate::metric_query::install(cfg.metric_limits.clone());
@@ -1035,7 +1044,21 @@ fn main() {
             ),
         }
         if let Some(dir) = MEMORY_DIR.get() {
-            match crate::tools::import_memory_dir(&kernel, dir) {
+            let root = std::path::PathBuf::from(dir);
+            let mut cursor = None;
+            loop {
+                if let Err(error) =
+                    crate::tools::reconcile_projection_cleanup_page(&kernel, &root, &mut cursor)
+                {
+                    warn!(%error, "initial managed memory cleanup could not reconcile");
+                    break;
+                }
+                if cursor.is_none() {
+                    break;
+                }
+            }
+            let local = listen_addr.is_none() && metrics_addr.is_none() && native_addr.is_none();
+            match crate::tools::import_memory_dir(&kernel, dir, local) {
                 Ok(0) => {}
                 Ok(n) => {
                     info!(dir = %dir, imported = n, "memory directory imported into the knowledge base")
@@ -1043,6 +1066,18 @@ fn main() {
                 Err(e) => {
                     warn!(dir = %dir, error = %e, "memory directory import failed — the files stay as they are")
                 }
+            }
+            let mut cursor = None;
+            if let Err(error) = crate::tools::reconcile_projection_page(&kernel, &root, &mut cursor)
+            {
+                warn!(%error, "initial managed memory projection page could not reconcile");
+            }
+            let worker_kernel = Arc::clone(&kernel);
+            if let Err(error) = thread::Builder::new()
+                .name("memory-projection".into())
+                .spawn(move || crate::tools::run_projection_worker(&worker_kernel, &root, cursor))
+            {
+                warn!(%error, "managed memory projection worker did not start");
             }
         }
     }

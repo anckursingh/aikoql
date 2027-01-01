@@ -174,6 +174,14 @@ fn parse_relationships(args: &J) -> Result<Vec<RelationshipRef>, String> {
 }
 
 pub(crate) fn tool_remember(k: &Kernel, args: &J) -> Result<J, String> {
+    remember_with_projection(k, args, None)
+}
+
+pub(crate) fn remember_projection(k: &Kernel, args: &J, managed: bool) -> Result<J, String> {
+    remember_with_projection(k, args, Some(managed))
+}
+
+fn remember_with_projection(k: &Kernel, args: &J, managed: Option<bool>) -> Result<J, String> {
     let _span = info_span!(
         "remember",
         type_name = args
@@ -286,10 +294,11 @@ pub(crate) fn tool_remember(k: &Kernel, args: &J) -> Result<J, String> {
         .map(String::from);
     let embed_requested = args.get("embed").and_then(|v| v.as_bool()).unwrap_or(false);
     let retention_ms = args.get("retention_ms").and_then(|v| v.as_u64());
-    let r = match (req.relationships.is_empty(), retention_ms) {
-        (false, retention_ms) => k.remember_with_readable_links(req, retention_ms),
-        (true, Some(ms)) => k.remember_retained(req, ms),
-        (true, None) => k.remember(req),
+    let r = match (managed, req.relationships.is_empty(), retention_ms) {
+        (Some(managed), true, None) => k.remember_named_memory(req, managed),
+        (_, false, retention_ms) => k.remember_with_readable_links(req, retention_ms),
+        (_, true, Some(ms)) => k.remember_retained(req, ms),
+        (None, true, None) => k.remember(req),
     }
     .map_err(|e| e.to_string())?;
     let mut resp = json!({
@@ -419,27 +428,29 @@ pub(crate) fn tool_forget_at(k: &Kernel, args: &J, db_path: Option<&str>) -> Res
         other => return Err(format!("invalid forget mode: {}", other)),
     };
     let koid = koid_of(args)?;
+    let _memory_write = if matches!(mode, ForgetMode::Erase) {
+        Some(crate::tools::memory::lock_memory_maintenance()?)
+    } else {
+        None
+    };
     // AK-7: an erased memory's file goes with it (read first: the record is gone after the erase); the directory is the
     // record's tenant's, not the caller's (an untenanted admin erasing a tenant's memory)
     let memory_file = match mode {
-        ForgetMode::Erase => k
-            .get(subject_of(args), &koid)
-            .ok()
-            .filter(|ko| ko.metadata.type_name == crate::tools::memory::MEMORY_TYPE)
-            .and_then(|ko| match ko.properties.get("name") {
-                Some(Value::Text(n)) => Some((n.clone(), ko.metadata.tenant.clone())),
-                _ => None,
-            }),
+        ForgetMode::Erase => match k.memory_mirror_for_delete(subject_of(args), &koid) {
+            Ok(Some(target)) if crate::tools::memory::valid_slug(&target.name) => {
+                let dir = crate::tools::memory::memory_dir_for_owner(
+                    args,
+                    target.tenant.as_deref(),
+                    &target.owner,
+                )?;
+                let legacy =
+                    crate::tools::memory::legacy_mirror_for_erase(k, args, &koid, &target, &dir);
+                Some((dir, target.name, legacy))
+            }
+            Ok(_) | Err(aikoql_kernel::KError::NotFound(_)) => None,
+            Err(error) => return Err(error.to_string()),
+        },
         ForgetMode::Tombstone => None,
-    };
-    // resolved before the erase: a directory the caller may not use refuses the erase, rather than failing after it
-    let memory_file = match memory_file {
-        Some((name, tenant)) => {
-            let mut at = args.clone();
-            at["tenant"] = json!(tenant);
-            Some((crate::tools::memory::memory_dir_for(&at)?, name))
-        }
-        None => None,
     };
     // read before the erase: its edges and the document go with it
     let (derived, document) = match mode {
@@ -498,11 +509,24 @@ pub(crate) fn tool_forget_at(k: &Kernel, args: &J, db_path: Option<&str>) -> Res
             }
         }
     }
-    if let Some((dir, name)) = memory_file {
-        // the erase is done and cannot be retried (the record is gone): a file that could not be removed is reported, not an error
-        if let Err(e) = crate::tools::memory::remove_memory_file(&dir, &name) {
-            tracing::warn!(memory = %name, error = %e, "erased memory's file not removed");
-            out["memory_file_left"] = json!(format!("{dir}/{name}.md: {e}"));
+    if let Some((dir, name, legacy)) = memory_file {
+        let mut errors = Vec::new();
+        if let Err(error) = crate::tools::memory::remove_record_mirror(&dir, &name, koid) {
+            errors.push(format!("{dir}/{name}.md: {error}"));
+        }
+        match legacy {
+            Ok(Some(legacy)) => {
+                if let Err(error) = crate::tools::memory::remove_record_mirror(&legacy, &name, koid)
+                {
+                    errors.push(format!("{legacy}/{name}.md: {error}"));
+                }
+            }
+            Err(error) => errors.push(error),
+            Ok(None) => {}
+        }
+        if !errors.is_empty() {
+            tracing::warn!(memory = %name, ?errors, "erased memory's file cleanup was incomplete");
+            out["memory_file_left"] = json!(errors.join(", "));
         }
     }
     Ok(out)
@@ -959,10 +983,69 @@ pub(crate) fn tool_resolve_conflict_by_authority(k: &Kernel, args: &J) -> Result
 }
 
 pub(crate) fn tool_get(k: &Kernel, args: &J) -> Result<J, String> {
-    let ko = k
-        .get(subject_of(args), &koid_of(args)?)
-        .map_err(|e| e.to_string())?;
-    Ok(ko_json(&ko))
+    let subject = subject_of(args);
+    let koid = koid_of(args)?;
+    let version = args
+        .get("version")
+        .map(|value| {
+            value
+                .as_u64()
+                .filter(|v| *v > 0)
+                .ok_or("version must be a positive integer")
+        })
+        .transpose()?;
+    let mut ko = k.get(subject.clone(), &koid).map_err(|e| e.to_string())?;
+    if let Some(version) = version.filter(|version| *version != ko.version) {
+        let unavailable = || format!("version {version} not found for {koid}");
+        let commit = usize::try_from(version - 1)
+            .ok()
+            .and_then(|index| ko.event_refs.get(index))
+            .ok_or_else(unavailable)?;
+        // Event refs retain the exact commit timestamp, including when versions share a millisecond.
+        let record =
+            k.get_at(subject, &koid, commit.commit_ts)
+                .map_err(|error| match error {
+                    aikoql_kernel::KError::NotFound(_)
+                    | aikoql_kernel::KError::AccessDenied { .. } => unavailable(),
+                    other => other.to_string(),
+                })?;
+        if record.version != version || record.metadata.tenant != ko.metadata.tenant {
+            return Err(unavailable());
+        }
+        ko = record;
+    }
+    if !crate::tools::memory::in_this_session(&ko, args)
+        || (version.is_some() && ko.lifecycle.state == aikoql_kernel::LifecycleState::Deleted)
+    {
+        return Err(format!("object {koid} not found"));
+    }
+    let mut result = ko_json(&ko);
+    if version.is_some() {
+        let fence = trust_is_untrusted(ko.trust_class()).then(Fence::new);
+        for field in ["properties", "extensions", "semantic"] {
+            mask_credentials(&mut result[field]);
+            if let Some(fence) = &fence {
+                fence_text_values(&mut result[field], fence);
+            }
+        }
+        if let Some(fence) = fence {
+            fence_text_values(&mut result["type_name"], &fence);
+            if let Some(relationships) = result["relationships"].as_array_mut() {
+                for relationship in relationships {
+                    fence_text_values(&mut relationship["rel_type"], &fence);
+                }
+            }
+            result["fence"] = fence.json();
+        }
+    } else if ko.metadata.type_name == "aikoql:handoff" {
+        if let Some(engineering) = result["properties"].get_mut("engineering") {
+            mask_credentials(engineering);
+            let fence = Fence::new();
+            fence_text_values(engineering, &fence);
+            result["fence"] = fence.json();
+        }
+    }
+    Ok(result)
 }
 
 /// Dogfood (EI ingest, 2026-09-29): the adapter's external-id lookup ran a
@@ -980,6 +1063,9 @@ pub(crate) fn tool_get_by_idem(k: &Kernel, args: &J) -> Result<J, String> {
     {
         Some((koid, _, _)) => {
             let ko = k.get(subject_of(args), &koid).map_err(|e| e.to_string())?;
+            if !crate::tools::memory::in_this_session(&ko, args) {
+                return Err(format!("not found: idempotency key '{key}'"));
+            }
             Ok(ko_json(&ko))
         }
         None => Err(format!("not found: idempotency key '{key}'")),
@@ -1099,7 +1185,7 @@ fn find_experience_evidence(k: &Kernel, args: &J, task: &str, limit: usize) -> R
             ko.properties.get(key).map(value_to_json).map(|mut value| {
                 mask_credentials(&mut value);
                 if trust_is_untrusted(ko.trust_class()) {
-                    fence_experience_text(&mut value, &fence);
+                    fence_text_values(&mut value, &fence);
                 }
                 value
             })
@@ -1121,7 +1207,7 @@ fn find_experience_evidence(k: &Kernel, args: &J, task: &str, limit: usize) -> R
                 for item in items {
                     for field in ["source_artifact", "location", "revision"] {
                         if let Some(value) = item.get_mut(field) {
-                            fence_experience_text(value, &fence);
+                            fence_text_values(value, &fence);
                         }
                     }
                 }
@@ -1132,12 +1218,15 @@ fn find_experience_evidence(k: &Kernel, args: &J, task: &str, limit: usize) -> R
     Ok(json!({"task": task, "mode": "evidence", "matches": rows, "fence": fence.json()}))
 }
 
-fn fence_experience_text(value: &mut J, fence: &Fence) {
+fn fence_text_values(value: &mut J, fence: &Fence) {
     match value {
         J::String(text) => *text = fence.wrap(text),
         J::Array(items) => items
             .iter_mut()
-            .for_each(|item| fence_experience_text(item, fence)),
+            .for_each(|item| fence_text_values(item, fence)),
+        J::Object(fields) => fields
+            .values_mut()
+            .for_each(|field| fence_text_values(field, fence)),
         _ => {}
     }
 }
@@ -1285,14 +1374,14 @@ fn memory_passage_json(ko: &KnowledgeObject, fence: &Fence) -> J {
     );
     for key in ["content", "event_id", "entities"] {
         if let Some(value) = row.get_mut(key) {
-            fence_experience_text(value, fence);
+            fence_text_values(value, fence);
         }
     }
     if let Some(items) = row.get_mut("evidence").and_then(J::as_array_mut) {
         for item in items {
             for key in ["source_artifact", "location", "revision"] {
                 if let Some(value) = item.get_mut(key) {
-                    fence_experience_text(value, fence);
+                    fence_text_values(value, fence);
                 }
             }
         }
@@ -1318,7 +1407,7 @@ pub(crate) fn tool_search_memory_evidence(k: &Kernel, args: &J) -> Result<J, Str
         .map(|hit| {
             let mut source = json!(hit.source_id);
             mask_credentials(&mut source);
-            fence_experience_text(&mut source, &fence);
+            fence_text_values(&mut source, &fence);
             let passages: Vec<_> = hit
                 .passages
                 .iter()
@@ -1344,7 +1433,7 @@ pub(crate) fn tool_walk_memory_context(k: &Kernel, args: &J) -> Result<J, String
     let nodes:Vec<_>=result.nodes.into_iter().map(|node| {
         let mut entities=json!(node.shared_entities);
         mask_credentials(&mut entities);
-        fence_experience_text(&mut entities,&fence);
+        fence_text_values(&mut entities,&fence);
         json!({"evidence":memory_passage_json(&node.evidence,&fence),"source_key":node.source_key,"parent_koid":node.parent_koid.map(|id|id.to_hex()),"relation":node.relation,"hop":node.hop,"shared_entities":entities})
     }).collect();
     Ok(json!({"nodes":nodes,"fence":fence.json()}))

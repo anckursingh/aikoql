@@ -57,6 +57,9 @@ pub(crate) fn purge_once(k: &Kernel, admin: &dyn StorageAdminApi) -> Result<u64,
     if erased <= PURGED.load(Ordering::Acquire) {
         return Ok(PURGED.load(Ordering::Acquire));
     }
+    let projection_pending = k
+        .memory_projection_erase_pending()
+        .map_err(|e| e.to_string())?;
     admin.storage_purge().map_err(|e| e.to_string())?;
     // with no consumer of the retained log (no standby connected, no archive), nothing releases it and it keeps the
     // erased frames: release it all; a standby that connects later re-bootstraps from a snapshot taken after this purge
@@ -76,6 +79,10 @@ pub(crate) fn purge_once(k: &Kernel, admin: &dyn StorageAdminApi) -> Result<u64,
                 "ak-7: erased documents' uploads not all removed (retried at the next purge): {e}"
             );
         }
+    }
+    // A later pass must compact out the temporary locator before reporting completion.
+    if projection_pending {
+        return Ok(PURGED.load(Ordering::Acquire));
     }
     PURGED.store(erased, Ordering::Release);
     PURGED_AT.store(crate::archive::now_ms(), Ordering::Release);
@@ -125,4 +132,41 @@ pub(crate) fn tool_purge_status(k: &Kernel) -> Result<J, String> {
     Ok(
         json!({"erased": erased, "purged": purged, "pending": erased > purged, "purged_at_ms": (at > 0).then_some(at)}),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aikoql_kernel::{ForgetMode, Metadata, RememberRequest, Subject, SystemClock, Value};
+    use aikoql_storage_v2::AikoqlStorageEngineV2;
+
+    #[test]
+    fn purge_waits_for_managed_memory_cleanup_acknowledgment() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Arc::new(AikoqlStorageEngineV2::open(dir.path()).unwrap());
+        let k = Kernel::open(storage.clone(), Arc::new(SystemClock), 7).unwrap();
+        let owner = Subject::new("alice");
+        let mut req = RememberRequest::create(
+            owner.clone(),
+            Metadata {
+                type_name: "Memory".into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec![],
+            },
+        );
+        req.properties
+            .insert("name".into(), Value::Text("handoff".into()));
+        let id = k.remember_named_memory(req, true).unwrap().koid;
+        k.forget(owner, &id, ForgetMode::Erase, None, None).unwrap();
+
+        let erase = k.last_erase_seq().unwrap();
+        assert!(purge_once(&k, storage.as_ref()).unwrap() < erase);
+        assert_eq!(tool_purge_status(&k).unwrap()["pending"], true);
+
+        let jobs = k.memory_projection_cleanup_page(None, 1).unwrap();
+        k.acknowledge_memory_projection_cleanup(&jobs[0]).unwrap();
+        assert_eq!(purge_once(&k, storage.as_ref()).unwrap(), erase);
+        assert_eq!(tool_purge_status(&k).unwrap()["pending"], false);
+    }
 }

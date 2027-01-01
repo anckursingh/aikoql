@@ -1,0 +1,19 @@
+{
+  "diagnostics": {
+    "exit_indicators": [
+      "rate_limit",
+      "quota"
+    ],
+    "provider_status": "ERROR",
+    "provider_turns": 1,
+    "step_types": [
+      "user_input",
+      "system_message",
+      "error_message"
+    ]
+  },
+  "exit": 3,
+  "expected_answer": false,
+  "model": "claude-sonnet-5-5-low",
+  "usage": {}
+}

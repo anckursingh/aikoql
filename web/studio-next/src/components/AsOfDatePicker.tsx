@@ -67,7 +67,7 @@ export function AsOfDatePicker({
     <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs">
       <div className="flex flex-wrap items-center gap-2">
         <History
-          className={cn("h-3.5 w-3.5", applied ? "text-amber-400" : "text-[var(--muted)]")}
+          className={cn("h-3.5 w-3.5", applied ? "text-[var(--amber)]" : "text-[var(--muted)]")}
         />
         <span className="font-medium text-[var(--text)]">{label}</span>
         <div className="relative flex items-center">
@@ -81,7 +81,7 @@ export function AsOfDatePicker({
               if (e.key === "Enter") applyValue(draft);
             }}
             aria-label="AS_OF date and time (UTC)"
-            className="rounded-md border border-[var(--border)] bg-[var(--bg)] py-1 pl-7 pr-2 font-mono text-[11px] text-[var(--text-strong)] focus:border-[var(--accent)] focus:outline-none [color-scheme:dark] light:[color-scheme:light]"
+            className="rounded-md border border-[var(--border)] bg-[var(--bg)] py-1 pl-7 pr-2 font-mono text-[11px] text-[var(--text-strong)] focus:border-[var(--accent)] focus:outline-none"
           />
         </div>
         <button
@@ -111,14 +111,14 @@ export function AsOfDatePicker({
           <button
             type="button"
             onClick={onReset}
-            className="rounded-md px-2 py-1 text-[11px] font-medium text-amber-300 hover:bg-amber-500/15 cursor-pointer"
+            className="rounded-md px-2 py-1 text-[11px] font-medium text-[var(--amber)] hover:bg-[var(--amber-soft)] cursor-pointer"
           >
             Return to Live
           </button>
         )}
       </div>
       {applied ? (
-        <span className="rounded bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-300">
+        <span className="rounded bg-[var(--amber-soft)] px-2 py-0.5 font-mono text-[10px] font-semibold text-[var(--amber)]">
           HISTORICAL VIEW · AS_OF &quot;{applied}&quot;
         </span>
       ) : (

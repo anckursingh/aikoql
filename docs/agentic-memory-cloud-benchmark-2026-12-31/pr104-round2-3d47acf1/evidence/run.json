@@ -1,0 +1,9 @@
+{
+  "engine_revision": "3d47acf15a9c0fc5bc42c0d1ccf6db31a94237d5",
+  "engine_binary_sha256": "c1e5707c87d322dbe239b047a8d06c8a7e490f8e4a3870a7268c9ce9e48b221e",
+  "benchmark_revision": "ee8b53a690185a2d7f35a4fe724e6371a8705240",
+  "client": "Codex CLI 0.167.0",
+  "model": "gpt-6.2-sol",
+  "postgres_version": "16.16",
+  "mcp_integration_tests_passed": 95
+}

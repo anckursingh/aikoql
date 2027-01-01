@@ -99,11 +99,27 @@ tenant keep their private memories apart; on stdio, the session is trusted and y
 `memory_delete` keep each memory as a `Memory` object in the knowledge
 base — versioned, traceable, found by `recall` — and still write the
 Markdown file and its `MEMORY.md` line, so tools that read the directory
-keep working. A memory directory that already exists is imported once at
-startup; an unchanged file adds nothing on later starts.
+keep working. Tenant-scoped mirrors use
+`<memory_dir>/tenants/<tenant>/owners/<owner>/`, with encoded
+directory names. Unscoped named owners use `<memory_dir>/owners/<owner>/`.
+The default unscoped `mcp-agent` retains the flat layout.
+
+At startup, a legacy mirror moves to its owner folder only if one
+canonical record matches its contents. Ambiguous tenant files stay
+in the legacy directory and file search skips them. Ambiguous files
+in the root are preserved under `legacy-unassigned/`. A standalone
+stdio server can still import unattached, hand-written default notes
+from the root when no record exists. An unmarked file that disagrees
+with a current root record is preserved separately. Generated mirrors
+carry their record ID and never create or replace a database revision
+during import.
+
 A memory's `scope` says who sees it: `private` (the default — only you),
 `shared` (everyone in your tenant can read it; only you can change it)
 or `session` (only you, in this session — `session_init {"run_id": …}`).
+Current and cited reads and named mutations use the active run for
+session-scoped memory. Over the network, select the run with
+`session_init` before calling memory tools.
 `memory_update {"scope": "shared"}` shares an existing memory as a new
 version. Any object can be shared the same way with
 `remember {"visibility": "shared"}`.
@@ -125,6 +141,122 @@ status, authority, a short provenance line (`why`) and any open conflict
 about it. `max_tokens` (default 2000) bounds the answer; `fusion: "rrf"`
 adds keyword matching for exact identifiers.
 
+**Compact recall for recurring work**. Set `format: "compact"` and a small
+`max_tokens` (minimum 128) to get query-matching excerpts with KOID,
+version, trust, and any conflict or source references. An ellipsis marks
+omitted text. Use `get {"koid": "...", "version": 1}` to read the exact
+authorized version before relying on an incomplete technical value.
+The versioned read fences untrusted text in the returned object.
+
+Set `workstream` to an exact label previously saved with `memory_store`
+or `memory_update` to limit candidates inside your authorized scope.
+Memory names are unique per owner within a tenant. Use different names
+for different workstreams or call `memory_update` to move a memory
+explicitly. An omitted workstream keeps the existing label. If a
+concurrent write returns a version conflict, reread the current memory
+before retrying a partial update.
+
+Scoped compact recall uses a bounded candidate pool and prefers distinct
+records. Exact copies and repeated templates with different filing
+ordinals can fill spare slots. Distinct decision text stays eligible.
+`candidate_limit_reached: true` means the candidate pool filled before
+eligibility filtering. Compact responses omit the field otherwise.
+Check `truncated` before treating missing evidence as absent. The budget
+estimates the inner response before MCP framing and client context overhead.
+When a historical decision or required citation is missing, narrow the
+query or use a larger `k` and token budget.
+
+**Handoff recall for agent context.** Use `format: "handoff"` with the same
+workstream and budget. If recall returns evidence, `handoff` contains one
+fenced block of numbered excerpts with their source references. Match each
+number to the same position in `items`, starting at 1. The item gives you
+the KOID, version, status and trust class for that excerpt. Fetch the exact
+record with `get` if you need more detail. If
+`conflict_evidence_incomplete: true`, the result includes only one side of
+a visible unresolved conflict. Resolve the remaining evidence if your access permits.
+
+**Recall with specific evidence.** For a scoped query, use
+`format: "auto"`, `adaptive: true`, and `required_koids` when you know
+which records the answer needs. Auto picks the smaller estimated encoding
+when compact and handoff return the same evidence. Use `format: "references"`
+for KOIDs, versions, trust and source references without excerpts.
+If the scoped candidate pool fills, adaptive recall can run one wider
+search while keeping the same result and token limits.
+
+`evidence.status` describes the requested records in the response.
+`sufficient` means they all fit and no returned unresolved conflict was
+detected. `partial`, `conflicting`, `no_evidence`, `budget_exhausted`, and
+`unknown` tell the agent when to qualify or defer an answer. Missing IDs
+can have several explanations, including access and retrieval limits.
+Use `intent: "decision"` to prefer authoritative evidence of comparable
+relevance, or `intent: "procedural"` to search procedural memories.
+
+For a historical decision with known KOIDs, pass `as_of_ms` as a Unix
+timestamp in milliseconds together with `required_koids`. The current
+and historical versions must both be visible to the caller. The result
+describes those record versions at the requested time.
+
+Without known KOIDs, `as_of_ms` searches the entire `Memory` corpus in
+the caller's tenant partition. An optional exact `workstream` narrows the
+historical matches. The server walks the index in 256-row pages and
+keeps the highest-ranked eligible records. Text relevance comes first.
+Decision intent uses authority and confidence to break equal-relevance
+ties, followed by KOID for deterministic ordering.
+
+A response with `historical_scope: "memory_corpus"` and
+`historical_complete: true` has exhausted that partition's authorized
+index scan. The response packs evidence from the highest `k + 1` matches,
+reported as `historical_rank_window`. If those items exceed the token
+budget, the result can contain fewer than `k` items. The server stops
+and returns a retryable error if the scan exceeds 10 seconds, the journal
+changes during discovery, or the standby is catching up. Keep or fetch
+versioned citations for exact evidence.
+
+Recall and memory search can reuse a successful query embedding for 30
+seconds within the same provider installation, tenant, principal, and run.
+They still run retrieval and authorization on every call.
+
+**Check an MCP endpoint.** Run `aikoql mcp-check URL` with the exact HTTPS
+MCP URL configured in your agent, or a loopback HTTP address for local
+testing. When it requires bearer authentication, provide the token through
+`AIKOQL_MCP_BEARER_TOKEN`. The command initializes an MCP session and
+reports whether the first page of tools advertises recall, agent memory,
+named-memory writes, and handoff. It performs no memory writes.
+
+**Hand off repository work.** With a live task claim, call `handoff_task`
+with the receiving principal and evidence. The optional `engineering`
+object takes a repository and exact revision, plus an optional branch,
+objective, completed and pending work, failed attempts, test results and
+next action. The receiver can use `get` with the returned handoff KOID
+and version to read the receipt under its existing access rules. Evidence
+and linked records keep their own authorization. The recipient needs task
+write access to renew or release it. An expired claim must be renewed or
+reclaimed before transfer. Structured engineering context is available
+for task and receipt types without field-level encryption policies.
+
+Managed Markdown follows the committed memory record. The writable server
+repairs missing or stale same-record files in bounded background pages.
+Startup also runs an initial repair page. A managed record keeps its
+original name, tenant, and owner so erasure can locate its projection.
+Legacy flat-file attribution
+still runs at startup when an older file needs migration.
+
+**Resume from a small checkpoint**. With the same authenticated project
+and agent, use `agent_memory` with a workflow key and source revision.
+For example, write:
+
+```json
+{"key":"release/smoke","revision":"commit-or-branch-revision","expected_version":0,"ttl":3600,"value":"Run release smoke tests; review any failures."}
+```
+
+Read with the same `key` and `revision` before starting the next model
+turn if your client supports that integration. The response carries the
+version and a fenced checkpoint value, or a null checkpoint when no
+current value is available for that key. Use the returned version as
+`expected_version` when updating. A stale writer must reread the current
+checkpoint. TTL controls checkpoint lookup visibility. It does not erase
+stored history. Keep checkpoints small and omit credentials and raw logs.
+
 **Stored data is marked as data (AG-33)**: every object carries a trust
 class of its source — `trust: "user"` (or `"system"`) for content you can
 vouch for, `"tool_output"` / `"web"` / `"document"` otherwise; an object
@@ -136,6 +268,13 @@ content from untrusted classes in a fence (`⟦untrusted <nonce>⟧ …
 cannot be mistaken for yours. The injection corpus
 (`crates/services/api/mcp/tests/injection_corpus.rs`) keeps zero
 untrusted text outside its fence.
+
+**Coding-agent memory tools**. Start the server with
+`--tool-profile code-memory` or `AIKOQL_TOOL_PROFILE=code-memory` to
+advertise `compile_context`, `recall`, `agent_memory`, `memory_store`,
+`memory_update`, `get`, and `health`. The `code` profile retains its
+four tools. Both profiles affect discovery and use the server's usual
+authorization rules.
 
 **A smaller tool surface**: `serve --tool-profile core` lists 13 tools
 (session_init, remember, get, find_similar, relate, traverse, forget,

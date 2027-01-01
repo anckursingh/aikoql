@@ -10,6 +10,11 @@ use crate::{
 };
 use std::time::Duration;
 pub(crate) fn tool_aikoql(k: &Kernel, args: &J) -> Result<J, String> {
+    execute_statement(k, args, false)
+}
+
+/// The offline CLI can publish starter objects readable within its tenant.
+pub(crate) fn execute_statement(k: &Kernel, args: &J, shared_create: bool) -> Result<J, String> {
     args.get("query")
         .and_then(|q| q.as_str())
         .ok_or("missing argument: query")?;
@@ -22,6 +27,19 @@ pub(crate) fn tool_aikoql(k: &Kernel, args: &J) -> Result<J, String> {
     // R9: full caller identity (roles + tenant) from the session-injected args.
     let caller = subject_of(args);
     let stmt = aikoql_compiler::parser::parse(source).map_err(|e| e.to_string())?;
+
+    if args.get("read_only").and_then(J::as_bool) == Some(true)
+        && !matches!(&stmt, aikoql_compiler::parser::ast::Statement::Match(_))
+    {
+        return Err("read_only requires a MATCH query".into());
+    }
+
+    if shared_create
+        && (caller.tenant.is_none()
+            || !matches!(stmt, aikoql_compiler::parser::ast::Statement::Create(_)))
+    {
+        return Err("--shared requires a tenant-scoped CREATE".into());
+    }
 
     // CREATE/UPDATE/DELETE are executed directly, not via IR.
     if let aikoql_compiler::parser::ast::Statement::Create(create) = &stmt {
@@ -45,7 +63,15 @@ pub(crate) fn tool_aikoql(k: &Kernel, args: &J) -> Result<J, String> {
                 properties: props,
                 semantic: None,
                 relationships: vec![],
-                security: None,
+                security: shared_create.then(|| aikoql_kernel::SecurityDescriptor {
+                    owner: caller.name.clone(),
+                    acl: vec![aikoql_kernel::AclEntry {
+                        principal: "*".into(),
+                        action: aikoql_kernel::Action::Read,
+                        effect: aikoql_kernel::Effect::Allow,
+                    }],
+                    classification: None,
+                }),
                 extensions: ExtensionMap::new(),
                 origin: Origin::Human,
                 note: None,
@@ -731,9 +757,25 @@ fn score_hits(
 /// background enrichment holds it (T-44); a deliberate retrieval waits a
 /// little before falling back to text-only — and says so.
 pub(crate) fn embed_query(k: &Kernel, query: &str) -> (Option<Vec<f32>>, Option<String>) {
+    embed_with_retry(|| k.embed_text(query, None))
+}
+
+pub(crate) fn embed_recall_query(
+    k: &Kernel,
+    args: &J,
+    query: &str,
+) -> (Option<Vec<f32>>, Option<String>) {
+    let subject = subject_of(args);
+    let run = args.get("run_id").and_then(J::as_str);
+    embed_with_retry(|| k.embed_recall_text(&subject, run, query))
+}
+
+fn embed_with_retry(
+    embed: impl Fn() -> aikoql_kernel::KResult<Vec<f32>>,
+) -> (Option<Vec<f32>>, Option<String>) {
     let started = std::time::Instant::now();
     loop {
-        match k.embed_text(query, None) {
+        match embed() {
             Ok(v) => return (Some(v), None),
             Err(KError::Retryable(_)) if started.elapsed() < Duration::from_millis(1500) => {
                 std::thread::sleep(Duration::from_millis(25));
@@ -909,28 +951,237 @@ pub(crate) fn graph_boost_hits(mut hits: Vec<crate::ScoredKO>) -> Vec<crate::Sco
 /// embedding when a model is loaded) over current truth, each item with
 /// its status, authority, a provenance one-liner and the open conflicts
 /// touching it, inside a token budget.
+fn recall_requirements(
+    args: &J,
+) -> Result<Option<std::collections::BTreeSet<crate::KOID>>, String> {
+    args.get("required_koids")
+        .map(|value| {
+            let ids = value
+                .as_array()
+                .filter(|ids| ids.len() <= 16)
+                .ok_or("required_koids must be an array of up to 16 identifiers")?;
+            ids.iter()
+                .map(|id| {
+                    let id = id
+                        .as_str()
+                        .ok_or("required_koids must contain identifiers")?;
+                    crate::KOID::from_hex(id).map_err(|error| error.to_string())
+                })
+                .collect()
+        })
+        .transpose()
+}
+
+fn historical_recall(
+    k: &Kernel,
+    args: &J,
+    required: Option<&std::collections::BTreeSet<crate::KOID>>,
+    at: u64,
+    workstream: Option<&str>,
+    eligible: impl Fn(&crate::ScoredKO) -> bool,
+    limit: usize,
+) -> Result<Vec<crate::ScoredKO>, String> {
+    let checkpoint = k
+        .bounded_read_checkpoint()
+        .map_err(|error| error.to_string())?;
+    let journal = k.journal_head().map_err(|error| error.to_string())?;
+    let subject = subject_of(args);
+    let hidden = |error: &aikoql_kernel::KError| {
+        matches!(
+            error,
+            aikoql_kernel::KError::NotFound(_) | aikoql_kernel::KError::AccessDenied { .. }
+        )
+    };
+    use aikoql_kernel::knowledge::scoring::{ko_text, tokenize};
+    let discovered = required.is_none();
+    let query = args["query"].as_str().unwrap_or_default();
+    let terms = tokenize(&aikoql_ingestion::content_words(query));
+    let lookup = |id: &crate::KOID| -> Result<Option<crate::ScoredKO>, String> {
+        // Require today's authorization as well as access to the selected historical version.
+        let current = match k.get(subject.clone(), id) {
+            Ok(ko) => ko,
+            Err(error) if hidden(&error) => return Ok(None),
+            Err(error) => return Err(error.to_string()),
+        };
+        if (discovered && current.metadata.tenant != subject.tenant)
+            || current.lifecycle.state == aikoql_kernel::LifecycleState::Deleted
+            || !crate::tools::memory::in_this_session(&current, args)
+        {
+            return Ok(None);
+        }
+        let historical = match k.get_as_of(subject.clone(), id, at) {
+            Ok(Some(ko)) => ko,
+            Ok(None) => return Ok(None),
+            Err(error) if hidden(&error) => return Ok(None),
+            Err(error) => return Err(error.to_string()),
+        };
+        if (!discovered || historical.metadata.type_name == crate::tools::memory::MEMORY_TYPE)
+            && crate::tools::memory::in_this_session(&historical, args)
+            && historical.lifecycle.state != aikoql_kernel::LifecycleState::Deleted
+            && historical.metadata.tenant == current.metadata.tenant
+            && historical.valid_at(at)
+            && workstream.is_none_or(|name| {
+                matches!(historical.properties.get("workstream"), Some(Value::Text(value)) if value == name)
+            })
+        {
+            let score = if discovered {
+                tokenize(&ko_text(&historical)).intersection(&terms).count() as f32
+            } else {
+                1.0
+            };
+            if score == 0.0 {
+                return Ok(None);
+            }
+            return Ok(Some(crate::ScoredKO {
+                ko: historical,
+                score,
+                vector_score: None,
+                text_score: None,
+                index_lag_ms: 0,
+            }));
+        }
+        Ok(None)
+    };
+    let mut hits = Vec::new();
+    if let Some(required) = required {
+        for id in required {
+            hits.extend(lookup(id)?.filter(&eligible));
+        }
+    } else {
+        const PAGE: usize = 256;
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let check_deadline = || {
+            if std::time::Instant::now() >= deadline {
+                return Err(KError::Retryable(
+                    "historical corpus scan exceeded its time budget".into(),
+                )
+                .to_string());
+            }
+            Ok(())
+        };
+        let decision_rank = |hit: &crate::ScoredKO| {
+            let authority = hit.ko.authority().map_or(0, |value| value.rank());
+            let confidence = hit
+                .ko
+                .evidence()
+                .iter()
+                .map(|item| item.confidence)
+                .fold(0.0, f32::max);
+            (authority, confidence.to_bits())
+        };
+        let decision = args["intent"] == "decision";
+        let mut cursor = None;
+        loop {
+            check_deadline()?;
+            let page = k
+                .tenant_type_koids_page(
+                    subject.tenant.as_deref(),
+                    crate::tools::memory::MEMORY_TYPE,
+                    cursor.as_deref(),
+                    PAGE,
+                )
+                .map_err(|error| error.to_string())?;
+            if page.examined == 0 {
+                break;
+            }
+            for id in &page.koids {
+                check_deadline()?;
+                hits.extend(lookup(id)?.filter(&eligible));
+            }
+            hits.sort_by(|a, b| {
+                b.score
+                    .total_cmp(&a.score)
+                    .then_with(|| {
+                        if decision {
+                            decision_rank(b).cmp(&decision_rank(a))
+                        } else {
+                            std::cmp::Ordering::Equal
+                        }
+                    })
+                    .then_with(|| a.ko.koid.cmp(&b.ko.koid))
+            });
+            hits.truncate(limit);
+            cursor = page.last;
+        }
+        check_deadline()?;
+    }
+    if k.journal_head().map_err(|error| error.to_string())? != journal {
+        return Err(
+            KError::Retryable("journal advanced during historical recall".into()).to_string(),
+        );
+    }
+    if k.bounded_read_checkpoint()
+        .map_err(|error| error.to_string())?
+        != checkpoint
+    {
+        return Err(
+            KError::Retryable("standby advanced during historical recall".into()).to_string(),
+        );
+    }
+    Ok(hits)
+}
+
 pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
     let query = args
         .get("query")
         .and_then(J::as_str)
         .filter(|q| !q.trim().is_empty())
         .ok_or("missing argument: query")?;
-    let memory_type_want = parse_memory_type(args)?;
+    let format = args.get("format").and_then(J::as_str);
+    let handoff = format == Some("handoff");
+    let automatic = format == Some("auto");
+    let references = format == Some("references");
+    let compact = matches!(format, Some("compact" | "handoff" | "auto" | "references"));
+    let requirements = recall_requirements(args)?;
+    let adaptive = args.get("adaptive").and_then(J::as_bool).unwrap_or(false);
+    let workstream = crate::tools::memory::workstream_arg(args)?;
+    if compact && query.len() > 4096 {
+        return Err("compact recall query exceeds 4096 bytes".into());
+    }
+    let as_of = args
+        .get("as_of_ms")
+        .map(|value| {
+            value
+                .as_u64()
+                .filter(|at| *at <= k.clock_now())
+                .ok_or("as_of_ms must be a past epoch millisecond")
+        })
+        .transpose()?;
+    let required_history = requirements
+        .as_ref()
+        .filter(|required| !required.is_empty());
+    let historical_discovery = as_of.is_some() && required_history.is_none();
+    if historical_discovery && query.len() > 4096 {
+        return Err("historical workstream query exceeds 4096 bytes".into());
+    }
+    let intent = args.get("intent").and_then(J::as_str);
+    let mut memory_type_want = parse_memory_type(args)?;
+    if intent == Some("procedural") && memory_type_want.is_none() {
+        memory_type_want = Some("procedural");
+    }
     let k_req = args.get("k").and_then(J::as_u64).unwrap_or(10).clamp(1, 50) as usize;
     let max_tokens = args
         .get("max_tokens")
         .and_then(J::as_u64)
         .unwrap_or(2000)
         .max(100) as usize;
+    if compact && max_tokens < 128 {
+        return Err("compact recall needs a max_tokens budget of at least 128".into());
+    }
     // an agent recalls right after it remembers: wait briefly by default
-    wait_fresh(
-        k,
-        args.get("wait_for_freshness_ms")
-            .and_then(J::as_u64)
-            .unwrap_or(1000),
-    );
+    let wait = args
+        .get("wait_for_freshness_ms")
+        .and_then(J::as_u64)
+        .unwrap_or(1000);
+    if as_of.is_none() {
+        wait_fresh(k, if compact { wait.min(5000) } else { wait });
+    }
     let subject = subject_of(args);
-    let (vector, mut semantic_note) = embed_query(k, query);
+    let (vector, mut semantic_note) = if as_of.is_some() || (compact && args["fusion"] == "text") {
+        (None, None)
+    } else {
+        embed_recall_query(k, args, query)
+    };
     // While the background pass is still embedding (a first start, or a changed model), some
     // entries have no vector yet: say so instead of presenting a partly keyword-led answer as whole.
     if vector.is_some()
@@ -943,32 +1194,39 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
         );
     }
     let semantic = vector.is_some();
+    let diversify = compact && workstream.is_some() && as_of.is_none();
+    let mut candidate_limit = k_req * 2;
+    if diversify {
+        // Leave room for distinct records behind copies while keeping the result budget fixed.
+        candidate_limit = (k_req * 4).max(24);
+    }
+    if semantic && args.get("fusion").is_none() && reranker().is_some() {
+        candidate_limit = candidate_limit.max(RERANK_POOL * 2);
+    }
     let q = SimilarityQuery {
         context: subject.clone().into(),
-        filter: None,
+        filter: workstream.map(|name| aikoql_kernel::PropertyFilter {
+            required: vec![("workstream".into(), Value::Text(name.into()))],
+            ..Default::default()
+        }),
         text: Some(query.to_string()),
         vector,
         // only this model's vectors: another model's, left from before a switch, mean nothing
         embedding_model: crate::helpers::current_vector_model(),
-        // headroom for the system records and statuses filtered below, and a full pool for the reranker
-        k: if semantic && args.get("fusion").is_none() && reranker().is_some() {
-            (k_req * 2).max(RERANK_POOL * 2)
-        } else {
-            k_req * 2
-        },
+        k: candidate_limit,
         fusion: crate::Fusion::TextOnly,
     };
     // vector and keyword lists fused by reciprocal rank, the keyword leg on content words only (`vector_led`), with
     // memories not yet embedded ranked by text; an explicit fusion (e.g. rrf for an exact identifier) wins
-    let hits = match (args.get("fusion"), semantic) {
+    let search = |q: SimilarityQuery| match (args.get("fusion"), semantic) {
         (Some(_), _) => k.find_similar(SimilarityQuery {
             fusion: parse_fusion(args),
             ..q
         }),
         (None, true) => vector_led(k, q),
         (None, false) => k.find_similar(q),
-    }
-    .map_err(|e| e.to_string())?;
+    };
+    let in_session = |h: &crate::ScoredKO| crate::tools::memory::in_this_session(&h.ko, args);
     let trust_want = args.get("trust").and_then(J::as_str);
     let eligible = |h: &crate::ScoredKO| {
         let ko = &h.ko;
@@ -977,49 +1235,173 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
                 ko.metadata.type_name.as_str(),
                 "aikoql:lesson" | "aikoql:experience"
             );
-        crate::tools::memory::in_this_session(ko, args)
+        in_session(h)
             && (!ko.metadata.type_name.starts_with("aikoql:") || is_procedural_sys)
             && !matches!(ko.epistemic_status(), crate::EpistemicStatus::Superseded)
             && trust_want.is_none_or(|w| w == ko.trust_class())
             && memory_type_want.is_none_or(|want| want == classify_memory_type(ko))
     };
-    // a cross-encoder re-scores the fused candidates that can be returned (default fusion only)
-    let hits = match (args.get("fusion"), semantic, reranker()) {
-        (None, true, Some(r)) => {
-            let candidates: Vec<_> = hits
-                .into_iter()
-                .filter(|h| h.score > 0.0 && eligible(h))
-                .collect();
-            rerank_hits(&*r, query, candidates)
-        }
-        _ => hits,
+    let retrieval_started = std::time::Instant::now();
+    let hits = if let Some(at) = as_of {
+        historical_recall(
+            k,
+            args,
+            required_history,
+            at,
+            workstream,
+            eligible,
+            k_req + 1,
+        )?
+    } else {
+        search(q.clone()).map_err(|error| error.to_string())?
     };
+    let search_saturated = as_of.is_none() && compact && hits.len() >= candidate_limit;
+    let mut candidate_limit_reached =
+        search_saturated && hits.iter().filter(|hit| in_session(hit)).count() >= candidate_limit;
     let graph_boost = args
         .get("graph_boost")
         .and_then(J::as_bool)
         .unwrap_or(args.get("fusion").is_none());
-    let hits = if graph_boost {
-        graph_boost_hits(hits)
-    } else {
-        hits
+    let rank = |hits: Vec<crate::ScoredKO>| {
+        let hits = match (args.get("fusion"), semantic, reranker()) {
+            (None, true, Some(r)) => {
+                let candidates = hits
+                    .into_iter()
+                    .filter(|h| h.score > 0.0 && eligible(h))
+                    .collect();
+                rerank_hits(&*r, query, candidates)
+            }
+            _ => hits,
+        };
+        if graph_boost && as_of.is_none() {
+            graph_boost_hits(hits)
+        } else {
+            hits
+        }
     };
-    // shortcut: open conflicts by a scan of the conflict records (no claim →
-    // conflict index), add one when conflicts number in the thousands
-    let open: Vec<(String, String, String)> = k
-        .scan_by_type(&subject, "aikoql:conflict")
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .filter(
-            |c| matches!(c.extensions.get("resolution"), Some(Value::Text(r)) if r == "unresolved"),
-        )
-        .map(|c| {
-            let side = |n: &str| match c.properties.get(n) {
-                Some(Value::Text(t)) => t.clone(),
-                _ => String::new(),
+    let open_for = |hits: &[crate::ScoredKO]| -> Result<Vec<(String, String, String)>, String> {
+        if as_of.is_some() {
+            return Ok(Vec::new());
+        }
+        let claims: Vec<_> = hits
+            .iter()
+            .filter(|hit| hit.score > 0.0 && eligible(hit))
+            .map(|hit| hit.ko.koid)
+            .collect();
+        Ok(k.open_conflicts_for(&subject, &claims)
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .map(|c| {
+                let side = |n: &str| match c.properties.get(n) {
+                    Some(Value::Text(t)) => t.clone(),
+                    _ => String::new(),
+                };
+                (c.koid.to_hex(), side("claim_a"), side("claim_b"))
+            })
+            .collect())
+    };
+    let mut open = open_for(&hits)?;
+    let prepare = |hits, open: &[(String, String, String)]| {
+        let protected = open
+            .iter()
+            .flat_map(|(_, a, b)| [a.as_str(), b.as_str()])
+            .collect();
+        let hits = rank(hits);
+        if diversify {
+            prefer_distinct_compact_hits(
+                hits.into_iter()
+                    .filter(|hit| hit.score > 0.0 && eligible(hit))
+                    .collect(),
+                query,
+                &protected,
+            )
+        } else {
+            let count = hits
+                .iter()
+                .filter(|hit| hit.score > 0.0 && eligible(hit))
+                .count();
+            (hits, count)
+        }
+    };
+    let candidates = hits
+        .iter()
+        .filter(|hit| hit.score > 0.0 && eligible(hit))
+        .count();
+    let (mut hits, distinct) = prepare(hits, &open);
+    let mut pool_counts = (candidates, distinct);
+    let mut expanded = false;
+    let expanded_limit = (candidate_limit * 2).min(256);
+    if adaptive
+        && diversify
+        && search_saturated
+        && expanded_limit > candidate_limit
+        && retrieval_started.elapsed() < std::time::Duration::from_millis(100)
+    {
+        let recovered: std::collections::BTreeSet<_> =
+            hits.iter().map(|hit| hit.ko.koid.to_hex()).collect();
+        let missing_explicit = requirements
+            .as_ref()
+            .is_some_and(|required| required.iter().any(|id| !recovered.contains(&id.to_hex())));
+        let missing_counterpart = open
+            .iter()
+            .any(|(_, a, b)| recovered.contains(a) != recovered.contains(b));
+        let needs_expansion = distinct < k_req || missing_explicit || missing_counterpart;
+        let wider = needs_expansion
+            .then(|| {
+                search(SimilarityQuery {
+                    k: expanded_limit,
+                    ..q
+                })
+                .ok()
+            })
+            .flatten();
+        if let Some(wider) = wider {
+            candidate_limit_reached =
+                wider.iter().filter(|hit| in_session(hit)).count() >= expanded_limit;
+            let candidates = wider
+                .iter()
+                .filter(|hit| hit.score > 0.0 && eligible(hit))
+                .count();
+            open = open_for(&wider)?;
+            let (ranked, distinct) = prepare(wider, &open);
+            expanded = ranked
+                .iter()
+                .any(|hit| !recovered.contains(&hit.ko.koid.to_hex()));
+            hits = ranked;
+            pool_counts = (candidates, distinct);
+        }
+    }
+    if intent == Some("decision") && !historical_discovery {
+        // Use authority and evidence inside a comparable relevance band.
+        let strongest = hits
+            .iter()
+            .filter(|hit| eligible(hit))
+            .map(|hit| hit.score)
+            .fold(0.0, f32::max);
+        let limit = if diversify { pool_counts.1 } else { hits.len() };
+        hits[..limit].sort_by_cached_key(|hit| {
+            let comparable = hit.score > 0.0 && hit.score >= strongest * 0.85 && eligible(hit);
+            let authority = if comparable {
+                hit.ko.authority().map_or(0, |value| value.rank())
+            } else {
+                0
             };
-            (c.koid.to_hex(), side("claim_a"), side("claim_b"))
-        })
-        .collect();
+            let evidence = if comparable {
+                hit.ko
+                    .evidence()
+                    .iter()
+                    .map(|item| item.confidence)
+                    .fold(0.0, f32::max)
+            } else {
+                0.0
+            };
+            std::cmp::Reverse((comparable, authority, evidence.to_bits()))
+        });
+    }
+    if let Some(required) = &requirements {
+        hits.sort_by_key(|hit| !eligible(hit) || !required.contains(&hit.ko.koid));
+    }
+    let conflict_candidate = !open.is_empty();
     let budget = max_tokens;
     // AG-33: agents may filter by trust class; untrusted content is fenced
     let fence = Fence::new();
@@ -1035,7 +1417,56 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
     if let Some(ref note) = semantic_note {
         envelope["semantic_note"] = json!(note);
     }
-    let baseline_tokens = count_tokens_approx(&envelope.to_string());
+    if compact {
+        envelope
+            .as_object_mut()
+            .expect("recall envelope")
+            .remove("query");
+        envelope["format"] = json!(if handoff {
+            "handoff"
+        } else if references {
+            "references"
+        } else {
+            "compact"
+        });
+        if expanded {
+            envelope["expanded"] = json!(true);
+        }
+        if adaptive && as_of.is_none() {
+            envelope["candidate_pool"] =
+                json!({"candidates":pool_counts.0,"distinct":pool_counts.1});
+        }
+        if conflict_candidate {
+            envelope["conflict_evidence_incomplete"] = json!(true);
+        }
+        if candidate_limit_reached {
+            envelope["candidate_limit_reached"] = json!(true);
+        }
+        // Diagnostics belong to full recall. They can otherwise consume a small evidence budget.
+        envelope
+            .as_object_mut()
+            .expect("recall envelope")
+            .remove("semantic_note");
+    }
+    if let Some(at) = as_of {
+        envelope["as_of_ms"] = json!(at);
+        if historical_discovery {
+            envelope["historical_scope"] = json!("memory_corpus");
+            envelope["historical_complete"] = json!(true);
+            envelope["historical_rank_window"] = json!(k_req + 1);
+        }
+    }
+    if let Some(required) = &requirements {
+        envelope["evidence"] =
+            json!({"status":"budget_exhausted","required":required.len(),"returned":16});
+    }
+    let baseline_tokens = count_tokens_approx(&envelope.to_string()) + usize::from(compact) * 4;
+    if compact && baseline_tokens > budget {
+        return Err("recall metadata exceeds max_tokens".into());
+    }
+    let query_words = compact.then(|| {
+        aikoql_kernel::knowledge::scoring::tokenize(&aikoql_ingestion::content_words(query))
+    });
     let (mut items, mut used, mut truncated, mut seen) =
         (Vec::new(), baseline_tokens, false, Vec::new());
     for hit in hits {
@@ -1051,6 +1482,40 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
             break;
         }
         let koid = ko.koid.to_hex();
+        let conflicts = || {
+            open.iter()
+                .filter(|(_, a, b)| *a == koid || *b == koid)
+                .map(|(c, _, _)| c)
+                .collect::<Vec<_>>()
+        };
+        if let Some(words) = &query_words {
+            let mut item = compact_recall_item(ko, &koid, words, &fence, conflicts());
+            if references {
+                item.as_object_mut()
+                    .expect("compact object")
+                    .remove("snippet");
+                if let Some(source) = ko.evidence().first() {
+                    let source: String = aikoql_ingestion::redact_text(&source.source_artifact)
+                        .chars()
+                        .take(80)
+                        .collect();
+                    item["source"] = json!(if trust_is_untrusted(trust) {
+                        fence.wrap(&source)
+                    } else {
+                        source
+                    });
+                }
+            }
+            let size = count_tokens_approx(&item.to_string()) + 1;
+            if used + size > budget {
+                truncated = true;
+                continue;
+            }
+            used += size;
+            items.push(item);
+            seen.push(ko.koid);
+            continue;
+        }
         let why = match (ko.derivation(), ko.evidence().first()) {
             (Some(d), _) => format!(
                 "{} from {} source(s){}",
@@ -1097,7 +1562,7 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
             "trust": trust,
             "snippet": snippet,
             "why": why,
-            "conflicts": open.iter().filter(|(_, a, b)| *a == koid || *b == koid).map(|(c, _, _)| c).collect::<Vec<_>>(),
+            "conflicts": conflicts(),
             "related": ko.relationships.iter().take(5).map(|r| json!({"rel_type": r.rel_type, "target": r.target.to_hex()})).collect::<Vec<_>>(),
         });
         let size = count_tokens_approx(&item.to_string()) + 1;
@@ -1108,6 +1573,33 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
         used += size;
         items.push(item);
         seen.push(ko.koid);
+    }
+    if handoff || automatic {
+        while !items.is_empty() {
+            let (metadata, text) = render_compact_handoff(&items, &fence);
+            let mut projected = envelope.clone();
+            projected["format"] = json!("handoff");
+            projected["items"] = json!(metadata);
+            projected["handoff"] = json!(text);
+            // Reserve digits and a possible boolean change in the final counters.
+            let size = count_tokens_approx(&projected.to_string()) + 4;
+            if automatic && (size >= used || size > budget) {
+                break;
+            }
+            if size <= budget {
+                items = metadata;
+                envelope["format"] = projected["format"].take();
+                envelope["handoff"] = projected["handoff"].take();
+                used = size;
+                break;
+            }
+            items.pop();
+            seen.pop();
+            truncated = true;
+        }
+        if items.is_empty() {
+            used = baseline_tokens;
+        }
     }
     // AG-13: the agent saw these — bump their access counts so the decay
     // job's salience refresh keeps hot memories alive.
@@ -1120,20 +1612,345 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
     if !open.is_empty() {
         crate::observability::record_recall(crate::observability::RecallOutcome::Conflict);
     }
-    let mut out = json!({
-        "query": query,
-        "semantic": semantic,
-        "items": items,
-        "truncated": truncated,
-        "tokens_used": used,
-        "token_budget": max_tokens,
-    });
-    // AG-33: the fence this response used, so a caller can strip it exactly
-    out["fence"] = fence.json();
-    if let Some(note) = semantic_note {
-        out["semantic_note"] = json!(note);
+    let mut conflicting = items.iter().any(|item| item["status"] == "contested");
+    if conflict_candidate {
+        let returned: std::collections::BTreeSet<_> =
+            seen.iter().map(|koid| koid.to_hex()).collect();
+        conflicting |= open
+            .iter()
+            .any(|(_, a, b)| returned.contains(a) || returned.contains(b));
+        if !open
+            .iter()
+            .any(|(_, a, b)| returned.contains(a) != returned.contains(b))
+        {
+            envelope
+                .as_object_mut()
+                .expect("recall envelope")
+                .remove("conflict_evidence_incomplete");
+        }
     }
-    Ok(out)
+    if let Some(required) = &requirements {
+        let returned = seen.iter().filter(|id| required.contains(id)).count();
+        let status = if conflicting {
+            "conflicting"
+        } else if seen.is_empty() {
+            if truncated {
+                "budget_exhausted"
+            } else if candidate_limit_reached {
+                "unknown"
+            } else {
+                "no_evidence"
+            }
+        } else if required.is_empty() {
+            "unknown"
+        } else if returned == required.len() {
+            "sufficient"
+        } else {
+            "partial"
+        };
+        envelope["evidence"] =
+            json!({"status":status,"required":required.len(),"returned":returned});
+    }
+    envelope["items"] = json!(items);
+    envelope["truncated"] = json!(truncated || candidate_limit_reached);
+    envelope["tokens_used"] = json!(used);
+    Ok(envelope)
+}
+
+fn render_compact_handoff(items: &[J], fence: &Fence) -> (Vec<J>, String) {
+    let open = format!("{} ", fence.open());
+    let close = format!(" {}", fence.close());
+    let mut metadata = items.to_vec();
+    let mut passages = String::new();
+    for (index, item) in metadata.iter_mut().enumerate() {
+        let snippet = item
+            .as_object_mut()
+            .expect("compact object")
+            .remove("snippet")
+            .expect("compact snippet");
+        let text = snippet.as_str().expect("compact snippet text");
+        let text = text
+            .strip_prefix(&open)
+            .and_then(|text| text.strip_suffix(&close))
+            .unwrap_or(text);
+        // A multiline source artifact must stay on the passage's numbered row.
+        let text = text.replace(
+            |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'),
+            " ",
+        );
+        use std::fmt::Write;
+        writeln!(passages, "[{}] {text}", index + 1).expect("write to string");
+    }
+    (metadata, fence.wrap(passages.trim_end()))
+}
+
+fn compact_passage(ko: &crate::KnowledgeObject) -> Option<(&'static str, &str)> {
+    ["content", "body", "statement"]
+        .into_iter()
+        .find_map(|key| match ko.properties.get(key) {
+            Some(Value::Text(text)) if !text.is_empty() => Some((key, text.as_str())),
+            _ => None,
+        })
+}
+
+fn compact_body(ko: &crate::KnowledgeObject) -> Option<&str> {
+    compact_passage(ko).map(|(_, text)| text)
+}
+
+fn same_compact_governance(a: &crate::KnowledgeObject, b: &crate::KnowledgeObject) -> bool {
+    a.metadata.type_name == b.metadata.type_name
+        && a.metadata.tenant == b.metadata.tenant
+        && a.security.owner == b.security.owner
+        && a.lifecycle == b.lifecycle
+        && a.version == b.version
+        && compact_effective_start(a) == compact_effective_start(b)
+        && a.valid_to() == b.valid_to()
+        && a.epistemic_status() == b.epistemic_status()
+        && a.authority() == b.authority()
+        && a.trust_class() == b.trust_class()
+        && a.relationships == b.relationships
+}
+
+fn compact_effective_start(ko: &crate::KnowledgeObject) -> Option<u64> {
+    // Observe stamps the write clock when there is no separate effective date.
+    ko.valid_from().filter(|start| {
+        ko.epistemic_status() != crate::EpistemicStatus::Observed
+            || start.abs_diff(commit_ts_millis(ko.commit_ts)) > 1_000
+    })
+}
+
+fn compact_template_body<'a>(
+    text: &'a str,
+    query_words: &std::collections::BTreeSet<String>,
+) -> Option<&'a str> {
+    let candidate = text.trim().trim_end_matches(['.', ';']);
+    let (body, footer) = candidate.rsplit_once(['.', ';', '\n'])?;
+    let (label, ordinal) = footer.trim().rsplit_once(char::is_whitespace)?;
+    let label = label.trim().to_ascii_lowercase();
+    // Only formatting ordinals qualify. Decision text, dates and values remain exact.
+    if !matches!(
+        label.as_str(),
+        "batch" | "copy" | "filing number" | "page" | "sequence"
+    ) || ordinal.is_empty()
+        || !ordinal.bytes().all(|byte| byte.is_ascii_digit())
+        || query_words.contains(ordinal)
+        || label
+            .split_whitespace()
+            .any(|word| query_words.contains(word))
+    {
+        return None;
+    }
+    Some(body.trim_end())
+}
+
+fn same_versioned_passage(
+    ko: &crate::KnowledgeObject,
+) -> Option<(String, String, String, Vec<&str>)> {
+    let source = ko.evidence().into_iter().next()?;
+    let (_, body) = compact_passage(ko)?;
+    if body.len() > 4096 {
+        return None;
+    }
+    let tokens = body.split_whitespace().collect();
+    Some((
+        source.source_artifact,
+        source.revision?,
+        source.location?,
+        tokens,
+    ))
+}
+
+fn prefer_distinct_compact_hits(
+    mut hits: Vec<crate::ScoredKO>,
+    query: &str,
+    protected: &std::collections::BTreeSet<&str>,
+) -> (Vec<crate::ScoredKO>, usize) {
+    hits.sort_by_cached_key(|hit| {
+        (
+            std::cmp::Reverse(hit.score.to_bits()),
+            hit.ko
+                .evidence()
+                .into_iter()
+                .next()
+                .map(|evidence| evidence.source_artifact),
+        )
+    });
+    let words = recall_passage_words(query);
+    let repeated = {
+        let templates: Vec<_> = hits
+            .iter()
+            .map(|hit| {
+                let (field, body) = compact_passage(&hit.ko)?;
+                compact_template_body(body, &words).map(|template| (field, template))
+            })
+            .collect();
+        let source_passages: Vec<_> = hits
+            .iter()
+            .map(|hit| same_versioned_passage(&hit.ko))
+            .collect();
+        let protected: Vec<_> = hits
+            .iter()
+            .map(|hit| protected.contains(hit.ko.koid.to_hex().as_str()))
+            .collect();
+        let mut deferred = vec![false; hits.len()];
+        for (i, first) in hits.iter().enumerate() {
+            if deferred[i] || protected[i] || compact_body(&first.ko).is_none() {
+                continue;
+            }
+            let mut similar = Vec::new();
+            for (j, other) in hits.iter().enumerate().skip(i + 1) {
+                if deferred[j] || protected[j] || !same_compact_governance(&first.ko, &other.ko) {
+                    continue;
+                }
+                if first.ko.properties == other.ko.properties {
+                    deferred[j] = true;
+                    continue;
+                }
+                let field = compact_passage(&first.ko).map(|(field, _)| field);
+                let compatible = field.is_some()
+                    && compact_passage(&other.ko).map(|(field, _)| field) == field
+                    && first
+                        .ko
+                        .properties
+                        .iter()
+                        .filter(|(key, _)| Some(key.as_str()) != field)
+                        .eq(other
+                            .ko
+                            .properties
+                            .iter()
+                            .filter(|(key, _)| Some(key.as_str()) != field));
+                if compatible
+                    && ((templates[i].is_some() && templates[i] == templates[j])
+                        || (source_passages[i].is_some()
+                            && source_passages[i] == source_passages[j]))
+                {
+                    similar.push(j);
+                }
+            }
+            // Two similar records can be separate approvals. Defer only substantial template families.
+            if similar.len() >= 2 {
+                for j in similar {
+                    deferred[j] = true;
+                }
+            }
+        }
+        deferred
+    };
+    let (mut distinct, duplicates): (Vec<_>, Vec<_>) = hits
+        .into_iter()
+        .zip(repeated)
+        .partition(|(_, repeated)| !repeated);
+    if !duplicates.is_empty() {
+        // Keep topical lines ahead of whole-document matches under duplicate pressure.
+        distinct.sort_by_cached_key(|(hit, _)| {
+            std::cmp::Reverse(
+                compact_body(&hit.ko)
+                    .unwrap_or_default()
+                    .split(['\n', ';', '!', '?'])
+                    .take(64)
+                    .map(|passage| recall_passage_words(passage).intersection(&words).count())
+                    .max()
+                    .unwrap_or(0),
+            )
+        });
+    }
+    let count = distinct.len();
+    let ranked = distinct
+        .into_iter()
+        .chain(duplicates)
+        .map(|(hit, _)| hit)
+        .collect();
+    (ranked, count)
+}
+
+fn recall_passage_words(text: &str) -> std::collections::BTreeSet<String> {
+    text.split_whitespace()
+        .take(256)
+        .map(|word| {
+            word.trim_matches(|c: char| !c.is_alphanumeric())
+                .to_lowercase()
+        })
+        .filter(|word| !aikoql_ingestion::content_words(word).is_empty())
+        .collect()
+}
+
+fn compact_recall_item(
+    ko: &crate::KnowledgeObject,
+    koid: &str,
+    query_words: &std::collections::BTreeSet<String>,
+    fence: &Fence,
+    conflicts: Vec<&String>,
+) -> J {
+    let protect = |text: &str| {
+        if trust_is_untrusted(ko.trust_class()) {
+            fence.wrap(text)
+        } else {
+            text.to_owned()
+        }
+    };
+    let body = compact_body(ko)
+        .map(str::to_owned)
+        .unwrap_or_else(|| aikoql_kernel::knowledge::scoring::ko_text(ko));
+    let body = aikoql_ingestion::redact_text(&body);
+    let mut best = String::new();
+    let mut best_score = 0;
+    for line in body.lines() {
+        let words: Vec<_> = line.split_whitespace().collect();
+        for sentence in words.split_inclusive(|word| word.ends_with(['.', '!', '?'])) {
+            let mut start = 0;
+            while start < sentence.len() {
+                let mut excerpt = String::new();
+                let mut used = 0;
+                let mut words_used = 0;
+                for word in sentence[start..].iter().take(16) {
+                    let separator = usize::from(!excerpt.is_empty());
+                    let size = word.chars().count();
+                    if used + separator + size > 105 {
+                        break;
+                    }
+                    if separator != 0 {
+                        excerpt.push(' ');
+                    }
+                    excerpt.push_str(word);
+                    used += separator + size;
+                    words_used += 1;
+                }
+                start += (words_used / 2).max(1);
+                if excerpt.is_empty() {
+                    continue;
+                }
+                let score = aikoql_kernel::knowledge::scoring::tokenize(&excerpt)
+                    .intersection(query_words)
+                    .count();
+                if best.is_empty() || score > best_score {
+                    best = excerpt;
+                    best_score = score;
+                }
+            }
+        }
+    }
+    if !best.split_whitespace().eq(body.split_whitespace()) {
+        if !best.is_empty() {
+            best.push(' ');
+        }
+        best.push('…');
+    }
+    if let Some(evidence) = ko.evidence().first() {
+        let source = aikoql_ingestion::redact_text(&evidence.source_artifact);
+        best.push_str(" | ");
+        best.extend(source.chars().take(80));
+    }
+    let mut item = json!({
+        "koid": koid, "version": ko.version, "status": ko.epistemic_status().as_str(),
+        "trust": ko.trust_class(), "snippet": protect(&best),
+    });
+    if let Some(authority) = ko.authority() {
+        item["authority"] = json!(authority.as_str());
+    }
+    if !conflicts.is_empty() {
+        item["conflicts"] = json!(conflicts);
+    }
+    item
 }
 
 pub(crate) fn tool_trace(k: &Kernel, args: &J) -> Result<J, String> {
@@ -1382,6 +2199,103 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
+    #[test]
+    fn historical_discovery_waits_for_standby_authorization_catchup() {
+        let engine = std::sync::Arc::new(aikoql_kernel::MemoryEngine::new());
+        let clock = std::sync::Arc::new(aikoql_kernel::ManualClock::new(10_000));
+        let primary = Kernel::open(engine.clone(), clock.clone(), 111).unwrap();
+        let standby = Kernel::open_standby(engine, clock, 222).unwrap();
+        let mut req = RememberRequest::create(
+            crate::Subject::new("alice"),
+            Metadata {
+                type_name: "Memory".into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec![],
+            },
+        );
+        req.properties
+            .insert("workstream".into(), Value::Text("release".into()));
+        req.properties.insert(
+            "content".into(),
+            Value::Text("Orchid runway clearance".into()),
+        );
+        primary.remember(req).unwrap();
+        let Err(error) = historical_recall(
+            &standby,
+            &json!({"subject":"alice","query":"Orchid runway"}),
+            None,
+            10_000,
+            Some("release"),
+            |_| true,
+            2,
+        ) else {
+            panic!("replicated heads must wait for cached authorization");
+        };
+        assert!(error.contains("standby is catching up"), "{error}");
+    }
+
+    #[test]
+    fn historical_corpus_does_not_return_hits_after_its_journal_changes() {
+        historical_recall_rejects_journal_change(false);
+    }
+
+    #[test]
+    fn historical_required_ids_do_not_return_hits_after_the_journal_changes() {
+        historical_recall_rejects_journal_change(true);
+    }
+
+    fn historical_recall_rejects_journal_change(explicit: bool) {
+        let clock = std::sync::Arc::new(aikoql_kernel::ManualClock::new(10_000));
+        let k = Kernel::open(
+            std::sync::Arc::new(aikoql_kernel::MemoryEngine::new()),
+            clock,
+            111,
+        )
+        .unwrap();
+        let seed = || {
+            let mut req = RememberRequest::create(
+                crate::Subject::new("alice"),
+                Metadata {
+                    type_name: "Memory".into(),
+                    tenant: None,
+                    schema_version: 1,
+                    tags: vec![],
+                },
+            );
+            req.properties.insert(
+                "content".into(),
+                Value::Text("Orchid runway clearance".into()),
+            );
+            req.properties
+                .insert("scope".into(), Value::Text("private".into()));
+            k.remember(req).unwrap().koid
+        };
+        let required = explicit.then(|| [seed(), seed()].into_iter().collect());
+        if !explicit {
+            seed();
+        }
+        let visited = std::cell::Cell::new(0);
+        let result = historical_recall(
+            &k,
+            &json!({"subject":"alice","query":"orchid runway"}),
+            required.as_ref(),
+            10_000,
+            None,
+            |_| {
+                if visited.replace(visited.get() + 1) == 0 {
+                    seed();
+                }
+                true
+            },
+            2,
+        );
+        assert!(result.unwrap_err().contains("journal advanced"));
+        if explicit {
+            assert_eq!(visited.get(), 2);
+        }
+    }
+
     /// A healthy-but-lagging maintainer whose wait_caught_up reproduces the
     /// barrier (the real impl polls lag for up to the bound) and records
     /// every bound the tool asks for.
@@ -1407,6 +2321,44 @@ mod tests {
             std::thread::sleep(timeout);
             Ok(())
         }
+    }
+
+    #[test]
+    fn cli_shared_create_is_readable_only_in_its_tenant() {
+        let k = Kernel::open(
+            Arc::new(MemoryEngine::new()),
+            Arc::new(ManualClock::new(10_000)),
+            0xBEEF,
+        )
+        .unwrap();
+        let create = json!({
+            "query": "CREATE StarterService name == \"Event Collector\"",
+            "subject": "cli",
+            "tenant": "acme",
+        });
+        execute_statement(&k, &create, true).unwrap();
+
+        let read = |tenant: &str| {
+            tool_aikoql(
+                &k,
+                &json!({
+                    "query": "MATCH StarterService RETURN *",
+                    "subject": "reader",
+                    "tenant": tenant,
+                }),
+            )
+        };
+        assert_eq!(
+            read("acme").unwrap()["results"].as_array().unwrap().len(),
+            1
+        );
+        assert!(read("outside")
+            .unwrap_err()
+            .contains("UNKNOWN_ONTOLOGY_CONCEPT"));
+
+        let mut unscoped = create.clone();
+        unscoped["tenant"] = J::Null;
+        assert!(execute_statement(&k, &unscoped, true).is_err());
     }
 
     /// T-32 (DI-006 re-verification): the interpreter computes GROUP BY

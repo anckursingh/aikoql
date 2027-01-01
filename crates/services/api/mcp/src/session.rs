@@ -351,12 +351,15 @@ fn fill_identity(a: &mut J, session: &McpSession, forced: bool) {
             a["tenant"] = json!(session.tenant);
         }
     }
-    // AG-11: the session's run_id scopes session memories (client input in
-    // both modes — it narrows what the caller sees, never widens it)
-    if let Some(run) = &session.run_id {
-        if a.get("run_id").is_none() {
-            a["run_id"] = json!(run);
+    // Network operations use the active run selected by session_init.
+    match &session.run_id {
+        Some(run) if forced || a.get("run_id").is_none() => a["run_id"] = json!(run),
+        None if forced => {
+            if let Some(fields) = a.as_object_mut() {
+                fields.remove("run_id");
+            }
         }
+        _ => {}
     }
     if let Some(ops) = a.get_mut("operations").and_then(|o| o.as_array_mut()) {
         for op in ops {
@@ -575,6 +578,22 @@ mod tests {
 
     /// AK-5: a tenant's token can be added and revoked on a running server. The table is replaced as a whole from new specs; a malformed replacement
     /// changes nothing; `still_holds` is how an open connection learns its token was revoked or re-issued with other roles.
+    #[test]
+    fn network_call_uses_the_session_run() {
+        let mut session = McpSession::default();
+        let request = json!({"run_id": "another-run"});
+        let mut args = request.clone();
+        fill_identity(&mut args, &session, true);
+        assert!(args.get("run_id").is_none());
+        session.run_id = Some("active-run".into());
+        let mut args = request.clone();
+        fill_identity(&mut args, &session, true);
+        assert_eq!(args["run_id"], "active-run");
+        let mut args = request;
+        fill_identity(&mut args, &session, false);
+        assert_eq!(args["run_id"], "another-run");
+    }
+
     #[test]
     fn the_token_table_is_replaced_whole_and_a_bad_replacement_changes_nothing() {
         let t = TcpAuthTable::parse(&specs(&["tok-a:acme:agent", "tok-b:globex:agent"])).unwrap();

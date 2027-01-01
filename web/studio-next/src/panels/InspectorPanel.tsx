@@ -3,11 +3,12 @@ import { Search, AlertCircle, GitCommit, Shield } from "lucide-react";
 import { apiGet } from "@/lib/api";
 
 interface InspectorPanelProps {
+  tenant: string;
   initialKoid: string;
   onNotify: (kind: "info" | "success" | "error", msg: string) => void;
 }
 
-export function InspectorPanel({ initialKoid, onNotify }: InspectorPanelProps) {
+export function InspectorPanel({ tenant, initialKoid, onNotify }: InspectorPanelProps) {
   const [koid, setKoid] = useState(initialKoid);
   const [loading, setLoading] = useState(false);
   const [detail, setDetail] = useState<unknown>(null);
@@ -15,6 +16,7 @@ export function InspectorPanel({ initialKoid, onNotify }: InspectorPanelProps) {
   const [proof, setProof] = useState<unknown>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const scope = tenant ? `tenant=${encodeURIComponent(tenant)}` : "";
   const inspect = useCallback(
     async (target: string) => {
       const id = target.trim();
@@ -25,7 +27,7 @@ export function InspectorPanel({ initialKoid, onNotify }: InspectorPanelProps) {
       setProof(null);
       try {
         const data = await apiGet<unknown>(
-          `/api/graph?koid=${encodeURIComponent(id)}&detail=1`
+          `/api/graph?koid=${encodeURIComponent(id)}&detail=1${scope ? `&${scope}` : ""}`
         );
         setDetail(data);
       } catch (err) {
@@ -35,7 +37,7 @@ export function InspectorPanel({ initialKoid, onNotify }: InspectorPanelProps) {
         setLoading(false);
       }
     },
-    []
+    [scope]
   );
 
   useEffect(() => {
@@ -48,7 +50,7 @@ export function InspectorPanel({ initialKoid, onNotify }: InspectorPanelProps) {
   const loadTrace = async () => {
     try {
       const data = await apiGet<unknown>(
-        `/api/v1/trace/${encodeURIComponent(koid.trim())}`
+        `/api/v1/trace/${encodeURIComponent(koid.trim())}${scope ? `?${scope}` : ""}`
       );
       setTrace(data);
     } catch (err) {
@@ -59,7 +61,7 @@ export function InspectorPanel({ initialKoid, onNotify }: InspectorPanelProps) {
   const loadProof = async () => {
     try {
       const data = await apiGet<unknown>(
-        `/api/v1/prove?koid=${encodeURIComponent(koid.trim())}`
+        `/api/v1/prove?koid=${encodeURIComponent(koid.trim())}${scope ? `&${scope}` : ""}`
       );
       setProof(data);
     } catch (err) {

@@ -250,6 +250,7 @@ fn expiry_system_time(date: &str) -> Result<SystemTime, LicenseError> {
 
 /// "YYYY-MM-DD" for the expiry instant — expires is the END of the expiry
 /// day (00:00 UTC of the next one), so the visible date is one second back.
+#[allow(dead_code)]
 pub(crate) fn expiry_date(expires: SystemTime) -> String {
     let secs = expires
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -261,6 +262,7 @@ pub(crate) fn expiry_date(expires: SystemTime) -> String {
 
 /// Days since 1970-01-01 → civil date (Hinnant's algorithm) — the inverse
 /// of days_from_civil.
+#[allow(dead_code)]
 fn civil_from_days(z: i64) -> (i64, i64, i64) {
     let z = z + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;

@@ -288,12 +288,29 @@ impl UserStore {
         name: Option<&str>,
         roles: &[String],
     ) -> UserResult<()> {
+        self.refresh_oidc_user(sub, name, roles, None)
+    }
+
+    /// Persist the project verified by the Cloud IdP with the refreshed roles.
+    pub(crate) fn refresh_oidc_user(
+        &self,
+        sub: &str,
+        name: Option<&str>,
+        roles: &[String],
+        cloud_tenant: Option<&str>,
+    ) -> UserResult<()> {
         if sub == ADMIN_SUB {
             return Err(invalid(format!("reserved sub '{ADMIN_SUB}'")));
         }
         let mut row = self.get_or_fresh(sub)?;
         row.row.name = name.map(String::from);
         row.row.roles = roles.to_vec();
+        if let Some(tenant) = cloud_tenant {
+            if !valid_tenant(tenant) {
+                return Err(invalid("invalid Cloud project tenant"));
+            }
+            row.row.tenants = vec![tenant.to_owned()];
+        }
         self.put(&[row])
     }
 
@@ -499,6 +516,23 @@ mod tests {
         );
         store.store.write_batch(&batch).unwrap();
         assert!(store.tenants_of("odd").is_err());
+    }
+
+    #[test]
+    fn cloud_sign_in_replaces_previous_tenant_with_the_verified_project() {
+        let store = mem_store();
+        store
+            .upsert_oidc_user("bob", None, &v(&["viewer"]))
+            .unwrap();
+        store.set_tenants("bob", &v(&["old-project"])).unwrap();
+        store
+            .refresh_oidc_user("bob", Some("Bob"), &v(&["editor"]), Some("cloud-project"))
+            .unwrap();
+        assert_eq!(store.roles_of("bob").unwrap(), Some(v(&["editor"])));
+        assert_eq!(
+            store.tenants_of("bob").unwrap(),
+            Some(v(&["cloud-project"]))
+        );
     }
 
     #[test]

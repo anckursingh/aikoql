@@ -78,6 +78,7 @@ fn serve(tag: &str, extra: &[&str]) -> Server {
             // Readiness below is an info! event. Do not inherit a developer's
             // RUST_LOG=warn, which hides it and leaves timed-out children.
             .env("RUST_LOG", "info")
+            .env("AIKOQL_MODEL_AUTO_INSTALL", "0")
             .args(["--metrics-addr", &format!("127.0.0.1:{port}")])
             .args([
                 "--tcp-token",
@@ -1046,13 +1047,8 @@ fn h019_http_sampling_capability_does_not_leak_to_the_stdio_transport() {
 
 #[test]
 fn h020_the_studio_page_is_served_with_framing_and_referrer_hardening() {
-    // Studio puts the session token in some URLs (`?token=`), is a plain
-    // page with no forms/<base>/frames/objects, and is never meant to be
-    // framed: clickjacking, <base> hijack, plugin content and a leaking
-    // Referer are all closed at the header. (A script-src policy is not here:
-    // the page's inline script and handlers need 'unsafe-inline'.)
     let srv = serve("020", &[]);
-    for path in ["/studio", "/"] {
+    for path in ["/studio", "/", "/studio-next", "/studio-next/"] {
         let mut s = TcpStream::connect(("127.0.0.1", srv.port)).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
         s.write_all(format!("GET {path} HTTP/1.0\r\nHost: x\r\n\r\n").as_bytes())
@@ -1094,7 +1090,7 @@ fn h020_the_studio_page_is_served_with_framing_and_referrer_hardening() {
 }
 
 #[test]
-fn h021_the_vendored_studio_scripts_are_served_from_the_binary() {
+fn h021_the_vendored_studio_next_assets_are_served_from_the_binary() {
     let srv = serve("021", &[]);
     let get = |path: &str| {
         let mut s = TcpStream::connect(("127.0.0.1", srv.port)).unwrap();
@@ -1105,26 +1101,41 @@ fn h021_the_vendored_studio_scripts_are_served_from_the_binary() {
         let _ = s.read_to_end(&mut raw);
         parse(&raw)
     };
-    for (path, marker) in [
-        ("/studio/assets/editor.js", "__initCodeMirror"),
-        ("/studio/assets/vis-network.js", "vis"),
-        ("/studio/assets/app.js", "const ACTIONS"),
+    for (path, content_type, marker) in [
+        (
+            "/studio-next/assets/app.js",
+            "application/javascript",
+            "aikoql.studio.theme",
+        ),
+        (
+            "/studio-next/assets/app.css",
+            "text/css",
+            "prefers-color-scheme:light",
+        ),
+        (
+            "/studio-next/vis-network.js",
+            "application/javascript",
+            "vis",
+        ),
     ] {
         let r = get(path);
         assert_eq!(r.status, 200, "{path}");
         assert!(
             r.header("content-type")
-                .is_some_and(|c| c.starts_with("application/javascript")),
+                .is_some_and(|c| c.starts_with(content_type)),
             "{path}: {:?}",
             r.header("content-type")
         );
-        assert!(
-            r.body.len() > 50_000 && r.body.contains(marker),
-            "{path}: {} bytes",
-            r.body.len()
-        );
+        assert!(r.body.contains(marker), "{path}: missing {marker}");
     }
-    assert_eq!(get("/studio/assets/nope.js").status, 404);
+    for path in [
+        "/studio/assets/editor.js",
+        "/studio/assets/vis-network.js",
+        "/studio/assets/app.js",
+        "/studio-next/assets/nope.js",
+    ] {
+        assert_eq!(get(path).status, 404, "{path}");
+    }
 }
 
 /// MEM-AGENT over Streamable HTTP (Codex review of #49): a `--tcp-token`
@@ -1523,4 +1534,87 @@ fn a_tenant_the_token_does_not_carry_is_refused_over_http() {
         json!({"subject": "admin", "type_name": "note", "properties": {"n": 7}}),
     );
     assert!(ok["koid"].is_string(), "{ok}");
+}
+
+#[test]
+fn current_and_cited_session_memories_use_the_active_http_run() {
+    let memory = tmp("memory-run-dir");
+    let models = memory.join("empty-models");
+    let srv = serve(
+        "memory-active-run",
+        &[
+            "--memory-dir",
+            memory.to_str().unwrap(),
+            "--model-dir",
+            models.to_str().unwrap(),
+            "--embedding-provider",
+            "candle",
+        ],
+    );
+    let first = initialize(srv.port);
+    let second = initialize(srv.port);
+    tool(
+        srv.port,
+        &first,
+        2,
+        "session_init",
+        json!({"run_id":"draft-run"}),
+    );
+    tool(
+        srv.port,
+        &second,
+        2,
+        "session_init",
+        json!({"run_id":"review-run"}),
+    );
+    let stored = tool(
+        srv.port,
+        &first,
+        3,
+        "memory_store",
+        json!({
+            "name":"draft", "description":"draft handoff", "content":"Original draft", "scope":"session"
+        }),
+    );
+    assert_eq!(stored["version"], 1, "{stored}");
+    for (id, args) in [
+        (4, json!({"koid":stored["koid"]})),
+        (5, json!({"koid":stored["koid"],"version":1})),
+    ] {
+        let own = tool(srv.port, &first, id, "get", args.clone());
+        assert_eq!(own["version"], 1, "{own}");
+        let other = tool(srv.port, &second, id, "get", args);
+        assert_eq!(other["error"]["code"], "NOT_FOUND", "{other}");
+    }
+    drop(srv);
+    std::fs::remove_dir_all(&memory).unwrap();
+}
+
+#[test]
+fn cli_mcp_check_verifies_transport_authentication_and_memory_tools() {
+    let srv = serve("mcp-check", &["--tool-profile", "code-memory"]);
+    let endpoint = format!("http://127.0.0.1:{}/mcp", srv.port);
+    let probe = |token: &str| {
+        Command::new(bin())
+            .args(["mcp-check", &endpoint])
+            .env("AIKOQL_MCP_BEARER_TOKEN", token)
+            .output()
+            .unwrap()
+    };
+    let denied = probe("wrong-probe-token");
+    assert!(!denied.status.success());
+    let reason = String::from_utf8_lossy(&denied.stderr);
+    assert!(reason.contains("401") || reason.contains("403"), "{reason}");
+    assert!(!reason.contains("wrong-probe-token"));
+    let accepted = probe("http-tok");
+    assert!(
+        accepted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&accepted.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&accepted.stdout).unwrap();
+    assert_eq!(report["connected"], true);
+    assert_eq!(report["advertised_on_first_page"]["recall"], true);
+    assert_eq!(report["advertised_on_first_page"]["agent_memory"], true);
+    assert_eq!(report["advertised_on_first_page"]["memory_store"], true);
 }

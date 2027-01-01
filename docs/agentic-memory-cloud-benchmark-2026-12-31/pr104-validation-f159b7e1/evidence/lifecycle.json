@@ -1,0 +1,18 @@
+{
+  "aikoql_native": {
+    "current_successor_only": true,
+    "dependent_invalidated": true,
+    "historical_approval": true,
+    "retracted_excluded": true,
+    "two_source_lineage": true,
+    "unresolved_conflict_visible": true
+  },
+  "postgres_application_sql": {
+    "current_successor_only": true,
+    "dependent_invalidated": true,
+    "historical_approval": true,
+    "retracted_excluded": true,
+    "two_source_lineage": true,
+    "unresolved_conflict_visible": true
+  }
+}

@@ -21,8 +21,9 @@ pub(crate) fn print_usage() {
         "  restore BACKUP [DB]    Restore from a backup\n",
         "  audit [--export-jsonl PATH] [DB]  Compliance report; --export-jsonl streams the audit log (licensed)\n",
         "  keygen [PATH]          Generate an encryption master key\n",
+        "  mcp-check URL          Check MCP authentication and advertised tools (AIKOQL_MCP_BEARER_TOKEN)\n",
         "  status [DB]            Health, metrics, and ABI version of a knowledge base\n",
-        "  query <AIKOQL> [DB]    Run one aikoql statement (MATCH/CREATE/UPDATE/DELETE), e.g. CREATE Vacancy title == \"Analyst\", openings == 2\n",
+        "  query [--tenant NAME] [--shared] <AIKOQL> [DB]    Run one aikoql statement (MATCH/CREATE/UPDATE/DELETE), e.g. CREATE Vacancy title == \"Analyst\", openings == 2\n",
         "  explain <KOID> [DB]    Explain an object (provenance + evidence)\n",
         "  index [DB]             Storage/index statistics\n",
         "  schema [DB]            List types in the knowledge base\n",
@@ -63,7 +64,7 @@ pub(crate) fn print_usage() {
         "  --follow HOST:PORT       Serve as a read replica of that leader (writes answer NOT_LEADER)\n",
         "  --archive DIR|s3://BUCKET[/PREFIX] [--archive-log-ms MS] [--archive-snapshot-secs S] [--archive-keep N]  Continuous archive (PITR)\n",
         "  --ha-lease PATH|s3://BUCKET/KEY|k8s://NS/NAME --ha-node ID [--ha-ttl-ms MS]  Automatic failover on a shared lease\n",
-        "  --tool-profile P        Tools listed to agents: \"full\" (default, all tools), \"core\" (13) or \"code\" (4: a code lookup, ~900)\n",
+        "  --tool-profile P        Tools listed to agents: \"full\" (default, all tools), \"core\" (13) \"code\" (4) or \"code-memory\" (7)\n",
         "  --embedding-provider P  Embedding provider: \"candle\" (default), \"http\", or \"ollama\"\n",
         "  --embedding-base-url U  OpenAI-compatible base URL (default: http://localhost:11434)\n",
         "  --embedding-model M     Model id: a local model installed with `model install` (default: sentence-transformers/all-MiniLM-L6-v2), or with the http provider an endpoint model (default: nomic-embed-text)\n",
@@ -956,6 +957,21 @@ pub(crate) fn dispatch(args: &[String], subcmd: Option<&str>, subcmd_idx: Option
         // P5-M12 (ND-12): the five contract verbs are thin wrappers over the
         // tool implementations the MCP surface already runs (cl03 dogfoods
         // them through the repo-built binary).
+        Some("mcp-check") => {
+            let Some(endpoint) = arg_after.filter(|_| arg_after2.is_none()) else {
+                eprintln!("Usage: aikoql mcp-check URL");
+                std::process::exit(2);
+            };
+            let token = std::env::var("AIKOQL_MCP_BEARER_TOKEN").ok();
+            match crate::mcp_diagnostic::check(endpoint, token.as_deref()) {
+                Ok(result) => println!("{result}"),
+                Err(error) => {
+                    eprintln!("mcp-check: {error}");
+                    std::process::exit(1);
+                }
+            }
+            true
+        }
         Some("status") => {
             let db = arg_after.unwrap_or(DEFAULT_DB_PATH);
             run_verb(db, |k, _admin| {
@@ -967,13 +983,42 @@ pub(crate) fn dispatch(args: &[String], subcmd: Option<&str>, subcmd_idx: Option
             true
         }
         Some("query") => {
-            let Some(query) = arg_after else {
-                eprintln!("Usage: aikoql query <AIKOQL> [DB]");
-                std::process::exit(2);
+            let mut query_args = args[subcmd_idx.expect("query command index") + 2..]
+                .iter()
+                .map(String::as_str)
+                .peekable();
+            let usage = || -> ! {
+                eprintln!("Usage: aikoql query [--tenant NAME] [--shared] <AIKOQL> [DB]");
+                std::process::exit(2)
             };
-            let db = arg_after2.unwrap_or(DEFAULT_DB_PATH);
+            let mut tenant = None;
+            let mut shared = false;
+            while let Some(flag) = query_args.next_if(|arg| arg.starts_with("--")) {
+                match flag {
+                    "--tenant" if tenant.is_none() => {
+                        tenant =
+                            query_args.next_if(|arg| !arg.is_empty() && !arg.starts_with("--"));
+                        if tenant.is_none() {
+                            usage();
+                        }
+                    }
+                    "--shared" if !shared => shared = true,
+                    _ => usage(),
+                }
+            }
+            let Some(query) = query_args.next() else {
+                usage();
+            };
+            let db = query_args.next().unwrap_or(DEFAULT_DB_PATH);
+            if query_args.next().is_some() || (shared && tenant.is_none()) {
+                usage();
+            }
             run_verb(db, |k, _admin| {
-                crate::tools::query::tool_aikoql(k, &json!({"query": query, "subject": "cli"}))
+                crate::tools::query::execute_statement(
+                    k,
+                    &json!({"query": query, "subject": "cli", "tenant": tenant}),
+                    shared,
+                )
             });
             true
         }

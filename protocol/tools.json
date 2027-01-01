@@ -3,7 +3,7 @@
  "api_major": 1,
  "minimum_server_version": "0.5.2",
  "server_version": "0.5.2",
- "digest": "sha256:d016e538699d6491b552068835c2068abdaa4a59799ea5de6e6a73e005f2fe55",
+ "digest": "sha256:2937346d0a2dfadca06a6f70ac041cdfb005c7bcd4b715b017001386f7f176ba",
  "tools": [
   {
    "name": "abi_version",
@@ -66,13 +66,22 @@
   },
   {
    "name": "agent_memory",
-   "description": "Store or retrieve agent memories with TTL. Write: key + value. Read: no key. agent_id defaults to the caller; over TCP it is always the token's agent. (MRFC-0040)",
+   "description": "Store or retrieve agent memories with TTL. Write: key + value. Read: no key. agent_id defaults to the caller; network identity is assigned by the token. Pass revision to read one versioned workflow checkpoint. Write checkpoints with expected_version (0 to create). (MRFC-0040)",
    "inputSchema": {
     "properties": {
      "agent_id": {
       "type": "string"
      },
+     "expected_version": {
+      "description": "Required for checkpoint writes; 0 creates or replaces an expired checkpoint",
+      "minimum": 0,
+      "type": "integer"
+     },
      "key": {
+      "type": "string"
+     },
+     "revision": {
+      "description": "Pin the checkpoint to a source revision; with key, selects checkpoint mode",
       "type": "string"
      },
      "ttl": {
@@ -85,7 +94,7 @@
   },
   {
    "name": "aikoql",
-   "description": "Execute an aikoql query (text-based knowledge query language). Supports MATCH, WHERE, SIMILAR TO, TRAVERSE, AS_OF, BETWEEN, HISTORICAL, EPISTEMIC, RETURN, CREATE, UPDATE, DELETE. Answers carry row-set provenance. Write: CREATE <Type> <property> == <value>, ..., e.g. CREATE Vacancy title == \"Analyst\"",
+   "description": "Query or write knowledge. Supports MATCH, WHERE, SIMILAR TO, TRAVERSE, AS_OF, BETWEEN, HISTORICAL, EPISTEMIC, RETURN, CREATE, UPDATE, DELETE. Rows include provenance. CREATE <Type> <property> == <value>, e.g. CREATE Vacancy title == \"Analyst\".",
    "inputSchema": {
     "properties": {
      "explain": {
@@ -114,6 +123,10 @@
      "query": {
       "description": "aikoql query text",
       "type": "string"
+     },
+     "read_only": {
+      "description": "Require a read-only MATCH statement",
+      "type": "boolean"
      },
      "subject": {
       "description": "Calling principal for ACL (default: query-user)",
@@ -1563,7 +1576,7 @@
   },
   {
    "name": "find_conflicts",
-   "description": "Find contradictory claims and ambiguous facts about a component. aikoql: FIND CONFLICTS. (MRFC-0070-A6)",
+   "description": "Find contradictory claims or ambiguous facts about a component.",
    "inputSchema": {
     "properties": {
      "component": {
@@ -1707,7 +1720,7 @@
   },
   {
    "name": "forget",
-   "description": "Tombstone a knowledge object, or erase it (mode erase): an erased object is unreachable at once and the audit chain records the erasure; a background purge then removes its bytes from this server's storage files, standbys and new archive snapshots (purge_status reports it; older archive snapshots keep them until pruned).",
+   "description": "Tombstone an object or erase it. Erasure blocks access immediately and is audited. purge_status tracks byte removal from live storage, standbys and new snapshots. Older snapshots retain bytes until pruned.",
    "inputSchema": {
     "properties": {
      "koid": {
@@ -1734,7 +1747,7 @@
   },
   {
    "name": "get",
-   "description": "Fetch a knowledge object by KOID.",
+   "description": "Fetch an object by KOID and optional exact version.",
    "inputSchema": {
     "properties": {
      "koid": {
@@ -1744,6 +1757,10 @@
      "subject": {
       "description": "calling principal (default: mcp-agent)",
       "type": "string"
+     },
+     "version": {
+      "minimum": 1,
+      "type": "integer"
      }
     },
     "required": [
@@ -1777,6 +1794,68 @@
    "description": "Hand a claimed task to another agent (AG-41): the claim moves to `to` with the same lease end and an aikoql:handoff KO records who/what/why with evidence. Only the live holder hands off.",
    "inputSchema": {
     "properties": {
+     "engineering": {
+      "additionalProperties": false,
+      "properties": {
+       "branch": {
+        "maxLength": 200,
+        "type": "string"
+       },
+       "completed": {
+        "items": {
+         "maxLength": 256,
+         "type": "string"
+        },
+        "maxItems": 16,
+        "type": "array"
+       },
+       "failed_attempts": {
+        "items": {
+         "maxLength": 256,
+         "type": "string"
+        },
+        "maxItems": 16,
+        "type": "array"
+       },
+       "next_action": {
+        "maxLength": 1024,
+        "type": "string"
+       },
+       "objective": {
+        "maxLength": 1024,
+        "type": "string"
+       },
+       "pending": {
+        "items": {
+         "maxLength": 256,
+         "type": "string"
+        },
+        "maxItems": 16,
+        "type": "array"
+       },
+       "repository": {
+        "maxLength": 200,
+        "type": "string"
+       },
+       "revision": {
+        "maxLength": 200,
+        "type": "string"
+       },
+       "test_results": {
+        "items": {
+         "maxLength": 256,
+         "type": "string"
+        },
+        "maxItems": 16,
+        "type": "array"
+       }
+      },
+      "required": [
+       "repository",
+       "revision"
+      ],
+      "type": "object"
+     },
      "evidence": {
       "items": {
        "properties": {
@@ -2204,6 +2283,10 @@
        "reference"
       ],
       "type": "string"
+     },
+     "workstream": {
+      "description": "Workstream label for scoped recall. Memory names are unique per owner within a tenant",
+      "type": "string"
      }
     },
     "required": [
@@ -2252,6 +2335,10 @@
        "project",
        "reference"
       ],
+      "type": "string"
+     },
+     "workstream": {
+      "description": "Workstream label for scoped recall. Memory names are unique per owner within a tenant",
       "type": "string"
      }
     },
@@ -2997,9 +3084,25 @@
   },
   {
    "name": "recall",
-   "description": "Hybrid text + semantic recall with status, memory_type, authority, trust, provenance, conflicts (fits max_tokens). Untrusted content is nonce-fenced.",
+   "description": "Scoped evidence recall. Untrusted text is fenced.",
    "inputSchema": {
     "properties": {
+     "adaptive": {
+      "type": "boolean"
+     },
+     "as_of_ms": {
+      "type": "integer"
+     },
+     "format": {
+      "enum": [
+       "full",
+       "compact",
+       "handoff",
+       "auto",
+       "references"
+      ],
+      "type": "string"
+     },
      "fusion": {
       "description": "Default: vector if embedded else text; rrf adds keywords",
       "enum": [
@@ -3010,19 +3113,22 @@
       "type": "string"
      },
      "graph_boost": {
-      "description": "Boost linked hits in pool (default true without fusion)",
       "type": "boolean"
      },
+     "intent": {
+      "enum": [
+       "general",
+       "decision",
+       "procedural"
+      ]
+     },
      "k": {
-      "description": "Max items (default 10, max 50)",
       "type": "integer"
      },
      "max_tokens": {
-      "description": "Token budget (default 2000)",
       "type": "integer"
      },
      "memory_type": {
-      "description": "Memory layer filter",
       "enum": [
        "working",
        "episodic",
@@ -3032,8 +3138,15 @@
       "type": "string"
      },
      "query": {
-      "description": "Natural-language query",
+      "description": "Query",
       "type": "string"
+     },
+     "required_koids": {
+      "items": {
+       "type": "string"
+      },
+      "maxItems": 16,
+      "type": "array"
      },
      "subject": {
       "description": "calling principal (default: mcp-agent)",
@@ -3044,8 +3157,11 @@
       "type": "string"
      },
      "wait_for_freshness_ms": {
-      "description": "Freshness wait ms (default 1000)",
       "type": "integer"
+     },
+     "workstream": {
+      "description": "Exact workstream",
+      "type": "string"
      }
     },
     "required": [
@@ -3586,7 +3702,7 @@
   },
   {
    "name": "resolve_conflict",
-   "description": "Apply a resolution decision to a persisted Conflict KO: resolved_a_preferred | resolved_b_preferred | resolved_both_valid | resolved_replaced. Rationale is mandatory — the kernel never silently picks a side. For resolved_both_valid, split_at partitions validity: claim A valid until, claim B valid from.",
+   "description": "Resolve a stored conflict with a rationale. Use split_at with resolved_both_valid to end claim A's validity and start claim B's.",
    "inputSchema": {
     "properties": {
      "decision": {

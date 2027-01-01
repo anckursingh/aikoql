@@ -1,0 +1,20 @@
+{
+  "requested_model": "claude-sonnet-5-5-low",
+  "exit": 0,
+  "expected_answer": true,
+  "usage": {
+    "input_tokens": 35072,
+    "output_tokens": 4,
+    "thinking_tokens": 0,
+    "cache_read_tokens": 0,
+    "total_tokens": 35076
+  },
+  "diagnostics": {
+    "step_types": [
+      "user_input",
+      "system_message",
+      "agent_response"
+    ],
+    "provider_turns": 1
+  }
+}

@@ -1,0 +1,1126 @@
+[
+  {
+    "all_required_sources": 0,
+    "all_required_values": 0,
+    "answerable": 10,
+    "estimated_tokens_total": 3198,
+    "k": 3,
+    "rows": [
+      {
+        "case": "invoice-13",
+        "family": "supersession",
+        "items": 1,
+        "required_sources": [
+          "invoice-13-beta"
+        ],
+        "required_values": [
+          "cedar-3113"
+        ],
+        "sources_found": [],
+        "tokens_estimated": 263,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "invoice-14",
+        "family": "as_of",
+        "items": 1,
+        "required_sources": [
+          "invoice-14-alpha"
+        ],
+        "required_values": [
+          "opal-3114"
+        ],
+        "sources_found": [],
+        "tokens_estimated": 274,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "invoice-15",
+        "family": "two_source",
+        "items": 1,
+        "required_sources": [
+          "invoice-15-handoff",
+          "invoice-15-registry"
+        ],
+        "required_values": [
+          "finch-3115"
+        ],
+        "sources_found": [],
+        "tokens_estimated": 273,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "invoice-16",
+        "family": "conflict",
+        "items": 1,
+        "required_sources": [
+          "invoice-16-east",
+          "invoice-16-west"
+        ],
+        "required_values": [
+          "opal-3116",
+          "cedar-3116"
+        ],
+        "sources_found": [],
+        "tokens_estimated": 268,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "invoice-17",
+        "family": "abstention",
+        "items": 1,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 259,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "invoice-18",
+        "family": "revision",
+        "items": 1,
+        "required_sources": [
+          "invoice-18-rev2"
+        ],
+        "required_values": [
+          "cedar-3118"
+        ],
+        "sources_found": [],
+        "tokens_estimated": 262,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "release-19",
+        "family": "supersession",
+        "items": 1,
+        "required_sources": [
+          "release-19-beta"
+        ],
+        "required_values": [
+          "cedar-3119"
+        ],
+        "sources_found": [],
+        "tokens_estimated": 263,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "release-20",
+        "family": "as_of",
+        "items": 1,
+        "required_sources": [
+          "release-20-alpha"
+        ],
+        "required_values": [
+          "opal-3120"
+        ],
+        "sources_found": [],
+        "tokens_estimated": 274,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "release-21",
+        "family": "two_source",
+        "items": 1,
+        "required_sources": [
+          "release-21-handoff",
+          "release-21-registry"
+        ],
+        "required_values": [
+          "finch-3121"
+        ],
+        "sources_found": [],
+        "tokens_estimated": 273,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "release-22",
+        "family": "conflict",
+        "items": 1,
+        "required_sources": [
+          "release-22-east",
+          "release-22-west"
+        ],
+        "required_values": [
+          "opal-3122",
+          "cedar-3122"
+        ],
+        "sources_found": [],
+        "tokens_estimated": 268,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "release-23",
+        "family": "abstention",
+        "items": 1,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 259,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "release-24",
+        "family": "revision",
+        "items": 1,
+        "required_sources": [
+          "release-24-rev2"
+        ],
+        "required_values": [
+          "cedar-3124"
+        ],
+        "sources_found": [],
+        "tokens_estimated": 262,
+        "truncated": true,
+        "values_found": []
+      }
+    ],
+    "token_budget": 384
+  },
+  {
+    "all_required_sources": 10,
+    "all_required_values": 10,
+    "answerable": 10,
+    "estimated_tokens_total": 8282,
+    "k": 4,
+    "rows": [
+      {
+        "case": "invoice-13",
+        "family": "supersession",
+        "items": 4,
+        "required_sources": [
+          "invoice-13-beta"
+        ],
+        "required_values": [
+          "cedar-3113"
+        ],
+        "sources_found": [
+          "invoice-13-beta"
+        ],
+        "tokens_estimated": 701,
+        "truncated": true,
+        "values_found": [
+          "cedar-3113"
+        ]
+      },
+      {
+        "case": "invoice-14",
+        "family": "as_of",
+        "items": 4,
+        "required_sources": [
+          "invoice-14-alpha"
+        ],
+        "required_values": [
+          "opal-3114"
+        ],
+        "sources_found": [
+          "invoice-14-alpha"
+        ],
+        "tokens_estimated": 698,
+        "truncated": true,
+        "values_found": [
+          "opal-3114"
+        ]
+      },
+      {
+        "case": "invoice-15",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "invoice-15-handoff",
+          "invoice-15-registry"
+        ],
+        "required_values": [
+          "finch-3115"
+        ],
+        "sources_found": [
+          "invoice-15-handoff",
+          "invoice-15-registry"
+        ],
+        "tokens_estimated": 699,
+        "truncated": true,
+        "values_found": [
+          "finch-3115"
+        ]
+      },
+      {
+        "case": "invoice-16",
+        "family": "conflict",
+        "items": 4,
+        "required_sources": [
+          "invoice-16-east",
+          "invoice-16-west"
+        ],
+        "required_values": [
+          "opal-3116",
+          "cedar-3116"
+        ],
+        "sources_found": [
+          "invoice-16-east",
+          "invoice-16-west"
+        ],
+        "tokens_estimated": 690,
+        "truncated": true,
+        "values_found": [
+          "cedar-3116",
+          "opal-3116"
+        ]
+      },
+      {
+        "case": "invoice-17",
+        "family": "abstention",
+        "items": 4,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 679,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "invoice-18",
+        "family": "revision",
+        "items": 4,
+        "required_sources": [
+          "invoice-18-rev2"
+        ],
+        "required_values": [
+          "cedar-3118"
+        ],
+        "sources_found": [
+          "invoice-18-rev2"
+        ],
+        "tokens_estimated": 674,
+        "truncated": true,
+        "values_found": [
+          "cedar-3118"
+        ]
+      },
+      {
+        "case": "release-19",
+        "family": "supersession",
+        "items": 4,
+        "required_sources": [
+          "release-19-beta"
+        ],
+        "required_values": [
+          "cedar-3119"
+        ],
+        "sources_found": [
+          "release-19-beta"
+        ],
+        "tokens_estimated": 701,
+        "truncated": true,
+        "values_found": [
+          "cedar-3119"
+        ]
+      },
+      {
+        "case": "release-20",
+        "family": "as_of",
+        "items": 4,
+        "required_sources": [
+          "release-20-alpha"
+        ],
+        "required_values": [
+          "opal-3120"
+        ],
+        "sources_found": [
+          "release-20-alpha"
+        ],
+        "tokens_estimated": 698,
+        "truncated": true,
+        "values_found": [
+          "opal-3120"
+        ]
+      },
+      {
+        "case": "release-21",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "release-21-handoff",
+          "release-21-registry"
+        ],
+        "required_values": [
+          "finch-3121"
+        ],
+        "sources_found": [
+          "release-21-handoff",
+          "release-21-registry"
+        ],
+        "tokens_estimated": 699,
+        "truncated": true,
+        "values_found": [
+          "finch-3121"
+        ]
+      },
+      {
+        "case": "release-22",
+        "family": "conflict",
+        "items": 4,
+        "required_sources": [
+          "release-22-east",
+          "release-22-west"
+        ],
+        "required_values": [
+          "opal-3122",
+          "cedar-3122"
+        ],
+        "sources_found": [
+          "release-22-east",
+          "release-22-west"
+        ],
+        "tokens_estimated": 690,
+        "truncated": true,
+        "values_found": [
+          "cedar-3122",
+          "opal-3122"
+        ]
+      },
+      {
+        "case": "release-23",
+        "family": "abstention",
+        "items": 4,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 679,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "release-24",
+        "family": "revision",
+        "items": 4,
+        "required_sources": [
+          "release-24-rev2"
+        ],
+        "required_values": [
+          "cedar-3124"
+        ],
+        "sources_found": [
+          "release-24-rev2"
+        ],
+        "tokens_estimated": 674,
+        "truncated": true,
+        "values_found": [
+          "cedar-3124"
+        ]
+      }
+    ],
+    "token_budget": 768
+  },
+  {
+    "all_required_sources": 10,
+    "all_required_values": 10,
+    "answerable": 10,
+    "estimated_tokens_total": 8282,
+    "k": 8,
+    "rows": [
+      {
+        "case": "invoice-13",
+        "family": "supersession",
+        "items": 4,
+        "required_sources": [
+          "invoice-13-beta"
+        ],
+        "required_values": [
+          "cedar-3113"
+        ],
+        "sources_found": [
+          "invoice-13-beta"
+        ],
+        "tokens_estimated": 701,
+        "truncated": true,
+        "values_found": [
+          "cedar-3113"
+        ]
+      },
+      {
+        "case": "invoice-14",
+        "family": "as_of",
+        "items": 4,
+        "required_sources": [
+          "invoice-14-alpha"
+        ],
+        "required_values": [
+          "opal-3114"
+        ],
+        "sources_found": [
+          "invoice-14-alpha"
+        ],
+        "tokens_estimated": 698,
+        "truncated": true,
+        "values_found": [
+          "opal-3114"
+        ]
+      },
+      {
+        "case": "invoice-15",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "invoice-15-handoff",
+          "invoice-15-registry"
+        ],
+        "required_values": [
+          "finch-3115"
+        ],
+        "sources_found": [
+          "invoice-15-handoff",
+          "invoice-15-registry"
+        ],
+        "tokens_estimated": 699,
+        "truncated": true,
+        "values_found": [
+          "finch-3115"
+        ]
+      },
+      {
+        "case": "invoice-16",
+        "family": "conflict",
+        "items": 4,
+        "required_sources": [
+          "invoice-16-east",
+          "invoice-16-west"
+        ],
+        "required_values": [
+          "opal-3116",
+          "cedar-3116"
+        ],
+        "sources_found": [
+          "invoice-16-east",
+          "invoice-16-west"
+        ],
+        "tokens_estimated": 690,
+        "truncated": true,
+        "values_found": [
+          "cedar-3116",
+          "opal-3116"
+        ]
+      },
+      {
+        "case": "invoice-17",
+        "family": "abstention",
+        "items": 4,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 679,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "invoice-18",
+        "family": "revision",
+        "items": 4,
+        "required_sources": [
+          "invoice-18-rev2"
+        ],
+        "required_values": [
+          "cedar-3118"
+        ],
+        "sources_found": [
+          "invoice-18-rev2"
+        ],
+        "tokens_estimated": 674,
+        "truncated": true,
+        "values_found": [
+          "cedar-3118"
+        ]
+      },
+      {
+        "case": "release-19",
+        "family": "supersession",
+        "items": 4,
+        "required_sources": [
+          "release-19-beta"
+        ],
+        "required_values": [
+          "cedar-3119"
+        ],
+        "sources_found": [
+          "release-19-beta"
+        ],
+        "tokens_estimated": 701,
+        "truncated": true,
+        "values_found": [
+          "cedar-3119"
+        ]
+      },
+      {
+        "case": "release-20",
+        "family": "as_of",
+        "items": 4,
+        "required_sources": [
+          "release-20-alpha"
+        ],
+        "required_values": [
+          "opal-3120"
+        ],
+        "sources_found": [
+          "release-20-alpha"
+        ],
+        "tokens_estimated": 698,
+        "truncated": true,
+        "values_found": [
+          "opal-3120"
+        ]
+      },
+      {
+        "case": "release-21",
+        "family": "two_source",
+        "items": 4,
+        "required_sources": [
+          "release-21-handoff",
+          "release-21-registry"
+        ],
+        "required_values": [
+          "finch-3121"
+        ],
+        "sources_found": [
+          "release-21-handoff",
+          "release-21-registry"
+        ],
+        "tokens_estimated": 699,
+        "truncated": true,
+        "values_found": [
+          "finch-3121"
+        ]
+      },
+      {
+        "case": "release-22",
+        "family": "conflict",
+        "items": 4,
+        "required_sources": [
+          "release-22-east",
+          "release-22-west"
+        ],
+        "required_values": [
+          "opal-3122",
+          "cedar-3122"
+        ],
+        "sources_found": [
+          "release-22-east",
+          "release-22-west"
+        ],
+        "tokens_estimated": 690,
+        "truncated": true,
+        "values_found": [
+          "cedar-3122",
+          "opal-3122"
+        ]
+      },
+      {
+        "case": "release-23",
+        "family": "abstention",
+        "items": 4,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 679,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "release-24",
+        "family": "revision",
+        "items": 4,
+        "required_sources": [
+          "release-24-rev2"
+        ],
+        "required_values": [
+          "cedar-3124"
+        ],
+        "sources_found": [
+          "release-24-rev2"
+        ],
+        "tokens_estimated": 674,
+        "truncated": true,
+        "values_found": [
+          "cedar-3124"
+        ]
+      }
+    ],
+    "token_budget": 768
+  },
+  {
+    "all_required_sources": 10,
+    "all_required_values": 10,
+    "answerable": 10,
+    "estimated_tokens_total": 15094,
+    "k": 8,
+    "rows": [
+      {
+        "case": "invoice-13",
+        "family": "supersession",
+        "items": 8,
+        "required_sources": [
+          "invoice-13-beta"
+        ],
+        "required_values": [
+          "cedar-3113"
+        ],
+        "sources_found": [
+          "invoice-13-beta"
+        ],
+        "tokens_estimated": 1277,
+        "truncated": true,
+        "values_found": [
+          "cedar-3113"
+        ]
+      },
+      {
+        "case": "invoice-14",
+        "family": "as_of",
+        "items": 8,
+        "required_sources": [
+          "invoice-14-alpha"
+        ],
+        "required_values": [
+          "opal-3114"
+        ],
+        "sources_found": [
+          "invoice-14-alpha"
+        ],
+        "tokens_estimated": 1276,
+        "truncated": true,
+        "values_found": [
+          "opal-3114"
+        ]
+      },
+      {
+        "case": "invoice-15",
+        "family": "two_source",
+        "items": 8,
+        "required_sources": [
+          "invoice-15-handoff",
+          "invoice-15-registry"
+        ],
+        "required_values": [
+          "finch-3115"
+        ],
+        "sources_found": [
+          "invoice-15-handoff",
+          "invoice-15-registry"
+        ],
+        "tokens_estimated": 1283,
+        "truncated": true,
+        "values_found": [
+          "finch-3115"
+        ]
+      },
+      {
+        "case": "invoice-16",
+        "family": "conflict",
+        "items": 8,
+        "required_sources": [
+          "invoice-16-east",
+          "invoice-16-west"
+        ],
+        "required_values": [
+          "opal-3116",
+          "cedar-3116"
+        ],
+        "sources_found": [
+          "invoice-16-east",
+          "invoice-16-west"
+        ],
+        "tokens_estimated": 1256,
+        "truncated": true,
+        "values_found": [
+          "cedar-3116",
+          "opal-3116"
+        ]
+      },
+      {
+        "case": "invoice-17",
+        "family": "abstention",
+        "items": 8,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 1227,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "invoice-18",
+        "family": "revision",
+        "items": 8,
+        "required_sources": [
+          "invoice-18-rev2"
+        ],
+        "required_values": [
+          "cedar-3118"
+        ],
+        "sources_found": [
+          "invoice-18-rev2"
+        ],
+        "tokens_estimated": 1228,
+        "truncated": true,
+        "values_found": [
+          "cedar-3118"
+        ]
+      },
+      {
+        "case": "release-19",
+        "family": "supersession",
+        "items": 8,
+        "required_sources": [
+          "release-19-beta"
+        ],
+        "required_values": [
+          "cedar-3119"
+        ],
+        "sources_found": [
+          "release-19-beta"
+        ],
+        "tokens_estimated": 1277,
+        "truncated": true,
+        "values_found": [
+          "cedar-3119"
+        ]
+      },
+      {
+        "case": "release-20",
+        "family": "as_of",
+        "items": 8,
+        "required_sources": [
+          "release-20-alpha"
+        ],
+        "required_values": [
+          "opal-3120"
+        ],
+        "sources_found": [
+          "release-20-alpha"
+        ],
+        "tokens_estimated": 1276,
+        "truncated": true,
+        "values_found": [
+          "opal-3120"
+        ]
+      },
+      {
+        "case": "release-21",
+        "family": "two_source",
+        "items": 8,
+        "required_sources": [
+          "release-21-handoff",
+          "release-21-registry"
+        ],
+        "required_values": [
+          "finch-3121"
+        ],
+        "sources_found": [
+          "release-21-handoff",
+          "release-21-registry"
+        ],
+        "tokens_estimated": 1283,
+        "truncated": true,
+        "values_found": [
+          "finch-3121"
+        ]
+      },
+      {
+        "case": "release-22",
+        "family": "conflict",
+        "items": 8,
+        "required_sources": [
+          "release-22-east",
+          "release-22-west"
+        ],
+        "required_values": [
+          "opal-3122",
+          "cedar-3122"
+        ],
+        "sources_found": [
+          "release-22-east",
+          "release-22-west"
+        ],
+        "tokens_estimated": 1256,
+        "truncated": true,
+        "values_found": [
+          "cedar-3122",
+          "opal-3122"
+        ]
+      },
+      {
+        "case": "release-23",
+        "family": "abstention",
+        "items": 8,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 1227,
+        "truncated": true,
+        "values_found": []
+      },
+      {
+        "case": "release-24",
+        "family": "revision",
+        "items": 8,
+        "required_sources": [
+          "release-24-rev2"
+        ],
+        "required_values": [
+          "cedar-3124"
+        ],
+        "sources_found": [
+          "release-24-rev2"
+        ],
+        "tokens_estimated": 1228,
+        "truncated": true,
+        "values_found": [
+          "cedar-3124"
+        ]
+      }
+    ],
+    "token_budget": 1536
+  },
+  {
+    "all_required_sources": 10,
+    "all_required_values": 10,
+    "answerable": 10,
+    "estimated_tokens_total": 21670,
+    "k": 12,
+    "rows": [
+      {
+        "case": "invoice-13",
+        "family": "supersession",
+        "items": 12,
+        "required_sources": [
+          "invoice-13-beta"
+        ],
+        "required_values": [
+          "cedar-3113"
+        ],
+        "sources_found": [
+          "invoice-13-beta"
+        ],
+        "tokens_estimated": 1869,
+        "truncated": false,
+        "values_found": [
+          "cedar-3113"
+        ]
+      },
+      {
+        "case": "invoice-14",
+        "family": "as_of",
+        "items": 12,
+        "required_sources": [
+          "invoice-14-alpha"
+        ],
+        "required_values": [
+          "opal-3114"
+        ],
+        "sources_found": [
+          "invoice-14-alpha"
+        ],
+        "tokens_estimated": 1872,
+        "truncated": false,
+        "values_found": [
+          "opal-3114"
+        ]
+      },
+      {
+        "case": "invoice-15",
+        "family": "two_source",
+        "items": 11,
+        "required_sources": [
+          "invoice-15-handoff",
+          "invoice-15-registry"
+        ],
+        "required_values": [
+          "finch-3115"
+        ],
+        "sources_found": [
+          "invoice-15-handoff",
+          "invoice-15-registry"
+        ],
+        "tokens_estimated": 1727,
+        "truncated": false,
+        "values_found": [
+          "finch-3115"
+        ]
+      },
+      {
+        "case": "invoice-16",
+        "family": "conflict",
+        "items": 12,
+        "required_sources": [
+          "invoice-16-east",
+          "invoice-16-west"
+        ],
+        "required_values": [
+          "opal-3116",
+          "cedar-3116"
+        ],
+        "sources_found": [
+          "invoice-16-east",
+          "invoice-16-west"
+        ],
+        "tokens_estimated": 1828,
+        "truncated": false,
+        "values_found": [
+          "cedar-3116",
+          "opal-3116"
+        ]
+      },
+      {
+        "case": "invoice-17",
+        "family": "abstention",
+        "items": 12,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 1763,
+        "truncated": false,
+        "values_found": []
+      },
+      {
+        "case": "invoice-18",
+        "family": "revision",
+        "items": 12,
+        "required_sources": [
+          "invoice-18-rev2"
+        ],
+        "required_values": [
+          "cedar-3118"
+        ],
+        "sources_found": [
+          "invoice-18-rev2"
+        ],
+        "tokens_estimated": 1776,
+        "truncated": false,
+        "values_found": [
+          "cedar-3118"
+        ]
+      },
+      {
+        "case": "release-19",
+        "family": "supersession",
+        "items": 12,
+        "required_sources": [
+          "release-19-beta"
+        ],
+        "required_values": [
+          "cedar-3119"
+        ],
+        "sources_found": [
+          "release-19-beta"
+        ],
+        "tokens_estimated": 1869,
+        "truncated": false,
+        "values_found": [
+          "cedar-3119"
+        ]
+      },
+      {
+        "case": "release-20",
+        "family": "as_of",
+        "items": 12,
+        "required_sources": [
+          "release-20-alpha"
+        ],
+        "required_values": [
+          "opal-3120"
+        ],
+        "sources_found": [
+          "release-20-alpha"
+        ],
+        "tokens_estimated": 1872,
+        "truncated": false,
+        "values_found": [
+          "opal-3120"
+        ]
+      },
+      {
+        "case": "release-21",
+        "family": "two_source",
+        "items": 11,
+        "required_sources": [
+          "release-21-handoff",
+          "release-21-registry"
+        ],
+        "required_values": [
+          "finch-3121"
+        ],
+        "sources_found": [
+          "release-21-handoff",
+          "release-21-registry"
+        ],
+        "tokens_estimated": 1727,
+        "truncated": false,
+        "values_found": [
+          "finch-3121"
+        ]
+      },
+      {
+        "case": "release-22",
+        "family": "conflict",
+        "items": 12,
+        "required_sources": [
+          "release-22-east",
+          "release-22-west"
+        ],
+        "required_values": [
+          "opal-3122",
+          "cedar-3122"
+        ],
+        "sources_found": [
+          "release-22-east",
+          "release-22-west"
+        ],
+        "tokens_estimated": 1828,
+        "truncated": false,
+        "values_found": [
+          "cedar-3122",
+          "opal-3122"
+        ]
+      },
+      {
+        "case": "release-23",
+        "family": "abstention",
+        "items": 12,
+        "required_sources": [],
+        "required_values": [],
+        "sources_found": [],
+        "tokens_estimated": 1763,
+        "truncated": false,
+        "values_found": []
+      },
+      {
+        "case": "release-24",
+        "family": "revision",
+        "items": 12,
+        "required_sources": [
+          "release-24-rev2"
+        ],
+        "required_values": [
+          "cedar-3124"
+        ],
+        "sources_found": [
+          "release-24-rev2"
+        ],
+        "tokens_estimated": 1776,
+        "truncated": false,
+        "values_found": [
+          "cedar-3124"
+        ]
+      }
+    ],
+    "token_budget": 3072
+  }
+]

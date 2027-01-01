@@ -65,18 +65,21 @@ else
   gate "ontology bench (real binary)" env AIKOQL_BIN=target/debug/aikoql bash scripts/check-ontology-bench.sh
 fi
 
-# Optional: the Studio browser e2e (a real Chrome clicks every control; with CSP
-# script-src 'self' a missed handler silently does nothing, which no unit test
-# sees). Skipped, with the reason, when there is no Chrome / playwright-core.
+# Optional: the Studio Next browser e2e exercises real sign-in and appearance
+# controls. It skips when Chrome or playwright-core is unavailable.
 # Never part of CI. Exit 77 from the harness = skipped.
-if [ -f tests/e2e/studio/run.js ]; then
+if [ -f tests/e2e/studio/run-next.js ]; then
   echo "=== studio e2e"
-  cargo build -q -p aikoql
-  node tests/e2e/studio/run.js
-  rc=$?
-  if [ "$rc" = 0 ]; then echo "--- ok: studio e2e"
-  elif [ "$rc" = 77 ]; then skipped+=("studio e2e (no browser / binary / playwright-core — see its message)")
-  else failed+=("studio e2e"); echo "--- FAILED: studio e2e"; fi
+  if cargo build -q -p aikoql; then
+    node tests/e2e/studio/run-next.js
+    rc=$?
+    if [ "$rc" = 0 ]; then echo "--- ok: studio e2e"
+    elif [ "$rc" = 77 ]; then skipped+=("studio e2e (no browser / binary / playwright-core — see its message)")
+    else failed+=("studio e2e"); echo "--- FAILED: studio e2e"; fi
+  else
+    failed+=("studio browser build")
+    echo "--- FAILED: studio browser build"
+  fi
 fi
 
 skip "Windows, Docker, connector, k8s, coverage, perf jobs" "CI only"

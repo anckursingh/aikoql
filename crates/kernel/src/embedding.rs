@@ -33,3 +33,83 @@ pub trait EmbeddingProvider: Send + Sync {
         String::new()
     }
 }
+
+use std::collections::VecDeque;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+const RECALL_CACHE_CAPACITY: usize = 64;
+const RECALL_CACHE_TTL: Duration = Duration::from_secs(30);
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct RecallEmbeddingKey {
+    pub tenant: Option<String>,
+    pub subject: String,
+    pub run: String,
+    pub model: String,
+    pub query: [u8; 32],
+}
+
+struct RecallEmbedding {
+    key: RecallEmbeddingKey,
+    expires: Instant,
+    vector: Vec<f32>,
+}
+
+#[derive(Default)]
+pub(crate) struct RecallEmbeddingCache(Mutex<VecDeque<RecallEmbedding>>);
+
+impl RecallEmbeddingCache {
+    pub(crate) fn get(&self, key: &RecallEmbeddingKey) -> Option<Vec<f32>> {
+        let now = Instant::now();
+        let mut entries = self.0.lock().ok()?;
+        entries.retain(|entry| entry.expires > now);
+        let index = entries.iter().position(|entry| &entry.key == key)?;
+        let hit = entries.remove(index)?;
+        let vector = hit.vector.clone();
+        entries.push_back(hit);
+        Some(vector)
+    }
+
+    pub(crate) fn insert(&self, key: RecallEmbeddingKey, vector: &[f32]) {
+        if vector.is_empty() || vector.len() > 4096 || vector.iter().any(|v| !v.is_finite()) {
+            return;
+        }
+        let Ok(mut entries) = self.0.lock() else {
+            return;
+        };
+        let now = Instant::now();
+        entries.retain(|entry| entry.expires > now && entry.key != key);
+        if entries.len() == RECALL_CACHE_CAPACITY {
+            entries.pop_front();
+        }
+        entries.push_back(RecallEmbedding {
+            key,
+            expires: now + RECALL_CACHE_TTL,
+            vector: vector.to_vec(),
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recall_cache_drops_expired_entries_and_does_not_keep_invalid_vectors() {
+        let key = || RecallEmbeddingKey {
+            tenant: None,
+            subject: "alice".into(),
+            run: "one".into(),
+            model: "test".into(),
+            query: [42; 32],
+        };
+        let cache = RecallEmbeddingCache::default();
+        cache.insert(key(), &[f32::NAN]);
+        assert!(cache.get(&key()).is_none());
+        cache.insert(key(), &[1.0]);
+        assert_eq!(cache.get(&key()), Some(vec![1.0]));
+        cache.0.lock().unwrap()[0].expires = Instant::now();
+        assert!(cache.get(&key()).is_none());
+    }
+}
