@@ -1023,3 +1023,45 @@ fn restore_refuses_a_replacement_for_the_original_empty_directory() {
     assert!(std::fs::read_dir(&target).unwrap().next().is_none());
     assert!(moved.is_dir());
 }
+
+#[test]
+fn restore_rejects_a_damaged_segment_block_with_a_valid_snapshot_checksum() {
+    for version in [1, 2] {
+        let root = dir("restore-damaged-segment-block");
+        let source = Db::open(Config::new(root.join("source"))).unwrap();
+        let value = b"find me in the damaged segment";
+        source.put(b"ordinary", value).unwrap();
+        if version == 2 {
+            source.put(b"mt/observed", b"posting").unwrap();
+        }
+        source.flush().unwrap();
+
+        let snapshot = root.join("snapshot");
+        let info = source.snapshot_to(&snapshot).unwrap();
+        let marker_path = marker_path(&snapshot, info.generation);
+        let mut marker = SnapshotMarker::read(&marker_path).unwrap();
+        assert_eq!(marker.format_version, version);
+        let segment = marker
+            .files
+            .iter_mut()
+            .find(|f| f.name.starts_with("SEGMENT-"))
+            .unwrap();
+        let segment_path = snapshot.join(&segment.name);
+        let mut bytes = std::fs::read(&segment_path).unwrap();
+        let offset = bytes.windows(value.len()).position(|w| w == value).unwrap();
+        bytes[offset] ^= 1;
+        segment.checksum = checksum8(&bytes);
+        std::fs::write(segment_path, &bytes).unwrap();
+        std::fs::write(marker_path, marker.encode()).unwrap();
+
+        let target = root.join("restored");
+        assert!(
+            matches!(
+                restore_from(&snapshot, target.clone()),
+                Err(FormatError::Corrupt(_))
+            ),
+            "restore accepted damage in format v{version}"
+        );
+        assert!(!target.exists());
+    }
+}
