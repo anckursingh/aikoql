@@ -168,3 +168,4 @@ miss only, not design detail.
 | 2027-01-01 | #135 (strict architecture review) | Fresh image publication removed an empty destination after checking its identity | Exclusive destination reservation | Item 4 and existing/late destination regressions |
 | 2027-01-01 | #135 (strict architecture review) | Reopening a published image could initialize a missing database or accept a replacement | Published image identity | Item 4 and post-publication reopen matrix |
 | 2027-01-01 | #135 (CI) | New snapshot restore paths reduced measured coverage below the existing floor | Coverage of restore failure paths | Existing floor gate and corrupt source and publication regressions |
+| 2027-01-01 | #135 (round 2) | Restore could return a writable WAL handle after its pathname was replaced | Durable file handoff | Item 4 and post-verification WAL replacement plus restart regression |

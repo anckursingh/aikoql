@@ -167,6 +167,9 @@ Answer each item for the change, with the test that pins the answer:
    When publication returns an open handle, pause before reopening and move or replace
    the published directory. The operation must refuse a changed image and must not
    initialize a missing directory, root, lock, or WAL during that reopen.
+   After validating a writable file handle, verify that its durable pathname still
+   names that handle before returning it. Test a byte-identical pathname replacement
+   after handle verification and a successful write that survives reopening.
    A live restore needs a server-wide admission barrier and a cold rebuild of every store-derived
    runtime component, including encryption keys, authorization, indexes, jobs and ID generation.
    Until that exists, REST/MCP restore must refuse before any row swap; verify the offline CLI path.

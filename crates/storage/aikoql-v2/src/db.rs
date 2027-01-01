@@ -549,6 +549,14 @@ impl PreparedRestore {
                 "published restore directory changed".into(),
             ));
         }
+        let wal_path = dir.join(WAL_FILE);
+        let wal_metadata = std::fs::symlink_metadata(&wal_path)
+            .map_err(|e| FormatError::Io(format!("inspect WAL {}: {e}", wal_path.display())))?;
+        if !wal_metadata.is_file() || FileIdentity::read(&wal_path)? != self.wal {
+            return Err(FormatError::Invalid(
+                "published restore WAL path changed".into(),
+            ));
+        }
         Ok(())
     }
 }

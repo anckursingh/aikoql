@@ -913,7 +913,7 @@ fn restore_park_path(root: &Path, stage: &str) -> PathBuf {
                 return path;
             }
         }
-        assert!(Instant::now() < deadline, "restore never reached WAL copy");
+        assert!(Instant::now() < deadline, "restore never reached {stage}");
         std::thread::sleep(Duration::from_millis(20));
     }
 }

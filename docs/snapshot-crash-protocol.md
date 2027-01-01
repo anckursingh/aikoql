@@ -107,6 +107,8 @@ It can leave a private staging directory beside it. Reopening checks the
 published directory and lock identities and verifies the files against
 the staged CURRENT and snapshot checksums. The returned database uses the
 state recovered in staging and the verified WAL and segment handles.
+Before returning, it checks that the active WAL pathname still identifies
+the verified writable handle.
 Reopening performs no startup repairs. A failure syncing the parent or
 reopening leaves the published files in place. A database opener can
 acquire the published image once it is visible.
