@@ -84,6 +84,7 @@ metal = ["embedding-candle", "aikoql-semantic/metal"]
 libc = "0.2.189"
 
 [dev-dependencies]
+jsonschema = { version = "=0.63.0", default-features = false }
 # Live-connector certification (MVP-QA-001 Suite D/E): tests seed/update rows
 # through the same drivers the providers use, then assert via the kernel crate
 # directly (aikoql is a binary crate — no lib API to read state back).

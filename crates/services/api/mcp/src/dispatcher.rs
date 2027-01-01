@@ -470,12 +470,8 @@ pub(crate) fn handle_message(
             let groups_before = session.tool_groups.len();
             let started = std::time::Instant::now();
             let result = span.in_scope(|| {
-                let result = call_tool(k, &name, &args, db_path.as_ref(), session, admin, txns);
-                if toon && id.is_some() {
-                    result.map(crate::toon_output::render)
-                } else {
-                    result
-                }
+                execute_tool(k, &name, &args, db_path.as_ref(), session, admin, txns)
+                    .map(|result| result.into_mcp(&name, toon && id.is_some()))
             });
             // AG-50: one row per tool call on the scrape — calls, errors, latency.
             crate::observability::record_tool_call(&name, result.is_err(), started.elapsed());

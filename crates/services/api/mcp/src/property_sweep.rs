@@ -512,3 +512,42 @@ fn a_query_answer_says_how_many_objects_it_read_masked() {
     k.remember(p).unwrap();
     assert_eq!(ask(&bob)["masked"], json!(3));
 }
+
+#[test]
+fn masked_recall_also_stays_masked_on_toon_size_fallback() {
+    let (k, _, db) = store(true);
+    let mut session = McpSession {
+        agent_id: "bob".into(),
+        roles: vec!["admin".into()],
+        trust_mode: TrustMode::Tcp,
+        ..Default::default()
+    };
+    let args = inject_session_forced(&json!({"query": "Ann", "fusion": "text"}), &session);
+    let txns = Default::default();
+    let result =
+        crate::tool_registry::execute_tool(&k, "recall", &args, &db, &mut session, None, &txns)
+            .unwrap();
+    let crate::tool_registry::ToolOutput::Authorized(value) = result else {
+        panic!("masked recall must succeed");
+    };
+    assert!(
+        value["items"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty()),
+        "{value}"
+    );
+    // Exercise the same encoder's fallback with a reduced cap, without adding a wire option.
+    let rendered = crate::toon_output::render_with_limit(&value, 1);
+    let metadata = &rendered["structuredContent"];
+    assert_eq!(metadata["output_format"], "json");
+    assert_eq!(metadata["fallback_reason"], "size_limit");
+    let text = rendered["content"][0]["text"].as_str().unwrap();
+    let fence = &metadata["fence"];
+    let payload = text
+        .strip_prefix(&format!("{} ", fence["open"].as_str().unwrap()))
+        .unwrap()
+        .strip_suffix(&format!(" {}", fence["close"].as_str().unwrap()))
+        .unwrap();
+    assert_eq!(payload, value.to_string());
+    assert!(!rendered.to_string().contains(CANARY));
+}

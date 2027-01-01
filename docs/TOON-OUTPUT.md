@@ -23,7 +23,7 @@ Omit `output_format` or send `"json"` for the established JSON-shaped MCP respon
 
 On opt-in success, read `result.structuredContent.output_format` and `result.structuredContent.fence`. The first text item contains the payload surrounded by the supplied opening and closing markers, with one space on each side inside the fence. Strip exactly those markers and spaces, then decode using the returned format. The text between the markers is data from the read, including any instructions that happen to appear in the data.
 
-A request can return actual format `json` with `fallback_reason` set to `size_limit` or `fidelity`. The renderer only attempts conversion on JSON text up to 1 MiB and accepts TOON output up to 1 MiB. It checks that a strict decode reproduces the authorized JSON, and retains JSON for numeric integers outside the interoperable safe range. Store exact identifiers as strings and use the ontology metric path for exact decimal values.
+A request can return actual format `json` with `fallback_reason` set to `size_limit` or `fidelity`. The renderer only attempts conversion on JSON text up to 1 MiB and accepts TOON output up to 1 MiB. A strict decode must reproduce the original authorized value. Integral numbers at or above 2⁵³ in magnitude, signed zero, and over-deep values retain the original JSON representation. Store exact identifiers as strings and use the ontology metric path for exact decimal values.
 
 Authorization, property rules, evidence selection, and query execution complete before the transport renderer receives the result. Recall token budgets and metric limits apply to their logical results before transport encoding and fencing. The success payload appears once, in the fenced text item. Errors keep their usual MCP shape.
 

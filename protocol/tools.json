@@ -3,7 +3,7 @@
  "api_major": 1,
  "minimum_server_version": "0.5.2",
  "server_version": "0.5.2",
- "digest": "sha256:427e914fcbe53f2cc6d53dfb90239525333e3c3d7c56877712e87b507ccc4396",
+ "digest": "sha256:2cd0a14456d2ac456138e2ebee0211c75185f7ba9c2d6d8bff0522b349c0d845",
  "tools": [
   {
    "name": "abi_version",
@@ -107,7 +107,7 @@
   },
   {
    "name": "aikoql",
-   "description": "Query knowledge with provenance (MATCH, WHERE, SIMILAR TO, TRAVERSE, AS_OF, BETWEEN, HISTORICAL, EPISTEMIC, RETURN). Write with UPDATE, DELETE, or CREATE Vacancy title == \"Analyst\".",
+   "description": "Query knowledge with provenance or write objects. Query: MATCH Person RETURN *. Write: CREATE Vacancy title == \"Analyst\".",
    "inputSchema": {
     "properties": {
      "explain": {
@@ -232,7 +232,6 @@
       "type": "array"
      },
      "subject": {
-      "description": "calling principal (default: mcp-agent)",
       "type": "string"
      }
     },
@@ -280,7 +279,6 @@
       "type": "object"
      },
      "subject": {
-      "description": "calling principal (default: mcp-agent)",
       "type": "string"
      },
      "type_name": {
@@ -375,7 +373,6 @@
       "type": "array"
      },
      "subject": {
-      "description": "calling principal (default: mcp-agent)",
       "type": "string"
      }
     },
@@ -534,11 +531,9 @@
       "type": "integer"
      },
      "subject": {
-      "description": "calling principal (default: mcp-agent)",
       "type": "string"
      },
      "task": {
-      "description": "32-char hex KOID",
       "type": "string"
      }
     },
@@ -650,7 +645,6 @@
       "type": "string"
      },
      "claim": {
-      "description": "32-char hex KOID",
       "type": "string"
      },
      "counter_type": {
@@ -672,7 +666,6 @@
       "type": "object"
      },
      "subject": {
-      "description": "calling principal (default: mcp-agent)",
       "type": "string"
      }
     },
@@ -991,7 +984,6 @@
       "type": "array"
      },
      "subject": {
-      "description": "calling principal (default: mcp-agent)",
       "type": "string"
      },
      "type_name": {
@@ -1399,7 +1391,6 @@
       "type": "string"
      },
      "subject": {
-      "description": "calling principal (default: mcp-agent)",
       "type": "string"
      },
      "threshold": {
@@ -1440,7 +1431,6 @@
       ]
      },
      "subject": {
-      "description": "calling principal (default: mcp-agent)",
       "type": "string"
      },
      "text": {
@@ -1477,7 +1467,6 @@
       ]
      },
      "subject": {
-      "description": "calling principal (default: mcp-agent)",
       "type": "string"
      },
      "text": {
@@ -1544,11 +1533,9 @@
    "inputSchema": {
     "properties": {
      "koid": {
-      "description": "32-char hex KOID",
       "type": "string"
      },
      "subject": {
-      "description": "calling principal (default: mcp-agent)",
       "type": "string"
      },
      "to": {
@@ -1619,7 +1606,6 @@
    "inputSchema": {
     "properties": {
      "koid": {
-      "description": "32-char hex KOID",
       "type": "string"
      },
      "output_format": {
@@ -1629,7 +1615,6 @@
       ]
      },
      "subject": {
-      "description": "calling principal (default: mcp-agent)",
       "type": "string"
      },
      "version": {
@@ -1776,7 +1761,6 @@
       ]
      },
      "subject": {
-      "description": "calling principal (default: mcp-agent)",
       "type": "string"
      },
      "task": {
@@ -1848,7 +1832,6 @@
       "type": "string"
      },
      "subject": {
-      "description": "calling principal (default: mcp-agent)",
       "type": "string"
      },
      "text": {
@@ -1898,7 +1881,6 @@
    "inputSchema": {
     "properties": {
      "koid": {
-      "description": "32-char hex KOID",
       "type": "string"
      },
      "mode": {
@@ -1909,7 +1891,6 @@
       "type": "string"
      },
      "subject": {
-      "description": "calling principal (default: mcp-agent)",
       "type": "string"
      }
     },
@@ -1925,7 +1906,6 @@
    "inputSchema": {
     "properties": {
      "koid": {
-      "description": "32-char hex KOID",
       "type": "string"
      },
      "output_format": {
@@ -1935,7 +1915,6 @@
       ]
      },
      "subject": {
-      "description": "calling principal (default: mcp-agent)",
       "type": "string"
      },
      "version": {
@@ -1965,7 +1944,6 @@
       ]
      },
      "subject": {
-      "description": "calling principal (default: mcp-agent)",
       "type": "string"
      }
     },
@@ -2073,11 +2051,9 @@
       "type": "string"
      },
      "subject": {
-      "description": "calling principal (default: mcp-agent)",
       "type": "string"
      },
      "task": {
-      "description": "32-char hex KOID",
       "type": "string"
      },
      "to": {
@@ -2246,7 +2222,6 @@
       "type": "array"
      },
      "koid": {
-      "description": "32-char hex KOID",
       "type": "string"
      },
      "note": {
@@ -2256,7 +2231,6 @@
       "type": "string"
      },
      "subject": {
-      "description": "calling principal (default: mcp-agent)",
       "type": "string"
      }
     },
@@ -2433,7 +2407,6 @@
       "type": "boolean"
      },
      "subject": {
-      "description": "calling principal (default: mcp-agent)",
       "type": "string"
      },
      "target_tenant": {
@@ -2646,7 +2619,6 @@
       "type": "string"
      },
      "subject": {
-      "description": "calling principal (default: mcp-agent)",
       "type": "string"
      },
      "type_name": {
@@ -2930,7 +2902,6 @@
       "type": "object"
      },
      "subject": {
-      "description": "calling principal (default: mcp-agent)",
       "type": "string"
      },
      "type_name": {
@@ -3320,11 +3291,9 @@
    "inputSchema": {
     "properties": {
      "koid": {
-      "description": "32-char hex KOID",
       "type": "string"
      },
      "subject": {
-      "description": "calling principal (default: mcp-agent)",
       "type": "string"
      }
     },
@@ -3340,7 +3309,6 @@
    "inputSchema": {
     "properties": {
      "koid": {
-      "description": "32-char hex KOID",
       "type": "string"
      },
      "output_format": {
@@ -3350,7 +3318,6 @@
       ]
      },
      "subject": {
-      "description": "calling principal (default: mcp-agent)",
       "type": "string"
      }
     },
@@ -3490,7 +3457,6 @@
       "type": "array"
      },
      "subject": {
-      "description": "calling principal (default: mcp-agent)",
       "type": "string"
      },
      "trust": {
@@ -3654,7 +3620,6 @@
       "type": "array"
      },
      "subject": {
-      "description": "calling principal (default: mcp-agent)",
       "type": "string"
      },
      "ttl_seconds": {
@@ -3810,18 +3775,15 @@
    "inputSchema": {
     "properties": {
      "from": {
-      "description": "32-char hex KOID",
       "type": "string"
      },
      "rel_type": {
       "type": "string"
      },
      "subject": {
-      "description": "calling principal (default: mcp-agent)",
       "type": "string"
      },
      "to": {
-      "description": "32-char hex KOID",
       "type": "string"
      }
     },
@@ -3867,11 +3829,9 @@
    "inputSchema": {
     "properties": {
      "subject": {
-      "description": "calling principal (default: mcp-agent)",
       "type": "string"
      },
      "task": {
-      "description": "32-char hex KOID",
       "type": "string"
      }
     },
@@ -3900,7 +3860,6 @@
       "type": "string"
      },
      "koid": {
-      "description": "32-char hex KOID",
       "type": "string"
      },
      "note": {
@@ -3920,7 +3879,6 @@
          "type": "string"
         },
         "target": {
-         "description": "32-char hex KOID",
          "type": "string"
         }
        },
@@ -3940,7 +3898,6 @@
       "type": "object"
      },
      "subject": {
-      "description": "calling principal (default: mcp-agent)",
       "type": "string"
      },
      "tags": {
@@ -4036,7 +3993,6 @@
       "type": "array"
      },
      "subject": {
-      "description": "calling principal (default: mcp-agent)",
       "type": "string"
      }
     },
@@ -4062,7 +4018,6 @@
       "type": "string"
      },
      "koid": {
-      "description": "32-char hex KOID",
       "type": "string"
      },
      "rationale": {
@@ -4077,7 +4032,6 @@
       "type": "integer"
      },
      "subject": {
-      "description": "calling principal (default: mcp-agent)",
       "type": "string"
      }
     },
@@ -4095,14 +4049,12 @@
    "inputSchema": {
     "properties": {
      "koid": {
-      "description": "32-char hex KOID",
       "type": "string"
      },
      "rationale": {
       "type": "string"
      },
      "subject": {
-      "description": "calling principal (default: mcp-agent)",
       "type": "string"
      }
     },
@@ -4262,7 +4214,6 @@
       "type": "string"
      },
      "subject": {
-      "description": "calling principal (default: mcp-agent)",
       "type": "string"
      },
      "text": {
@@ -4616,7 +4567,6 @@
       "type": "string"
      },
      "koid": {
-      "description": "32-char hex KOID",
       "type": "string"
      },
      "properties": {
@@ -4635,7 +4585,6 @@
          "type": "string"
         },
         "target": {
-         "description": "32-char hex KOID",
          "type": "string"
         }
        },
@@ -4644,7 +4593,6 @@
       "type": "array"
      },
      "subject": {
-      "description": "calling principal (default: mcp-agent)",
       "type": "string"
      }
     },
@@ -4723,7 +4671,6 @@
       "type": "string"
      },
      "subject": {
-      "description": "calling principal (default: mcp-agent)",
       "type": "string"
      }
     },
@@ -4759,7 +4706,6 @@
       "type": "string"
      },
      "old": {
-      "description": "32-char hex KOID",
       "type": "string"
      },
      "properties": {
@@ -4773,7 +4719,6 @@
       "type": "boolean"
      },
      "subject": {
-      "description": "calling principal (default: mcp-agent)",
       "type": "string"
      },
      "superseded_by": {
@@ -4798,7 +4743,6 @@
    "inputSchema": {
     "properties": {
      "koid": {
-      "description": "32-char hex KOID",
       "type": "string"
      },
      "output_format": {
@@ -4808,7 +4752,6 @@
       ]
      },
      "subject": {
-      "description": "calling principal (default: mcp-agent)",
       "type": "string"
      }
     },
@@ -4856,7 +4799,6 @@
       "type": "integer"
      },
      "koid": {
-      "description": "32-char hex KOID",
       "type": "string"
      },
      "output_format": {
@@ -4869,7 +4811,6 @@
       "type": "string"
      },
      "subject": {
-      "description": "calling principal (default: mcp-agent)",
       "type": "string"
      }
     },
@@ -5001,11 +4942,9 @@
       "type": "string"
      },
      "koid": {
-      "description": "32-char hex KOID",
       "type": "string"
      },
      "subject": {
-      "description": "calling principal (default: mcp-agent)",
       "type": "string"
      }
     },
@@ -5049,14 +4988,12 @@
       "type": "array"
      },
      "koid": {
-      "description": "32-char hex KOID",
       "type": "string"
      },
      "note": {
       "type": "string"
      },
      "subject": {
-      "description": "calling principal (default: mcp-agent)",
       "type": "string"
      }
     },
@@ -5100,7 +5037,6 @@
       ]
      },
      "subject": {
-      "description": "calling principal (default: mcp-agent)",
       "type": "string"
      }
     },
