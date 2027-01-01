@@ -1226,3 +1226,49 @@ fn restore_rejects_missing_or_misnamed_snapshot_files_before_publication() {
         assert!(!target.exists(), "{case}");
     }
 }
+
+#[test]
+fn restore_reopen_rejects_an_unrelated_segment_with_matching_metadata() {
+    let root = dir("restore-reopen-segment");
+    let snapshot = root.join("snapshot");
+    let other = root.join("other");
+    let mut name = None;
+    for (path, value) in [(root.join("source"), b"value"), (other.clone(), b"WRONG")] {
+        let db = Db::open(Config::new(path)).unwrap();
+        db.put(b"ordinary", value).unwrap();
+        db.put(b"mt/observed", b"posting").unwrap();
+        db.flush().unwrap();
+        if name.is_none() {
+            let info = db.snapshot_to(&snapshot).unwrap();
+            let marker = SnapshotMarker::read(&marker_path(&snapshot, info.generation)).unwrap();
+            name = Some(
+                marker
+                    .files
+                    .into_iter()
+                    .find(|f| f.name.starts_with("SEGMENT-"))
+                    .unwrap()
+                    .name,
+            );
+        }
+    }
+
+    let target = root.join("restored");
+    let mut child = spawn_child(
+        "restore_publication_child",
+        &target,
+        &snapshot,
+        "after_restore_publish",
+    );
+    let marker = restore_park_path(&root, "after_restore_publish");
+    let name = name.unwrap();
+    let path = target.join(&name);
+    let unrelated = std::fs::read(other.join(&name)).unwrap();
+    let published = std::fs::read(&path).unwrap();
+    assert_eq!(unrelated.len(), published.len());
+    assert_ne!(unrelated, published);
+    std::fs::write(&path, &unrelated).unwrap();
+    std::fs::remove_file(marker).unwrap();
+
+    assert_eq!(child.wait().unwrap().code(), Some(42));
+    assert_eq!(std::fs::read(path).unwrap(), unrelated);
+}

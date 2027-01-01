@@ -293,8 +293,27 @@ fn write_current(dst: &Path, current: &Current) -> Result<(u64, [u8; 8]), Format
 /// the largest snapshot file in memory (PR6-R2-011). Same primitive as
 /// `copy_hashed`, without the destination.
 fn hash_streamed(path: &Path) -> Result<(u64, [u8; 8]), FormatError> {
-    let mut input = File::open(path)
+    let input = File::open(path)
         .map_err(|e| FormatError::Io(format!("open {} for restore: {e}", path.display())))?;
+    hash_reader(input, path)
+}
+
+pub(crate) fn verify_open_snapshot_file(
+    path: &Path,
+    input: &mut File,
+    expected: &SnapshotFile,
+) -> Result<(), FormatError> {
+    let checked = input.take(expected.size.saturating_add(1));
+    if hash_reader(checked, path)? != (expected.size, expected.checksum) {
+        return Err(FormatError::Corrupt(format!(
+            "published restore file {} failed integrity",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+fn hash_reader(mut input: impl Read, path: &Path) -> Result<(u64, [u8; 8]), FormatError> {
     let mut buf = vec![0u8; 64 * 1024];
     let mut hasher = Sha256::new();
     let mut size = 0u64;
@@ -770,13 +789,8 @@ pub fn restore_from(src: &Path, target: PathBuf) -> Result<Db, FormatError> {
         ));
     }
     let mut config = Config::new(staged.to_path_buf());
-    config.compact_background = false;
     config.cache_bytes = 0;
-    let expected = {
-        let db = Db::open(config)?;
-        db.verify_segment_data_blocks()?;
-        db.restore_identity()?
-    };
+    let prepared = Db::prepare_restore(&config)?;
     if std::fs::metadata(staged.join(WAL_FILE)).map_err(io)?.len() != wal_size {
         return Err(FormatError::Corrupt(
             "snapshot WAL contains an invalid tail".into(),
@@ -799,7 +813,7 @@ pub fn restore_from(src: &Path, target: PathBuf) -> Result<Db, FormatError> {
         }
     }
     crash_park("AIKOQL_V2_SNAP_PARK", &parent, "after_restore_publish");
-    Db::open_restored(destination, &expected)
+    Db::open_restored(destination, prepared, &marker.files)
 }
 
 #[cfg(any(

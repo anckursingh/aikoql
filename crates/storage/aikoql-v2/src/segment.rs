@@ -872,6 +872,15 @@ impl SegmentReader {
     ) -> Result<Self, FormatError> {
         let file = File::open(path)
             .map_err(|e| FormatError::Io(format!("open segment {}: {e}", path.display())))?;
+        Self::open_file(path, file, cache, stats)
+    }
+
+    pub(crate) fn open_file(
+        path: &Path,
+        file: File,
+        cache: Option<std::sync::Arc<BlockCache>>,
+        stats: Option<std::sync::Arc<Stats>>,
+    ) -> Result<Self, FormatError> {
         let file_len = file
             .metadata()
             .map_err(|e| FormatError::Io(format!("segment metadata {}: {e}", path.display())))?

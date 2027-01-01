@@ -103,8 +103,10 @@ choose a new path inside it. The published directory uses the staging
 directory's permissions, including owner-only access on Unix.
 
 Interruption before publication leaves the destination absent or unchanged.
-It can leave a private staging directory beside it. Reopening requires the
-published directory, lock, and WAL identities, plus the validated CURRENT
-and sequence. It performs no startup repairs. A failure syncing the parent
-or reopening leaves the published files in place. A database opener can
+It can leave a private staging directory beside it. Reopening checks the
+published directory and lock identities and verifies the files against
+the staged CURRENT and snapshot checksums. The returned database uses the
+state recovered in staging and the verified WAL and segment handles.
+Reopening performs no startup repairs. A failure syncing the parent or
+reopening leaves the published files in place. A database opener can
 acquire the published image once it is visible.
