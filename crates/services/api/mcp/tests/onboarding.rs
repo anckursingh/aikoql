@@ -45,7 +45,14 @@ fn antigravity_adds_only_aikoql_and_preserves_a_conflicting_configuration() {
     let prior =
         json!({"mcpServers":{"other":{"command":"node","args":["server.js"]}},"custom":true});
     std::fs::write(&path, prior.to_string()).unwrap();
-    let args = ["connect", "antigravity", "--config", path.to_str().unwrap()];
+    let args = [
+        "connect",
+        "antigravity",
+        "--config",
+        path.to_str().unwrap(),
+        "--endpoint",
+        "https://project.example.test/mcp",
+    ];
     result(run(dir.path(), &args));
     let before = std::fs::read(&path).unwrap();
     let after: Value = serde_json::from_slice(&before).unwrap();
@@ -53,13 +60,13 @@ fn antigravity_adds_only_aikoql_and_preserves_a_conflicting_configuration() {
     assert_eq!(after["custom"], true);
     assert_eq!(
         after["mcpServers"]["aikoql"]["serverUrl"],
-        "https://mcp.aikoql.com/mcp"
+        "https://project.example.test/mcp"
     );
     result(run(dir.path(), &args));
     assert_eq!(std::fs::read(&path).unwrap(), before);
 
-    let mut conflicting = args.to_vec();
-    conflicting.extend(["--endpoint", "https://example.test/mcp"]);
+    let mut conflicting = args;
+    conflicting[5] = "https://example.test/mcp";
     assert!(!run(dir.path(), &conflicting).status.success());
     assert_eq!(std::fs::read(&path).unwrap(), before);
 
@@ -151,11 +158,84 @@ fn concurrent_antigravity_writer_refuses_to_change_locked_config() {
         .unwrap();
     lock.lock().unwrap();
     std::fs::write(&path, r#"{ "mcpServers": {} }"#).unwrap();
-    let args = ["connect", "antigravity", "--config", path.to_str().unwrap()];
+    let args = [
+        "connect",
+        "antigravity",
+        "--config",
+        path.to_str().unwrap(),
+        "--endpoint",
+        "https://project.example.test/mcp",
+    ];
     let output = run(dir.path(), &args);
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("lock client configuration"));
     assert_eq!(std::fs::read(&path).unwrap(), br#"{ "mcpServers": {} }"#);
     drop(lock);
     assert_eq!(result(run(dir.path(), &args))["state"], "added");
+}
+
+#[test]
+fn cloud_memory_uses_an_explicit_project_endpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let pending = result(run(dir.path(), &["init", "--workstream", "release"]));
+    assert!(pending["endpoint"].is_null());
+    let wrong = run(
+        dir.path(),
+        &["init", "--endpoint", "https://mcp.aikoql.com/mcp"],
+    );
+    assert!(!wrong.status.success());
+    assert!(String::from_utf8_lossy(&wrong.stderr).contains("read-only"));
+    let endpoint = "https://project.example.test/mcp";
+    let bound = result(run(dir.path(), &["init", "--endpoint", endpoint]));
+    assert_eq!(bound["workstream"], "release");
+    assert_eq!(bound["endpoint"], endpoint);
+    let doctor = run(dir.path(), &["connect", "codex"]);
+    assert!(!doctor.status.success());
+    assert!(String::from_utf8_lossy(&doctor.stderr).contains("Quick Connect"));
+}
+
+#[test]
+fn antigravity_configures_a_project_token_only_in_the_native_user_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    let command = |extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_aikoql"))
+            .current_dir(dir.path())
+            .env("HOME", dir.path())
+            .env("USERPROFILE", dir.path())
+            .env("AIKOQL_MCP_TOKEN", "test-project-token-not-a-secret")
+            .args([
+                "connect",
+                "antigravity",
+                "--endpoint",
+                "https://project.example.test/mcp",
+                "--token-env",
+                "AIKOQL_MCP_TOKEN",
+            ])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let failed = command(&["--config", "repo-mcp.json"]);
+    assert!(!failed.status.success());
+    assert!(!dir.path().join("repo-mcp.json").exists());
+    let output = command(&[]);
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("test-project-token-not-a-secret"));
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("test-project-token-not-a-secret"));
+    let configured = result(output);
+    let path = dir.path().join(".gemini/config/mcp_config.json");
+    let config: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(configured["token_env"], "AIKOQL_MCP_TOKEN");
+    assert_eq!(
+        config["mcpServers"]["aikoql"]["headers"]["Authorization"],
+        "Bearer test-project-token-not-a-secret"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = || std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(), 0o600);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(result(command(&[]))["state"], "configured");
+        assert_eq!(mode(), 0o600);
+    }
 }

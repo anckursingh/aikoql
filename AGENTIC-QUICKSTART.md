@@ -49,16 +49,16 @@ they are no longer readable.
 
 ## Set up Aikoql Cloud in a repository
 
-From the repository root, initialize the memory binding and connect your client.
+In your Cloud project's Quick Connect panel, copy the project MCP URL and obtain a project agent token with memory permissions. Put the token in `AIKOQL_MCP_TOKEN` through your local secret manager or shell environment and use the exact project URL below.
 
 ```bash
-aikoql init
-aikoql connect codex         # also claude-code or antigravity
+aikoql init --endpoint https://your-project.cloud.aikoql.com/mcp
+aikoql connect codex --endpoint https://your-project.cloud.aikoql.com/mcp --token-env AIKOQL_MCP_TOKEN
 ```
 
-The binding is `.aikoql/memory.json`. It stores the public MCP endpoint and the repository's workstream label. To share the same label across checkouts, commit the binding or agree on an explicit `aikoql memory init --repository . --workstream team-repository`. A workstream filters recall. Your authenticated Cloud project, role, and memory scope determine access.
+You can use `claude-code` or `antigravity` in place of `codex`. Launch Codex or Claude Code with that environment variable present. For Antigravity, `--token-env` imports the value into the native per-user MCP configuration. Keep that file private. The shared marketplace connector at `mcp.aikoql.com` offers read-only query and schema tools. Use the project endpoint for agent memory.
 
-The connection command configures the public endpoint `https://mcp.aikoql.com/mcp` and prints the client's OAuth step. Codex uses `codex mcp login aikoql`. Claude Code and Antigravity authenticate from their MCP interface. If the name is already in use for another server, choose `--name aikoql-cloud`. For Antigravity, use `--config PATH` if the app shows a different MCP configuration path. The command keeps OAuth credentials in the client.
+The binding is `.aikoql/memory.json`. It stores the project MCP endpoint and the repository's workstream label. Commit the binding file if teammates should use the same label, or agree on an explicit `aikoql memory init --repository . --workstream team-repository`. A workstream filters recall. Your authenticated Cloud project, role, and memory scope determine access. Use `--name aikoql-cloud` if another MCP server already uses the name `aikoql`.
 
 ### Verify memory in a fresh session
 
@@ -67,10 +67,10 @@ The connection command configures the public endpoint `https://mcp.aikoql.com/mc
 3. Start a fresh client session. Ask it to recall the decision using the same workstream and to return the supporting KOID. Check it matches the write.
 4. For a cross-client check, repeat step 3 from a second connected client with the same authorized project and principal.
 
-For a separate authenticated endpoint check, provide a project credential through `AIKOQL_MCP_BEARER_TOKEN` and opt in to its exact destination with `--endpoint`. Append `--query TEXT --expect-koid KOID` to verify existing evidence in the repository workstream and time the retrieval.
+For a separate authenticated endpoint check, select the project credential with `--token-env` and opt in to its exact destination with `--endpoint`. Append `--query TEXT --expect-koid KOID` to verify existing evidence in the repository workstream and time the retrieval.
 
 ```bash
-aikoql memory doctor --client codex --endpoint https://mcp.aikoql.com/mcp
+aikoql memory doctor --client codex --endpoint https://your-project.cloud.aikoql.com/mcp --token-env AIKOQL_MCP_TOKEN
 aikoql memory doctor --local
 aikoql memory evaluate
 ```

@@ -11,15 +11,15 @@ use crate::{json, J};
 mod client;
 mod smoke;
 
-const CLOUD_MCP: &str = "https://mcp.aikoql.com/mcp";
 const GUIDANCE: &str = "aikoql init [--repository PATH] [--endpoint URL] [--workstream NAME]
-aikoql connect codex|claude-code|antigravity [--endpoint URL] [--name NAME] [--config FILE]
+aikoql connect codex|claude-code|antigravity --endpoint URL [--token-env NAME] [--name NAME] [--config FILE]
 aikoql memory init [--repository PATH] [--endpoint URL] [--workstream NAME]
-aikoql memory doctor [--repository PATH] [--endpoint URL] [--client CLIENT] [--name NAME] [--config FILE] [--query TEXT --expect-koid KOID]
+aikoql memory doctor [--repository PATH] [--endpoint URL] [--token-env NAME] [--client CLIENT] [--name NAME] [--config FILE] [--query TEXT --expect-koid KOID]
 aikoql memory doctor --local
 aikoql memory evaluate
 
-Client OAuth uses the client's login flow. Doctor accepts AIKOQL_MCP_BEARER_TOKEN only with an explicit --endpoint.
+Use the memory-enabled project URL from Cloud Quick Connect. Use --token-env for project credentials.
+Antigravity stores the selected token in its private user config. Codex and Claude Code keep only an environment reference.
 --config sets the Antigravity MCP config path. Evaluate uses an offline, disposable local database.";
 
 type Options<'a> = BTreeMap<&'a str, &'a str>;
@@ -35,7 +35,7 @@ pub(super) fn run(command: &str, args: &[String]) -> Result<J, String> {
             &["--repository", "--endpoint", "--workstream"],
         )?),
         ("connect", [client, tail @ ..]) => {
-            let options = options(tail, &["--endpoint", "--name", "--config"])?;
+            let options = options(tail, &["--endpoint", "--name", "--config", "--token-env"])?;
             client::connect(client, &options)
         }
         ("memory", [operation, tail @ ..]) => match (operation.as_str(), tail) {
@@ -54,6 +54,7 @@ pub(super) fn run(command: &str, args: &[String]) -> Result<J, String> {
                     "--config",
                     "--query",
                     "--expect-koid",
+                    "--token-env",
                 ],
             )?),
             ("evaluate", []) => smoke::run(),
@@ -85,7 +86,7 @@ fn options<'a>(args: &'a [String], allowed: &[&str]) -> Result<Options<'a>, Stri
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Binding {
-    endpoint: String,
+    endpoint: Option<String>,
     workstream: String,
 }
 
@@ -116,7 +117,9 @@ fn load_binding(path: &Path) -> Result<Option<Binding>, String> {
     };
     let binding: Binding =
         serde_json::from_slice(&bytes).map_err(|_| "invalid .aikoql/memory.json")?;
-    crate::mcp_diagnostic::endpoint_url(&binding.endpoint)?;
+    if let Some(endpoint) = &binding.endpoint {
+        memory_endpoint(endpoint)?;
+    }
     workstream(&binding.workstream)?;
     Ok(Some(binding))
 }
@@ -131,21 +134,34 @@ fn initialize(options: &Options<'_>) -> Result<J, String> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(format!("cannot inspect .aikoql: {error}")),
     }
+    let _lock = client::lock_configuration(&path)?;
     let requested_endpoint = options
         .get("--endpoint")
-        .map(|url| crate::mcp_diagnostic::endpoint_url(url))
+        .map(|url| memory_endpoint(url))
         .transpose()?;
     let requested_scope = options
         .get("--workstream")
         .map(|name| workstream(name))
         .transpose()?;
-    let (binding, created) = if let Some(binding) = load_binding(&path)? {
-        if requested_endpoint
+    let (binding, created) = if let Some(mut binding) = load_binding(&path)? {
+        if binding
+            .endpoint
             .as_ref()
-            .is_some_and(|url| url.as_str() != binding.endpoint)
+            .zip(requested_endpoint.as_ref())
+            .is_some_and(|(saved, requested)| saved != requested.as_str())
             || requested_scope.is_some_and(|scope| scope != binding.workstream)
         {
             return Err("repository already has a different binding in .aikoql/memory.json".into());
+        }
+        if let (None, Some(endpoint)) = (&binding.endpoint, requested_endpoint) {
+            let previous = read_config(&path)?.ok_or("repository binding disappeared")?;
+            binding.endpoint = Some(endpoint.to_string());
+            write_config(
+                &path,
+                &serde_json::to_value(&binding).map_err(|_| "cannot encode workspace")?,
+                Some(&previous),
+                false,
+            )?;
         }
         (binding, false)
     } else {
@@ -177,16 +193,14 @@ fn initialize(options: &Options<'_>) -> Result<J, String> {
             }
         };
         let binding = Binding {
-            endpoint: requested_endpoint
-                .as_ref()
-                .map_or(CLOUD_MCP, url::Url::as_str)
-                .to_owned(),
+            endpoint: requested_endpoint.map(|endpoint| endpoint.to_string()),
             workstream: scope,
         };
         write_config(
             &path,
             &serde_json::to_value(&binding).map_err(|_| "cannot encode workspace")?,
             None,
+            false,
         )?;
         (binding, true)
     };
@@ -195,7 +209,10 @@ fn initialize(options: &Options<'_>) -> Result<J, String> {
         "binding": path,
         "endpoint": binding.endpoint,
         "workstream": binding.workstream,
-        "next": format!("Run aikoql connect CLIENT --endpoint {} for your coding client.", binding.endpoint)
+        "next": binding.endpoint.as_deref().map_or_else(
+            || "Run aikoql init --endpoint with the memory URL from Cloud Quick Connect.".to_owned(),
+            |endpoint| format!("Run aikoql connect CLIENT --endpoint {endpoint} for your coding client.")
+        )
     }))
 }
 
@@ -203,18 +220,25 @@ fn doctor(options: &Options<'_>) -> Result<J, String> {
     let root = repository(options)?;
     let binding = load_binding(&binding_path(&root))?;
     let explicit = options.get("--endpoint").copied();
-    let endpoint = explicit
-        .or_else(|| binding.as_ref().map(|b| b.endpoint.as_str()))
-        .unwrap_or(CLOUD_MCP);
-    let token = std::env::var("AIKOQL_MCP_BEARER_TOKEN")
-        .ok()
-        .filter(|value| !value.is_empty());
-    if token.is_some() && explicit.is_none() {
-        return Err(
-            "specify the trusted --endpoint explicitly when using AIKOQL_MCP_BEARER_TOKEN".into(),
-        );
+    let name = options
+        .get("--token-env")
+        .copied()
+        .unwrap_or("AIKOQL_MCP_BEARER_TOKEN");
+    let token = token_value(name)?;
+    if (token.is_some() || options.contains_key("--token-env")) && explicit.is_none() {
+        return Err("specify the trusted --endpoint explicitly when using a project token".into());
     }
-    let url = crate::mcp_diagnostic::endpoint_url(endpoint)?;
+    if options.contains_key("--token-env") && token.is_none() {
+        return Err("the selected project token environment variable is empty or unset".into());
+    }
+    let endpoint = explicit
+        .or_else(|| {
+            binding
+                .as_ref()
+                .and_then(|binding| binding.endpoint.as_deref())
+        })
+        .ok_or("use --endpoint with the memory URL from Cloud Quick Connect, or use --local")?;
+    let url = memory_endpoint(endpoint)?;
     let client = options
         .get("--client")
         .map(|name| client::configuration(name, url.as_str(), options, &root))
@@ -225,7 +249,7 @@ fn doctor(options: &Options<'_>) -> Result<J, String> {
         return Err("--name and --config require --client".into());
     }
     let scope = binding.as_ref().and_then(|binding| {
-        (binding.endpoint == url.as_str()).then_some(binding.workstream.as_str())
+        (binding.endpoint.as_deref() == Some(url.as_str())).then_some(binding.workstream.as_str())
     });
     if options.contains_key("--query") && explicit.is_none() {
         return Err(
@@ -266,7 +290,7 @@ fn doctor(options: &Options<'_>) -> Result<J, String> {
     let discovery = crate::mcp_diagnostic::memory_check(url.as_str(), token.as_deref(), evidence)
         .map_err(|error| {
             if error.starts_with("HTTP 401") {
-                return format!("{error}. Authorize the client through OAuth. For a direct check, supply a project token through AIKOQL_MCP_BEARER_TOKEN together with --endpoint.");
+                return format!("{error}. Authorize the client through OAuth. For a direct check, supply a project token through --token-env together with --endpoint.");
             }
             error
         })?;
@@ -293,6 +317,39 @@ fn doctor(options: &Options<'_>) -> Result<J, String> {
     }))
 }
 
+fn memory_endpoint(value: &str) -> Result<url::Url, String> {
+    let url = crate::mcp_diagnostic::endpoint_url(value)?;
+    if url.host_str() == Some("mcp.aikoql.com") {
+        return Err("the shared Cloud MCP connector is read-only; use your memory-enabled project URL from Cloud Quick Connect".into());
+    }
+    Ok(url)
+}
+
+fn token_env_name(name: &str) -> Result<&str, String> {
+    if name.is_empty()
+        || name.len() > 128
+        || !name.as_bytes()[0].is_ascii_uppercase()
+        || !name
+            .bytes()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_')
+    {
+        return Err("--token-env must be an uppercase environment variable name".into());
+    }
+    Ok(name)
+}
+
+fn token_value(name: &str) -> Result<Option<String>, String> {
+    token_env_name(name)?;
+    let value = std::env::var(name).ok().filter(|value| !value.is_empty());
+    if value
+        .as_ref()
+        .is_some_and(|value| !value.bytes().all(|c| c.is_ascii_graphic()))
+    {
+        return Err("project token contains invalid characters".into());
+    }
+    Ok(value)
+}
+
 fn read_config(path: &Path) -> Result<Option<Vec<u8>>, String> {
     const MAX_CONFIG: u64 = 1024 * 1024;
     match fs::symlink_metadata(path) {
@@ -313,7 +370,12 @@ fn read_config(path: &Path) -> Result<Option<Vec<u8>>, String> {
     Ok(Some(bytes))
 }
 
-fn write_config(path: &Path, value: &J, previous: Option<&[u8]>) -> Result<(), String> {
+fn write_config(
+    path: &Path,
+    value: &J,
+    previous: Option<&[u8]>,
+    private: bool,
+) -> Result<(), String> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -332,13 +394,15 @@ fn write_config(path: &Path, value: &J, previous: Option<&[u8]>) -> Result<(), S
         if read_config(path)?.as_deref() != Some(previous) {
             return Err("configuration changed while editing; retry".into());
         }
-        let mode = fs::symlink_metadata(path)
-            .map_err(|error| format!("cannot read configuration permissions: {error}"))?
-            .permissions();
-        temporary
-            .as_file()
-            .set_permissions(mode)
-            .map_err(|error| format!("cannot preserve configuration permissions: {error}"))?;
+        if !private {
+            let mode = fs::symlink_metadata(path)
+                .map_err(|error| format!("cannot read configuration permissions: {error}"))?
+                .permissions();
+            temporary
+                .as_file()
+                .set_permissions(mode)
+                .map_err(|error| format!("cannot preserve configuration permissions: {error}"))?;
+        }
         temporary
             .persist(path)
             .map_err(|error| format!("cannot replace configuration: {}", error.error))?;
