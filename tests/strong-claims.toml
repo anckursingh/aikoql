@@ -431,13 +431,13 @@ evidence = "pd001_tail_replica_decodes_bounded"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/snapshot.rs"
-line = 298
+line = 315
 text = "/// Validate the WAL (bounded memory) and copy the torn-safe prefix to"
 evidence = "sfm009_large_wal_snapshot_has_bounded_rss"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/snapshot.rs"
-line = 489
+line = 506
 text = "// — bounded memory, PR6-R3-003. The marker records that"
 evidence = "sfm009_large_wal_snapshot_has_bounded_rss"
 

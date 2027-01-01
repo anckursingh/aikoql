@@ -863,22 +863,22 @@ fn restore_publication_child() {
     }
 }
 
-fn wal_only_snapshot() -> (PathBuf, SnapshotInfo) {
-    let source = Db::open(Config::new(dir("restore-publication-source"))).unwrap();
+fn wal_only_snapshot(root: &Path) -> (PathBuf, SnapshotInfo) {
+    let source = Db::open(Config::new(root.join("source"))).unwrap();
     source.put(b"ordinary", b"value").unwrap();
     source.put(b"mt/observed", b"posting").unwrap();
-    let snapshot = dir("restore-publication-snapshot");
+    let snapshot = root.join("snapshot");
     let info = source.snapshot_to(&snapshot).unwrap();
     assert_eq!(info.last_seq, 2);
     (snapshot, info)
 }
 
-fn restore_park_path(root: &Path) -> PathBuf {
+fn restore_park_path(root: &Path, stage: &str) -> PathBuf {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         // Both the staged layout and the pre-fix direct-copy layout have a marker here.
         for entry in std::fs::read_dir(root).unwrap() {
-            let path = entry.unwrap().path().join("before_restore_wal");
+            let path = entry.unwrap().path().join(stage);
             if path.is_file() {
                 return path;
             }
@@ -890,8 +890,8 @@ fn restore_park_path(root: &Path) -> PathBuf {
 
 #[test]
 fn interrupted_wal_only_restore_leaves_no_database_at_the_destination() {
-    let (snapshot, info) = wal_only_snapshot();
     let root = dir("interrupted-restore");
+    let (snapshot, info) = wal_only_snapshot(&root);
     let target = root.join("restored");
     let mut child = spawn_child(
         "restore_publication_child",
@@ -899,7 +899,7 @@ fn interrupted_wal_only_restore_leaves_no_database_at_the_destination() {
         &snapshot,
         "before_restore_wal",
     );
-    let marker = restore_park_path(&root);
+    let marker = restore_park_path(&root, "before_restore_wal");
     child.kill().unwrap();
     assert!(!child.wait().unwrap().success());
     assert!(marker.parent().unwrap().join("CURRENT").exists());
@@ -928,8 +928,8 @@ fn interrupted_wal_only_restore_leaves_no_database_at_the_destination() {
 
 #[test]
 fn restore_refuses_to_replace_a_database_opened_during_the_copy() {
-    let (snapshot, _) = wal_only_snapshot();
     let root = dir("competing-restore");
+    let (snapshot, _) = wal_only_snapshot(&root);
     let target = root.join("restored");
     std::fs::create_dir(&target).unwrap();
     let mut child = spawn_child(
@@ -938,7 +938,7 @@ fn restore_refuses_to_replace_a_database_opened_during_the_copy() {
         &snapshot,
         "before_restore_wal",
     );
-    let marker = restore_park_path(&root);
+    let marker = restore_park_path(&root, "before_restore_wal");
     let contender = Db::open(Config::new(target.clone())).unwrap();
     contender.put(b"competitor", b"keep").unwrap();
     std::fs::remove_file(marker).unwrap();
@@ -950,4 +950,76 @@ fn restore_refuses_to_replace_a_database_opened_during_the_copy() {
         Some(b"keep".as_slice())
     );
     assert_eq!(db.get(b"ordinary").unwrap(), None);
+}
+
+#[test]
+fn restore_reserves_the_destination_without_replacing_a_late_empty_directory() {
+    let root = dir("restore-late-destination");
+    let (snapshot, _) = wal_only_snapshot(&root);
+    let target = root.join("restored");
+    std::fs::create_dir(&target).unwrap();
+    let mut child = spawn_child(
+        "restore_publication_child",
+        &target,
+        &snapshot,
+        "before_restore_publish",
+    );
+    let marker = restore_park_path(&root, "before_restore_publish");
+    assert!(!target.exists());
+    std::fs::create_dir(&target).unwrap();
+    std::fs::remove_file(marker).unwrap();
+    assert_eq!(child.wait().unwrap().code(), Some(42));
+    assert!(std::fs::read_dir(&target).unwrap().next().is_none());
+}
+
+#[test]
+fn restore_rejects_a_checksummed_wal_with_a_torn_tail() {
+    let root = dir("restore-torn-wal");
+    let (snapshot, info) = wal_only_snapshot(&root);
+    let wal_name = aikoql_storage_v2::db::WAL_FILE;
+    let wal_path = snapshot.join(wal_name);
+    let mut wal = std::fs::read(&wal_path).unwrap();
+    wal.extend_from_slice(b"AKWF");
+    std::fs::write(&wal_path, &wal).unwrap();
+
+    let marker_path = marker_path(&snapshot, info.generation);
+    let mut marker = SnapshotMarker::read(&marker_path).unwrap();
+    let entry = marker
+        .files
+        .iter_mut()
+        .find(|f| f.name == wal_name)
+        .unwrap();
+    entry.size = wal.len() as u64;
+    entry.checksum = checksum8(&wal);
+    std::fs::write(&marker_path, marker.encode()).unwrap();
+
+    let target = root.join("restored");
+    assert!(matches!(
+        restore_from(&snapshot, target.clone()),
+        Err(FormatError::Corrupt(_))
+    ));
+    assert!(!target.exists());
+}
+
+#[test]
+fn restore_refuses_a_replacement_for_the_original_empty_directory() {
+    let root = dir("restore-replaced-empty-destination");
+    let (snapshot, _) = wal_only_snapshot(&root);
+    let target = root.join("restored");
+    let moved = root.join("original-target");
+    std::fs::create_dir(&target).unwrap();
+    let mut child = spawn_child(
+        "restore_publication_child",
+        &target,
+        &snapshot,
+        "before_restore_wal",
+    );
+    let marker = restore_park_path(&root, "before_restore_wal");
+    std::fs::rename(&target, &moved).unwrap();
+    std::fs::create_dir(&target).unwrap();
+
+    std::fs::remove_file(marker).unwrap();
+    assert_eq!(child.wait().unwrap().code(), Some(42));
+    assert!(std::fs::read_dir(&target).unwrap().next().is_none());
+    assert!(moved.is_dir());
 }

@@ -523,6 +523,16 @@ fn replace_durable(tmp: &Path, path: &Path, dir: &Path) -> std::io::Result<()> {
 
 #[cfg(windows)]
 fn replace_durable(tmp: &Path, path: &Path, dir: &Path) -> std::io::Result<()> {
+    move_durable(tmp, path, dir, true)
+}
+
+#[cfg(windows)]
+pub(crate) fn move_durable(
+    tmp: &Path,
+    path: &Path,
+    dir: &Path,
+    replace: bool,
+) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{
         MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
@@ -538,15 +548,14 @@ fn replace_durable(tmp: &Path, path: &Path, dir: &Path) -> std::io::Result<()> {
     };
     let from = wide(tmp.file_name().unwrap());
     let to = wide(path.file_name().unwrap());
+    let flags = MOVEFILE_WRITE_THROUGH
+        | if replace {
+            MOVEFILE_REPLACE_EXISTING
+        } else {
+            0
+        };
     // SAFETY: both paths are NUL-terminated and live through the call.
-    if unsafe {
-        MoveFileExW(
-            from.as_ptr(),
-            to.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    } == 0
-    {
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), flags) } == 0 {
         return Err(std::io::Error::last_os_error());
     }
     Ok(())
