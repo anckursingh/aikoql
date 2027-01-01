@@ -4552,6 +4552,35 @@ fn explicit_toon_is_fenced_and_query_remains_read_only() {
         &json!({"key": "read-only", "revision": "r1"})
     )["checkpoint"]
         .is_null());
+    let legacy_write = client.call_raw(
+        "agent_memory",
+        &json!({"key": "read-only", "value": "blocked", "output_format": "toon"}),
+    );
+    assert_eq!(legacy_write["error"]["code"], -32602, "{legacy_write}");
+    client.call(
+        "agent_memory",
+        &json!({"key": "read-test", "revision": "r1", "expected_version": 0, "value": "available"}),
+    );
+    let read = client.call_raw(
+        "agent_memory",
+        &json!({"key": "read-test", "revision": "r1", "output_format": "toon"}),
+    );
+    assert_eq!(
+        read["result"]["structuredContent"]["output_format"], "toon",
+        "{read}"
+    );
+    assert!(read["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("available"));
+    let foreign = client.call_raw(
+        "aikoql",
+        &json!({"query": query, "output_format": "toon", "tenant": "foreign"}),
+    );
+    assert_eq!(
+        foreign["error"]["data"]["code"], "ACCESS_DENIED",
+        "{foreign}"
+    );
     let recall = client.call_raw(
         "recall",
         &json!({"query": "Ledger", "output_format": "toon"}),
