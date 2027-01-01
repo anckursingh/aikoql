@@ -816,6 +816,7 @@ fn r2_011_restore_peak_rss_is_file_size_independent() {
         }
         let d = dir("r2-011-live");
         let mut config = Config::new(d.clone());
+        config.memtable_bytes = 160 * 1024 * 1024;
         config.block_target = 160 * 1024 * 1024;
         let db = Db::open(config).unwrap();
         db.put(b"mt/observed", b"posting").unwrap();
@@ -827,6 +828,16 @@ fn r2_011_restore_peak_rss_is_file_size_independent() {
         db.flush().unwrap();
         let snap = dir("r2-011-snap");
         let info = db.snapshot_to(&snap).unwrap();
+        let marker = SnapshotMarker::read(&marker_path(&snap, info.generation)).unwrap();
+        assert_eq!(marker.format_version, 2);
+        assert_eq!(
+            marker
+                .files
+                .iter()
+                .filter(|file| file.name.starts_with("SEGMENT-"))
+                .count(),
+            1
+        );
         drop(db);
         let baseline = self_peak_over(std::process::id(), 2000);
         // Restore on a helper thread while this process samples its own
