@@ -3,13 +3,20 @@
  "api_major": 1,
  "minimum_server_version": "0.5.2",
  "server_version": "0.5.2",
- "digest": "sha256:2937346d0a2dfadca06a6f70ac041cdfb005c7bcd4b715b017001386f7f176ba",
+ "digest": "sha256:427e914fcbe53f2cc6d53dfb90239525333e3c3d7c56877712e87b507ccc4396",
  "tools": [
   {
    "name": "abi_version",
    "description": "Return ABI version and exportable audit chain for offline verification.",
    "inputSchema": {
-    "properties": {},
+    "properties": {
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     }
+    },
     "type": "object"
    }
   },
@@ -80,6 +87,12 @@
      "key": {
       "type": "string"
      },
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     },
      "revision": {
       "description": "Pin the checkpoint to a source revision; with key, selects checkpoint mode",
       "type": "string"
@@ -94,23 +107,29 @@
   },
   {
    "name": "aikoql",
-   "description": "Query or write knowledge. Supports MATCH, WHERE, SIMILAR TO, TRAVERSE, AS_OF, BETWEEN, HISTORICAL, EPISTEMIC, RETURN, CREATE, UPDATE, DELETE. Rows include provenance. CREATE <Type> <property> == <value>, e.g. CREATE Vacancy title == \"Analyst\".",
+   "description": "Query knowledge with provenance (MATCH, WHERE, SIMILAR TO, TRAVERSE, AS_OF, BETWEEN, HISTORICAL, EPISTEMIC, RETURN). Write with UPDATE, DELETE, or CREATE Vacancy title == \"Analyst\".",
    "inputSchema": {
     "properties": {
      "explain": {
-      "description": "Return the plan instead of running it: the operators, the ontology version and the mapping each plan reads",
+      "description": "Show operators, ontology version and mappings without running the plan.",
       "type": "boolean"
      },
      "mode": {
-      "description": "semantic (default): a query over an ontology class answers in the class's property names, each row naming its class and source; raw: each source's own column names",
+      "description": "semantic (default): class fields with source and class labels. raw: source fields.",
       "enum": [
        "semantic",
        "raw"
       ],
       "type": "string"
      },
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     },
      "params": {
-      "description": "Values for :name placeholders in the query; bound by the server as data (a string holding a double quote is refused)",
+      "description": "Data for :name placeholders. Strings containing double quotes are refused.",
       "type": "object"
      },
      "provenance": {
@@ -287,6 +306,12 @@
      "claim": {
       "type": "string"
      },
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     },
      "policy": {
       "properties": {
        "calibration": {
@@ -366,7 +391,14 @@
    "name": "audit_report",
    "description": "Generate a compliance audit report with full object inventory and audit chain hash.",
    "inputSchema": {
-    "properties": {},
+    "properties": {
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     }
+    },
     "type": "object"
    }
   },
@@ -397,7 +429,14 @@
    "name": "capability_manifest",
    "description": "Read-only agent manifest of the tool surface: the tool schemas and group catalogue, with no row data or secrets.",
    "inputSchema": {
-    "properties": {},
+    "properties": {
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     }
+    },
     "type": "object"
    }
   },
@@ -409,6 +448,12 @@
      "element": {
       "description": "The element's name or id",
       "type": "string"
+     },
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
      },
      "section": {
       "description": "classes, relationships, metrics, dimensions, terms, ...",
@@ -516,6 +561,12 @@
       "description": "The indexed project; optional when the server has exactly one",
       "type": "string"
      },
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     },
      "subject": {
       "type": "string"
      },
@@ -539,7 +590,14 @@
    "name": "compliance_report",
    "description": "Generate an encryption compliance report: policies, key inventory, audit events, compliance grade (A/C).",
    "inputSchema": {
-    "properties": {},
+    "properties": {
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     }
+    },
     "type": "object"
    }
   },
@@ -571,7 +629,14 @@
    "name": "constraint_diagnostics",
    "description": "Constraint engine diagnostics (MRFC-0060): the recent violation-event ring (constraint, message, severity, mode, timestamp, koid) plus evaluation counters (evaluated / skipped_disabled / skipped_unaffected).",
    "inputSchema": {
-    "properties": {},
+    "properties": {
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     }
+    },
     "type": "object"
    }
   },
@@ -947,6 +1012,12 @@
      "class": {
       "type": "string"
      },
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     },
      "tenant": {
       "type": "string"
      }
@@ -1102,7 +1173,14 @@
    "name": "document_list",
    "description": "List all ingested Document Knowledge Objects (MRFC-0050).",
    "inputSchema": {
-    "properties": {},
+    "properties": {
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     }
+    },
     "type": "object"
    }
   },
@@ -1134,6 +1212,12 @@
       "minimum": 0,
       "type": "integer"
      },
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     },
      "q": {
       "type": "string"
      },
@@ -1154,6 +1238,12 @@
     "properties": {
      "koid": {
       "type": "string"
+     },
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
      }
     },
     "required": [
@@ -1190,6 +1280,12 @@
      },
      "key": {
       "type": "string"
+     },
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
      },
      "tenant": {
       "type": "string"
@@ -1236,6 +1332,12 @@
       "maximum": 50,
       "minimum": 1,
       "type": "integer"
+     },
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
      },
      "tenant": {
       "type": "string"
@@ -1287,6 +1389,12 @@
      "max_results": {
       "type": "integer"
      },
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     },
      "property": {
       "type": "string"
      },
@@ -1325,6 +1433,12 @@
      "k": {
       "type": "integer"
      },
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     },
      "subject": {
       "description": "calling principal (default: mcp-agent)",
       "type": "string"
@@ -1355,6 +1469,12 @@
      },
      "k": {
       "type": "integer"
+     },
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
      },
      "subject": {
       "description": "calling principal (default: mcp-agent)",
@@ -1404,6 +1524,12 @@
      "framework": {
       "description": "Compliance framework label: gdpr or hipaa",
       "type": "string"
+     },
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
      }
     },
     "required": [
@@ -1496,6 +1622,12 @@
       "description": "32-char hex KOID",
       "type": "string"
      },
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     },
      "subject": {
       "description": "calling principal (default: mcp-agent)",
       "type": "string"
@@ -1522,6 +1654,12 @@
       "description": "Component name",
       "type": "string"
      },
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     },
      "subject": {
       "type": "string"
      }
@@ -1545,6 +1683,12 @@
       "description": "ADR name",
       "type": "string"
      },
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     },
      "subject": {
       "type": "string"
      }
@@ -1563,6 +1707,12 @@
     "properties": {
      "koid": {
       "type": "string"
+     },
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
      },
      "subject": {
       "type": "string"
@@ -1584,6 +1734,12 @@
      },
      "koid": {
       "type": "string"
+     },
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
      },
      "subject": {
       "type": "string"
@@ -1612,6 +1768,12 @@
        "evidence"
       ],
       "type": "string"
+     },
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
      },
      "subject": {
       "description": "calling principal (default: mcp-agent)",
@@ -1663,6 +1825,12 @@
       ],
       "type": "integer"
      },
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     },
      "rel_type": {
       "type": "string"
      },
@@ -1707,6 +1875,12 @@
     "properties": {
      "koid": {
       "type": "string"
+     },
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
      },
      "subject": {
       "type": "string"
@@ -1754,6 +1928,12 @@
       "description": "32-char hex KOID",
       "type": "string"
      },
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     },
      "subject": {
       "description": "calling principal (default: mcp-agent)",
       "type": "string"
@@ -1777,6 +1957,12 @@
      "key": {
       "description": "The idempotency key the object was remembered with",
       "type": "string"
+     },
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
      },
      "subject": {
       "description": "calling principal (default: mcp-agent)",
@@ -1911,7 +2097,14 @@
    "name": "health",
    "description": "Health check with readiness, journal seq, journal lag, object count, connection pool, uptime (MRFC-0040).",
    "inputSchema": {
-    "properties": {},
+    "properties": {
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     }
+    },
     "type": "object"
    }
   },
@@ -2004,6 +2197,12 @@
       ],
       "type": "string"
      },
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     },
      "question": {
       "maxLength": 8000,
       "minLength": 1,
@@ -2075,6 +2274,12 @@
     "properties": {
      "job_id": {
       "type": "integer"
+     },
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
      }
     },
     "required": [
@@ -2087,7 +2292,14 @@
    "name": "list_agents",
    "description": "List all deployed agent Knowledge Objects (MRFC-0030).",
    "inputSchema": {
-    "properties": {},
+    "properties": {
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     }
+    },
     "type": "object"
    }
   },
@@ -2095,7 +2307,14 @@
    "name": "list_backups",
    "description": "List available backups next to the database file.",
    "inputSchema": {
-    "properties": {},
+    "properties": {
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     }
+    },
     "type": "object"
    }
   },
@@ -2103,7 +2322,14 @@
    "name": "list_benchmarks",
    "description": "List all deployed benchmark Knowledge Objects (MRFC-0030).",
    "inputSchema": {
-    "properties": {},
+    "properties": {
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     }
+    },
     "type": "object"
    }
   },
@@ -2111,7 +2337,14 @@
    "name": "list_connectors",
    "description": "List all deployed connector Knowledge Objects (MRFC-0030).",
    "inputSchema": {
-    "properties": {},
+    "properties": {
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     }
+    },
     "type": "object"
    }
   },
@@ -2119,7 +2352,14 @@
    "name": "list_programs",
    "description": "List all deployed program Knowledge Objects.",
    "inputSchema": {
-    "properties": {},
+    "properties": {
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     }
+    },
     "type": "object"
    }
   },
@@ -2127,7 +2367,14 @@
    "name": "list_reports",
    "description": "List all deployed report Knowledge Objects (MRFC-0030).",
    "inputSchema": {
-    "properties": {},
+    "properties": {
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     }
+    },
     "type": "object"
    }
   },
@@ -2135,7 +2382,14 @@
    "name": "list_views",
    "description": "List all deployed view Knowledge Objects (MRFC-0030).",
    "inputSchema": {
-    "properties": {},
+    "properties": {
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     }
+    },
     "type": "object"
    }
   },
@@ -2212,12 +2466,18 @@
       "minimum": 0,
       "type": "number"
      },
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     },
      "query": {
       "description": "Search query — matched against memory names, descriptions, and body content",
       "type": "string"
      },
      "trust": {
-      "description": "Only items whose trust class equals this (user, system, tool_output, web, document, undeclared)",
+      "description": "Filter by trust class: user, system, tool_output, web, document, undeclared.",
       "type": "string"
      },
      "wait_for_freshness_ms": {
@@ -2263,7 +2523,7 @@
       "type": "string"
      },
      "trust": {
-      "description": "The trust class of this content's source: user/system (trusted, returned unfenced) or tool_output/web/document (returned fenced as data). Omit when you cannot vouch for the source — undeclared is treated as untrusted.",
+      "description": "Trust class: user/system are trusted. Tool output, web, document and undeclared content are fenced. Omit for an undeclared source.",
       "enum": [
        "user",
        "tool_output",
@@ -2477,6 +2737,12 @@
       "description": "A metric id or alias",
       "type": "string"
      },
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     },
      "tenant": {
       "description": "Tenant to ask in (stdio only); over the network the token's tenant applies, and naming another is refused",
       "type": "string"
@@ -2589,6 +2855,12 @@
       "description": "A metric id or alias",
       "type": "string"
      },
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     },
      "tenant": {
       "description": "Tenant to ask in (stdio only); over the network the token's tenant applies, and naming another is refused",
       "type": "string"
@@ -2628,7 +2900,14 @@
    "name": "metrics",
    "description": "Return database metrics: journal sequence, object counts, uptime.",
    "inputSchema": {
-    "properties": {},
+    "properties": {
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     }
+    },
     "type": "object"
    }
   },
@@ -2714,6 +2993,12 @@
    "description": "Read-only agent context for the scope's active ontology: version/freshness (koid, version, as_of), counts (classes, properties, relationships, mappings, terms, metrics, dimensions, rules, constraints, crosswalks), class names, relationship edges and source names. Never returns raw row values or secrets.",
    "inputSchema": {
     "properties": {
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     },
      "tenant": {
       "type": "string"
      }
@@ -2732,6 +3017,12 @@
      "from_version": {
       "minimum": 1,
       "type": "integer"
+     },
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
      },
      "tenant": {
       "type": "string"
@@ -2801,6 +3092,12 @@
       ],
       "type": "string"
      },
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     },
      "syntax": {
       "enum": [
        "json",
@@ -2837,6 +3134,12 @@
       "maximum": 1000,
       "minimum": 1,
       "type": "integer"
+     },
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
      },
      "tenant": {
       "type": "string"
@@ -2897,6 +3200,12 @@
    "description": "Read-only search across the active ontology: match a query against class names/descriptions, property names, relationship names, metric and dimension ids, term ids/labels and source names. Returns canonical names only, never stored row values or secrets.",
    "inputSchema": {
     "properties": {
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     },
      "query": {
       "type": "string"
      },
@@ -2935,7 +3244,14 @@
    "name": "program_cache_stats",
    "description": "Return ProgramCache hit stats (MRFC-0030).",
    "inputSchema": {
-    "properties": {},
+    "properties": {
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     }
+    },
     "type": "object"
    }
   },
@@ -3027,6 +3343,12 @@
       "description": "32-char hex KOID",
       "type": "string"
      },
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     },
      "subject": {
       "description": "calling principal (default: mcp-agent)",
       "type": "string"
@@ -3042,7 +3364,14 @@
    "name": "purge_status",
    "description": "AK-7: the newest legal erase, the newest one whose bytes are physically purged from this node's storage files, and whether a purge is still pending.",
    "inputSchema": {
-    "properties": {},
+    "properties": {
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     }
+    },
     "type": "object"
    }
   },
@@ -3051,6 +3380,12 @@
    "description": "Read-only compile of an AikoQL query against the active ontology: returns the explain plan (ontology version, class, source mappings, operators, joins, merge and warnings) without reading a row.",
    "inputSchema": {
     "properties": {
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     },
      "query": {
       "type": "string"
      },
@@ -3137,6 +3472,12 @@
       ],
       "type": "string"
      },
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     },
      "query": {
       "description": "Query",
       "type": "string"
@@ -3153,7 +3494,7 @@
       "type": "string"
      },
      "trust": {
-      "description": "Only items whose trust class equals this (user, system, tool_output, web, document, undeclared)",
+      "description": "Filter by trust class: user, system, tool_output, web, document, undeclared.",
       "type": "string"
      },
      "wait_for_freshness_ms": {
@@ -3500,6 +3841,12 @@
      "from": {
       "type": "string"
      },
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     },
      "tenant": {
       "type": "string"
      },
@@ -3603,7 +3950,7 @@
       "type": "array"
      },
      "trust": {
-      "description": "The trust class of this content's source: user/system (trusted, returned unfenced) or tool_output/web/document (returned fenced as data). Omit when you cannot vouch for the source — undeclared is treated as untrusted.",
+      "description": "Trust class: user/system are trusted. Tool output, web, document and undeclared content are fenced. Omit for an undeclared source.",
       "enum": [
        "user",
        "tool_output",
@@ -3902,6 +4249,12 @@
      "observed_from_ms": {
       "type": "integer"
      },
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     },
      "source_id": {
       "type": "string"
      },
@@ -3972,6 +4325,12 @@
    "description": "Read-only per-source schema drift preview against the active ontology. Reports removed/added containers and columns (with identity/link/assert impacts), type drift, outbound/inbound broken links, and uniqueness drift without mutating snapshots, proposals, or the ontology.",
    "inputSchema": {
     "properties": {
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     },
      "source": {
       "type": "string"
      },
@@ -4316,7 +4675,14 @@
    "name": "storage_stats",
    "description": "Design §22 storage admin: write-path, segment, and cache statistics from the storage engine (v2 only).",
    "inputSchema": {
-    "properties": {},
+    "properties": {
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     }
+    },
     "type": "object"
    }
   },
@@ -4435,6 +4801,12 @@
       "description": "32-char hex KOID",
       "type": "string"
      },
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     },
      "subject": {
       "description": "calling principal (default: mcp-agent)",
       "type": "string"
@@ -4453,6 +4825,12 @@
     "properties": {
      "koid": {
       "type": "string"
+     },
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
      },
      "requirement": {
       "description": "Requirement text or ID",
@@ -4480,6 +4858,12 @@
      "koid": {
       "description": "32-char hex KOID",
       "type": "string"
+     },
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
      },
      "rel_type": {
       "type": "string"
@@ -4595,6 +4979,12 @@
       "description": "A metric id whose lineage to return",
       "type": "string"
      },
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
+     },
      "tenant": {
       "type": "string"
      }
@@ -4702,6 +5092,12 @@
      },
      "observed_from_ms": {
       "type": "integer"
+     },
+     "output_format": {
+      "enum": [
+       "json",
+       "toon"
+      ]
      },
      "subject": {
       "description": "calling principal (default: mcp-agent)",

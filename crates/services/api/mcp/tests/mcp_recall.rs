@@ -249,11 +249,11 @@ fn r06_compact_recall_fits_two_late_facts_in_the_requested_workstream() {
         .find(|tool| tool["name"] == "recall")
         .expect("recall is advertised");
     assert_eq!(
-        advertised["outputSchema"]["required"],
+        advertised["outputSchema"]["anyOf"][0]["required"],
         json!(["items", "truncated"])
     );
     assert_eq!(
-        advertised["outputSchema"]["anyOf"][1]["required"],
+        advertised["outputSchema"]["anyOf"][0]["anyOf"][1]["required"],
         json!(["format"])
     );
     let seed = |m: &mut Mcp, scope: &str, body: String| {

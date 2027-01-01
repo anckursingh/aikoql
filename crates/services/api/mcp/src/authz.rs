@@ -15,7 +15,7 @@ fn is_read_only_role(role: &str) -> bool {
 /// AG-34 — what an `mcp:read` token may call: an allowlist, so a tool is a
 /// write until classified here (fail-closed). `aikoql` is checked further:
 /// only a MATCH statement reads.
-const READ_TOOLS: &[&str] = &[
+pub(crate) const READ_TOOLS: &[&str] = &[
     "abi_version",
     "aikoql",
     "audit_report",

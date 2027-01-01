@@ -64,6 +64,7 @@ mod studio;
 mod tls;
 mod tool_registry;
 mod tools;
+mod toon_output;
 mod transport;
 mod users;
 

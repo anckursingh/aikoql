@@ -119,6 +119,14 @@ fn s001_core_defs_carry_output_schema() {
         .get("outputSchema")
         .unwrap_or_else(|| panic!("recall has no outputSchema: {recall}"));
     assert_eq!(schema["type"], "object", "{recall}");
+    for tool in ["get", "recall"] {
+        let schema = def(&mut c, tool)["outputSchema"].clone();
+        assert_eq!(
+            schema["anyOf"][1]["required"],
+            json!(["output_format", "fence"])
+        );
+        assert!(schema["anyOf"][0]["required"].is_array());
+    }
     let backup = def(&mut c, "backup");
     assert!(
         backup.get("outputSchema").is_none(),

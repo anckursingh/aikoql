@@ -372,6 +372,10 @@ fn no_live_http_route_serves_a_value_a_rule_hides() {
         ("prove", json!({"koid": bea})),
         ("audit_report", json!({})),
         ("aikoql", json!({"query": "MATCH Person RETURN *"})),
+        (
+            "aikoql",
+            json!({"query": "MATCH Person RETURN *", "output_format": "toon"}),
+        ),
         ("recall", json!({"query": "Ann"})),
         ("find_similar", json!({"text": "Ann"})),
         ("traverse", json!({"koid": ann, "depth": 2})),
@@ -382,6 +386,7 @@ fn no_live_http_route_serves_a_value_a_rule_hides() {
     .into_iter()
     .enumerate()
     {
+        let toon = args["output_format"] == "toon";
         let params = json!({"name": tool, "arguments": args});
         let (st, _, out) = mcp(Some(&sid), i as u64 + 2, "tools/call", params);
         if carries_canary(&out) {
@@ -396,6 +401,25 @@ fn no_live_http_route_serves_a_value_a_rule_hides() {
             st == 200 && j["result"].is_object() && j["result"]["isError"] != json!(true),
             "MCP {tool} did not answer: {st} {out}"
         );
+        if toon {
+            assert_eq!(
+                j["result"]["structuredContent"]["output_format"], "toon",
+                "{out}"
+            );
+            let metadata = &j["result"]["structuredContent"]["fence"];
+            let text = j["result"]["content"][0]["text"].as_str().unwrap();
+            let text = text
+                .strip_prefix(metadata["open"].as_str().unwrap())
+                .unwrap()
+                .strip_suffix(metadata["close"].as_str().unwrap())
+                .unwrap()
+                .trim();
+            let decoded: J = toon_format::decode_strict(text).unwrap();
+            assert!(decoded["results"]
+                .as_array()
+                .is_some_and(|rows| !rows.is_empty()));
+            assert!(!carries_canary(&decoded.to_string()));
+        }
         if tool != "memory_search" {
             // memory_search reads agent memories, not these rows
             assert!(

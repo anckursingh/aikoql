@@ -100,7 +100,7 @@ pub(crate) fn output_schema(name: &str) -> Option<J> {
     if !CORE_TOOLS.contains(&name) {
         return None;
     }
-    Some(match name {
+    let json_schema = match name {
         "remember" => json!({"type": "object", "properties": {
             "koid": {"type": "string"}, "version": {"type": "integer"},
             "commit_ts": {"type": "integer"}, "state": {"type": "string"}
@@ -114,6 +114,15 @@ pub(crate) fn output_schema(name: &str) -> Option<J> {
         }, "required": ["items", "truncated"],
            "anyOf": [{"required": ["query"]}, {"required": ["format"]}]}),
         _ => json!({"type": "object"}),
+    };
+    // These output schemas require fields from legacy JSON. The TOON opt-in
+    // returns only transport metadata in structuredContent.
+    Some(if matches!(name, "get" | "recall") {
+        json!({"type": "object", "anyOf": [json_schema, {
+            "required": ["output_format", "fence"]
+        }]})
+    } else {
+        json_schema
     })
 }
 
@@ -202,8 +211,8 @@ pub(crate) fn tools_list() -> J {
     let koid = json!({"type": "string", "description": "32-char hex KOID"});
     // AG-33: the declared source of content. Untrusted classes come back
     // fenced (delimited, marked as data); absence reads as undeclared.
-    let trust_prop = json!({"type": "string", "enum": ["user", "tool_output", "web", "document", "system"], "description": "The trust class of this content's source: user/system (trusted, returned unfenced) or tool_output/web/document (returned fenced as data). Omit when you cannot vouch for the source — undeclared is treated as untrusted."});
-    let trust_filter = json!({"type": "string", "description": "Only items whose trust class equals this (user, system, tool_output, web, document, undeclared)"});
+    let trust_prop = json!({"type": "string", "enum": ["user", "tool_output", "web", "document", "system"], "description": "Trust class: user/system are trusted. Tool output, web, document and undeclared content are fenced. Omit for an undeclared source."});
+    let trust_filter = json!({"type": "string", "description": "Filter by trust class: user, system, tool_output, web, document, undeclared."});
     // metric_query and metric_answerable: ontology ids only, never query text
     let metric_schema = json!({"type": "object", "properties": {
         "metric": {"type": "string", "description": "A metric id or alias"},
@@ -254,7 +263,7 @@ pub(crate) fn tools_list() -> J {
             {"name": "eval_recall", "description": "Measure recall@k against an expected KOID set.", "inputSchema": {"type": "object", "properties": {"subject": subj, "type_name": {"type": "string"}, "text": {"type": "string"}, "vector": {"type": "array"}, "k": {"type": "integer"}, "fusion": {"type": "string"}, "expected": {"type": "array", "items": {"type": "string"}}}, "required": ["expected"]}},
             {"name": "eval_staleness", "description": "Report index_lag_ms distribution for a recall query.", "inputSchema": {"type": "object", "properties": {"subject": subj, "type_name": {"type": "string"}, "text": {"type": "string"}, "vector": {"type": "array"}, "k": {"type": "integer"}, "fusion": {"type": "string"}}}},
             {"name": "eval_contradictions", "description": "Find same-type, high-similarity object pairs whose property values differ.", "inputSchema": {"type": "object", "properties": {"subject": subj, "type_name": {"type": "string"}, "property": {"type": "string"}, "threshold": {"type": "number"}, "max_results": {"type": "integer"}}, "required": ["type_name", "property"]}},
-            {"name": "aikoql", "description": "Query or write knowledge. Supports MATCH, WHERE, SIMILAR TO, TRAVERSE, AS_OF, BETWEEN, HISTORICAL, EPISTEMIC, RETURN, CREATE, UPDATE, DELETE. Rows include provenance. CREATE <Type> <property> == <value>, e.g. CREATE Vacancy title == \"Analyst\".", "inputSchema": {"type": "object", "properties": {"params": {"type": "object", "description": "Values for :name placeholders in the query; bound by the server as data (a string holding a double quote is refused)"}, "query": {"type": "string", "description": "aikoql query text"}, "read_only": {"type": "boolean", "description": "Require a read-only MATCH statement"}, "mode": {"type": "string", "enum": ["semantic", "raw"], "description": "semantic (default): a query over an ontology class answers in the class's property names, each row naming its class and source; raw: each source's own column names"}, "provenance": {"type": "string", "enum": ["row"], "description": "row: each mapped object row also carries source_mapping and source_row_id"}, "explain": {"type": "boolean", "description": "Return the plan instead of running it: the operators, the ontology version and the mapping each plan reads"}, "subject": {"type": "string", "description": "Calling principal for ACL (default: query-user)"}}, "required": ["query"]}},
+            {"name": "aikoql", "description": "Query knowledge with provenance (MATCH, WHERE, SIMILAR TO, TRAVERSE, AS_OF, BETWEEN, HISTORICAL, EPISTEMIC, RETURN). Write with UPDATE, DELETE, or CREATE Vacancy title == \"Analyst\".", "inputSchema": {"type": "object", "properties": {"params": {"type": "object", "description": "Data for :name placeholders. Strings containing double quotes are refused."}, "query": {"type": "string", "description": "aikoql query text"}, "read_only": {"type": "boolean", "description": "Require a read-only MATCH statement"}, "mode": {"type": "string", "enum": ["semantic", "raw"], "description": "semantic (default): class fields with source and class labels. raw: source fields."}, "provenance": {"type": "string", "enum": ["row"], "description": "row: each mapped object row also carries source_mapping and source_row_id"}, "explain": {"type": "boolean", "description": "Show operators, ontology version and mappings without running the plan."}, "subject": {"type": "string", "description": "Calling principal for ACL (default: query-user)"}}, "required": ["query"]}},
             {"name": "intelligence_query", "description": "Generate and preflight a governed, read-only KOQL query. MCP supports preview only. Requires the configured [chat] model.", "inputSchema": {"type": "object", "additionalProperties": false, "properties": {"schema_version": {"type": "string", "enum": ["2.0.0"]}, "question": {"type": "string", "minLength": 1, "maxLength": 8000}, "mode": {"type": "string", "enum": ["preview"]}, "conversation_ref": {"type": "string", "maxLength": 256}, "clarification_token": {"type": "string", "maxLength": 512}, "clarification_answers": {"type": "object"}, "locale": {"type": "string", "maxLength": 35}, "time_zone": {"type": "string", "maxLength": 64}, "max_rows": {"type": "integer", "minimum": 1, "maximum": 1000}, "include_query": {"type": "boolean"}, "include_explain": {"type": "boolean"}, "response_format": {"type": "string", "enum": ["structured"]}, "client_request_id": {"type": "string", "maxLength": 128}}, "required": ["schema_version", "question", "mode"]}},
             {"name": "backup", "description": "Create a timestamped backup of the database.", "inputSchema": {"type": "object", "properties": {}}},
             {"name": "restore", "description": "Restore requires stopping the server and running the offline `aikoql restore` CLI. This tool returns that guidance without changing the database.", "inputSchema": {"type": "object", "properties": {"backup": {"type": "string", "description": "Backup path for the offline restore command"}}, "required": ["backup"]}},
@@ -399,6 +408,11 @@ pub(crate) fn tools_list() -> J {
                 "type": "object",
                 "additionalProperties": {"type": "array", "items": {"type": "string"}},
                 "description": "Exact system columns discovery may propose, by container"
+            });
+        }
+        if crate::toon_output::supported(&name) {
+            t["inputSchema"]["properties"]["output_format"] = json!({
+                "enum": ["json", "toon"]
             });
         }
         if let Some(schema) = output_schema(&name) {
