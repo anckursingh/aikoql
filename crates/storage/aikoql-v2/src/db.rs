@@ -696,6 +696,11 @@ impl Db {
             return Err(FormatError::Invalid("published restore WAL changed".into()));
         }
         verify(&wal_path, &mut wal)?;
+        crash_park(
+            "AIKOQL_V2_SNAP_PARK",
+            &config.dir,
+            "after_restore_wal_verify",
+        );
 
         let mut segments = Vec::with_capacity(prepared.state.segment_records.len());
         let mut segment_names = HashSet::with_capacity(prepared.state.segment_records.len());

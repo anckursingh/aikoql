@@ -1287,3 +1287,58 @@ fn restore_reopen_rejects_an_unrelated_segment_with_matching_metadata() {
     assert_eq!(child.wait().unwrap().code(), Some(42));
     assert_eq!(std::fs::read(path).unwrap(), unrelated);
 }
+
+#[test]
+fn restore_checks_wal_path_identity_after_verification() {
+    const STAGE: &str = "after_restore_wal_verify";
+    if std::env::var_os(CHILD_ENV).is_some() {
+        match restore_from(&child_snap_dir(), child_dir()) {
+            Ok(db) => assert_eq!(db.put(b"after-restore", b"durable").unwrap(), 3),
+            Err(FormatError::Invalid(reason)) if reason == "published restore WAL path changed" => {
+                std::process::exit(42);
+            }
+            Err(err) => panic!("restore failed unexpectedly: {err}"),
+        }
+        return;
+    }
+
+    for replace in [false, true] {
+        let root = dir("restore-wal-path-identity");
+        let (snapshot, _) = wal_only_snapshot(&root);
+        let target = root.join("restored");
+        let mut child = spawn_child(
+            "restore_checks_wal_path_identity_after_verification",
+            &target,
+            &snapshot,
+            STAGE,
+        );
+        let marker = restore_park_path(&root, STAGE);
+        let wal = target.join(aikoql_storage_v2::db::WAL_FILE);
+        let original = root.join("original-wal");
+        let bytes = std::fs::read(&wal).unwrap();
+        if replace {
+            std::fs::rename(&wal, &original).unwrap();
+            std::fs::copy(&original, &wal).unwrap();
+        }
+        std::fs::remove_file(marker).unwrap();
+
+        let status = child.wait().unwrap();
+        if replace {
+            assert_eq!(
+                status.code(),
+                Some(42),
+                "restore accepted a detached WAL handle"
+            );
+            assert_eq!(std::fs::read(original).unwrap(), bytes);
+            assert_eq!(std::fs::read(&wal).unwrap(), bytes);
+        } else {
+            assert!(status.success());
+            let db = Db::open(Config::new(target)).unwrap();
+            assert_eq!(db.last_seq(), 3);
+            assert_eq!(
+                db.get(b"after-restore").unwrap().as_deref(),
+                Some(b"durable".as_slice())
+            );
+        }
+    }
+}
