@@ -870,7 +870,20 @@ fn managed_projection_recovers_committed_deletions_across_restarts() {
         ("hard-erase", ForgetMode::Erase),
         ("replacement", ForgetMode::Erase),
     ] {
-        let note = m.store("alice", "acme", name, "Old managed memory", None);
+        let note = if name == "after-unlink" {
+            m.tool(
+                "alice",
+                "acme",
+                "memory_store",
+                json!({
+                    "name": name,
+                    "description": "First line\nOld continuation",
+                    "content": "Old managed memory",
+                }),
+            )
+        } else {
+            m.store("alice", "acme", name, "Old managed memory", None)
+        };
         let id = KOID::from_hex(note["koid"].as_str().unwrap()).unwrap();
         let path = PathBuf::from(note["path"].as_str().unwrap());
         cases.push((name, mode, id, path));
@@ -880,9 +893,13 @@ fn managed_projection_recovers_committed_deletions_across_restarts() {
     drop(m);
 
     let index = cases[0].3.with_file_name("MEMORY.md");
-    let original_index = std::fs::read_to_string(&index).unwrap();
+    let original_index = std::fs::read_to_string(&index).unwrap().replace(
+        "First line Old continuation",
+        "First line\nOld continuation",
+    );
+    assert!(original_index.contains("First line\nOld continuation"));
     let kernel = Kernel::open(
-        Arc::new(aikoql_storage_v2::AikoqlStorageEngineV2::open(&root.join("db")).unwrap()),
+        Arc::new(aikoql_storage_v2::AikoqlStorageEngineV2::open(root.join("db")).unwrap()),
         Arc::new(SystemClock),
         7,
     )
@@ -917,11 +934,13 @@ fn managed_projection_recovers_committed_deletions_across_restarts() {
         }
     }
     std::fs::write(&index, format!("{original_index}Keep this note.\n")).unwrap();
+    assert!(kernel.memory_projection_erase_pending().unwrap());
     drop(kernel);
 
     for _ in 0..2 {
         let m = Mcp::serve(&root);
         let entries = std::fs::read_to_string(&index).unwrap();
+        assert!(!entries.contains("Old continuation"), "{entries}");
         for (name, _, _, path) in &cases[..3] {
             assert!(!path.exists(), "{name} left a managed projection");
             assert!(!entries.contains(&format!("]({name}.md)")), "{entries}");
@@ -942,6 +961,18 @@ fn managed_projection_recovers_committed_deletions_across_restarts() {
     assert!(reused["koid"].is_string(), "{reused}");
     assert_ne!(reused["koid"], cases[0].2.to_hex());
     drop(m);
+    let reopened = Kernel::open(
+        Arc::new(aikoql_storage_v2::AikoqlStorageEngineV2::open(root.join("db")).unwrap()),
+        Arc::new(SystemClock),
+        7,
+    )
+    .unwrap();
+    assert!(!reopened.memory_projection_erase_pending().unwrap());
+    assert!(reopened
+        .memory_projection_cleanup_page(None, 64)
+        .unwrap()
+        .is_empty());
+    drop(reopened);
     std::fs::remove_dir_all(&root).unwrap();
 }
 

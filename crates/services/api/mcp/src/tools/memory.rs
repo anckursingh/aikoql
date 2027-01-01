@@ -933,6 +933,19 @@ fn memory_index_has_link(line: &str, filename: &str) -> bool {
         .is_some_and(|rest| rest.starts_with(')'))
 }
 
+fn generated_index_prefix(name: &str) -> String {
+    format!("- [{}]({name}.md) — ", name_to_title(name))
+}
+
+fn legacy_description_fingerprint(description: &str) -> Option<(usize, [u8; 32])> {
+    description.contains('\n').then(|| {
+        (
+            description.len(),
+            aikoql_kernel::kom::sha256(description.as_bytes()),
+        )
+    })
+}
+
 fn ensure_memory_index(dir: &std::path::Path, name: &str, description: &str) -> Result<(), String> {
     let path = dir.join("MEMORY.md");
     let filename = format!("{name}.md");
@@ -940,8 +953,7 @@ fn ensure_memory_index(dir: &std::path::Path, name: &str, description: &str) -> 
         .map_err(|error| error.to_string())?
         .unwrap_or_default();
     let description = description.lines().collect::<Vec<_>>().join(" ");
-    let title = name_to_title(name);
-    let prefix = format!("- [{title}]({filename}) — ");
+    let prefix = generated_index_prefix(name);
     let mut offset = 0;
     for line in previous.split_inclusive('\n') {
         if line.starts_with(&prefix) {
@@ -949,7 +961,7 @@ fn ensure_memory_index(dir: &std::path::Path, name: &str, description: &str) -> 
                 .strip_suffix("\r\n")
                 .or_else(|| line.strip_suffix('\n'))
                 .unwrap_or(line);
-            if &text[prefix.len()..] != description {
+            if text[prefix.len()..] != description {
                 let mut updated = previous.clone();
                 updated.replace_range(offset + prefix.len()..offset + text.len(), &description);
                 write_memory_projection(&path, &updated).map_err(|error| error.to_string())?;
@@ -1386,8 +1398,8 @@ pub(crate) fn tool_memory_delete(k: &Kernel, args: &J) -> Result<J, String> {
 /// Remove a memory's file and its MEMORY.md line; returns the file's description ("" when there was none).
 /// Also run when a memory's record is legally erased (AK-7): the next start's import would otherwise bring it back.
 pub(crate) fn remove_memory_file(dir: &str, name: &str) -> Result<String, String> {
-    let filename = format!("{}.md", name);
-    let filepath = std::path::PathBuf::from(dir).join(&filename);
+    let dir = std::path::Path::new(dir);
+    let filepath = dir.join(format!("{name}.md"));
     let mut description = String::new();
     if filepath.exists() {
         let raw = std::fs::read_to_string(&filepath)
@@ -1395,22 +1407,60 @@ pub(crate) fn remove_memory_file(dir: &str, name: &str) -> Result<String, String
         description = parse_memory_frontmatter(&raw)
             .map(|(_, d, _, _)| d)
             .unwrap_or_default();
+        let fingerprint = if mirror_id(&raw).is_some() {
+            memory_frontmatter(&raw)
+                .and_then(|(front, _)| {
+                    front.strip_prefix(&format!("name: {name}\ndescription: \""))
+                })
+                .and_then(|front| front.rsplit_once("\"\nmetadata:\n  type: "))
+                .and_then(|(description, _)| legacy_description_fingerprint(description))
+        } else {
+            None
+        };
+        remove_memory_index(dir, name, fingerprint)?;
         std::fs::remove_file(&filepath)
             .map_err(|e| format!("cannot delete '{}': {}", filepath.display(), e))?;
+        sync_memory_directory(dir).map_err(|error| error.to_string())?;
+    } else {
+        remove_memory_index(dir, name, None)?;
     }
-    remove_memory_index(std::path::Path::new(dir), &filename)?;
     Ok(description)
 }
 
-fn remove_memory_index(dir: &std::path::Path, filename: &str) -> Result<(), String> {
+fn remove_memory_index(
+    dir: &std::path::Path,
+    name: &str,
+    legacy_description: Option<(usize, [u8; 32])>,
+) -> Result<(), String> {
     let path = dir.join("MEMORY.md");
     let Some(existing) = read_projection(&path).map_err(|error| error.to_string())? else {
         return Ok(());
     };
-    let cleaned: String = existing
-        .split_inclusive('\n')
-        .filter(|line| !memory_index_has_link(line, filename))
-        .collect();
+    let filename = format!("{name}.md");
+    let prefix = generated_index_prefix(name);
+    let mut cleaned = String::with_capacity(existing.len());
+    let mut remaining = existing.as_str();
+    while let Some(line) = remaining.split_inclusive('\n').next() {
+        if let (Some((len, hash)), Some(description)) =
+            (legacy_description, remaining.strip_prefix(&prefix))
+        {
+            if let (Some(text), Some(tail)) = (
+                description.get(..len),
+                description
+                    .get(len..)
+                    .and_then(|tail| tail.strip_prefix('\n')),
+            ) {
+                if aikoql_kernel::kom::sha256(text.as_bytes()) == hash {
+                    remaining = tail;
+                    continue;
+                }
+            }
+        }
+        if !memory_index_has_link(line, &filename) {
+            cleaned.push_str(line);
+        }
+        remaining = &remaining[line.len()..];
+    }
     if cleaned != existing {
         write_memory_projection(&path, &cleaned).map_err(|error| error.to_string())?;
     }
@@ -1660,7 +1710,11 @@ fn migrate_memory_projection(
             break;
         }
     }
-    remove_memory_index(source_dir, &filename)?;
+    remove_memory_index(
+        source_dir,
+        name,
+        legacy_description_fingerprint(&description),
+    )?;
     std::fs::remove_file(source).map_err(|error| error.to_string())?;
     sync_memory_directory(source_dir).map_err(|error| error.to_string())
 }
@@ -1727,6 +1781,7 @@ fn clean_deleted_projection(
     directory: &std::path::Path,
     name: &str,
     expected_id: &str,
+    legacy_description: Option<(usize, [u8; 32])>,
     owner_directory: bool,
 ) -> Result<(), String> {
     match std::fs::symlink_metadata(directory) {
@@ -1744,7 +1799,7 @@ fn clean_deleted_projection(
         Some(raw) if mirror_id(&raw) == Some(expected_id) => {
             if !owner_directory {
                 // In the shared legacy directory, the file is the only proof of ownership.
-                remove_memory_index(directory, &filename)?;
+                remove_memory_index(directory, name, legacy_description)?;
                 sync_memory_directory(directory).map_err(|error| error.to_string())?;
             }
             std::fs::remove_file(&file).map_err(|error| error.to_string())?;
@@ -1753,7 +1808,7 @@ fn clean_deleted_projection(
         _ => return Ok(()),
     }
     if owner_directory {
-        remove_memory_index(directory, &filename)?;
+        remove_memory_index(directory, name, legacy_description)?;
     }
     sync_memory_directory(directory).map_err(|error| error.to_string())
 }
@@ -1788,7 +1843,14 @@ pub(crate) fn reconcile_projection_cleanup_page(
                 if !crate::node::state().write_ready() {
                     return Ok(());
                 }
-                clean_deleted_projection(&root, &owner, &name, &id, true)?;
+                clean_deleted_projection(
+                    &root,
+                    &owner,
+                    &name,
+                    &id,
+                    job.legacy_description(),
+                    true,
+                )?;
             }
             if legacy != owner {
                 // Untenanted legacy files share the default owner's index.
@@ -1796,7 +1858,14 @@ pub(crate) fn reconcile_projection_cleanup_page(
                 if !crate::node::state().write_ready() {
                     return Ok(());
                 }
-                clean_deleted_projection(&root, &legacy, &name, &id, false)?;
+                clean_deleted_projection(
+                    &root,
+                    &legacy,
+                    &name,
+                    &id,
+                    job.legacy_description(),
+                    false,
+                )?;
             }
             if crate::node::state().write_ready() {
                 k.acknowledge_memory_projection_cleanup(&job)

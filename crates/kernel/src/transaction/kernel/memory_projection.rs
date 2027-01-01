@@ -1,6 +1,7 @@
 use super::*;
 
 const PREFIX: &[u8] = b"memory-projection-cleanup/";
+const ERASE_PREFIX: &[u8] = b"memory-projection-erase/";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Locator {
@@ -8,6 +9,8 @@ struct Locator {
     owner: String,
     name: Value,
     deletion_seq: u64,
+    hard_erase: bool,
+    legacy_description: Option<(usize, [u8; 32])>,
 }
 
 /// Durable filesystem work for a managed memory's canonical deletion.
@@ -23,6 +26,10 @@ impl MemoryProjectionCleanup {
 
     pub fn owner(&self) -> &str {
         &self.locator.owner
+    }
+
+    pub fn legacy_description(&self) -> Option<(usize, [u8; 32])> {
+        self.locator.legacy_description
     }
 }
 
@@ -41,6 +48,7 @@ impl Kernel {
         batch: &mut WriteBatch,
         head: &KnowledgeObject,
         deletion_seq: u64,
+        hard_erase: bool,
     ) -> KResult<()> {
         if head.metadata.type_name == "Memory"
             && head
@@ -49,16 +57,40 @@ impl Kernel {
                 == Some(&Value::Bool(true))
         {
             if let Some(name @ (Value::Text(_) | Value::Bytes(_))) = head.properties.get("name") {
+                let description = match head.properties.get("description") {
+                    Some(Value::Text(description)) => {
+                        Some(std::borrow::Cow::Borrowed(description.as_str()))
+                    }
+                    Some(Value::Bytes(bytes)) => {
+                        let tenant = head.metadata.tenant.as_deref().unwrap_or("default");
+                        match self.field_crypto.as_ref().and_then(|crypto| {
+                            crypto.open_field(&[tenant, "default"], "description", bytes)
+                        }) {
+                            Some(Value::Text(description)) => {
+                                Some(std::borrow::Cow::Owned(description))
+                            }
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                };
                 let locator = Locator {
                     tenant: head.metadata.tenant.clone(),
                     owner: head.security.owner.clone(),
                     // Keep the stored field envelope when the name is encrypted.
                     name: name.clone(),
                     deletion_seq,
+                    hard_erase,
+                    legacy_description: description
+                        .filter(|text| text.contains('\n'))
+                        .map(|text| (text.len(), sha256(text.as_bytes()))),
                 };
                 let bytes = serde_json::to_vec(&locator)
                     .map_err(|error| KError::Store(format!("memory cleanup locator: {error}")))?;
                 batch.put(key(&head.koid), bytes);
+                if hard_erase {
+                    batch.put([ERASE_PREFIX, head.koid.as_bytes()].concat(), Vec::new());
+                }
             }
         }
         Ok(())
@@ -109,6 +141,10 @@ impl Kernel {
         ))
     }
 
+    pub fn memory_projection_erase_pending(&self) -> KResult<bool> {
+        Ok(!self.repo.engine().scan_limit(ERASE_PREFIX, 1)?.is_empty())
+    }
+
     pub fn acknowledge_memory_projection_cleanup(
         &self,
         job: &MemoryProjectionCleanup,
@@ -119,6 +155,9 @@ impl Kernel {
             if decode(&current)?.deletion_seq == job.locator.deletion_seq {
                 let mut batch = WriteBatch::new();
                 batch.del(key);
+                if job.locator.hard_erase {
+                    batch.del([ERASE_PREFIX, job.koid.as_bytes()].concat());
+                }
                 self.repo.write_batch(&batch)?;
             }
         }

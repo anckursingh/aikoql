@@ -2835,7 +2835,7 @@ impl Kernel {
             if let Some(previous) =
                 previous.filter(|head| head.lifecycle.state != LifecycleState::Deleted)
             {
-                self.stage_memory_projection_cleanup(&mut batch, previous, seq)?;
+                self.stage_memory_projection_cleanup(&mut batch, previous, seq, false)?;
             }
         }
         self.repo
@@ -6989,7 +6989,7 @@ impl Kernel {
                     note_hash,
                 };
                 let mut batch = WriteBatch::new();
-                self.stage_memory_projection_cleanup(&mut batch, &head, seq)?;
+                self.stage_memory_projection_cleanup(&mut batch, &head, seq, true)?;
                 self.repo.put_event(&mut batch, seq, &ke);
                 self.repo.put_journal(&mut batch, seq, audit, commit_ts);
                 // AG-32b: the watermark and the erased tenant's post-count
