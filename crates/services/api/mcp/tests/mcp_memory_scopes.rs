@@ -977,6 +977,117 @@ fn managed_projection_recovers_committed_deletions_across_restarts() {
 }
 
 #[test]
+fn interrupted_erase_does_not_reimport_unmarked_memory() {
+    use aikoql_kernel::{ForgetMode, Kernel, Subject, SystemClock};
+    use std::sync::Arc;
+
+    let root = tempfile::tempdir().unwrap();
+    let memory = root.path().join("memory");
+    std::fs::create_dir(&memory).unwrap();
+    let handwritten = |name: &str, body: &str| {
+        let path = memory.join(format!("{name}.md"));
+        let text = format!("---\nname: {name}\ndescription: {name}\ntrust: user\n---\n\n{body}\n");
+        std::fs::write(&path, &text).unwrap();
+        (path, text)
+    };
+    let (old_path, old_text) = handwritten("deployment", "Orchid runway clearance");
+    let local = |m: &mut Mcp, name, args| {
+        let reply = m.call("tools/call", json!({"name": name, "arguments": args}));
+        let body = reply["result"]["content"][0]["text"]
+            .as_str()
+            .expect("tool result");
+        serde_json::from_str::<J>(body).unwrap()
+    };
+    let search = |m: &mut Mcp, query| local(m, "memory_search", json!({"query": query}));
+    let open = || {
+        Kernel::open(
+            Arc::new(
+                aikoql_storage_v2::AikoqlStorageEngineV2::open(root.path().join("db")).unwrap(),
+            ),
+            Arc::new(SystemClock),
+            7,
+        )
+        .unwrap()
+    };
+    let owner = Subject::new("mcp-agent");
+    let mut m = Mcp::serve(root.path());
+    assert_eq!(
+        search(&mut m, "orchid runway")["results"][0]["name"],
+        "deployment"
+    );
+    drop(m);
+    assert_eq!(std::fs::read_to_string(&old_path).unwrap(), old_text);
+
+    let kernel = open();
+    let imported = kernel
+        .named_memories(&owner, "deployment", Some("mcp-agent"))
+        .unwrap();
+    assert_eq!(imported.len(), 1);
+    // Stop at the durable erasure boundary without invoking the filesystem cleanup callback.
+    kernel
+        .forget(
+            owner.clone(),
+            &imported[0].koid,
+            ForgetMode::Erase,
+            None,
+            None,
+        )
+        .unwrap();
+    drop(kernel);
+
+    handwritten("unrelated", "Pine maintenance schedule");
+    for _ in 0..2 {
+        let mut m = Mcp::serve(root.path());
+        let erased = search(&mut m, "orchid runway");
+        assert_eq!(
+            erased["results"],
+            json!([]),
+            "erased content returned: {erased}"
+        );
+        assert_eq!(
+            search(&mut m, "pine maintenance")["results"][0]["name"],
+            "unrelated"
+        );
+        assert_eq!(local(&mut m, "purge_status", json!({}))["pending"], true);
+        assert_eq!(std::fs::read_to_string(&old_path).unwrap(), old_text);
+        drop(m);
+
+        let kernel = open();
+        assert!(kernel
+            .named_memories(&owner, "deployment", Some("mcp-agent"))
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            kernel
+                .named_memories(&owner, "unrelated", Some("mcp-agent"))
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(kernel.memory_projection_erase_pending().unwrap());
+    }
+
+    std::fs::remove_file(old_path).unwrap();
+    handwritten("fresh", "Cedar verification guide");
+    let mut m = Mcp::serve(root.path());
+    assert_eq!(
+        search(&mut m, "cedar verification")["results"][0]["name"],
+        "fresh"
+    );
+    assert_eq!(search(&mut m, "orchid runway")["results"], json!([]));
+    drop(m);
+    let kernel = open();
+    assert_eq!(
+        kernel
+            .named_memories(&owner, "fresh", Some("mcp-agent"))
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(!kernel.memory_projection_erase_pending().unwrap());
+}
+
+#[test]
 fn managed_projection_is_repaired_without_restarting() {
     let root = tmp("projection-online");
     let mut m = Mcp::serve(&root);
