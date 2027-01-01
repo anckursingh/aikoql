@@ -419,13 +419,13 @@ evidence = "sequential_cold_read_parses_once_then_reuses"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/segment.rs"
-line = 1488
+line = 1504
 text = "/// of `key` whose replica_id matches, decoding the same bounded"
 evidence = "block_v3_lookup_with_rid_filter_is_bounded"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/segment.rs"
-line = 1508
+line = 1524
 text = "// get_entry_at, O(RESTART_INTERVAL)); it still walks the"
 evidence = "pd001_tail_replica_decodes_bounded"
 
