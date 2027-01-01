@@ -1190,6 +1190,7 @@ fn restore_rejects_missing_or_misnamed_snapshot_files_before_publication() {
         "WAL is directory",
         "two markers",
         "misnamed marker",
+        "orphan segment",
     ] {
         let root = dir("restore-invalid-source");
         let (snapshot, info) = wal_only_snapshot(&root);
@@ -1209,6 +1210,20 @@ fn restore_rejects_missing_or_misnamed_snapshot_files_before_publication() {
             "two markers" => {
                 std::fs::copy(marker, other_marker).unwrap();
                 "ambiguous"
+            }
+            "orphan segment" => {
+                let name = "SEGMENT-999999.seg";
+                let bytes = b"unreferenced data";
+                std::fs::write(snapshot.join(name), bytes).unwrap();
+                let mut inventory = SnapshotMarker::read(&marker).unwrap();
+                inventory.files.push(SnapshotFile {
+                    name: name.into(),
+                    size: bytes.len() as u64,
+                    checksum: checksum8(bytes),
+                });
+                inventory.files.sort_by(|a, b| a.name.cmp(&b.name));
+                std::fs::write(marker, inventory.encode()).unwrap();
+                "unreferenced segment"
             }
             _ => {
                 std::fs::rename(marker, other_marker).unwrap();
