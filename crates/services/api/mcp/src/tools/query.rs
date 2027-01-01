@@ -10,7 +10,6 @@ use crate::{
 };
 use std::time::Duration;
 
-#[path = "recall_evidence.rs"]
 mod recall_evidence;
 pub(crate) fn tool_aikoql(k: &Kernel, args: &J) -> Result<J, String> {
     execute_statement(k, args, false)
