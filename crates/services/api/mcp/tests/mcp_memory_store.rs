@@ -345,14 +345,43 @@ fn m08_restart_does_not_import_an_unmarked_mirror_of_a_tombstone() {
     assert!(path.exists());
     drop(m);
 
+    let pending = || {
+        let engine = aikoql_storage_v2::AikoqlStorageEngineV2::open(root.join("db")).unwrap();
+        let k = aikoql_kernel::Kernel::open(
+            std::sync::Arc::new(engine),
+            std::sync::Arc::new(aikoql_kernel::ManualClock::new(0)),
+            1,
+        )
+        .unwrap();
+        k.memory_projection_cleanup_page(None, 2)
+            .unwrap()
+            .iter()
+            .map(|job| job.koid.to_hex())
+            .collect::<Vec<_>>()
+    };
+    let id = initial["koid"].as_str().unwrap();
+    assert_eq!(pending(), [id]);
+    for _ in 0..2 {
+        let mut m = Mcp::serve(&root);
+        let search = m.tool(
+            "memory_search",
+            json!({"query":"retired handoff checklist"}),
+        );
+        assert_eq!(search["count"], 0, "{search}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), unstamped);
+        assert!(!root.join("memory/legacy-unassigned/retired.md").exists());
+        drop(m);
+        assert_eq!(pending(), [id]);
+    }
+    // A verified, restored marker lets normal startup safely finish the pending cleanup.
+    std::fs::write(&path, &mirror).unwrap();
     let mut m = Mcp::serve(&root);
     let search = m.tool(
         "memory_search",
         json!({"query":"retired handoff checklist"}),
     );
     assert_eq!(search["count"], 0, "{search}");
-    assert_eq!(
-        std::fs::read_to_string(root.join("memory/legacy-unassigned/retired.md")).unwrap(),
-        unstamped
-    );
+    assert!(!path.exists());
+    drop(m);
+    assert!(pending().is_empty());
 }
