@@ -102,6 +102,25 @@ pub struct ShadowParityOutcome {
     pub marked_dirty: bool,
 }
 
+/// A fresh canonical identity check for one temporal posting generation.
+pub struct TemporalIdentityProof {
+    pub(super) pipeline: std::sync::Weak<Mutex<Pipeline>>,
+    pub(super) scope: PersistedOwnerScope,
+    pub(super) meta: ShadowIndexMeta,
+    pub(super) evidence_count: u64,
+    pub(super) evidence_bytes: u64,
+}
+
+impl TemporalIdentityProof {
+    pub fn generation(&self) -> u64 {
+        self.meta.generation
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.meta.revision
+    }
+}
+
 impl ShadowParityOutcome {
     pub fn is_clean(&self) -> bool {
         self.evidence.is_clean()
@@ -888,7 +907,32 @@ impl Kernel {
         key_version: u32,
         domain_key: &[u8],
     ) -> KResult<ShadowParityOutcome> {
-        self.verify_memory_identity_shadow_inner(subject, key_version, domain_key, |_| {})
+        self.verify_memory_identity_shadow_inner(subject, key_version, domain_key, None, |_| {})
+            .map(|(outcome, _)| outcome)
+    }
+
+    /// Check canonical identity parity and get a proof for the resulting revision.
+    pub fn verify_memory_identity_for_temporal_postings(
+        &self,
+        subject: &Subject,
+    ) -> KResult<TemporalIdentityProof> {
+        let cfg = self.temporal_posting_config()?;
+        let auth_epoch = self.temporal_posting_auth_epoch(subject)?;
+        if !super::activation::read_activation_binding(self.repo.engine())?
+            .is_some_and(|binding| binding.matches_key(cfg.key_version(), cfg.key()))
+        {
+            return Err(invalid(
+                "temporal posting scope key does not match the store binding",
+            ));
+        }
+        let (_, proof) = self.verify_memory_identity_shadow_inner(
+            subject,
+            cfg.key_version(),
+            cfg.key(),
+            Some(auth_epoch),
+            |_| {},
+        )?;
+        proof.ok_or_else(|| invalid("canonical identity verification failed for temporal postings"))
     }
 
     #[cfg(test)]
@@ -899,7 +943,14 @@ impl Kernel {
         domain_key: &[u8],
         before_publish: F,
     ) -> KResult<ShadowParityOutcome> {
-        self.verify_memory_identity_shadow_inner(subject, key_version, domain_key, before_publish)
+        self.verify_memory_identity_shadow_inner(
+            subject,
+            key_version,
+            domain_key,
+            None,
+            before_publish,
+        )
+        .map(|(outcome, _)| outcome)
     }
 
     fn verify_memory_identity_shadow_inner<F: FnOnce(Option<&KError>)>(
@@ -907,8 +958,9 @@ impl Kernel {
         subject: &Subject,
         key_version: u32,
         domain_key: &[u8],
+        proof_auth_epoch: Option<u64>,
         before_publish: F,
-    ) -> KResult<ShadowParityOutcome> {
+    ) -> KResult<(ShadowParityOutcome, Option<TemporalIdentityProof>)> {
         let engine = self.repo.engine();
         let scope = OwnerScope::from_subject(subject).derive_persisted(key_version, domain_key);
         require_no_scope_cleanup(engine, &scope)?;
@@ -1021,6 +1073,13 @@ impl Kernel {
         // R9-05: Unified publication fence BEFORE interpreting codec-error, dirty, or success
         // results so a stale verifier can never mutate metadata for a newer snapshot.
         let _pipe = self.pipe.lock().unwrap();
+        if proof_auth_epoch
+            .is_some_and(|epoch| self.memory_auth_generation.load(Ordering::Acquire) != epoch)
+        {
+            return Err(KError::Retryable(
+                "temporal identity verification authorization changed".into(),
+            ));
+        }
         require_no_scope_cleanup(engine, &scope)?;
         let current = read_shadow_meta(engine, &scope)?;
         let stale = self.journal_head()? != head_before
@@ -1055,14 +1114,17 @@ impl Kernel {
                 Some((current.generation, current.revision)),
                 "shadow parity mismatch",
             )?;
-            return Ok(ShadowParityOutcome {
-                generation: current.generation,
-                revision: dirty.revision,
-                evidence: ev_report,
-                receipts: rc_report,
-                capacity_ok,
-                marked_dirty: true,
-            });
+            return Ok((
+                ShadowParityOutcome {
+                    generation: current.generation,
+                    revision: dirty.revision,
+                    evidence: ev_report,
+                    receipts: rc_report,
+                    capacity_ok,
+                    marked_dirty: true,
+                },
+                None,
+            ));
         }
 
         // R8-06: Atomically publish verified capacity rows AND verified metadata together.
@@ -1105,14 +1167,24 @@ impl Kernel {
         ));
         engine.write_batch(&batch)?;
 
-        Ok(ShadowParityOutcome {
-            generation: current.generation,
-            revision: next_rev,
-            evidence: ev_report,
-            receipts: rc_report,
-            capacity_ok: true,
-            marked_dirty: false,
-        })
+        let proof = proof_auth_epoch.map(|_| TemporalIdentityProof {
+            pipeline: Arc::downgrade(&self.pipe),
+            scope,
+            meta: updated_meta,
+            evidence_count: ev_report.canonical_count,
+            evidence_bytes: ev_report.canonical_bytes,
+        });
+        Ok((
+            ShadowParityOutcome {
+                generation: current.generation,
+                revision: next_rev,
+                evidence: ev_report,
+                receipts: rc_report,
+                capacity_ok: true,
+                marked_dirty: false,
+            },
+            proof,
+        ))
     }
 
     /// Look up a memory identity (`Evidence` or `Receipt`) using the owner's shadow

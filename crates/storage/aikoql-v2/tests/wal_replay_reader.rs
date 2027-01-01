@@ -79,6 +79,7 @@ fn recovery_peak_alloc_independent_of_wal_size() {
 
     let (da, wa) = {
         let d = dir("replay-reader-10m");
+        drop(Db::open(Config::new(d.clone())).unwrap());
         let w = d.join(WAL_FILE);
         let mut bytes = Vec::new();
         for i in 0..FRAMES {
@@ -96,6 +97,7 @@ fn recovery_peak_alloc_independent_of_wal_size() {
     // live data, same memtable delta; the byte size differs 10x.
     let (db_b, wb) = {
         let d = dir("replay-reader-100m");
+        drop(Db::open(Config::new(d.clone())).unwrap());
         let w = d.join(WAL_FILE);
         fs::copy(&wa, &w).unwrap();
         let f = OpenOptions::new().write(true).open(&w).unwrap();

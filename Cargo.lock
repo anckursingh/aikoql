@@ -429,7 +429,11 @@ version = "0.5.2"
 dependencies = [
  "aikoql-kernel",
  "proptest",
+ "rustix",
+ "same-file",
  "sha2 0.10.9",
+ "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

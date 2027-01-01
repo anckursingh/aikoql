@@ -399,6 +399,7 @@ proptest! {
         ops in proptest::collection::vec(op_strategy(), 16..64)
     ) {
         let d = dir("prop-wal-crash");
+        drop(open_big(&d));
         std::fs::write(d.join(OPS_FILE), encode_ops(&ops)).unwrap();
         let mut child = Command::new(env::current_exe().expect("current exe"))
             .arg("--exact")

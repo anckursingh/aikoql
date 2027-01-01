@@ -80,7 +80,7 @@ fn wal_frame_corrupt() {
         "impossible payload_len"
     );
     let mut b = good.clone();
-    b[4..6].copy_from_slice(&2u16.to_le_bytes());
+    b[4..6].copy_from_slice(&3u16.to_le_bytes());
     assert!(
         matches!(decode_frame(&b), Err(FormatError::Unsupported(_))),
         "unknown version"

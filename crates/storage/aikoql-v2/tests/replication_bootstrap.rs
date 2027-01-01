@@ -52,7 +52,7 @@ fn snapshot_bootstrap_then_log_catch_up() {
     assert_eq!(info.last_seq, leader.last_seq());
     write_round(&leader, 1, &mut oids); // written after the snapshot
 
-    let fdir = dir("boot-follow");
+    let fdir = dir("boot-follow").join("db");
     std::fs::remove_dir_all(&fdir).ok();
     let follower = restore_from(&snap, fdir).unwrap();
     assert_eq!(follower.last_seq(), info.last_seq);

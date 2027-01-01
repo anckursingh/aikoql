@@ -83,3 +83,32 @@ to the live db immediately.
   has no durable form).
 - **Snapshot error mid-copy** (Io on a file, verify mismatch): the pin
   disarms via the guard; a partial snapshot dir is unmarked and inert.
+
+## Native restore publication
+
+A native restore copies the snapshot into a private sibling directory.
+It syncs each file, checks its size and checksum against the marker, and
+validates the manifest and WAL by opening the staged image. It also checks
+each segment data block's checksum with a fixed-size buffer. A WAL that
+would be truncated by recovery makes the restore fail before publication.
+The staged CURRENT carries the snapshot's writer version throughout.
+
+After validation, restore closes its staging database and publishes the
+directory with a no-replace rename. On Unix it syncs the staged directory
+and the destination's parent chain through the first existing ancestor.
+On Windows it uses a write-through move. Native restore and archive
+restore require a destination that does not exist. To use an empty
+directory you created, remove it yourself before invoking restore or
+choose a new path inside it. The published directory uses the staging
+directory's permissions, including owner-only access on Unix.
+
+Interruption before publication leaves the destination absent or unchanged.
+It can leave a private staging directory beside it. Reopening checks the
+published directory and lock identities and verifies the files against
+the staged CURRENT and snapshot checksums. The returned database uses the
+state recovered in staging and the verified WAL and segment handles.
+Before returning, it checks that the active WAL pathname still identifies
+the verified writable handle.
+Reopening performs no startup repairs. A failure syncing the parent or
+reopening leaves the published files in place. A database opener can
+acquire the published image once it is visible.

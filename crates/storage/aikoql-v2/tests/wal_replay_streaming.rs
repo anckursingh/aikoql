@@ -62,6 +62,7 @@ fn recovery_replays_without_materializing_frames() {
     const FRAMES: usize = 64;
     const VALUE_LEN: usize = 8 << 10; // ~525 KiB WAL total
     let d = dir("wal-replay-stream");
+    drop(Db::open(Config::new(d.clone())).unwrap());
     let wal_path = d.join(WAL_FILE);
     {
         // One Put per frame, strictly increasing seq — the shape recovery

@@ -173,7 +173,7 @@ fn sfm001_write_during_snapshot_stays_at_pinned_generation() {
         marker_path(&snap, g0).exists(),
         "the marker is the commit point"
     );
-    let restored = restore_from(&snap, dir("sfm001-target")).unwrap();
+    let restored = restore_from(&snap, dir("sfm001-target").join("db")).unwrap();
     assert_eq!(
         walk(&restored),
         before,
@@ -218,7 +218,7 @@ fn sfm002_flush_during_snapshot_pins_complete_generation() {
         info.generation, g0,
         "the snapshot pins the pre-flush generation"
     );
-    let restored = restore_from(&snap, dir("sfm002-target")).unwrap();
+    let restored = restore_from(&snap, dir("sfm002-target").join("db")).unwrap();
     assert_eq!(
         walk(&restored),
         before,
@@ -285,7 +285,7 @@ fn sfm003_checkpoint_during_snapshot_no_mixed_generations() {
             );
         }
     }
-    let restored = restore_from(&snap, dir("sfm003-target")).unwrap();
+    let restored = restore_from(&snap, dir("sfm003-target").join("db")).unwrap();
     assert_eq!(walk(&restored), before);
     assert!(
         Current::read(&d.join("CURRENT"))
@@ -344,7 +344,7 @@ fn sfm003_checkpoint_during_snapshot_preserves_pinned_generation() {
             );
         }
     }
-    let restored = restore_from(&snap, dir("sfm003b-target")).unwrap();
+    let restored = restore_from(&snap, dir("sfm003b-target").join("db")).unwrap();
     assert_eq!(
         walk(&restored),
         before,
@@ -388,7 +388,7 @@ fn sfm004_compaction_during_snapshot_referenced_segments_remain_available() {
         "the interleaved compaction skipped the pinned segments — none of \
          the captured set was deleted"
     );
-    let restored = restore_from(&snap, dir("sfm004-target")).unwrap();
+    let restored = restore_from(&snap, dir("sfm004-target").join("db")).unwrap();
     assert_eq!(
         walk(&restored),
         before,
@@ -460,7 +460,7 @@ fn sfm005_crash_during_copy_leaves_no_valid_marker() {
         markers.is_empty(),
         "a mid-copy kill must leave no valid marker"
     );
-    let target = dir("sfm005-target");
+    let target = dir("sfm005-target").join("db");
     assert!(
         restore_from(&snap, target.clone()).is_err(),
         "an unmarked dir is never restorable"
@@ -496,7 +496,7 @@ fn sfm006_crash_after_marker_restores() {
     child.kill().expect("kill child");
     child.wait().expect("wait child");
 
-    let restored = restore_from(&snap, dir("sfm006-target")).unwrap();
+    let restored = restore_from(&snap, dir("sfm006-target").join("db")).unwrap();
     assert_eq!(
         walk(&restored),
         expected,
@@ -533,7 +533,7 @@ fn sfm007_torn_wal_tail_preserves_acknowledged_state() {
 
     let snap = dir("sfm007-snap");
     db.snapshot_to(&snap).unwrap();
-    let restored = restore_from(&snap, dir("sfm007-target")).unwrap();
+    let restored = restore_from(&snap, dir("sfm007-target").join("db")).unwrap();
     assert_eq!(walk(&restored), expected, "the torn tail never rides along");
     let snap_wal = std::fs::metadata(snap.join(wal.file_name().unwrap()))
         .unwrap()
@@ -569,7 +569,7 @@ fn sfm008_corrupt_copied_file_restore_fails_closed() {
     b[mid] ^= 0x01;
     std::fs::write(&p, b).unwrap();
 
-    let target = dir("sfm008-target");
+    let target = dir("sfm008-target").join("db");
     assert!(
         matches!(
             restore_from(&snap, target.clone()),
@@ -629,6 +629,6 @@ fn sfm009_large_wal_snapshot_has_bounded_rss() {
         peak.load(Ordering::Relaxed)
     );
 
-    let restored = restore_from(&snap, dir("sfm009-target")).unwrap();
+    let restored = restore_from(&snap, dir("sfm009-target").join("db")).unwrap();
     assert_eq!(walk(&restored), expected, "the bounded copy lost nothing");
 }

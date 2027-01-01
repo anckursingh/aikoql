@@ -18,8 +18,9 @@
 //! it is a torn tail (kill mid-append — the caller truncates there);
 //! damage followed by a valid frame fails closed.
 
-use crate::format::{checksum8, Cursor, FormatError};
+use crate::format::{checksum8, Cursor, FormatError, TEMPORAL_WRITER_VERSION};
 use crate::identity::{LogicalId, ObjectId, ReplicaId};
+use aikoql_kernel::storage::store::TEMPORAL_POSTING_PREFIXES;
 use std::io::{Read, Seek, SeekFrom};
 
 pub const WAL_FORMAT_VERSION: u16 = 1;
@@ -106,6 +107,18 @@ fn op_encoded_len(op: &Op) -> Result<usize, FormatError> {
     }
 }
 
+pub(crate) fn frame_version(ops: &[Op]) -> u16 {
+    if ops.iter().any(|op| {
+        TEMPORAL_POSTING_PREFIXES
+            .iter()
+            .any(|prefix| op.key().starts_with(prefix))
+    }) {
+        TEMPORAL_WRITER_VERSION
+    } else {
+        WAL_FORMAT_VERSION
+    }
+}
+
 pub fn encode_frame(seq: u64, ops: &[Op]) -> Result<Vec<u8>, FormatError> {
     if ops.is_empty() {
         return Err(FormatError::Invalid("WAL frame with no ops".into()));
@@ -140,7 +153,7 @@ pub fn encode_frame(seq: u64, ops: &[Op]) -> Result<Vec<u8>, FormatError> {
         .ok_or_else(|| FormatError::Invalid("WAL frame size overflows".into()))?;
     let mut frame = Vec::with_capacity(total);
     frame.extend_from_slice(WAL_MAGIC);
-    frame.extend_from_slice(&WAL_FORMAT_VERSION.to_le_bytes());
+    frame.extend_from_slice(&frame_version(ops).to_le_bytes());
     frame.push(FRAME_BATCH);
     frame.extend_from_slice(&seq.to_le_bytes());
     frame.extend_from_slice(&payload_u32.to_le_bytes());
@@ -200,9 +213,9 @@ pub fn decode_frame(bytes: &[u8]) -> Result<(WalFrame, usize), FormatError> {
         return Err(FormatError::Corrupt("WAL frame bad magic".into()));
     }
     let version = cur.u16()?;
-    if version != WAL_FORMAT_VERSION {
+    if !matches!(version, WAL_FORMAT_VERSION | TEMPORAL_WRITER_VERSION) {
         return Err(FormatError::Unsupported(format!(
-            "WAL frame format version {version} (this build: {WAL_FORMAT_VERSION})"
+            "WAL frame format version {version} (this build supports 1 and 2)"
         )));
     }
     let frame_type = cur.u8()?;
@@ -388,7 +401,7 @@ fn read_frame_bytes(
         return Ok(None);
     }
     let version = u16::from_le_bytes(head[4..6].try_into().expect("2-byte slice"));
-    if version != WAL_FORMAT_VERSION || head[6] != FRAME_BATCH {
+    if !matches!(version, WAL_FORMAT_VERSION | TEMPORAL_WRITER_VERSION) || head[6] != FRAME_BATCH {
         return Ok(None);
     }
     let seq = u64::from_le_bytes(head[7..15].try_into().expect("8-byte slice"));

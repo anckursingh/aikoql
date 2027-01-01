@@ -39,9 +39,9 @@ fn current_round_trip() {
 
 #[test]
 fn current_unknown_version_fails_closed() {
-    // A version-2 CURRENT is a newer format, not corruption — the error
+    // A version-3 CURRENT is a newer format, not corruption — the error
     // class must say so (an operator's tooling may distinguish them).
-    let bytes = Current::new(FORMAT_VERSION + 1, 7).encode();
+    let bytes = Current::new(FORMAT_VERSION + 2, 7).encode();
     let err = Current::decode(&bytes).unwrap_err();
     assert!(
         matches!(err, FormatError::Unsupported(_)),
