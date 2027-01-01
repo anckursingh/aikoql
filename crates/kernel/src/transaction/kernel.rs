@@ -7987,6 +7987,18 @@ impl Kernel {
             .scan_tenant_type_page_after_koid(tenant, type_name, after, limit)
     }
 
+    /// Enforce type-wide read denials before enumerating a historical conflict partition.
+    pub fn authorize_historical_conflict_scan(
+        &self,
+        subject: &Subject,
+        tenant: &Option<String>,
+    ) -> KResult<()> {
+        self.auth
+            .read()
+            .unwrap()
+            .check_type_read(subject, tenant, "aikoql:conflict")
+    }
+
     /// Preflight a source-table catalog read before walking any index key. A
     /// deployed type-wide Read Deny applies even when this source has no rows,
     /// so the catalog cannot act as an existence oracle under that policy.

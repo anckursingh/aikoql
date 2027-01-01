@@ -134,6 +134,21 @@ product contract, not an aspiration:
   finishes its current operation and observes the cancellation at the next
   park point.
 
+### Historical recall conflict evidence
+
+An `as_of_ms` recall can include conflicts that were unresolved at the
+requested instant, even if a later decision resolved them. The conflict
+and both claims must be readable now and at that instant. Recall also
+applies tenant, workstream and session boundaries to the claims.
+
+The historical scan uses exact tenant partitions and shares the existing
+journal and standby fences. Reported conflicts refer to selected claims.
+When a returned claim lacks its visible counterpart, or the 128-reference
+limit is reached, the response sets `conflict_evidence_incomplete`.
+`historical_complete` describes traversal of the candidate corpus.
+Historical reads currently page through the relevant tenants' conflict
+records and share the ten-second historical scan budget.
+
 ## Crash windows (test hooks)
 
 - `AIKOQL_QUERY_PARK=armed` — the FIRST `koql/query` (not `koql/execute`,

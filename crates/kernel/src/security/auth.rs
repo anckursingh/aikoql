@@ -626,6 +626,22 @@ impl AuthManager {
         self.check_denies(subject, &principals, tenant, koid, type_name, Action::Write)
     }
 
+    pub(crate) fn check_type_read(
+        &self,
+        subject: &Subject,
+        tenant: &Option<String>,
+        type_name: &str,
+    ) -> KResult<()> {
+        self.check_denies(
+            subject,
+            &self.effective_principals(subject),
+            tenant,
+            KOID::ZERO,
+            type_name,
+            Action::Read,
+        )
+    }
+
     fn check_denies(
         &self,
         subject: &Subject,

@@ -972,6 +972,15 @@ fn recall_requirements(
         .transpose()
 }
 
+type RecallConflict = (String, String, String);
+
+#[derive(Debug)]
+struct HistoricalRecall {
+    hits: Vec<crate::ScoredKO>,
+    conflicts: Vec<RecallConflict>,
+    conflicts_truncated: bool,
+}
+
 fn historical_recall(
     k: &Kernel,
     args: &J,
@@ -980,7 +989,7 @@ fn historical_recall(
     workstream: Option<&str>,
     eligible: impl Fn(&crate::ScoredKO) -> bool,
     limit: usize,
-) -> Result<Vec<crate::ScoredKO>, String> {
+) -> Result<HistoricalRecall, String> {
     let checkpoint = k
         .bounded_read_checkpoint()
         .map_err(|error| error.to_string())?;
@@ -996,14 +1005,21 @@ fn historical_recall(
     let discovered = required.is_none();
     let query = args["query"].as_str().unwrap_or_default();
     let terms = tokenize(&aikoql_ingestion::content_words(query));
-    let lookup = |id: &crate::KOID| -> Result<Option<crate::ScoredKO>, String> {
+    let matches_workstream = |ko: &crate::KnowledgeObject| {
+        workstream.is_none_or(|name| {
+            matches!(ko.properties.get("workstream"), Some(Value::Text(value)) if value == name)
+        })
+    };
+    let visible_at = |id: &crate::KOID,
+                      current_allowed: &dyn Fn(&crate::KnowledgeObject) -> bool|
+     -> Result<Option<crate::KnowledgeObject>, String> {
         // Require today's authorization as well as access to the selected historical version.
         let current = match k.get(subject.clone(), id) {
             Ok(ko) => ko,
             Err(error) if hidden(&error) => return Ok(None),
             Err(error) => return Err(error.to_string()),
         };
-        if (discovered && current.metadata.tenant != subject.tenant)
+        if !current_allowed(&current)
             || current.lifecycle.state == aikoql_kernel::LifecycleState::Deleted
             || !crate::tools::memory::in_this_session(&current, args)
         {
@@ -1015,14 +1031,21 @@ fn historical_recall(
             Err(error) if hidden(&error) => return Ok(None),
             Err(error) => return Err(error.to_string()),
         };
-        if (!discovered || historical.metadata.type_name == crate::tools::memory::MEMORY_TYPE)
-            && crate::tools::memory::in_this_session(&historical, args)
+        Ok((historical.metadata.tenant == current.metadata.tenant
             && historical.lifecycle.state != aikoql_kernel::LifecycleState::Deleted
-            && historical.metadata.tenant == current.metadata.tenant
-            && historical.valid_at(at)
-            && workstream.is_none_or(|name| {
-                matches!(historical.properties.get("workstream"), Some(Value::Text(value)) if value == name)
-            })
+            && crate::tools::memory::in_this_session(&historical, args)
+            && historical.valid_at(at))
+        .then_some(historical))
+    };
+    let lookup = |id: &crate::KOID| -> Result<Option<crate::ScoredKO>, String> {
+        let Some(historical) = visible_at(id, &|ko| {
+            !discovered || ko.metadata.tenant == subject.tenant
+        })?
+        else {
+            return Ok(None);
+        };
+        if (!discovered || historical.metadata.type_name == crate::tools::memory::MEMORY_TYPE)
+            && matches_workstream(&historical)
         {
             let score = if discovered {
                 tokenize(&ko_text(&historical)).intersection(&terms).count() as f32
@@ -1042,23 +1065,24 @@ fn historical_recall(
         }
         Ok(None)
     };
+    const PAGE: usize = 256;
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let check_deadline = || {
+        if std::time::Instant::now() >= deadline {
+            return Err(KError::Retryable(
+                "historical corpus scan exceeded its time budget".into(),
+            )
+            .to_string());
+        }
+        Ok(())
+    };
     let mut hits = Vec::new();
     if let Some(required) = required {
         for id in required {
+            check_deadline()?;
             hits.extend(lookup(id)?.filter(&eligible));
         }
     } else {
-        const PAGE: usize = 256;
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        let check_deadline = || {
-            if std::time::Instant::now() >= deadline {
-                return Err(KError::Retryable(
-                    "historical corpus scan exceeded its time budget".into(),
-                )
-                .to_string());
-            }
-            Ok(())
-        };
         let decision_rank = |hit: &crate::ScoredKO| {
             let authority = hit.ko.authority().map_or(0, |value| value.rank());
             let confidence = hit
@@ -1105,6 +1129,85 @@ fn historical_recall(
         }
         check_deadline()?;
     }
+    let mut conflicts = Vec::new();
+    let mut conflicts_truncated = false;
+    let mut claims = std::collections::BTreeMap::<_, std::collections::BTreeSet<_>>::new();
+    for hit in &hits {
+        claims
+            .entry(hit.ko.metadata.tenant.clone())
+            .or_default()
+            .insert(hit.ko.koid);
+    }
+    'partitions: for (tenant, relevant) in claims {
+        match k.authorize_historical_conflict_scan(&subject, &tenant) {
+            Ok(()) => {}
+            Err(error) if hidden(&error) => continue,
+            Err(error) => return Err(error.to_string()),
+        }
+        let mut cursor = None;
+        loop {
+            check_deadline()?;
+            let page = k
+                .tenant_type_koids_after_page(
+                    tenant.as_deref(),
+                    "aikoql:conflict",
+                    cursor.as_ref(),
+                    PAGE,
+                )
+                .map_err(|error| error.to_string())?;
+            let Some(last) = page.koids.last() else { break };
+            cursor = Some(*last);
+            for id in &page.koids {
+                check_deadline()?;
+                let Some(conflict) = visible_at(id, &|ko| {
+                    ko.metadata.tenant == tenant && ko.metadata.type_name == "aikoql:conflict"
+                })?
+                else {
+                    continue;
+                };
+                if conflict.metadata.type_name != "aikoql:conflict"
+                    || !matches!(conflict.extensions.get("resolution"), Some(Value::Text(s)) if s == "unresolved")
+                {
+                    continue;
+                }
+                let side = |property| match conflict.properties.get(property) {
+                    Some(Value::Text(id)) => crate::KOID::from_hex(id).ok(),
+                    _ => None,
+                };
+                let (Some(a), Some(b)) = (side("claim_a"), side("claim_b")) else {
+                    continue;
+                };
+                if a == b || !(relevant.contains(&a) || relevant.contains(&b)) {
+                    continue;
+                }
+                let visible_claim = |id| {
+                    visible_at(id, &|ko| {
+                        ko.metadata.tenant == tenant && matches_workstream(ko)
+                    })
+                    .map(|ko| {
+                        ko.is_some_and(|ko| {
+                            matches_workstream(&ko)
+                                && eligible(&crate::ScoredKO {
+                                    ko,
+                                    score: 1.0,
+                                    vector_score: None,
+                                    text_score: None,
+                                    index_lag_ms: 0,
+                                })
+                        })
+                    })
+                };
+                if visible_claim(&a)? && visible_claim(&b)? {
+                    if conflicts.len() == 128 {
+                        conflicts_truncated = true;
+                        break 'partitions;
+                    }
+                    conflicts.push((id.to_hex(), a.to_hex(), b.to_hex()));
+                }
+            }
+        }
+    }
+    check_deadline()?;
     if k.journal_head().map_err(|error| error.to_string())? != journal {
         return Err(
             KError::Retryable("journal advanced during historical recall".into()).to_string(),
@@ -1118,7 +1221,11 @@ fn historical_recall(
             KError::Retryable("standby advanced during historical recall".into()).to_string(),
         );
     }
-    Ok(hits)
+    Ok(HistoricalRecall {
+        hits,
+        conflicts,
+        conflicts_truncated,
+    })
 }
 
 pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
@@ -1242,8 +1349,8 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
             && memory_type_want.is_none_or(|want| want == classify_memory_type(ko))
     };
     let retrieval_started = std::time::Instant::now();
-    let hits = if let Some(at) = as_of {
-        historical_recall(
+    let (hits, historical_conflicts, historical_conflicts_truncated) = if let Some(at) = as_of {
+        let history = historical_recall(
             k,
             args,
             required_history,
@@ -1251,9 +1358,14 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
             workstream,
             eligible,
             k_req + 1,
-        )?
+        )?;
+        (history.hits, history.conflicts, history.conflicts_truncated)
     } else {
-        search(q.clone()).map_err(|error| error.to_string())?
+        (
+            search(q.clone()).map_err(|error| error.to_string())?,
+            Vec::new(),
+            false,
+        )
     };
     let search_saturated = as_of.is_none() && compact && hits.len() >= candidate_limit;
     let mut candidate_limit_reached =
@@ -1279,10 +1391,7 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
             hits
         }
     };
-    let open_for = |hits: &[crate::ScoredKO]| -> Result<Vec<(String, String, String)>, String> {
-        if as_of.is_some() {
-            return Ok(Vec::new());
-        }
+    let open_for = |hits: &[crate::ScoredKO]| -> Result<Vec<RecallConflict>, String> {
         let claims: Vec<_> = hits
             .iter()
             .filter(|hit| hit.score > 0.0 && eligible(hit))
@@ -1300,7 +1409,11 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
             })
             .collect())
     };
-    let mut open = open_for(&hits)?;
+    let mut open = if as_of.is_some() {
+        historical_conflicts
+    } else {
+        open_for(&hits)?
+    };
     let prepare = |hits, open: &[(String, String, String)]| {
         let protected = open
             .iter()
@@ -1417,6 +1530,9 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
     if let Some(ref note) = semantic_note {
         envelope["semantic_note"] = json!(note);
     }
+    if ((compact || as_of.is_some()) && conflict_candidate) || historical_conflicts_truncated {
+        envelope["conflict_evidence_incomplete"] = json!(true);
+    }
     if compact {
         envelope
             .as_object_mut()
@@ -1435,9 +1551,6 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
         if adaptive && as_of.is_none() {
             envelope["candidate_pool"] =
                 json!({"candidates":pool_counts.0,"distinct":pool_counts.1});
-        }
-        if conflict_candidate {
-            envelope["conflict_evidence_incomplete"] = json!(true);
         }
         if candidate_limit_reached {
             envelope["candidate_limit_reached"] = json!(true);
@@ -1619,9 +1732,10 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
         conflicting |= open
             .iter()
             .any(|(_, a, b)| returned.contains(a) || returned.contains(b));
-        if !open
-            .iter()
-            .any(|(_, a, b)| returned.contains(a) != returned.contains(b))
+        if !historical_conflicts_truncated
+            && !open
+                .iter()
+                .any(|(_, a, b)| returned.contains(a) != returned.contains(b))
         {
             envelope
                 .as_object_mut()
@@ -1633,6 +1747,8 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
         let returned = seen.iter().filter(|id| required.contains(id)).count();
         let status = if conflicting {
             "conflicting"
+        } else if historical_conflicts_truncated {
+            "unknown"
         } else if seen.is_empty() {
             if truncated {
                 "budget_exhausted"
@@ -2198,6 +2314,178 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn historical_recall_reconstructs_unresolved_conflicts_before_resolution() {
+        use aikoql_kernel::{
+            ConflictResolution, ConflictResolutionRequest, ContradictionRequest, Evidence,
+            EvidenceMethod,
+        };
+        let clock = Arc::new(ManualClock::new(10_000));
+        let k = Kernel::open(Arc::new(MemoryEngine::new()), clock.clone(), 111).unwrap();
+        let alice = crate::Subject::new("alice");
+        let mut req = RememberRequest::create(
+            alice.clone(),
+            Metadata {
+                type_name: "Memory".into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec![],
+            },
+        );
+        req.properties.insert(
+            "content".into(),
+            Value::Text("Orchid retention is 30 days".into()),
+        );
+        req.properties
+            .insert("workstream".into(), Value::Text("orchid".into()));
+        let claim = k.remember(req).unwrap().koid;
+        clock.set(20_000);
+        let mut req = ContradictionRequest::new(alice.clone(), claim);
+        req.counter_type = "Memory".into();
+        req.counter_props.insert(
+            "content".into(),
+            Value::Text("Orchid retention is 60 days".into()),
+        );
+        req.counter_props
+            .insert("workstream".into(), Value::Text("orchid".into()));
+        req.counter_props
+            .insert("session".into(), Value::Text("run-orchid".into()));
+        req.evidence = vec![Evidence::new("policy-draft", EvidenceMethod::HumanProvided)];
+        let conflict = k.contradict(req).unwrap();
+        clock.set(30_000);
+        k.resolve_conflict(ConflictResolutionRequest {
+            context: alice.clone().into(),
+            conflict: conflict.conflict,
+            decision: ConflictResolution::ResolvedBothValid,
+            rationale: "Policies apply in different circumstances".into(),
+            replacement: None,
+            split_at: None,
+        })
+        .unwrap();
+        clock.set(40_000);
+        let recall = |at, k_req, run_id| {
+            tool_recall(
+                &k,
+                &json!({
+                    "subject": "alice", "query": "Orchid retention", "workstream": "orchid",
+                    "format": "compact", "as_of_ms": at, "k": k_req, "run_id": run_id,
+                }),
+            )
+            .unwrap()
+        };
+        let conflict_ids = |recall: &J| {
+            recall["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|item| item["conflicts"].as_array().into_iter().flatten().cloned())
+                .collect::<Vec<_>>()
+        };
+        assert!(conflict_ids(&recall(15_000, 4, "run-orchid")).is_empty());
+        let open = recall(25_000, 4, "run-orchid");
+        assert_eq!(
+            conflict_ids(&open),
+            vec![json!(conflict.conflict.to_hex()); 2],
+            "{open}"
+        );
+        assert_eq!(
+            recall(25_000, 1, "run-orchid")["conflict_evidence_incomplete"],
+            true
+        );
+        assert!(conflict_ids(&recall(35_000, 4, "run-orchid")).is_empty());
+        let wrong_session = recall(25_000, 4, "another-run");
+        assert_eq!(wrong_session["items"].as_array().unwrap().len(), 1);
+        assert!(conflict_ids(&wrong_session).is_empty());
+        assert!(wrong_session.get("conflict_evidence_incomplete").is_none());
+
+        let admin = crate::Subject::with_roles("operator", &["admin"]);
+        let policy = k
+            .deploy_policy(
+                "deny historical conflict reads",
+                "deny",
+                "alice",
+                "read",
+                "aikoql:conflict",
+                None,
+                &admin,
+            )
+            .unwrap()
+            .koid;
+        let denied = recall(25_000, 4, "run-orchid");
+        assert_eq!(denied["items"].as_array().unwrap().len(), 2);
+        assert!(conflict_ids(&denied).is_empty());
+        assert!(denied.get("conflict_evidence_incomplete").is_none());
+        k.forget(
+            admin,
+            &policy,
+            aikoql_kernel::ForgetMode::Tombstone,
+            None,
+            None,
+        )
+        .unwrap();
+
+        k.forget(
+            alice,
+            &conflict.counter,
+            aikoql_kernel::ForgetMode::Tombstone,
+            None,
+            None,
+        )
+        .unwrap();
+        let hidden = recall(25_000, 4, "run-orchid");
+        assert_eq!(hidden["items"].as_array().unwrap().len(), 1);
+        assert!(conflict_ids(&hidden).is_empty());
+        assert!(hidden.get("conflict_evidence_incomplete").is_none());
+    }
+
+    #[test]
+    fn historical_conflict_reference_limit_marks_incomplete_evidence_in_every_format() {
+        use aikoql_kernel::{ContradictionRequest, Evidence, EvidenceMethod};
+        let clock = Arc::new(ManualClock::new(10_000));
+        let k = Kernel::open(Arc::new(MemoryEngine::new()), clock.clone(), 111).unwrap();
+        let alice = crate::Subject::new("alice");
+        let mut req = RememberRequest::create(
+            alice.clone(),
+            Metadata {
+                type_name: "Memory".into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec![],
+            },
+        );
+        req.properties.insert(
+            "content".into(),
+            Value::Text("Orchid retention policy".into()),
+        );
+        let claim = k.remember(req).unwrap().koid;
+        clock.set(20_000);
+        for counter in 0..129 {
+            let mut req = ContradictionRequest::new(alice.clone(), claim);
+            req.counter_type = "Memory".into();
+            req.counter_props.insert(
+                "content".into(),
+                Value::Text(format!("Orchid alternative {counter}")),
+            );
+            req.counter_props
+                .insert("session".into(), Value::Text("run-orchid".into()));
+            req.evidence = vec![Evidence::new("policy-draft", EvidenceMethod::HumanProvided)];
+            k.contradict(req).unwrap();
+        }
+        for format in ["compact", "full"] {
+            let result = tool_recall(&k, &json!({
+                "subject": "alice", "query": "Orchid retention", "required_koids": [claim.to_hex()],
+                "format": format, "as_of_ms": 20_000, "run_id": "run-orchid", "max_tokens": 20_000,
+            })).unwrap();
+            assert_eq!(result["conflict_evidence_incomplete"], true, "{format}");
+            assert_eq!(
+                result["items"][0]["conflicts"].as_array().unwrap().len(),
+                128,
+                "{format}"
+            );
+            assert_eq!(result["evidence"]["status"], "conflicting", "{format}");
+        }
+    }
 
     #[test]
     fn historical_discovery_waits_for_standby_authorization_catchup() {
