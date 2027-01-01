@@ -889,6 +889,10 @@ fn wal_only_snapshot(root: &Path) -> (PathBuf, SnapshotInfo) {
 fn restore_park_path(root: &Path, stage: &str) -> PathBuf {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
+        let marker = root.join(stage);
+        if marker.is_file() {
+            return marker;
+        }
         // Both the staged layout and the pre-fix direct-copy layout have a marker here.
         for entry in std::fs::read_dir(root).unwrap() {
             let path = entry.unwrap().path().join(stage);
@@ -1076,5 +1080,86 @@ fn restore_rejects_a_damaged_segment_block_with_a_valid_snapshot_checksum() {
             "restore accepted damage in format v{version}"
         );
         assert!(!target.exists());
+    }
+}
+
+#[test]
+fn restore_refuses_an_existing_empty_destination() {
+    let root = dir("restore-existing-empty-destination");
+    let (snapshot, _) = wal_only_snapshot(&root);
+    let target = root.join("restored");
+    std::fs::create_dir(&target).unwrap();
+    assert!(matches!(
+        restore_from(&snapshot, target.clone()),
+        Err(FormatError::Invalid(_))
+    ));
+    assert!(std::fs::read_dir(&target).unwrap().next().is_none());
+}
+
+#[test]
+fn restore_reopen_refuses_missing_or_replaced_published_databases() {
+    for change in [
+        "moved",
+        "empty",
+        "another db",
+        "missing CURRENT",
+        "missing WAL",
+        "missing LOCK",
+    ] {
+        let root = dir("restore-reopen-identity");
+        let (snapshot, _) = wal_only_snapshot(&root);
+        let target = root.join("restored");
+        let moved = root.join("moved");
+        let mut child = spawn_child(
+            "restore_publication_child",
+            &target,
+            &snapshot,
+            "after_restore_publish",
+        );
+        let marker = restore_park_path(&root, "after_restore_publish");
+        let mut removed = None;
+        match change {
+            "missing CURRENT" | "missing WAL" | "missing LOCK" => {
+                let name = match change {
+                    "missing CURRENT" => "CURRENT",
+                    "missing WAL" => aikoql_storage_v2::db::WAL_FILE,
+                    _ => "LOCK",
+                };
+                let path = target.join(name);
+                std::fs::remove_file(&path).unwrap();
+                removed = Some(path);
+            }
+            _ => {
+                std::fs::rename(&target, &moved).unwrap();
+                if change == "empty" {
+                    std::fs::create_dir(&target).unwrap();
+                } else if change == "another db" {
+                    let db = Db::open(Config::new(target.clone())).unwrap();
+                    db.put(b"competitor", b"keep").unwrap();
+                }
+            }
+        }
+        std::fs::remove_file(marker).unwrap();
+        assert_eq!(child.wait().unwrap().code(), Some(42), "{change}");
+        match change {
+            "moved" => assert!(!target.exists()),
+            "empty" => assert!(std::fs::read_dir(&target).unwrap().next().is_none()),
+            "another db" => {
+                let db = Db::open(Config::new(target)).unwrap();
+                assert_eq!(
+                    db.get(b"competitor").unwrap().as_deref(),
+                    Some(b"keep".as_slice())
+                );
+                assert_eq!(db.get(b"ordinary").unwrap(), None);
+            }
+            _ => assert!(!removed.unwrap().exists(), "{change} recreated a file"),
+        }
+        if moved.exists() {
+            let db = Db::open(Config::new(moved)).unwrap();
+            assert_eq!(
+                db.get(b"ordinary").unwrap().as_deref(),
+                Some(b"value".as_slice())
+            );
+        }
     }
 }

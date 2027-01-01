@@ -819,6 +819,7 @@ pub fn restore_from(src: &Path, target: PathBuf) -> Result<Db, FormatError> {
             break;
         }
     }
+    crash_park("AIKOQL_V2_SNAP_PARK", &parent, "after_restore_publish");
     Db::open(Config::new(destination))
 }
 
