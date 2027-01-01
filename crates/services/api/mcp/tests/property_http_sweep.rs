@@ -249,6 +249,43 @@ fn no_live_http_route_serves_a_value_a_rule_hides() {
         "",
     );
     assert!(before.contains(CANARY), "control: {before}");
+    // MCP over HTTP: a session signed in with an admin tcp token calls the read tools
+    let mcp = |sid: Option<&str>, id: u64, method: &str, params: J| {
+        let mut h = vec![("Authorization", format!("Bearer {MCP_TOKEN}"))];
+        if let Some(s) = sid {
+            h.push(("Mcp-Session-Id", s.to_string()));
+        }
+        let h: Vec<(&str, &str)> = h.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let rpc = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        http_h(port, "POST", "/mcp", &h, &rpc.to_string())
+    };
+    let (st, head, out) = mcp(
+        None,
+        1,
+        "initialize",
+        json!({"protocolVersion": "2025-06-18", "capabilities": {},
+               "clientInfo": {"name": "sweep", "version": "0"}}),
+    );
+    assert_eq!(st, 200, "initialize: {out}");
+    let sid = head
+        .lines()
+        .find_map(|l| {
+            l.split_once(':')
+                .filter(|(k, _)| k.eq_ignore_ascii_case("mcp-session-id"))
+        })
+        .map(|(_, v)| v.trim().to_string())
+        .expect("a session id");
+    let (st, _, saved) = mcp(
+        Some(&sid),
+        901,
+        "tools/call",
+        json!({"name":"observe","arguments":{"type_name":"Person",
+            "properties":{"body":"Evidence report is publicly visible.","workstream":"mask-sweep","ssn":CANARY},
+            "evidence":[{"source_artifact":"approved-source","method":"human_provided"}]}}),
+    );
+    let saved: J = serde_json::from_str(&saved).unwrap();
+    assert_eq!(st, 200);
+    assert_ne!(saved["result"]["isError"], true, "{saved}");
     let (st, b) = http(
         port,
         "POST",
@@ -409,21 +446,10 @@ fn no_live_http_route_serves_a_value_a_rule_hides() {
         json!(9_007_199_254_740_992_i64)
     );
     assert_ne!(ordinary["results"][0]["properties"]["ssn"], CANARY);
-    let (st, _, saved) = mcp(
-        Some(&sid),
-        901,
-        "tools/call",
-        json!({"name":"observe","arguments":{"type_name":"Person",
-            "properties":{"body":"Evidence report is publicly visible.","workstream":"mask-sweep","ssn":CANARY},
-            "evidence":[{"source_artifact":"approved-source","method":"human_provided"}]}}),
-    );
-    let saved: J = serde_json::from_str(&saved).unwrap();
-    assert_eq!(st, 200);
-    assert_ne!(saved["result"]["isError"], true, "{saved}");
     for (index, format) in ["compact", "handoff", "auto"].into_iter().enumerate() {
         let (st, _, wire) = mcp(
             Some(&sid),
-            902 + index as u64,
+            910 + index as u64,
             "tools/call",
             json!({
                 "name":"recall","arguments":{"query":"Evidence report","workstream":"mask-sweep",
