@@ -510,6 +510,55 @@ fn h008_silent_connections_cannot_spawn_unbounded_handlers() {
 }
 
 #[test]
+fn configured_plaintext_connection_limit_releases_capacity() {
+    const HEALTH: &[u8] = b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+    for limit in [1, 2] {
+        let config = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(
+            config.path(),
+            format!("[server]\nmax_http_connections = {limit}\n"),
+        )
+        .unwrap();
+        let srv = serve(
+            "configured-listener-capacity",
+            &["--config", config.path().to_str().unwrap()],
+        );
+        let open = || {
+            let socket = TcpStream::connect(("127.0.0.1", srv.port)).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            socket
+        };
+        let status = |mut socket: TcpStream| {
+            let mut response = Vec::new();
+            let read = socket.read_to_end(&mut response);
+            assert!(!response.is_empty(), "expected an HTTP response: {read:?}");
+            parse(&response).status
+        };
+
+        // Keep the admitted connections reading their request headers.
+        let mut held: Vec<_> = (0..limit)
+            .map(|_| {
+                let mut socket = open();
+                socket.write_all(&HEALTH[..HEALTH.len() - 2]).unwrap();
+                socket
+            })
+            .collect();
+
+        // The rejected socket receives a response without sending a request.
+        assert_eq!(status(open()), 503, "limit {limit}");
+
+        let mut released = held.pop().unwrap();
+        released.write_all(b"\r\n").unwrap();
+        assert_eq!(status(released), 200, "limit {limit}");
+        let mut next = open();
+        next.write_all(HEALTH).unwrap();
+        assert_eq!(status(next), 200, "limit {limit}");
+    }
+}
+
+#[test]
 fn h009_the_endpoint_serves_over_https() {
     let srv = serve(
         "009",

@@ -17,7 +17,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::RwLock;
 use std::time::Duration;
 
-const MAX_ACTIVE_HTTP_CONNECTIONS: usize = 32;
 const HTTP_READ_TIMEOUT: Duration = Duration::from_secs(5);
 const HTTP_REQUEST_DEADLINE: Duration = Duration::from_secs(30);
 const HTTP_READ_CHUNK: usize = 8192;
@@ -410,6 +409,7 @@ pub(crate) fn serve_metrics(
     ontology: Arc<OntologyRegistry>,
     addr: &str,
     db_path: &Arc<String>,
+    max_http_connections: usize,
     rate_limit: Arc<Mutex<crate::rate_limiter::RateLimiter>>,
     auth: Arc<AuthResolver>,
     admin: Option<Arc<dyn aikoql_storage_v2::engine::StorageAdminApi>>,
@@ -432,8 +432,7 @@ pub(crate) fn serve_metrics(
     for stream in listener.incoming() {
         match stream {
             Ok(mut s) => {
-                let Some(permit) =
-                    HttpConnectionPermit::acquire(&active, MAX_ACTIVE_HTTP_CONNECTIONS)
+                let Some(permit) = HttpConnectionPermit::acquire(&active, max_http_connections)
                 else {
                     if tls.is_none() {
                         let _ = s.set_write_timeout(Some(HTTP_READ_TIMEOUT));
@@ -2829,16 +2828,26 @@ pub(crate) fn spawn_metrics(
     ontology: Arc<OntologyRegistry>,
     addr: String,
     db_path: Arc<String>,
+    max_http_connections: usize,
     rate_limit: Arc<Mutex<crate::rate_limiter::RateLimiter>>,
     auth: Arc<AuthResolver>,
     admin: Option<Arc<dyn aikoql_storage_v2::engine::StorageAdminApi>>,
     tls: Option<Arc<rustls::ServerConfig>>,
     mcp: Option<Arc<crate::mcp_http::McpHttp>>,
 ) {
-    info!(addr = %addr, https = tls.is_some(), mcp_http = mcp.is_some(), "metrics HTTP server started");
+    info!(addr = %addr, max_http_connections, https = tls.is_some(), mcp_http = mcp.is_some(), "metrics HTTP server started");
     thread::spawn(move || {
         serve_metrics(
-            kernel, ontology, &addr, &db_path, rate_limit, auth, admin, tls, mcp,
+            kernel,
+            ontology,
+            &addr,
+            &db_path,
+            max_http_connections,
+            rate_limit,
+            auth,
+            admin,
+            tls,
+            mcp,
         )
     });
 }
