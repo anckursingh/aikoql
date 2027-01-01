@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   TerminalSquare,
   Network,
@@ -20,10 +20,17 @@ import {
   Database,
   BookOpen,
   Briefcase,
+  ChartNoAxesCombined,
+  Clock3,
+  GitCommit,
+  Bug,
+  Timer,
 } from "lucide-react";
-import { apiGet, apiPost, setBearerToken, setUnauthorizedHandler } from "@/lib/api";
+import { apiGet, apiPost, invalidateApiSession, setBearerToken, setUnauthorizedHandler } from "@/lib/api";
 import { cn, storageGet, storageRemove, storageSet } from "@/lib/utils";
+import { migrateClassicWorkspace, queryWorkspaceKey } from "@/lib/queryWorkspace";
 import type { PanelId, SessionInfo, TenantOption, ThemeMode, ToastItem } from "@/types";
+import { SchemaSidebar } from "@/components/SchemaSidebar";
 import { LoginView } from "@/components/LoginView";
 import { CommandPalette } from "@/components/CommandPalette";
 import { Toasts } from "@/components/Toasts";
@@ -40,6 +47,7 @@ import { GraphPreviewPanel } from "@/panels/GraphPreviewPanel";
 import { FabricPanel } from "@/panels/FabricPanel";
 import { QueryGuidePanel } from "@/panels/QueryGuidePanel";
 import { MemoryPanel } from "@/panels/MemoryPanel";
+import { WorkbenchTools } from "@/panels/WorkbenchTools";
 import { SolutionsPanel } from "@/panels/SolutionsPanel";
 
 const THEME_KEY = "aikoql.studio.theme";
@@ -91,7 +99,7 @@ const NAV_ITEMS: {
     id: "graph",
     label: "Knowledge Graph",
     group: "Explore & Query",
-    description: "Graph nodes, edges & classic canvas link",
+    description: "Graph nodes, edges and schema overlay",
     icon: Network,
   },
   {
@@ -143,6 +151,13 @@ const NAV_ITEMS: {
     description: "RBAC users, tenant scopes, license & audit logs",
     icon: ShieldCheck,
   },
+  { id: "schema", label: "Schema", group: "Build & Govern", description: "Browse classes, property types and relationships", icon: Shapes },
+  { id: "timeline", label: "Timeline", group: "Explore & Query", description: "Object version history", icon: Clock3 },
+  { id: "provenance", label: "Provenance", group: "Explore & Query", description: "Follow object provenance", icon: GitCommit },
+  { id: "debugger", label: "Program Debugger", group: "Operate", description: "Inspect and run stored programs", icon: Bug },
+  { id: "benchmarks", label: "Benchmark Center", group: "Operate", description: "Deploy and run read query benchmarks", icon: Timer },
+  { id: "profiler", label: "Query Profiler", group: "Operate", description: "Measure queries and explain objects", icon: ChartNoAxesCombined },
+  { id: "providers", label: "Provider Manager", group: "Build & Govern", description: "List and deploy connector plugins", icon: Plug },
   {
     id: "health",
     label: "Health & Ops",
@@ -158,10 +173,13 @@ const NAV_GROUPS: Array<"Explore & Query" | "Build & Govern" | "Operate"> = [
   "Operate",
 ];
 
-function parseHashPanel(): PanelId {
-  const raw = window.location.hash.replace(/^#\/?/, "").split("?")[0];
-  if (NAV_ITEMS.some((i) => i.id === raw)) return raw as PanelId;
-  return "query";
+function parseHashPanel(hash: string): PanelId {
+  const [raw] = hash.replace(/^#\/?/, "").split(/[/?]/);
+  switch (raw) {
+    case "fabric-query": return "fabric";
+    case "chat": return "ask";
+    default: return NAV_ITEMS.find((item) => item.id === raw)?.id ?? "query";
+  }
 }
 
 function applyThemeToDom(mode: ThemeMode) {
@@ -181,7 +199,8 @@ export function App() {
   );
   const [session, setSession] = useState<SessionInfo | null>(null);
   const [loginError, setLoginError] = useState<string | undefined>();
-  const [activePanel, setActivePanel] = useState<PanelId>(parseHashPanel);
+  const [hash, setHash] = useState(() => window.location.hash);
+  const activePanel = parseHashPanel(hash);
   const [inspectKoid, setInspectKoid] = useState("");
   const [tenant, setTenant] = useState(() => {
     try {
@@ -209,8 +228,20 @@ export function App() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
+  const workspace = session ? queryWorkspaceKey(session.username, tenant, session.project_org) : "";
+  const scopeRef = useRef<object | null>(null);
+  const bootstrapRequest = useRef(0);
+  const [scopeGeneration, setScopeGeneration] = useState(0);
+  const current = useMemo(() => ({}), [workspace, scopeGeneration]);
+  useLayoutEffect(() => {
+    scopeRef.current = current;
+    setToasts([]);
+    return () => { scopeRef.current = null; };
+  }, [current]);
+
   const notify = useCallback(
     (kind: "info" | "success" | "error", message: string) => {
+      if (scopeRef.current !== current) return;
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       setToasts((prev) => [...prev.slice(-3), { id, kind, message }]);
       window.setTimeout(
@@ -218,31 +249,61 @@ export function App() {
         kind === "error" ? 7000 : 3500
       );
     },
-    []
+    [current]
   );
 
   useEffect(() => {
     if (session && activePanel === "admin" && !session.roles?.includes("admin")) {
-      setActivePanel("query");
+      setHash("#/query");
       window.history.replaceState(null, "", "#/query");
     }
   }, [activePanel, session]);
 
   const navigate = useCallback((panel: PanelId) => {
-    setActivePanel(panel);
+    const route = panel === "fabric" ? "#/fabric/overview" : `#/${panel}`;
+    setHash(route);
     setMobileNavOpen(false);
-    if (window.location.hash !== `#/${panel}`) {
-      window.location.hash = `#/${panel}`;
-    }
+    if (window.location.hash !== route) window.location.hash = route;
   }, []);
 
   const handleInspectKoid = useCallback(
     (koid: string) => {
+      if (scopeRef.current !== current) return;
       setInspectKoid(koid);
       navigate("inspector");
     },
-    [navigate]
+    [current, navigate]
   );
+
+  const openQuery = (query: string) => {
+    if (scopeRef.current !== current) return;
+    storageSet(`${workspace}.draft`, query);
+    navigate("query");
+  };
+
+  const selectTenant = (selected: string) => {
+    if (selected === tenant) return;
+    invalidateApiSession();
+    setInspectKoid("");
+    setTenant(selected);
+    if (activePanel === "graph") navigate("graph");
+  };
+
+  const clearSession = useCallback(() => {
+    bootstrapRequest.current++;
+    invalidateApiSession();
+    setBearerToken(null);
+    setSession(null);
+    setScopeGeneration((generation) => generation + 1);
+    setInspectKoid("");
+    setPaletteOpen(false);
+    setMobileNavOpen(false);
+    try {
+      window.sessionStorage.removeItem("aikoql.studio-next.bearer");
+    } catch {
+      // Storage can be disabled.
+    }
+  }, []);
 
   const handleSetTheme = useCallback((mode: ThemeMode) => {
     setTheme(mode);
@@ -263,7 +324,7 @@ export function App() {
   }, [tenant]);
 
   useEffect(() => {
-    const onHash = () => setActivePanel(parseHashPanel());
+    const onHash = () => setHash(window.location.hash);
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
@@ -280,6 +341,7 @@ export function App() {
   }, []);
 
   const bootstrap = useCallback(async () => {
+    const request = ++bootstrapRequest.current;
     try {
       const hash = window.location.hash || "";
       if (hash.includes("token=")) {
@@ -294,6 +356,7 @@ export function App() {
           }
           try {
             window.history.replaceState(null, "", window.location.pathname + window.location.search + "#/query");
+            setHash("#/query");
           } catch {
             // ignore
           }
@@ -313,9 +376,11 @@ export function App() {
       const me = await apiGet<SessionInfo>("/api/session", {
         skipAuthRedirect: true,
       });
+      if (request !== bootstrapRequest.current) return;
       const tenancy = await apiGet<{
         data?: { tenants: string[]; requires_tenant?: boolean };
       }>("/api/v1/tenants", { skipAuthRedirect: true });
+      if (request !== bootstrapRequest.current) return;
       const projectOrg = me.project_org;
       const options: TenantOption[] = (tenancy?.data?.tenants ?? []).map((name) => ({
         value: name,
@@ -328,44 +393,43 @@ export function App() {
       setTenant((saved) =>
         options.some(({ value }) => value === saved) ? saved : options[0]?.value ?? ""
       );
+      if (!projectOrg && options.length === 1 && options[0].value === "") {
+        migrateClassicWorkspace(queryWorkspaceKey(me.username, ""), me.username);
+      }
       setSession(me);
       setAuthState("authed");
     } catch {
-      setSession(null);
+      if (request !== bootstrapRequest.current) return;
+      clearSession();
       setAuthState("anon");
     }
-  }, []);
+  }, [clearSession]);
 
   useEffect(() => {
     setUnauthorizedHandler(() => {
-      setSession(null);
+      clearSession();
       setLoginError("Session expired — sign in again");
       setAuthState("anon");
     });
     bootstrap();
     return () => setUnauthorizedHandler(null);
-  }, [bootstrap]);
+  }, [bootstrap, clearSession]);
 
   const logout = useCallback(async () => {
-    try {
-      await apiPost("/api/logout", {}, { skipAuthRedirect: true });
-    } catch {
-      // ignore
-    }
-    setSession(null);
-    setBearerToken(null);
+    const request = apiPost("/api/logout", {}, { skipAuthRedirect: true });
+    clearSession();
     setTenant("");
-    setInspectKoid("");
-    try {
-      window.sessionStorage.removeItem("aikoql.studio-next.bearer");
-      window.localStorage.removeItem(TENANT_KEY);
-      window.localStorage.removeItem("aikoql.studio-next.query.draft");
-    } catch {
-      // ignore storage errors
-    }
+    storageRemove(TENANT_KEY);
     setLoginError(undefined);
-    setAuthState("anon");
-  }, []);
+    setAuthState("checking");
+    try {
+      await request;
+    } catch {
+      // The local session has already been cleared.
+    } finally {
+      setAuthState("anon");
+    }
+  }, [clearSession]);
 
   if (authState === "checking") {
     return (
@@ -512,7 +576,7 @@ export function App() {
               <span className="sr-only">Active tenant</span>
               <select
                 value={tenant}
-                onChange={(e) => setTenant(e.target.value)}
+                onChange={(e) => selectTenant(e.target.value)}
                 className="bg-transparent text-xs font-medium text-[var(--text-strong)] focus:outline-none cursor-pointer"
               >
                 {tenantOptions.map(({ value, label }) => (
@@ -536,10 +600,11 @@ export function App() {
           </div>
         </header>
 
-        <main className="flex-1 overflow-y-auto p-4 md:p-6">
+        <main key={`${workspace}:${scopeGeneration}`} className="flex-1 overflow-y-auto p-4 md:p-6">
           {activePanel === "query" && (
             <QueryPanel
               tenant={tenant}
+              workspace={workspace}
               onInspectKoid={handleInspectKoid}
               onNotify={notify}
             />
@@ -548,10 +613,7 @@ export function App() {
             <MemoryPanel
               tenant={tenant}
               onInspectKoid={handleInspectKoid}
-              onQuery={(q) => {
-                storageSet("aikoql.studio-next.query.draft", q);
-                navigate("query");
-              }}
+              onQuery={openQuery}
               onNotify={notify}
             />
           )}
@@ -559,19 +621,20 @@ export function App() {
             <SolutionsPanel
               tenant={tenant}
               onInspectKoid={handleInspectKoid}
-              onQuery={(q) => {
-                storageSet("aikoql.studio-next.query.draft", q);
-                navigate("query");
-              }}
+              onQuery={openQuery}
               onNotify={notify}
             />
           )}
-          {activePanel === "ask" && <AskPanel tenant={tenant} />}
+          {activePanel === "ask" && (
+            <AskPanel key={hash} tenant={tenant} initialMode={
+              hash.startsWith("#/ask/documents") ? "evidence" :
+              hash.startsWith("#/ask/knowledge") ? "knowledge" : "smart"
+            } />
+          )}
           {activePanel === "guide" && (
             <QueryGuidePanel
               onTryQuery={(q) => {
-                storageSet("aikoql.studio-next.query.draft", q);
-                navigate("query");
+                openQuery(q);
                 notify("info", "Loaded example into Query Workbench");
               }}
               onNotify={notify}
@@ -579,10 +642,12 @@ export function App() {
           )}
           {activePanel === "graph" && (
             <GraphPreviewPanel
+              key={hash}
               tenant={tenant}
+              documentKoid={new URLSearchParams(hash.split("?")[1]).get("document")}
               theme={theme}
               title="Knowledge Graph"
-              description="Inspect graph nodes and edges, or open the classic vis-network canvas."
+              description="Inspect graph nodes and edges."
               onInspectKoid={handleInspectKoid}
               onNotify={notify}
             />
@@ -592,11 +657,7 @@ export function App() {
               tenant={tenant}
               onInspectKoid={handleInspectKoid}
               onQueryType={(typeName) => {
-                storageSet(
-                  "aikoql.studio-next.query.draft",
-                  `MATCH ${typeName} LIMIT 25 RETURN *`
-                );
-                navigate("query");
+                openQuery(`MATCH ${typeName} LIMIT 25 RETURN *`);
                 notify("info", `Loaded ${typeName} into Query Workbench`);
               }}
               onNotify={notify}
@@ -606,7 +667,13 @@ export function App() {
             <DocumentsPanel key={tenant} tenant={tenant} onInspectKoid={handleInspectKoid} onNotify={notify} />
           )}
           {activePanel === "inspector" && (
-            <InspectorPanel initialKoid={inspectKoid} onNotify={notify} />
+            <InspectorPanel tenant={tenant} initialKoid={inspectKoid} onNotify={notify} />
+          )}
+          {activePanel === "schema" && (
+            <section className="mx-auto max-w-3xl space-y-3">
+              <h2 className="text-base font-semibold text-[var(--text-strong)]">Schema</h2>
+              <SchemaSidebar tenant={tenant} onRunQuery={openQuery} />
+            </section>
           )}
           {activePanel === "ontology" && (
             <OntologyPanel tenant={tenant} onNotify={notify} />
@@ -615,10 +682,16 @@ export function App() {
             <SourcesPanel tenant={tenant} onNotify={notify} />
           )}
           {activePanel === "fabric" && (
-            <FabricPanel tenant={tenant} onNotify={notify} />
+            <FabricPanel key={hash} tenant={tenant} onNotify={notify} initialTab={
+              hash.startsWith("#/fabric-query") ? "query" : hash === "#/fabric" ? "catalog" : "overview"
+            } />
           )}
           {activePanel === "admin" && session?.roles?.includes("admin") && <AdminPanel onNotify={notify} />}
-          {activePanel === "health" && <HealthPanel tenant={tenant} />}
+          {activePanel === "health" && <HealthPanel tenant={tenant} canBackup={session?.roles?.includes("admin")} />}
+          {(activePanel === "timeline" || activePanel === "provenance" || activePanel === "debugger" ||
+            activePanel === "benchmarks" || activePanel === "profiler" || activePanel === "providers") && (
+            <WorkbenchTools key={activePanel} tool={activePanel} tenant={tenant} />
+          )}
         </main>
       </div>
 
@@ -629,7 +702,7 @@ export function App() {
         tenantOptions={tenantOptions}
         theme={theme}
         onNavigate={navigate}
-        onSelectTenant={setTenant}
+        onSelectTenant={selectTenant}
         onSetTheme={handleSetTheme}
         onLogout={logout}
       />

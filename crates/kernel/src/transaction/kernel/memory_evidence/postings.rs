@@ -10,10 +10,8 @@
 use super::*;
 
 pub const POSTINGS_FORMAT_V1: u8 = 1;
-pub const P_MEM_TIME: &[u8] = b"mt/";
-pub const P_MEM_ENTITY: &[u8] = b"mte/";
-pub const P_MEM_POSTING_REV: &[u8] = b"mp/";
-pub(super) const POSTING_PREFIXES: [&[u8]; 3] = [P_MEM_TIME, P_MEM_ENTITY, P_MEM_POSTING_REV];
+pub(super) use crate::storage::store::TEMPORAL_POSTING_PREFIXES as POSTING_PREFIXES;
+pub use crate::storage::store::{P_MEM_ENTITY, P_MEM_POSTING_REV, P_MEM_TIME};
 
 pub(super) fn posting_scope_prefix(
     family: &[u8],

@@ -11,10 +11,15 @@ export class ApiError extends Error {
 }
 
 let onUnauthorized: (() => void) | null = null;
+let sessionGeneration = 0;
 let bearerToken: string | null = null;
 
 export function setUnauthorizedHandler(fn: (() => void) | null) {
   onUnauthorized = fn;
+}
+
+export function invalidateApiSession() {
+  sessionGeneration++;
 }
 
 export function setBearerToken(token: string | null) {
@@ -36,6 +41,7 @@ function buildHeaders(extra?: HeadersInit, hasBody = false): Headers {
 export type ApiRequestOptions = {
   skipAuthRedirect?: boolean;
   headers?: HeadersInit;
+  signal?: AbortSignal;
 };
 
 export async function apiRequest<T = unknown>(
@@ -44,16 +50,18 @@ export async function apiRequest<T = unknown>(
   body?: unknown,
   options?: ApiRequestOptions
 ): Promise<T> {
+  const generation = sessionGeneration;
   const hasBody = body !== undefined;
   const res = await fetch(url, {
     method,
     credentials: "same-origin",
+    signal: options?.signal,
     headers: buildHeaders(options?.headers, hasBody),
     body: hasBody ? JSON.stringify(body) : undefined,
   });
 
   if (res.status === 401 && !options?.skipAuthRedirect) {
-    onUnauthorized?.();
+    if (generation === sessionGeneration) onUnauthorized?.();
     throw new ApiError(401, "Session expired — sign in again");
   }
 

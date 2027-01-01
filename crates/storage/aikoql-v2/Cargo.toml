@@ -18,6 +18,14 @@ aikoql-kernel = { workspace = true }
 # assemble; 0.11 `x86-sha` demands compile-time `target_feature=sha` (crashes
 # non-SHA CPUs). Soft sha2 stays (~10 µs/16 KiB — the miss-path floor).
 sha2 = "0.10"
+tempfile = "3"
+same-file = "1"
+
+[target.'cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple", target_os = "redox"))'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 proptest = "1"

@@ -48,6 +48,12 @@ ungated_by = "none"
 verified_at = "8c60d74"
 
 [[gated]]
+test = "r2_011_restore_peak_rss_is_file_size_independent"
+reason = "Windows-only whole-process RSS measurement requires an isolated test process"
+ungated_by = "Windows CI Native restore large-block memory bound step"
+verified_at = "2027-01-01 Windows CI wiring"
+
+[[gated]]
 test = "interchange_bird_card_games_schema_imports_as_untrusted_proposals"
 reason = "reads prepared CC BY-SA BIRD dev SQLite schema in place; corpus is not checked into the repository"
 ungated_by = "PR 15 local prepared BIRD run"

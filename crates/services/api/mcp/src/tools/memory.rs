@@ -1810,7 +1810,7 @@ fn clean_deleted_projection(
     root: &std::path::Path,
     directory: &std::path::Path,
     name: &str,
-    expected_id: &str,
+    expected_id: crate::KOID,
     legacy_description: Option<(usize, [u8; 32])>,
     owner_directory: bool,
 ) -> Result<(), String> {
@@ -1826,7 +1826,16 @@ fn clean_deleted_projection(
     let filename = format!("{name}.md");
     let file = directory.join(&filename);
     match read_projection(&file).map_err(|error| error.to_string())? {
-        Some(raw) if mirror_id(&raw) == Some(expected_id) => {
+        Some(raw) => {
+            let id = mirror_id(&raw)
+                .filter(|id| id.len() == 2 * aikoql_kernel::kom::KOID_LEN)
+                .and_then(|id| crate::KOID::from_hex(id).ok());
+            if id != Some(expected_id) {
+                if id.is_none() && owner_directory {
+                    return Err("unmarked owner file requires reconciliation".into());
+                }
+                return Ok(());
+            }
             // Keep the file as ownership evidence until the legacy index entry is cleaned.
             let description = legacy_mirror_description(&raw, name).or(legacy_description);
             remove_memory_index(directory, name, description)?;
@@ -1862,7 +1871,6 @@ pub(crate) fn reconcile_projection_cleanup_page(
             }
             let owner = owner_root(&root, job.tenant(), job.owner());
             let legacy = tenant_root(&root, job.tenant());
-            let id = job.koid.to_hex();
             {
                 let _guard = lock_projection_owner(job.tenant(), job.owner())?;
                 if !crate::node::state().write_ready() {
@@ -1872,7 +1880,7 @@ pub(crate) fn reconcile_projection_cleanup_page(
                     &root,
                     &owner,
                     &name,
-                    &id,
+                    job.koid,
                     job.legacy_description(),
                     true,
                 )?;
@@ -1887,7 +1895,7 @@ pub(crate) fn reconcile_projection_cleanup_page(
                     &root,
                     &legacy,
                     &name,
-                    &id,
+                    job.koid,
                     job.legacy_description(),
                     false,
                 )?;
@@ -1997,6 +2005,44 @@ pub(crate) fn run_projection_worker(
     }
 }
 
+fn pending_local_import_paths(
+    k: &Kernel,
+    root: &std::path::Path,
+) -> Result<std::collections::HashSet<std::path::PathBuf>, String> {
+    let mut blocked = std::collections::HashSet::new();
+    let mut after = None;
+    loop {
+        let jobs = k
+            .memory_projection_cleanup_page(after, PROJECTION_PAGE_SIZE)
+            .map_err(|error| error.to_string())?;
+        let Some(last) = jobs.last() else {
+            return Ok(blocked);
+        };
+        after = Some(last.koid);
+        for job in jobs {
+            // Only the standalone default owner's flat notes can be auto-imported.
+            if job.tenant().is_some() || job.owner() != DEFAULT_LOCAL_OWNER {
+                continue;
+            }
+            let name = k
+                .memory_projection_cleanup_name(&job)
+                .map_err(|error| error.to_string())?;
+            if !valid_slug(&name) {
+                return Err("invalid managed memory name".into());
+            }
+            let path = root.join(format!("{name}.md"));
+            match path.canonicalize() {
+                Ok(path) => {
+                    blocked.insert(path);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.to_string()),
+            }
+            blocked.insert(path);
+        }
+    }
+}
+
 /// Reconcile older flat mirrors at startup. Owner-scoped files are projections of database records.
 pub(crate) fn import_memory_dir(
     k: &Kernel,
@@ -2034,6 +2080,7 @@ pub(crate) fn import_memory_dir(
     if files.is_empty() {
         return Ok(0);
     }
+    let blocked = pending_local_import_paths(k, root)?;
     let mut by_path = std::collections::BTreeMap::<_, Vec<_>>::new();
     for ko in k
         .scan_by_type_temporal(&operator, MEMORY_TYPE)
@@ -2048,6 +2095,13 @@ pub(crate) fn import_memory_dir(
     let args = json!({});
     let mut changed = 0;
     for path in files {
+        if !blocked.is_empty()
+            && path.parent() == Some(root)
+            && (blocked.contains(&path)
+                || blocked.contains(&path.canonicalize().map_err(|error| error.to_string())?))
+        {
+            continue;
+        }
         let raw = std::fs::read_to_string(&path)
             .map_err(|e| format!("cannot read '{}': {e}", path.display()))?;
         let Some((name, desc, kind, trust)) = parse_memory_frontmatter(&raw) else {

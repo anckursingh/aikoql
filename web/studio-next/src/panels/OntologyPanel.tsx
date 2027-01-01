@@ -1,3 +1,4 @@
+import { OntologyGovernance } from "@/panels/GovernanceWorkflows";
 import { useCallback, useEffect, useState } from "react";
 import * as Tabs from "@radix-ui/react-tabs";
 import {
@@ -375,6 +376,8 @@ export function OntologyPanel({ tenant, onNotify }: OntologyPanelProps) {
           </button>
         </div>
       </div>
+
+      <OntologyGovernance tenant={tenant} onChanged={() => { void load(); void loadHistoryAndCerts(); }} />
 
       {/* Interchange Export Bar */}
       <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5">

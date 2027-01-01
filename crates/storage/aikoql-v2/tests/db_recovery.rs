@@ -176,3 +176,106 @@ fn corrupt_wal_with_valid_tail_fails_closed() {
         "middle damage + valid tail must fail closed: {err:?}"
     );
 }
+
+fn durable_files(
+    path: &std::path::Path,
+) -> std::collections::BTreeMap<std::ffi::OsString, Vec<u8>> {
+    std::fs::read_dir(path)
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .filter(|entry| entry.file_name() != "CURRENT" && entry.file_type().unwrap().is_file())
+        .map(|entry| (entry.file_name(), std::fs::read(entry.path()).unwrap()))
+        .collect()
+}
+
+#[test]
+fn existing_store_with_missing_or_unreadable_current_is_left_intact() {
+    for (flush, unreadable) in [(true, false), (false, false), (true, true), (false, true)] {
+        let path = dir("rec-current-unavailable");
+        let db = Db::open(Config::new(path.clone())).unwrap();
+        db.put(b"ordinary", b"value").unwrap();
+        db.put(b"mt/posting", b"derived").unwrap();
+        if flush {
+            db.flush().unwrap();
+        }
+        drop(db);
+
+        let current_path = path.join("CURRENT");
+        let current = std::fs::read(&current_path).unwrap();
+        assert_eq!(Current::decode(&current).unwrap().format_version, 2);
+        let before = durable_files(&path);
+        let staging = path.join(".compact-staging-interrupted");
+        let staged = staging.join("unpublished");
+        if unreadable {
+            std::fs::create_dir(&staging).unwrap();
+            std::fs::write(&staged, b"preserve until the root is validated").unwrap();
+        }
+        std::fs::remove_file(&current_path).unwrap();
+        if unreadable {
+            // A directory at the exact root path produces a real non-NotFound read failure.
+            std::fs::create_dir(&current_path).unwrap();
+            assert_ne!(
+                std::fs::read(&current_path).unwrap_err().kind(),
+                std::io::ErrorKind::NotFound
+            );
+        }
+
+        let result = Db::open(Config::new(path.clone()));
+        if unreadable {
+            assert!(matches!(result, Err(FormatError::Io(_))));
+            assert!(current_path.is_dir());
+            std::fs::remove_dir(&current_path).unwrap();
+        } else {
+            assert!(matches!(result, Err(FormatError::Corrupt(_))));
+            assert!(!current_path.exists());
+        }
+        assert_eq!(durable_files(&path), before);
+        assert_eq!(staged.is_file(), unreadable);
+
+        std::fs::write(&current_path, &current).unwrap();
+        let db = Db::open(Config::new(path.clone())).unwrap();
+        assert!(!staged.exists());
+        assert_eq!(
+            db.get(b"ordinary").unwrap().as_deref(),
+            Some(b"value".as_slice())
+        );
+        assert_eq!(
+            db.get(b"mt/posting").unwrap().as_deref(),
+            Some(b"derived".as_slice())
+        );
+        assert_eq!(Current::read(&current_path).unwrap().format_version, 2);
+    }
+}
+
+#[test]
+fn open_resumes_only_a_verified_empty_initial_publication() {
+    let path = dir("rec-interrupted-init");
+    drop(Db::open(Config::new(path.clone())).unwrap());
+    // Reproduce the on-disk boundary before initial CURRENT publication and WAL creation.
+    let current_path = path.join("CURRENT");
+    let manifest = std::fs::read(manifest_path(&path, 1)).unwrap();
+    let staged_current = path.join(".CURRENT.tmp.1");
+    let current = std::fs::read(&current_path).unwrap();
+    for length in [0, 5, current.len()] {
+        std::fs::remove_file(&current_path).unwrap();
+        std::fs::remove_file(path.join(WAL_FILE)).unwrap();
+        std::fs::write(&staged_current, &current[..length]).unwrap();
+
+        let db = Db::open(Config::new(path.clone())).unwrap();
+        assert_eq!(db.last_seq(), 0);
+        assert_eq!(Current::read(&current_path).unwrap().format_version, 1);
+        assert_eq!(std::fs::read(manifest_path(&path, 1)).unwrap(), manifest);
+    }
+
+    // A later-format staging file is evidence of a store, never a genesis candidate.
+    std::fs::remove_file(&current_path).unwrap();
+    std::fs::remove_file(path.join(WAL_FILE)).unwrap();
+    std::fs::write(&staged_current, Current::new(2, 1).encode()).unwrap();
+    let before = durable_files(&path);
+    assert!(matches!(
+        Db::open(Config::new(path.clone())),
+        Err(FormatError::Corrupt(_))
+    ));
+    assert!(!current_path.exists());
+    assert_eq!(durable_files(&path), before);
+}

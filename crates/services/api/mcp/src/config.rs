@@ -83,6 +83,7 @@ pub(crate) struct RuntimeConfig {
     /// Empty (the default) refuses every runtime registration.
     pub source_registration: crate::sources::RegistrationPolicy,
     pub metrics_addr: Option<String>,
+    pub max_http_connections: usize,
     pub tcp_tokens: Vec<String>,
     /// `AIKOQL_TCP_TOKEN_FILE`, when it supplied the tokens: the server re-reads it while running (one token spec per line)
     pub tcp_token_file: Option<String>,
@@ -224,6 +225,7 @@ struct TomlDatabase {
 struct TomlServer {
     listen: Option<String>,
     metrics_addr: Option<String>,
+    max_http_connections: Option<usize>,
     tcp_tokens: Option<Vec<String>>,
     // P3-M1 (auth004): the HTTP surface is loopback-only unless explicitly
     // armed — and arming it requires [auth] credentials (fail-closed).
@@ -448,6 +450,7 @@ pub(crate) fn load(
         metric_limits: Default::default(),
         source_registration: Default::default(),
         metrics_addr: None,
+        max_http_connections: 32,
         tcp_tokens: Vec::new(),
         tcp_token_file: None,
         tcp_token_text: String::new(),
@@ -510,6 +513,12 @@ pub(crate) fn load(
             }
             if let Some(v) = s.metrics_addr {
                 cfg.metrics_addr = Some(v);
+            }
+            if let Some(limit) = s.max_http_connections {
+                if !(1..=128).contains(&limit) {
+                    return Err("server.max_http_connections must be between 1 and 128".into());
+                }
+                cfg.max_http_connections = limit;
             }
             // R2 (review round 3): replacement, not union — each layer
             // overrides the one below it, so revoking a token at a higher
@@ -1676,6 +1685,26 @@ employee = ["salary", "ssn"]
         let p = tmp_toml("[logging]\nlevel = \"verbose\"\n");
         let err = load_t(&argv(&["aikoql", "--config", &p]), None, None).unwrap_err();
         assert!(err.contains("logging.level"), "got: {err}");
+    }
+
+    #[test]
+    fn http_connection_capacity_accepts_only_bounded_server_settings() {
+        assert_eq!(
+            load_bare(&argv(&["aikoql"])).unwrap().max_http_connections,
+            32
+        );
+        for limit in ["1", "32", "96", "128"] {
+            let path = tmp_toml(&format!("[server]\nmax_http_connections = {limit}\n"));
+            let config = load_t(&argv(&["aikoql", "--config", &path]), None, None);
+            assert_eq!(
+                config.unwrap().max_http_connections,
+                limit.parse::<usize>().unwrap()
+            );
+        }
+        for limit in ["0", "129", "-1", "1.5", "\"96\""] {
+            let path = tmp_toml(&format!("[server]\nmax_http_connections = {limit}\n"));
+            assert!(load_t(&argv(&["aikoql", "--config", &path]), None, None).is_err());
+        }
     }
 
     #[test]

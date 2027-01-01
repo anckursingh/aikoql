@@ -28,6 +28,12 @@ pub(crate) fn execute_statement(k: &Kernel, args: &J, shared_create: bool) -> Re
     let caller = subject_of(args);
     let stmt = aikoql_compiler::parser::parse(source).map_err(|e| e.to_string())?;
 
+    if args.get("read_only").and_then(J::as_bool) == Some(true)
+        && !matches!(&stmt, aikoql_compiler::parser::ast::Statement::Match(_))
+    {
+        return Err("read_only requires a MATCH query".into());
+    }
+
     if shared_create
         && (caller.tenant.is_none()
             || !matches!(stmt, aikoql_compiler::parser::ast::Statement::Create(_)))

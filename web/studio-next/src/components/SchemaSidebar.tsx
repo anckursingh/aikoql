@@ -38,8 +38,8 @@ export interface SourceNode {
 interface SchemaSidebarProps {
   tenant: string;
   onRunQuery: (query: string) => void;
-  onInsertText: (text: string) => void;
-  onExplainQuery: (query: string) => void;
+  onInsertText?: (text: string) => void;
+  onExplainQuery?: (query: string) => void;
   onNotify?: (kind: "info" | "success" | "error", msg: string) => void;
 }
 
@@ -469,7 +469,7 @@ export function SchemaSidebar({
           <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
             <button
               type="button"
-              title={`Run MATCH ${node.name} LIMIT 25 RETURN *`}
+              title={onExplainQuery ? `Run MATCH ${node.name} LIMIT 25 RETURN *` : `Open ${node.name} in Query Workbench`}
               onClick={() =>
                 onRunQuery(`MATCH ${node.name} LIMIT 25 RETURN *`)
               }
@@ -477,7 +477,7 @@ export function SchemaSidebar({
             >
               <Play className="h-3 w-3" />
             </button>
-            <button
+            {onExplainQuery && <button
               type="button"
               title={`Explain MATCH ${node.name} LIMIT 25 RETURN EXPLAIN`}
               onClick={() =>
@@ -486,15 +486,15 @@ export function SchemaSidebar({
               className="rounded p-0.5 text-[var(--muted)] hover:text-[var(--text-strong)] cursor-pointer"
             >
               <GitBranch className="h-3 w-3" />
-            </button>
-            <button
+            </button>}
+            {onInsertText && <button
               type="button"
               title={`Insert ${node.name} into editor`}
               onClick={() => onInsertText(node.name)}
               className="rounded p-0.5 text-[var(--muted)] hover:text-[var(--text-strong)] cursor-pointer"
             >
               <Plus className="h-3 w-3" />
-            </button>
+            </button>}
           </div>
         </div>
 
@@ -517,9 +517,10 @@ export function SchemaSidebar({
               <button
                 key={p.name}
                 type="button"
-                onClick={() => onInsertText(p.name)}
-                title={`Click to insert "${p.name}"`}
-                className="flex w-full items-center justify-between gap-1 rounded px-1 py-0.5 text-left text-[11px] hover:bg-[var(--surface-elevated)] cursor-pointer"
+                disabled={!onInsertText}
+                onClick={() => onInsertText?.(p.name)}
+                title={onInsertText ? `Click to insert "${p.name}"` : undefined}
+                className="flex w-full items-center justify-between gap-1 rounded px-1 py-0.5 text-left text-[11px] enabled:hover:bg-[var(--surface-elevated)] enabled:cursor-pointer"
               >
                 <span className="flex items-center gap-1 min-w-0 font-mono text-[var(--text)]">
                   {p.isKey && (

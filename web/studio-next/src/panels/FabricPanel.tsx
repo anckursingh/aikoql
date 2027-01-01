@@ -67,6 +67,8 @@ interface FabricOverview {
 }
 
 interface CatalogEntry {
+  dataset_id?: string;
+  title?: string;
   dataset?: string;
   id?: string;
   domain?: string;
@@ -119,14 +121,15 @@ interface AuditEntry {
 
 interface Props {
   tenant: string;
+  initialTab?: FabricTab;
   onNotify: (kind: "success" | "error" | "info", message: string) => void;
 }
 
 const DEFAULT_QUERY_JSON = JSON.stringify(
   {
-    entity: "District",
-    return: ["district_name"],
-    datasets: ["LGD_DISTRICTS"],
+    entity: "",
+    return: [],
+    datasets: [],
     limit: 50,
   },
   null,
@@ -139,11 +142,11 @@ function tenantHeaders(tenant: string): HeadersInit | undefined {
 }
 
 function datasetName(c: CatalogEntry): string {
-  return c.dataset || c.id || "";
+  return c.dataset_id || c.dataset || c.id || "";
 }
 
-export function FabricPanel({ tenant, onNotify }: Props) {
-  const [tab, setTab] = useState<FabricTab>("overview");
+export function FabricPanel({ tenant, initialTab = "overview", onNotify }: Props) {
+  const [tab, setTab] = useState<FabricTab>(initialTab);
   const [loading, setLoading] = useState(false);
   const [unavailableMsg, setUnavailableMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -186,9 +189,10 @@ export function FabricPanel({ tenant, onNotify }: Props) {
 
   // Governed Query state (Form + JSON modes)
   const [queryMode, setQueryMode] = useState<"form" | "json">("form");
-  const [qEntity, setQEntity] = useState("District");
-  const [qReturn, setQReturn] = useState("district_name");
-  const [qDatasets, setQDatasets] = useState<string[]>([]);
+  const [qEntity, setQEntity] = useState("");
+  const [qReturn, setQReturn] = useState("");
+  const [datasetInput, setDatasetInput] = useState("");
+  const qDatasets = datasetInput.split(",").map((dataset) => dataset.trim()).filter(Boolean);
   const [qLimit, setQLimit] = useState("50");
   const [qProductId, setQProductId] = useState("");
   const [qProductVersion, setQProductVersion] = useState("");
@@ -292,11 +296,6 @@ export function FabricPanel({ tenant, onNotify }: Props) {
     setPluginRunSummary(null);
     setPluginRunPersisted(null);
     setPluginRunning(false);
-    setQEntity("District");
-    setQReturn("district_name");
-    setQDatasets([]);
-    setQProductId("");
-    setQProductVersion("");
     setQueryResult(null);
     setQueryError(null);
     setErrorMsg(null);
@@ -456,6 +455,17 @@ export function FabricPanel({ tenant, onNotify }: Props) {
     },
     []
   );
+
+  useEffect(() => {
+    setQEntity("");
+    setQReturn("");
+    setDatasetInput("");
+    setQLimit("50");
+    setQProductId("");
+    setQProductVersion("");
+    setQueryMode("form");
+    setQueryText(DEFAULT_QUERY_JSON);
+  }, [tenant]);
 
   // Immediately clear state and invalidate pending calls on tenant/tab switch.
   useEffect(() => {
@@ -712,7 +722,7 @@ export function FabricPanel({ tenant, onNotify }: Props) {
       .map((s) => s.trim())
       .filter(Boolean);
     if (inputs.length === 0) {
-      setErrorMsg("Enter at least one input dataset version (e.g. LGD_DISTRICTS@v1).");
+      setErrorMsg("Enter at least one input dataset version (e.g. dataset-name@v1).");
       return;
     }
     setTenantMutating(targetTenant, true);
@@ -937,10 +947,13 @@ export function FabricPanel({ tenant, onNotify }: Props) {
   const prefillQueryForDataset = (ds: CatalogEntry) => {
     const name = datasetName(ds);
     if (name) {
-      setQDatasets([name]);
+      invalidateQuery();
+      setDatasetInput(name);
+      setQProductId("");
+      setQProductVersion("");
       setQueryText(
         JSON.stringify(
-          { entity: qEntity, return: [qReturn || "id"], datasets: [name], limit: 50 },
+          { entity: qEntity, return: qReturn.split(",").map((field) => field.trim()).filter(Boolean), datasets: [name], limit: 50 },
           null,
           2
         )
@@ -1199,15 +1212,21 @@ export function FabricPanel({ tenant, onNotify }: Props) {
                       return (
                         <tr
                           key={name || idx}
-                          onClick={() => setSelectedDataset(c)}
                           className={cn(
-                            "cursor-pointer transition-colors",
+                            "transition-colors",
                             active
                               ? "bg-[var(--accent)]/15"
                               : "hover:bg-[var(--surface-elevated)]/60"
                           )}
                         >
-                          <td className="px-3 py-2 font-mono">{name || "—"}</td>
+                          <td className="px-3 py-2 font-mono">
+                            {name ? (
+                              <button type="button" className="text-[var(--accent)] hover:underline cursor-pointer"
+                                aria-pressed={Boolean(active)} onClick={() => setSelectedDataset(c)}>
+                                {name}
+                              </button>
+                            ) : "—"}
+                          </td>
                           <td className="px-3 py-2">{c.domain ?? "—"}</td>
                           <td className="px-3 py-2">{c.category ?? "—"}</td>
                           <td className="px-3 py-2">
@@ -1320,7 +1339,7 @@ export function FabricPanel({ tenant, onNotify }: Props) {
                 type="text"
                 value={newDpId}
                 onChange={(e) => setNewDpId(e.target.value)}
-                placeholder="id (e.g. dp.districts)"
+                placeholder="id (e.g. dp.public-data)"
                 className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-xs font-mono"
               />
               <input
@@ -1458,7 +1477,7 @@ export function FabricPanel({ tenant, onNotify }: Props) {
                         type="text"
                         value={newVersionInputs}
                         onChange={(e) => setNewVersionInputs(e.target.value)}
-                        placeholder="LGD_DISTRICTS@v1, ..."
+                        placeholder="dataset-name@v1, ..."
                         className="flex-1 rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1 text-xs font-mono"
                       />
                       <button
@@ -1666,15 +1685,10 @@ export function FabricPanel({ tenant, onNotify }: Props) {
                 </span>
                 <input
                   type="text"
-                  value={qDatasets.join(", ")}
+                  value={datasetInput}
                   onChange={(e) => {
                     invalidateQuery();
-                    setQDatasets(
-                      e.target.value
-                        .split(",")
-                        .map((s) => s.trim())
-                        .filter(Boolean)
-                    );
+                    setDatasetInput(e.target.value);
                   }}
                   className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono"
                 />
@@ -1688,13 +1702,11 @@ export function FabricPanel({ tenant, onNotify }: Props) {
                         <button
                           key={n}
                           type="button"
+                          aria-pressed={picked}
                           onClick={() => {
                             invalidateQuery();
-                            setQDatasets((prev) =>
-                              prev.includes(n)
-                                ? prev.filter((x) => x !== n)
-                                : [...prev, n]
-                            );
+                            const next = picked ? qDatasets.filter((dataset) => dataset !== n) : [...qDatasets, n];
+                            setDatasetInput(next.join(", "));
                           }}
                           className={cn(
                             "rounded border px-1.5 py-0.5 font-mono text-[10px] cursor-pointer",
@@ -1736,7 +1748,7 @@ export function FabricPanel({ tenant, onNotify }: Props) {
                       invalidateQuery();
                       setQProductId(e.target.value);
                     }}
-                    placeholder="dp.districts"
+                    placeholder="dp.public-data"
                     className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono"
                   />
                 </label>

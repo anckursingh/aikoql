@@ -2,10 +2,11 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 const { once } = require('node:events');
 const fs = require('node:fs/promises');
 const { existsSync } = require('node:fs');
+const { createServer } = require('node:http');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
@@ -61,8 +62,30 @@ async function main() {
   const base = `http://127.0.0.1:${port}`;
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'aikoql-studio-next-e2e-'));
   const password = 'studio-next-e2e-password';
-  const server = spawn(binary, ['serve', '--metrics-addr', `127.0.0.1:${port}`, path.join(dir, 'db')], {
-    env: { ...process.env, AIKOQL_ADMIN_PASSWORD: password, AIKOQL_MODEL_DIR: path.join(dir, 'no-models'), AIKOQL_PROJECT_ORG: 'studio-test' },
+  const config = path.join(dir, 'aikoql.toml');
+  const hash = execFileSync(binary, ['hash-password', password], { encoding: 'utf8' }).trim();
+  await fs.writeFile(config, `
+[[auth.users]]
+username = "admin"
+hash = "${hash}"
+roles = ["admin"]
+[[auth.users]]
+username = "reviewer"
+hash = "${hash}"
+roles = ["viewer"]
+`);
+  const fabric = createServer((request, response) => {
+    request.resume();
+    response.setHeader('content-type', 'application/json');
+    response.end(JSON.stringify(request.url.startsWith('/v1/catalog')
+      ? { datasets: [{ dataset_id: 'fixture_catalog', title: 'Local catalog fixture' }] }
+      : { status: 'ok' }));
+  });
+  fabric.listen(0, '127.0.0.1');
+  await once(fabric, 'listening');
+  const server = spawn(binary, ['serve', '--config', config, '--metrics-addr', `127.0.0.1:${port}`, path.join(dir, 'db')], {
+    env: { ...process.env, AIKOQL_ADMIN_PASSWORD: password, AIKOQL_MODEL_DIR: path.join(dir, 'no-models'), AIKOQL_PROJECT_ORG: 'studio-test',
+      AIKOQL_FABRIC_URL: `http://127.0.0.1:${fabric.address().port}`, AIKOQL_FABRIC_TOKEN: 'studio-next-local-fixture' },
     stdio: 'ignore',
   });
   const serverExited = once(server, 'exit');
@@ -171,12 +194,59 @@ async function main() {
     await assertAppearance(page, 'light');
     assert.deepEqual(await page.evaluate(() => window.studioCspViolations), []);
 
-    console.log('PASS: Studio Next sign-in, system appearance, saved overrides, native date controls, and CSP');
+    await page.goto(base + '/studio#/ask/knowledge');
+    await page.getByRole('button', { name: 'Knowledge', exact: true, pressed: true }).waitFor();
+    await page.goto(base + '/studio#/schema');
+    await page.getByRole('heading', { name: 'Schema', exact: true }).waitFor();
+    await page.goto(base + '/studio#/fabric');
+    await page.getByRole('button', { name: 'fixture_catalog', exact: true }).click();
+    await page.getByRole('button', { name: 'Query this dataset', exact: true }).click();
+    await page.getByRole('button', { name: 'Execute governed query', exact: true }).waitFor();
+    assert.equal(await page.getByLabel(/Datasets \(/).inputValue(), 'fixture_catalog');
+
+    await page.getByRole('navigation').getByRole('button', { name: 'Query Profiler' }).click();
+    await page.getByRole('textbox', { name: 'Read query' }).fill('MATCH aikoql:ontology LIMIT 1 RETURN *');
+    const [profile] = await Promise.all([
+      page.waitForResponse(response => response.url().endsWith('/api/v1/aikoql') &&
+        response.request().method() === 'POST'),
+      page.getByRole('button', { name: 'Profile query' }).click(),
+    ]);
+    assert.ok(profile.ok(), await profile.text());
+    await page.getByText(/rows? in .* including the browser round trip/).waitFor();
+    await page.getByRole('textbox', { name: 'Read query' }).fill('CREATE Person name == "Read-only fixture"');
+    const [rejectedWrite] = await Promise.all([
+      page.waitForResponse(response => response.url().endsWith('/api/v1/aikoql') &&
+        response.request().method() === 'POST'),
+      page.getByRole('button', { name: 'Profile query' }).click(),
+    ]);
+    assert.equal(rejectedWrite.status(), 400);
+    await page.getByText('read_only requires a MATCH query', { exact: true }).waitFor();
+
+    await page.getByRole('navigation').getByRole('button', { name: 'Query Workbench' }).click();
+    const editor = page.getByLabel('AIKOQL query editor');
+    await editor.fill('MATCH AdminWorkspaceFixture LIMIT 2 RETURN *');
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await page.getByPlaceholder(/Query name/).fill('Admin workspace fixture');
+    await page.getByPlaceholder(/Query name/).press('Enter');
+    await page.getByRole('button', { name: /^Admin workspace fixture/ }).waitFor();
+
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+    await page.getByLabel('Username').fill('reviewer');
+    await page.getByLabel('Password').fill(password);
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await editor.waitFor();
+    assert.ok(!(await editor.inputValue()).includes('AdminWorkspaceFixture'));
+    await page.getByRole('button', { name: /^Saved \(/ }).click();
+    assert.equal(await page.getByRole('button', { name: /^Admin workspace fixture/ }).count(), 0);
+
+    console.log('PASS: Studio Next sign-in, system appearance, saved overrides, native date controls, CSP, Classic bookmarks, Fabric dataset prefill, read-only profiling, and account-scoped queries');
   } finally {
     try {
       await browser?.close();
     } finally {
       server.kill();
+      fabric.close();
+      fabric.closeAllConnections();
       await serverExited;
       await fs.rm(dir, { recursive: true, force: true });
     }

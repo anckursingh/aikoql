@@ -23,6 +23,19 @@ aikoql serve <db-path> \
   request's wall-clock execution; `--max-connections` (default 64) caps
   concurrent client connections.
 
+## HTTP listener capacity
+
+Set `[server].max_http_connections` in the server TOML to override the ordinary HTTP admission limit. The default is 32 and the accepted integer range is 1 through 128. REST, Studio, probes, and MCP requests share this listener. Established MCP event streams use a separate limit.
+
+For example, set the following on an instance sized for at least 64 concurrently connecting MCP clients.
+
+```toml
+[server]
+max_http_connections = 96
+```
+
+This controls admitted sockets. Check live memory, request latency, and overload behavior with a representative workload before choosing a production limit. Authentication, rate checks, and timeouts still apply. At capacity, a plaintext connection receives HTTP 503 when possible, and a TLS connection can close before the handshake. Upgrade the server binaries before setting the new key in a shared configuration.
+
 ## Methods
 
 - `initialize` — token auth; everything except `ping` is rejected with

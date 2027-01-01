@@ -82,6 +82,10 @@ jobs:
         # CI-14: the suite grew past 60 (run 48638663963 was still passing
         # tests at the cut; the run before took 61 min end to end).
         timeout-minutes: 75
+      - name: Native restore large-block memory bound
+        env:
+          RESTORE_NIGHTLY: "1"
+        run: cargo test -p aikoql-storage-v2 --test snapshot_restore -- r2_011_restore_peak_rss_is_file_size_independent --exact --nocapture
       # DoD 19 (HLD §52/§53): golden PDF suite with visible per-stage
       # metrics — extraction/fragmentation/semantic/provenance/retrieval.
       - run: cargo test -p aikoql-ingestion --test multimodal_golden -- --nocapture

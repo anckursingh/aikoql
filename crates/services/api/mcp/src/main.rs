@@ -1216,6 +1216,7 @@ fn main() {
             ontology.clone(),
             addr.clone(),
             db_path.clone(),
+            cfg.max_http_connections,
             rest_rate_limit.clone(),
             http_auth.clone(),
             admin.clone(),

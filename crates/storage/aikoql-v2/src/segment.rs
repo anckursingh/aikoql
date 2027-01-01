@@ -806,20 +806,36 @@ fn read_segment_at(
     offset: u64,
     n: usize,
 ) -> Result<Vec<u8>, FormatError> {
-    if file_len - offset < n as u64 {
+    let remaining = file_len.saturating_sub(offset);
+    if remaining < n as u64 {
         return Err(FormatError::Corrupt(format!(
-            "truncated: need {n} bytes at offset {offset}, {} remain",
-            file_len - offset
+            "truncated: need {n} bytes at offset {offset}, {remaining} remain"
         )));
     }
     let mut buf = vec![0u8; n];
+    read_segment_exact_at(file, offset, &mut buf)?;
+    Ok(buf)
+}
+
+fn read_segment_exact_at(file: &File, offset: u64, buf: &mut [u8]) -> Result<(), FormatError> {
     #[cfg(unix)]
-    file.read_exact_at(&mut buf, offset)
+    file.read_exact_at(buf, offset)
         .map_err(|e| FormatError::Io(format!("segment read at {offset}: {e}")))?;
     #[cfg(windows)]
-    file.seek_read(&mut buf, offset)
-        .map_err(|e| FormatError::Io(format!("segment read at {offset}: {e}")))?;
-    Ok(buf)
+    {
+        let mut read = 0;
+        while read < buf.len() {
+            let at = offset + read as u64;
+            let n = file
+                .seek_read(&mut buf[read..], at)
+                .map_err(|e| FormatError::Io(format!("segment read at {at}: {e}")))?;
+            if n == 0 {
+                return Err(FormatError::Corrupt(format!("truncated segment at {at}")));
+            }
+            read += n;
+        }
+    }
+    Ok(())
 }
 
 /// The reader attachment every segment the Db opens for reads carries: the
@@ -856,6 +872,15 @@ impl SegmentReader {
     ) -> Result<Self, FormatError> {
         let file = File::open(path)
             .map_err(|e| FormatError::Io(format!("open segment {}: {e}", path.display())))?;
+        Self::open_file(path, file, cache, stats)
+    }
+
+    pub(crate) fn open_file(
+        path: &Path,
+        file: File,
+        cache: Option<std::sync::Arc<BlockCache>>,
+        stats: Option<std::sync::Arc<Stats>>,
+    ) -> Result<Self, FormatError> {
         let file_len = file
             .metadata()
             .map_err(|e| FormatError::Io(format!("segment metadata {}: {e}", path.display())))?
@@ -2001,7 +2026,41 @@ impl SegmentReader {
             last: None,
             v3: false,
             done: false,
+            include_objects: false,
         }
+    }
+
+    pub(crate) fn verify_data_blocks(&self) -> Result<(), FormatError> {
+        let mut buf = vec![0; 64 * 1024];
+        let mut header = [0; BLOCK_HEADER_LEN];
+        for (i, block) in self.data.iter().enumerate() {
+            read_segment_exact_at(&self.file, block.header, &mut header)?;
+            let mut hasher = Sha256::new();
+            hasher.update(&header[..20]);
+            let payload = block.header + BLOCK_HEADER_LEN as u64;
+            for offset in (0..block.payload_len).step_by(buf.len()) {
+                let len = buf.len().min(block.payload_len - offset);
+                let chunk = &mut buf[..len];
+                read_segment_exact_at(&self.file, payload + offset as u64, chunk)?;
+                hasher.update(chunk);
+            }
+            if hasher.finalize()[..8] != header[20..] {
+                return Err(FormatError::Corrupt(format!(
+                    "data block {i} checksum mismatch"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn has_stored_key(
+        &self,
+        start: &[u8],
+        end: Option<&[u8]>,
+    ) -> Result<bool, FormatError> {
+        let mut scan = self.scan_iter(start, end);
+        scan.include_objects = true;
+        Ok(scan.next().transpose()?.is_some())
     }
 }
 
@@ -2025,6 +2084,7 @@ pub struct SegmentScan<'a> {
     /// SE2-M34 — the loaded block is v3 (entries carry the rid).
     v3: bool,
     done: bool,
+    include_objects: bool,
 }
 
 impl<'a> SegmentScan<'a> {
@@ -2147,7 +2207,7 @@ impl<'a> Iterator for SegmentScan<'a> {
             // (stor006's semantic — the memtable prefix_heads filter has
             // it, the segment path didn't). Only yielded heads allocate;
             // skipped rows ride the borrowed value slice.
-            if replica_id != ReplicaId(0) {
+            if replica_id != ReplicaId(0) && !self.include_objects {
                 continue;
             }
             let key = self.scratch.clone();
