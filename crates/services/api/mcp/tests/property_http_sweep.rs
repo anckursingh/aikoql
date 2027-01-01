@@ -409,6 +409,39 @@ fn no_live_http_route_serves_a_value_a_rule_hides() {
         json!(9_007_199_254_740_992_i64)
     );
     assert_ne!(ordinary["results"][0]["properties"]["ssn"], CANARY);
+    let (st, _, saved) = mcp(
+        Some(&sid),
+        901,
+        "tools/call",
+        json!({"name":"observe","arguments":{"type_name":"Person",
+            "properties":{"body":"Evidence report is publicly visible.","workstream":"mask-sweep","ssn":CANARY},
+            "evidence":[{"source_artifact":"approved-source","method":"human_provided"}]}}),
+    );
+    let saved: J = serde_json::from_str(&saved).unwrap();
+    assert_eq!(st, 200);
+    assert_ne!(saved["result"]["isError"], true, "{saved}");
+    for (index, format) in ["compact", "handoff", "auto"].into_iter().enumerate() {
+        let (st, _, wire) = mcp(
+            Some(&sid),
+            902 + index as u64,
+            "tools/call",
+            json!({
+                "name":"recall","arguments":{"query":"Evidence report","workstream":"mask-sweep",
+                    "excerpt_policy":"evidence","format":format,"fusion":"text","max_tokens":768,
+                    "wait_for_freshness_ms":5000}
+            }),
+        );
+        assert_eq!(st, 200);
+        assert!(!carries_canary(&wire));
+        let wire: J = serde_json::from_str(&wire).unwrap();
+        let data = &wire["result"]["structuredContent"];
+        assert_eq!(data["items"].as_array().unwrap().len(), 1);
+        assert!(data["citations"]
+            .as_str()
+            .unwrap()
+            .contains("approved-source"));
+        assert!(data.to_string().contains("publicly visible"));
+    }
     // free text the kernel keeps in extensions: a reason and an evidence location
     let (st, _, out) = mcp(
         Some(&sid),

@@ -9,6 +9,9 @@ use crate::{
     STREAM_ID,
 };
 use std::time::Duration;
+
+#[path = "recall_evidence.rs"]
+mod recall_evidence;
 pub(crate) fn tool_aikoql(k: &Kernel, args: &J) -> Result<J, String> {
     execute_statement(k, args, false)
 }
@@ -1121,7 +1124,25 @@ fn historical_recall(
     Ok(hits)
 }
 
+pub(crate) fn evidence_requested(args: &J) -> Result<bool, String> {
+    match args.get("excerpt_policy") {
+        None => Ok(false),
+        Some(value) if value.as_str() == Some("legacy") => Ok(false),
+        Some(value)
+            if value.as_str() == Some("evidence")
+                && matches!(
+                    args["format"].as_str(),
+                    Some("compact" | "handoff" | "auto")
+                ) =>
+        {
+            Ok(true)
+        }
+        Some(_) => Err("INVALID_ARGUMENT: recall: invalid excerpt policy or format".into()),
+    }
+}
+
 pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
+    let deliver_evidence = evidence_requested(args)?;
     let query = args
         .get("query")
         .and_then(J::as_str)
@@ -1403,8 +1424,11 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
     }
     let conflict_candidate = !open.is_empty();
     let budget = max_tokens;
-    // AG-33: agents may filter by trust class; untrusted content is fenced
-    let fence = Fence::new();
+    let fence = if deliver_evidence {
+        Fence::for_evidence()
+    } else {
+        Fence::new()
+    };
     let mut envelope = json!({
         "query": query,
         "semantic": semantic,
@@ -1459,6 +1483,44 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
     if let Some(required) = &requirements {
         envelope["evidence"] =
             json!({"status":"budget_exhausted","required":required.len(),"returned":16});
+    }
+    let outcome = RecallOutcome {
+        open: &open,
+        required: requirements.as_ref(),
+        candidate_limit_reached,
+    };
+    if deliver_evidence {
+        let words =
+            aikoql_kernel::knowledge::scoring::tokenize(&aikoql_ingestion::content_words(query));
+        let mut eligible_hits = hits.iter().filter(|hit| hit.score > 0.0 && eligible(hit));
+        let mut rows = Vec::new();
+        let mut truncated = false;
+        for hit in eligible_hits.by_ref().take(k_req) {
+            let ko = &hit.ko;
+            let koid = ko.koid.to_hex();
+            let conflicts = open
+                .iter()
+                .filter(|(_, a, b)| a == &koid || b == &koid)
+                .map(|(id, _, _)| id)
+                .collect();
+            let meta = compact_recall_metadata(ko, &koid, conflicts);
+            match recall_evidence::Row::new(ko, meta, &words) {
+                Some(row) => rows.push(row),
+                None => truncated = true,
+            }
+        }
+        truncated |= eligible_hits.next().is_some();
+        let (response, seen) = recall_evidence::pack(
+            &envelope,
+            &fence,
+            &rows,
+            &outcome,
+            budget,
+            format.expect("validated evidence format"),
+            truncated,
+        )?;
+        record_recall_result(k, &seen, conflict_candidate);
+        return Ok(response);
     }
     let baseline_tokens = count_tokens_approx(&envelope.to_string()) + usize::from(compact) * 4;
     if compact && baseline_tokens > budget {
@@ -1601,60 +1663,83 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
             used = baseline_tokens;
         }
     }
-    // AG-13: the agent saw these — bump their access counts so the decay
-    // job's salience refresh keeps hot memories alive.
-    k.record_access(&seen);
-    // AG-50: recall quality — an empty result set and surfaced open
-    // conflicts are counted separately; one call can hit both.
-    if items.is_empty() {
-        crate::observability::record_recall(crate::observability::RecallOutcome::Empty);
-    }
-    if !open.is_empty() {
-        crate::observability::record_recall(crate::observability::RecallOutcome::Conflict);
-    }
-    let mut conflicting = items.iter().any(|item| item["status"] == "contested");
-    if conflict_candidate {
-        let returned: std::collections::BTreeSet<_> =
-            seen.iter().map(|koid| koid.to_hex()).collect();
-        conflicting |= open
-            .iter()
-            .any(|(_, a, b)| returned.contains(a) || returned.contains(b));
-        if !open
-            .iter()
-            .any(|(_, a, b)| returned.contains(a) != returned.contains(b))
-        {
-            envelope
-                .as_object_mut()
-                .expect("recall envelope")
-                .remove("conflict_evidence_incomplete");
-        }
-    }
-    if let Some(required) = &requirements {
-        let returned = seen.iter().filter(|id| required.contains(id)).count();
-        let status = if conflicting {
-            "conflicting"
-        } else if seen.is_empty() {
-            if truncated {
-                "budget_exhausted"
-            } else if candidate_limit_reached {
-                "unknown"
-            } else {
-                "no_evidence"
-            }
-        } else if required.is_empty() {
-            "unknown"
-        } else if returned == required.len() {
-            "sufficient"
-        } else {
-            "partial"
-        };
-        envelope["evidence"] =
-            json!({"status":status,"required":required.len(),"returned":returned});
-    }
+    record_recall_result(k, &seen, conflict_candidate);
+    outcome.finalize(&mut envelope, &items, &seen, truncated, false);
     envelope["items"] = json!(items);
-    envelope["truncated"] = json!(truncated || candidate_limit_reached);
     envelope["tokens_used"] = json!(used);
     Ok(envelope)
+}
+
+fn record_recall_result(k: &Kernel, seen: &[crate::KOID], conflict: bool) {
+    // Access and telemetry follow only the final emitted set.
+    k.record_access(seen);
+    if seen.is_empty() {
+        crate::observability::record_recall(crate::observability::RecallOutcome::Empty);
+    }
+    if conflict {
+        crate::observability::record_recall(crate::observability::RecallOutcome::Conflict);
+    }
+}
+
+struct RecallOutcome<'a> {
+    open: &'a [(String, String, String)],
+    required: Option<&'a std::collections::BTreeSet<crate::KOID>>,
+    candidate_limit_reached: bool,
+}
+
+impl RecallOutcome<'_> {
+    fn finalize(
+        &self,
+        envelope: &mut J,
+        items: &[J],
+        seen: &[crate::KOID],
+        truncated: bool,
+        evidence_delivery: bool,
+    ) {
+        let mut conflicting = items.iter().any(|item| item["status"] == "contested");
+        if !self.open.is_empty() {
+            let returned: std::collections::BTreeSet<_> =
+                seen.iter().map(|koid| koid.to_hex()).collect();
+            conflicting |= evidence_delivery
+                || self
+                    .open
+                    .iter()
+                    .any(|(_, a, b)| returned.contains(a) || returned.contains(b));
+            if !self.open.iter().any(|(_, a, b)| {
+                let a = returned.contains(a);
+                let b = returned.contains(b);
+                a != b || (evidence_delivery && !a)
+            }) {
+                envelope
+                    .as_object_mut()
+                    .expect("recall envelope")
+                    .remove("conflict_evidence_incomplete");
+            }
+        }
+        if let Some(required) = self.required {
+            let returned = seen.iter().filter(|id| required.contains(id)).count();
+            let status = if conflicting {
+                "conflicting"
+            } else if seen.is_empty() {
+                if truncated {
+                    "budget_exhausted"
+                } else if self.candidate_limit_reached {
+                    "unknown"
+                } else {
+                    "no_evidence"
+                }
+            } else if required.is_empty() {
+                "unknown"
+            } else if returned == required.len() {
+                "sufficient"
+            } else {
+                "partial"
+            };
+            envelope["evidence"] =
+                json!({"status":status,"required":required.len(),"returned":returned});
+        }
+        envelope["truncated"] = json!(truncated || self.candidate_limit_reached);
+    }
 }
 
 fn render_compact_handoff(items: &[J], fence: &Fence) -> (Vec<J>, String) {
@@ -1673,15 +1758,19 @@ fn render_compact_handoff(items: &[J], fence: &Fence) -> (Vec<J>, String) {
             .strip_prefix(&open)
             .and_then(|text| text.strip_suffix(&close))
             .unwrap_or(text);
-        // A multiline source artifact must stay on the passage's numbered row.
-        let text = text.replace(
-            |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'),
-            " ",
-        );
-        use std::fmt::Write;
-        writeln!(passages, "[{}] {text}", index + 1).expect("write to string");
+        append_handoff_line(&mut passages, index, text);
     }
     (metadata, fence.wrap(passages.trim_end()))
+}
+
+fn append_handoff_line(passages: &mut String, index: usize, text: &str) {
+    use std::fmt::Write;
+    // Keep every multiline source on its own fenced numbered row.
+    let text = text.replace(
+        |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'),
+        " ",
+    );
+    writeln!(passages, "[{}] {text}", index + 1).expect("write to string");
 }
 
 fn compact_passage(ko: &crate::KnowledgeObject) -> Option<(&'static str, &str)> {
@@ -1874,24 +1963,14 @@ fn recall_passage_words(text: &str) -> std::collections::BTreeSet<String> {
         .collect()
 }
 
-fn compact_recall_item(
-    ko: &crate::KnowledgeObject,
-    koid: &str,
-    query_words: &std::collections::BTreeSet<String>,
-    fence: &Fence,
-    conflicts: Vec<&String>,
-) -> J {
-    let protect = |text: &str| {
-        if trust_is_untrusted(ko.trust_class()) {
-            fence.wrap(text)
-        } else {
-            text.to_owned()
-        }
-    };
+fn redacted_recall_body(ko: &crate::KnowledgeObject) -> String {
     let body = compact_body(ko)
         .map(str::to_owned)
         .unwrap_or_else(|| aikoql_kernel::knowledge::scoring::ko_text(ko));
-    let body = aikoql_ingestion::redact_text(&body);
+    aikoql_ingestion::redact_text(&body)
+}
+
+fn legacy_recall_excerpt(body: &str, query_words: &std::collections::BTreeSet<String>) -> String {
     let mut best = String::new();
     let mut best_score = 0;
     for line in body.lines() {
@@ -1929,6 +2008,25 @@ fn compact_recall_item(
             }
         }
     }
+    best
+}
+
+fn compact_recall_item(
+    ko: &crate::KnowledgeObject,
+    koid: &str,
+    query_words: &std::collections::BTreeSet<String>,
+    fence: &Fence,
+    conflicts: Vec<&String>,
+) -> J {
+    let protect = |text: &str| {
+        if trust_is_untrusted(ko.trust_class()) {
+            fence.wrap(text)
+        } else {
+            text.to_owned()
+        }
+    };
+    let body = redacted_recall_body(ko);
+    let mut best = legacy_recall_excerpt(&body, query_words);
     if !best.split_whitespace().eq(body.split_whitespace()) {
         if !best.is_empty() {
             best.push(' ');
@@ -1940,9 +2038,15 @@ fn compact_recall_item(
         best.push_str(" | ");
         best.extend(source.chars().take(80));
     }
+    let mut item = compact_recall_metadata(ko, koid, conflicts);
+    item["snippet"] = json!(protect(&best));
+    item
+}
+
+fn compact_recall_metadata(ko: &crate::KnowledgeObject, koid: &str, conflicts: Vec<&String>) -> J {
     let mut item = json!({
         "koid": koid, "version": ko.version, "status": ko.epistemic_status().as_str(),
-        "trust": ko.trust_class(), "snippet": protect(&best),
+        "trust": ko.trust_class(),
     });
     if let Some(authority) = ko.authority() {
         item["authority"] = json!(authority.as_str());
@@ -2198,6 +2302,67 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn evidence_delivery_checks_current_acl_and_records_only_emitted_access() {
+        use aikoql_kernel::{AclEntry, Action, Effect, SecurityDescriptor};
+        let clock = Arc::new(ManualClock::new(10_000));
+        let k = Kernel::open(Arc::new(MemoryEngine::new()), clock.clone(), 111).unwrap();
+        let request = |effect| {
+            let mut req = RememberRequest::create(
+                crate::Subject::new("alice"),
+                Metadata {
+                    type_name: "Memory".into(),
+                    tenant: None,
+                    schema_version: 1,
+                    tags: vec![],
+                },
+            );
+            req.properties.insert(
+                "content".into(),
+                Value::Text("Orchid runway clearance approved".into()),
+            );
+            req.properties
+                .insert("workstream".into(), Value::Text("clearance".into()));
+            req.security = Some(SecurityDescriptor {
+                owner: "alice".into(),
+                classification: None,
+                acl: vec![AclEntry {
+                    principal: "bob".into(),
+                    action: Action::Read,
+                    effect,
+                }],
+            });
+            req
+        };
+        let first = k.remember(request(Effect::Allow)).unwrap().koid;
+        clock.set(10_010);
+        let second = k.remember(request(Effect::Allow)).unwrap().koid;
+        let recall =
+            |required: J| {
+                tool_recall(&k, &json!({
+            "subject":"bob", "query":"Orchid runway clearance", "workstream":"clearance",
+            "format":"handoff","excerpt_policy":"evidence","as_of_ms":10_010,
+            "required_koids":required,"k":1,"max_tokens":768
+        })).unwrap()
+            };
+        let before = recall(json!([first.to_hex(), second.to_hex()]));
+        let served = crate::KOID::from_hex(before["items"][0]["koid"].as_str().unwrap()).unwrap();
+        assert_eq!(before["items"].as_array().unwrap().len(), 1);
+        assert_eq!(k.take_access_counts(), vec![(served, 1)]);
+        clock.set(10_020);
+        let mut revoked = request(Effect::Deny);
+        revoked.koid = Some(first);
+        revoked.expected_version = Some(1);
+        k.remember(revoked).unwrap();
+        let after = recall(json!([first.to_hex()]));
+        assert_eq!(after["items"], json!([]));
+        assert!(!after.to_string().contains(&first.to_hex()));
+        assert!(!after
+            .to_string()
+            .contains("Orchid runway clearance approved"));
+        assert!(k.take_access_counts().is_empty());
+    }
 
     #[test]
     fn historical_discovery_waits_for_standby_authorization_catchup() {

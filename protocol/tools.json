@@ -3395,6 +3395,13 @@
      "as_of_ms": {
       "type": "integer"
      },
+     "excerpt_policy": {
+      "enum": [
+       "legacy",
+       "evidence"
+      ],
+      "type": "string"
+     },
      "format": {
       "enum": [
        "full",
@@ -3406,7 +3413,6 @@
       "type": "string"
      },
      "fusion": {
-      "description": "Default: vector if embedded else text; rrf adds keywords",
       "enum": [
        "vector",
        "text",
@@ -3446,7 +3452,6 @@
       ]
      },
      "query": {
-      "description": "Query",
       "type": "string"
      },
      "required_koids": {
@@ -3467,7 +3472,6 @@
       "type": "integer"
      },
      "workstream": {
-      "description": "Exact workstream",
       "type": "string"
      }
     },
