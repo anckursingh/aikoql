@@ -197,6 +197,18 @@ fn validate_snapshot_manifest(marker: &SnapshotMarker, src: &Path) -> Result<(),
             )));
         }
     }
+    // Recovery can prune unreferenced segments. Refuse an inventory that
+    // would lose files during staging and then fail only after publication.
+    let segment_files = marker
+        .files
+        .iter()
+        .filter(|f| f.name.starts_with("SEGMENT-") && f.name.ends_with(".seg"))
+        .count();
+    if segment_files != manifest.segments.len() {
+        return Err(FormatError::Corrupt(
+            "snapshot marker includes an unreferenced segment".into(),
+        ));
+    }
     // The manifest publishes per-family floors: each non-zero floor's log
     // must ride along (the delta relationship the manifest claims).
     for (floor, prefix) in [
