@@ -21,6 +21,9 @@ pub(crate) fn print_usage() {
         "  restore BACKUP [DB]    Restore from a backup\n",
         "  audit [--export-jsonl PATH] [DB]  Compliance report; --export-jsonl streams the audit log (licensed)\n",
         "  keygen [PATH]          Generate an encryption master key\n",
+        "  init [--repository PATH]  Set up a repository memory workspace\n",
+        "  connect CLIENT          Configure Aikoql Cloud in codex, claude-code, or antigravity\n",
+        "  memory init|doctor|evaluate --help  Set up, diagnose, or evaluate agent memory\n",
         "  mcp-check URL          Check MCP authentication and advertised tools (AIKOQL_MCP_BEARER_TOKEN)\n",
         "  status [DB]            Health, metrics, and ABI version of a knowledge base\n",
         "  query [--tenant NAME] [--shared] <AIKOQL> [DB]    Run one aikoql statement (MATCH/CREATE/UPDATE/DELETE), e.g. CREATE Vacancy title == \"Analyst\", openings == 2\n",
@@ -119,6 +122,17 @@ pub(crate) fn dispatch(args: &[String], subcmd: Option<&str>, subcmd_idx: Option
     let arg_after3 = subcmd_idx.and_then(|i| args.get(i + 4)).map(String::as_str);
 
     match subcmd {
+        Some(command @ ("init" | "connect" | "memory")) => {
+            let tail = &args[subcmd_idx.expect("subcommand index") + 2..];
+            match crate::onboarding::run(command, tail) {
+                Ok(report) => println!("{report}"),
+                Err(error) => {
+                    eprintln!("aikoql {command}: {error}");
+                    std::process::exit(1);
+                }
+            }
+            true
+        }
         Some("shell") => {
             // Accept: aikoql shell [--tenant NAME] [DB_PATH]
             let Some(idx) = subcmd_idx else {
