@@ -192,7 +192,7 @@ fn snp001_put_completes_while_the_snapshot_is_parked() {
         info.generation, g0,
         "the snapshot pins the pre-write generation"
     );
-    let restored = restore_from(&snap, dir("snp001-target")).unwrap();
+    let restored = restore_from(&snap, dir("snp001-target").join("db")).unwrap();
     assert_eq!(
         walk(&restored),
         before,
@@ -305,7 +305,7 @@ fn snp002_checkpoint_during_copy_kill_window() {
         .collect();
     assert!(markers.is_empty(), "a mid-copy kill leaves no valid marker");
     assert!(
-        restore_from(&snap, dir("snp002-target")).is_err(),
+        restore_from(&snap, dir("snp002-target").join("db")).is_err(),
         "an unmarked dir is never restorable"
     );
     for e in std::fs::read_dir(&snap).unwrap().flatten() {
@@ -389,7 +389,7 @@ fn snp003_concurrent_checkpoint_prune_skips_pinned_files() {
         d.join(format!("CHECKPOINT-{g1:06}.log")).exists(),
         "the checkpoint published at g1"
     );
-    let restored = restore_from(&snap, dir("snp003-target")).unwrap();
+    let restored = restore_from(&snap, dir("snp003-target").join("db")).unwrap();
     assert_eq!(
         restored.get_object(oa, b"k").unwrap().as_deref(),
         Some(b"v".as_slice()),

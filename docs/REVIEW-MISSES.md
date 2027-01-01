@@ -165,3 +165,6 @@ miss only, not design detail.
 | 2026-12-31 | #131 (CI) | An HA restart fixture declared a standby before opening its database | Production lifecycle fidelity | Item 3 and lease-claim test with a persisted standby sequence |
 | 2026-12-31 | #131 (CI follow-up) | Reading a missing lease file could create sidecars before the database opened | Fresh-store admission ordering | Item 4 and HA startup with a nested file lease |
 | 2026-12-31 | #131 (local suite) | Replay allocation fixtures wrote a WAL before publishing the database root | Production lifecycle fidelity | Item 3 and both allocation probes reopen initialized stores |
+| 2027-01-01 | #135 (strict architecture review) | Fresh image publication removed an empty destination after checking its identity | Exclusive destination reservation | Item 4 and existing/late destination regressions |
+| 2027-01-01 | #135 (strict architecture review) | Reopening a published image could initialize a missing database or accept a replacement | Published image identity | Item 4 and post-publication reopen matrix |
+| 2027-01-01 | #135 (CI) | New snapshot restore paths reduced measured coverage below the existing floor | Coverage of restore failure paths | Existing floor gate and corrupt source and publication regressions |

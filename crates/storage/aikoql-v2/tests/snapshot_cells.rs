@@ -97,6 +97,6 @@ fn snp004_cell_harness_writes_the_measurement_cells() {
         "the snapshot streams: RSS grew {growth_kb} KiB — the copy + verify \
          must not materialize the generation"
     );
-    let restored = restore_from(&snap, dir("snp004-target")).unwrap();
+    let restored = restore_from(&snap, dir("snp004-target").join("db")).unwrap();
     assert_eq!(walk(&restored), expected, "the double-read protocol held");
 }

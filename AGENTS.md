@@ -162,6 +162,11 @@ Answer each item for the change, with the test that pins the answer:
    file and parent before materialization, resolve final-component path aliases, and check the
    lock in the shared CLI/server opener. Never delete an error target that another writer may
    have claimed while the restore was in progress.
+   A fresh image publisher must reserve an absent destination with a no-replace operation.
+   An identity check followed by path deletion is not an exclusive reservation.
+   When publication returns an open handle, pause before reopening and move or replace
+   the published directory. The operation must refuse a changed image and must not
+   initialize a missing directory, root, lock, or WAL during that reopen.
    A live restore needs a server-wide admission barrier and a cold rebuild of every store-derived
    runtime component, including encryption keys, authorization, indexes, jobs and ID generation.
    Until that exists, REST/MCP restore must refuse before any row swap; verify the offline CLI path.

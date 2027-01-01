@@ -80,7 +80,7 @@ fn bkp001_snapshot_restore_roundtrip_oracle() {
         "the marker is the commit point"
     );
 
-    let target = dir("bkp001-target");
+    let target = dir("bkp001-target").join("db");
     let restored = restore_from(&snap, target.clone()).unwrap();
     assert_eq!(
         walk(&restored),
@@ -88,7 +88,7 @@ fn bkp001_snapshot_restore_roundtrip_oracle() {
         "restored walk diverged from the live db"
     );
 
-    let target2 = dir("bkp001-target2");
+    let target2 = dir("bkp001-target2").join("db");
     let restored2 = restore_from(&snap, target2).unwrap();
     assert_eq!(
         walk(&restored2),
@@ -172,7 +172,7 @@ fn bkp002_concurrent_writer_snapshots_pin_consistent_generations() {
     );
 
     for (i, s) in snaps.iter().enumerate() {
-        let target = dir(&format!("bkp002-target-{i}"));
+        let target = dir(&format!("bkp002-target-{i}")).join("db");
         let restored = restore_from(s, target).unwrap();
         let rows = walk(&restored);
         let n = rows.len() as u64;
@@ -331,7 +331,7 @@ fn bkp003_snapshot_crash_windows_never_leave_partial_visible() {
         child.wait().expect("wait child");
 
         verify_live(&d);
-        let target = dir(&format!("bkp003-target-{i}"));
+        let target = dir(&format!("bkp003-target-{i}")).join("db");
         assert!(
             restore_from(&snap, target.clone()).is_err(),
             "window {stage}: a killed snapshot must never be restorable"
@@ -388,7 +388,11 @@ fn bkp004_damaged_snapshot_fails_closed() {
         .find(|n| n.starts_with("SEGMENT-"))
         .expect("the snapshot carries a segment");
     flip(&snap, &seg);
-    assert_fails_closed(&snap, &dir("bkp004-target-seg"), "flipped segment");
+    assert_fails_closed(
+        &snap,
+        &dir("bkp004-target-seg").join("db"),
+        "flipped segment",
+    );
 
     // (b) the marker
     let snap = dir("bkp004-snap-marker");
@@ -400,13 +404,21 @@ fn bkp004_damaged_snapshot_fails_closed() {
         .find(|n| n.starts_with("SNAPSHOT-"))
         .expect("the snapshot carries a marker");
     flip(&snap, &m);
-    assert_fails_closed(&snap, &dir("bkp004-target-marker"), "flipped marker");
+    assert_fails_closed(
+        &snap,
+        &dir("bkp004-target-marker").join("db"),
+        "flipped marker",
+    );
 
     // (c) CURRENT
     let snap = dir("bkp004-snap-current");
     db.snapshot_to(&snap).unwrap();
     flip(&snap, "CURRENT");
-    assert_fails_closed(&snap, &dir("bkp004-target-current"), "flipped CURRENT");
+    assert_fails_closed(
+        &snap,
+        &dir("bkp004-target-current").join("db"),
+        "flipped CURRENT",
+    );
 }
 
 // PR6-R2-001 — restore must validate the marker's STRUCTURAL contract
@@ -446,20 +458,9 @@ fn r2_001_assert_rejected(snap: &Path, target: &Path, what: &str) {
         restore_from(snap, target.to_path_buf()).is_err(),
         "{what}: restore of a structurally incomplete snapshot must fail"
     );
-    let names: Vec<String> = std::fs::read_dir(target)
-        .map(|d| {
-            d.flatten()
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .collect()
-        })
-        .unwrap_or_default();
     assert!(
-        !names.iter().any(|n| n == "CURRENT"),
-        "{what}: restore must not materialize CURRENT"
-    );
-    assert!(
-        !names.iter().any(|n| n.starts_with("MANIFEST-")),
-        "{what}: restore must not materialize a manifest"
+        !target.exists(),
+        "{what}: restore must not materialize a destination"
     );
 }
 
@@ -469,7 +470,11 @@ fn restore_rejects_marker_missing_current() {
     let snap = dir("r2-001-a-snap");
     db.snapshot_to(&snap).unwrap();
     r2_001_retamper(&snap, |m| m.files.retain(|f| f.name != "CURRENT"));
-    r2_001_assert_rejected(&snap, &dir("r2-001-a-target"), "marker missing CURRENT");
+    r2_001_assert_rejected(
+        &snap,
+        &dir("r2-001-a-target").join("db"),
+        "marker missing CURRENT",
+    );
 }
 
 #[test]
@@ -480,7 +485,11 @@ fn restore_rejects_marker_missing_manifest() {
     r2_001_retamper(&snap, |m| {
         m.files.retain(|f| !f.name.starts_with("MANIFEST-"))
     });
-    r2_001_assert_rejected(&snap, &dir("r2-001-b-target"), "marker missing manifest");
+    r2_001_assert_rejected(
+        &snap,
+        &dir("r2-001-b-target").join("db"),
+        "marker missing manifest",
+    );
 }
 
 #[test]
@@ -489,7 +498,11 @@ fn restore_rejects_marker_missing_wal() {
     let snap = dir("r2-001-c-snap");
     db.snapshot_to(&snap).unwrap();
     r2_001_retamper(&snap, |m| m.files.retain(|f| f.name != "WAL-000001.log"));
-    r2_001_assert_rejected(&snap, &dir("r2-001-c-target"), "marker missing WAL");
+    r2_001_assert_rejected(
+        &snap,
+        &dir("r2-001-c-target").join("db"),
+        "marker missing WAL",
+    );
 }
 
 #[test]
@@ -508,7 +521,7 @@ fn restore_rejects_duplicate_marker_file_names() {
     });
     r2_001_assert_rejected(
         &snap,
-        &dir("r2-001-d-target"),
+        &dir("r2-001-d-target").join("db"),
         "duplicate marker file names",
     );
 }
@@ -536,7 +549,7 @@ fn restore_rejects_marker_generation_without_matching_manifest() {
     r2_001_retamper(&snap, |m| m.generation += 1);
     r2_001_assert_rejected(
         &snap,
-        &dir("r2-001-e-target"),
+        &dir("r2-001-e-target").join("db"),
         "marker generation without its manifest",
     );
 }
@@ -553,7 +566,7 @@ fn restore_rejects_marker_missing_referenced_segment() {
     });
     r2_001_assert_rejected(
         &snap,
-        &dir("r2-001-f-target"),
+        &dir("r2-001-f-target").join("db"),
         "marker missing referenced segment",
     );
 }
@@ -743,7 +756,7 @@ fn p3m3_snapshot_copy_time_cell() {
     let info = db.snapshot_to(&snap).unwrap();
     let copy_s = t.elapsed().as_secs_f64();
 
-    let target = dir("p3m3-cell-target");
+    let target = dir("p3m3-cell-target").join("db");
     let restored = restore_from(&snap, target).unwrap();
     assert_eq!(
         walk(&restored).len(),
@@ -948,7 +961,6 @@ fn restore_refuses_to_replace_a_database_opened_during_the_copy() {
     let root = dir("competing-restore");
     let (snapshot, _) = wal_only_snapshot(&root);
     let target = root.join("restored");
-    std::fs::create_dir(&target).unwrap();
     let mut child = spawn_child(
         "restore_publication_child",
         &target,
@@ -974,7 +986,6 @@ fn restore_reserves_the_destination_without_replacing_a_late_empty_directory() {
     let root = dir("restore-late-destination");
     let (snapshot, _) = wal_only_snapshot(&root);
     let target = root.join("restored");
-    std::fs::create_dir(&target).unwrap();
     let mut child = spawn_child(
         "restore_publication_child",
         &target,
@@ -1016,29 +1027,6 @@ fn restore_rejects_a_checksummed_wal_with_a_torn_tail() {
         Err(FormatError::Corrupt(_))
     ));
     assert!(!target.exists());
-}
-
-#[test]
-fn restore_refuses_a_replacement_for_the_original_empty_directory() {
-    let root = dir("restore-replaced-empty-destination");
-    let (snapshot, _) = wal_only_snapshot(&root);
-    let target = root.join("restored");
-    let moved = root.join("original-target");
-    std::fs::create_dir(&target).unwrap();
-    let mut child = spawn_child(
-        "restore_publication_child",
-        &target,
-        &snapshot,
-        "before_restore_wal",
-    );
-    let marker = restore_park_path(&root, "before_restore_wal");
-    std::fs::rename(&target, &moved).unwrap();
-    std::fs::create_dir(&target).unwrap();
-
-    std::fs::remove_file(marker).unwrap();
-    assert_eq!(child.wait().unwrap().code(), Some(42));
-    assert!(std::fs::read_dir(&target).unwrap().next().is_none());
-    assert!(moved.is_dir());
 }
 
 #[test]
@@ -1102,6 +1090,7 @@ fn restore_reopen_refuses_missing_or_replaced_published_databases() {
         "moved",
         "empty",
         "another db",
+        "advanced db",
         "missing CURRENT",
         "missing WAL",
         "missing LOCK",
@@ -1129,6 +1118,10 @@ fn restore_reopen_refuses_missing_or_replaced_published_databases() {
                 std::fs::remove_file(&path).unwrap();
                 removed = Some(path);
             }
+            "advanced db" => {
+                let db = Db::open(Config::new(target.clone())).unwrap();
+                db.put(b"competitor", b"keep").unwrap();
+            }
             _ => {
                 std::fs::rename(&target, &moved).unwrap();
                 if change == "empty" {
@@ -1144,13 +1137,16 @@ fn restore_reopen_refuses_missing_or_replaced_published_databases() {
         match change {
             "moved" => assert!(!target.exists()),
             "empty" => assert!(std::fs::read_dir(&target).unwrap().next().is_none()),
-            "another db" => {
+            "another db" | "advanced db" => {
                 let db = Db::open(Config::new(target)).unwrap();
                 assert_eq!(
                     db.get(b"competitor").unwrap().as_deref(),
                     Some(b"keep".as_slice())
                 );
-                assert_eq!(db.get(b"ordinary").unwrap(), None);
+                assert_eq!(
+                    db.get(b"ordinary").unwrap().is_some(),
+                    change == "advanced db"
+                );
             }
             _ => assert!(!removed.unwrap().exists(), "{change} recreated a file"),
         }
@@ -1161,5 +1157,49 @@ fn restore_reopen_refuses_missing_or_replaced_published_databases() {
                 Some(b"value".as_slice())
             );
         }
+    }
+}
+
+#[test]
+fn restore_rejects_missing_or_misnamed_snapshot_files_before_publication() {
+    for case in [
+        "missing WAL",
+        "WAL is directory",
+        "two markers",
+        "misnamed marker",
+    ] {
+        let root = dir("restore-invalid-source");
+        let (snapshot, info) = wal_only_snapshot(&root);
+        let marker = marker_path(&snapshot, info.generation);
+        let other_marker = marker_path(&snapshot, info.generation + 1);
+        let wal = snapshot.join(aikoql_storage_v2::db::WAL_FILE);
+        let expected = match case {
+            "missing WAL" => {
+                std::fs::remove_file(wal).unwrap();
+                "metadata"
+            }
+            "WAL is directory" => {
+                std::fs::remove_file(&wal).unwrap();
+                std::fs::create_dir(wal).unwrap();
+                "type/size"
+            }
+            "two markers" => {
+                std::fs::copy(marker, other_marker).unwrap();
+                "ambiguous"
+            }
+            _ => {
+                std::fs::rename(marker, other_marker).unwrap();
+                "contents say"
+            }
+        };
+        let target = root.join("restored");
+        assert!(
+            matches!(
+                restore_from(&snapshot, target.clone()),
+                Err(FormatError::Corrupt(message)) if message.contains(expected)
+            ),
+            "{case}"
+        );
+        assert!(!target.exists(), "{case}");
     }
 }

@@ -656,40 +656,16 @@ impl Db {
 /// the target opened as a live db.
 pub fn restore_from(src: &Path, target: PathBuf) -> Result<Db, FormatError> {
     let io = |e| FormatError::Io(format!("restore target {}: {e}", target.display()));
-    let empty_target = match std::fs::symlink_metadata(&target) {
-        Ok(meta) if meta.is_dir() => {
-            let mut entries = std::fs::read_dir(&target).map_err(|e| {
-                FormatError::Io(format!("read restore target {}: {e}", target.display()))
-            })?;
-            if entries
-                .next()
-                .transpose()
-                .map_err(|e| {
-                    FormatError::Io(format!("read restore target {}: {e}", target.display()))
-                })?
-                .is_some()
-            {
-                return Err(FormatError::Invalid(format!(
-                    "restore target {} is not empty",
-                    target.display()
-                )));
-            }
-            Some(same_file::Handle::from_path(&target).map_err(io)?)
-        }
+    match std::fs::symlink_metadata(&target) {
         Ok(_) => {
             return Err(FormatError::Invalid(format!(
-                "restore target {} is not a directory",
+                "restore target {} already exists; choose a new path",
                 target.display()
             )))
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => {
-            return Err(FormatError::Io(format!(
-                "inspect restore target {}: {e}",
-                target.display()
-            )))
-        }
-    };
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io(e)),
+    }
     // Exactly one marker; a dir without one is an incomplete snapshot.
     let mut markers: Vec<(u64, PathBuf)> = Vec::new();
     for e in std::fs::read_dir(src)
@@ -796,7 +772,11 @@ pub fn restore_from(src: &Path, target: PathBuf) -> Result<Db, FormatError> {
     let mut config = Config::new(staged.to_path_buf());
     config.compact_background = false;
     config.cache_bytes = 0;
-    Db::open(config)?.verify_segment_data_blocks()?;
+    let expected = {
+        let db = Db::open(config)?;
+        db.verify_segment_data_blocks()?;
+        db.restore_identity()?
+    };
     if std::fs::metadata(staged.join(WAL_FILE)).map_err(io)?.len() != wal_size {
         return Err(FormatError::Corrupt(
             "snapshot WAL contains an invalid tail".into(),
@@ -805,9 +785,8 @@ pub fn restore_from(src: &Path, target: PathBuf) -> Result<Db, FormatError> {
     #[cfg(unix)]
     File::open(staged).and_then(|d| d.sync_all()).map_err(io)?;
 
-    // An empty directory supplied by the caller is allowed. A contender's files
-    // make rmdir fail, and the final rename reserves the name without replacement.
-    publish_restored_directory(staged, &destination, &parent, empty_target).map_err(io)?;
+    crash_park("AIKOQL_V2_SNAP_PARK", staged, "before_restore_publish");
+    publish_restored_directory(staged, &destination, &parent).map_err(io)?;
     // The old staging pathname no longer belongs to this restore.
     drop(staging.keep());
     #[cfg(unix)]
@@ -820,7 +799,7 @@ pub fn restore_from(src: &Path, target: PathBuf) -> Result<Db, FormatError> {
         }
     }
     crash_park("AIKOQL_V2_SNAP_PARK", &parent, "after_restore_publish");
-    Db::open(Config::new(destination))
+    Db::open_restored(destination, &expected)
 }
 
 #[cfg(any(
@@ -829,15 +808,8 @@ pub fn restore_from(src: &Path, target: PathBuf) -> Result<Db, FormatError> {
     target_vendor = "apple",
     target_os = "redox"
 ))]
-fn publish_restored_directory(
-    staged: &Path,
-    target: &Path,
-    _: &Path,
-    empty_target: Option<same_file::Handle>,
-) -> std::io::Result<()> {
+fn publish_restored_directory(staged: &Path, target: &Path, _: &Path) -> std::io::Result<()> {
     use rustix::fs::{renameat_with, RenameFlags, CWD};
-
-    prepare_restore_publication(staged, target, empty_target)?;
     Ok(renameat_with(
         CWD,
         staged,
@@ -848,46 +820,8 @@ fn publish_restored_directory(
 }
 
 #[cfg(windows)]
-fn publish_restored_directory(
-    staged: &Path,
-    target: &Path,
-    parent: &Path,
-    empty_target: Option<same_file::Handle>,
-) -> std::io::Result<()> {
-    prepare_restore_publication(staged, target, empty_target)?;
+fn publish_restored_directory(staged: &Path, target: &Path, parent: &Path) -> std::io::Result<()> {
     crate::format::move_durable(staged, target, parent, false)
-}
-
-#[cfg(any(
-    windows,
-    target_os = "linux",
-    target_os = "android",
-    target_vendor = "apple",
-    target_os = "redox"
-))]
-fn prepare_restore_publication(
-    staged: &Path,
-    target: &Path,
-    empty_target: Option<same_file::Handle>,
-) -> std::io::Result<()> {
-    if let Some(original) = empty_target {
-        match std::fs::symlink_metadata(target) {
-            Ok(meta) if meta.is_dir() && same_file::Handle::from_path(target)? == original => {
-                drop(original);
-                std::fs::remove_dir(target)?;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
-            Ok(_) => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::AlreadyExists,
-                    "restore destination changed during copying",
-                ))
-            }
-        }
-    }
-    crash_park("AIKOQL_V2_SNAP_PARK", staged, "before_restore_publish");
-    Ok(())
 }
 
 #[cfg(not(any(
@@ -897,12 +831,7 @@ fn prepare_restore_publication(
     target_vendor = "apple",
     target_os = "redox"
 )))]
-fn publish_restored_directory(
-    _: &Path,
-    _: &Path,
-    _: &Path,
-    _: Option<same_file::Handle>,
-) -> std::io::Result<()> {
+fn publish_restored_directory(_: &Path, _: &Path, _: &Path) -> std::io::Result<()> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
         "exclusive snapshot publication is unavailable",

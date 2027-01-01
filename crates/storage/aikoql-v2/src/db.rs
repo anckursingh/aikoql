@@ -516,8 +516,116 @@ pub struct CheckpointInfo {
     pub generation: u64,
 }
 
+pub(crate) struct RestoreIdentity {
+    directory: FileIdentity,
+    lock: FileIdentity,
+    wal: FileIdentity,
+    current: Current,
+    last_seq: u64,
+}
+
+impl RestoreIdentity {
+    fn check(&self, dir: &Path) -> Result<(), FormatError> {
+        let metadata = std::fs::symlink_metadata(dir).map_err(|e| {
+            FormatError::Io(format!("inspect published restore {}: {e}", dir.display()))
+        })?;
+        if !metadata.is_dir()
+            || FileIdentity::read(dir)? != self.directory
+            || FileIdentity::read(&dir.join(LOCK_FILE))? != self.lock
+        {
+            return Err(FormatError::Invalid(
+                "published restore directory changed".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+#[derive(PartialEq, Eq)]
+struct FileIdentity(same_file::Handle);
+
+#[cfg(windows)]
+#[derive(PartialEq, Eq)]
+struct FileIdentity(u64, [u8; 16]);
+
+impl FileIdentity {
+    fn read(path: &Path) -> Result<Self, FormatError> {
+        let io = |e| FormatError::Io(format!("read identity for {}: {e}", path.display()));
+        #[cfg(unix)]
+        {
+            same_file::Handle::from_path(path).map(Self).map_err(io)
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+            let file = OpenOptions::new()
+                .read(true)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(path)
+                .map_err(io)?;
+            Self::of(&file)
+        }
+    }
+
+    fn of(file: &File) -> Result<Self, FormatError> {
+        let io = |e| FormatError::Io(format!("read open file identity: {e}"));
+        #[cfg(unix)]
+        {
+            file.try_clone()
+                .and_then(same_file::Handle::from_file)
+                .map(Self)
+                .map_err(io)
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle as _;
+            use windows_sys::Win32::Storage::FileSystem::{
+                FileIdInfo, GetFileInformationByHandleEx, FILE_ID_INFO,
+            };
+            // Keep the ID rather than an open child handle, which can block the directory move.
+            let mut info = FILE_ID_INFO::default();
+            // The Windows API writes exactly FILE_ID_INFO into the live output buffer.
+            if unsafe {
+                GetFileInformationByHandleEx(
+                    file.as_raw_handle(),
+                    FileIdInfo,
+                    std::ptr::from_mut(&mut info).cast(),
+                    std::mem::size_of::<FILE_ID_INFO>() as u32,
+                )
+            } == 0
+            {
+                return Err(io(std::io::Error::last_os_error()));
+            }
+            Ok(Self(info.VolumeSerialNumber, info.FileId.Identifier))
+        }
+    }
+}
+
 impl Db {
     pub fn open(config: Config) -> Result<Db, FormatError> {
+        Self::open_inner(config, None)
+    }
+
+    pub(crate) fn restore_identity(&self) -> Result<RestoreIdentity, FormatError> {
+        Ok(RestoreIdentity {
+            directory: FileIdentity::read(&self.config.dir)?,
+            lock: FileIdentity::read(&self.config.dir.join(LOCK_FILE))?,
+            wal: FileIdentity::read(&self.config.dir.join(WAL_FILE))?,
+            current: Current::read(&self.config.dir.join("CURRENT"))?,
+            last_seq: self.last_seq(),
+        })
+    }
+
+    pub(crate) fn open_restored(
+        target: PathBuf,
+        expected: &RestoreIdentity,
+    ) -> Result<Db, FormatError> {
+        Self::open_inner(Config::new(target), Some(expected))
+    }
+
+    fn open_inner(config: Config, restored: Option<&RestoreIdentity>) -> Result<Db, FormatError> {
         let open_t = Instant::now();
         // F-01 (PBT-10) — the config trust boundary: a knob value the
         // format can never serve must fail here, not at the first flush
@@ -527,30 +635,50 @@ impl Db {
         if config.block_target == 0 {
             return Err(FormatError::Invalid("target block size must be > 0".into()));
         }
-        let lock = lock_directory(&config.dir)?;
+        let lock = lock_directory(&config.dir, restored.is_none())?;
         let current_path = config.dir.join("CURRENT");
-        let mut current = open_current(&config.dir, &current_path)?;
+        let mut current = if let Some(expected) = restored {
+            expected.check(&config.dir)?;
+            if FileIdentity::of(&lock)? != expected.lock {
+                return Err(FormatError::Invalid(
+                    "published restore lock changed".into(),
+                ));
+            }
+            let current = Current::read(&current_path)?;
+            if current.manifest_generation != expected.current.manifest_generation
+                || current.format_version != expected.current.format_version
+            {
+                return Err(FormatError::Invalid(
+                    "published restore CURRENT changed".into(),
+                ));
+            }
+            current
+        } else {
+            open_current(&config.dir, &current_path)?
+        };
         let manifest = Manifest::read(&manifest_path(&config.dir, current.manifest_generation))?;
         verify_pair(&current, &manifest)?;
         // P4-M3 — manifest invariants (TDD-STOR-005): impossible metadata
         // fails closed before any reader opens.
         validate_manifest(&manifest, &config.dir)?;
-        // A crash before compaction publication may leave unreferenced staging files.
-        sweep_compact_staging(&config.dir);
-        // Orphan segments (a crash between segment publication and
-        // manifest/CURRENT, or compaction leftovers): reported and ignored.
-        // They are unreferenced data — a later flush may reuse the id,
-        // which is safe because nothing references the orphan.
-        // AK-7: deleted, not left behind — one may be a merge's input a snapshot pin kept, holding an erased value. Safe at
-        // open: no flush or merge is writing yet, and nothing references it (the WAL holds whatever it had unpublished).
-        for id in orphan_segments(&config.dir, &manifest) {
-            let p = segment_path(&config.dir, id);
-            match std::fs::remove_file(&p) {
-                Ok(()) => eprintln!(
-                    "aikoql-v2: orphan segment SEGMENT-{id:06}.seg removed (not in manifest)"
-                ),
-                Err(e) => {
-                    eprintln!("aikoql-v2: orphan segment SEGMENT-{id:06}.seg not removed: {e}")
+        if restored.is_none() {
+            // A crash before compaction publication may leave unreferenced staging files.
+            sweep_compact_staging(&config.dir);
+            // Orphan segments (a crash between segment publication and
+            // manifest/CURRENT, or compaction leftovers): reported and ignored.
+            // They are unreferenced data — a later flush may reuse the id,
+            // which is safe because nothing references the orphan.
+            // AK-7: deleted, not left behind — one may be a merge's input a snapshot pin kept, holding an erased value. Safe at
+            // open: no flush or merge is writing yet, and nothing references it (the WAL holds whatever it had unpublished).
+            for id in orphan_segments(&config.dir, &manifest) {
+                let p = segment_path(&config.dir, id);
+                match std::fs::remove_file(&p) {
+                    Ok(()) => eprintln!(
+                        "aikoql-v2: orphan segment SEGMENT-{id:06}.seg removed (not in manifest)"
+                    ),
+                    Err(e) => {
+                        eprintln!("aikoql-v2: orphan segment SEGMENT-{id:06}.seg not removed: {e}")
+                    }
                 }
             }
         }
@@ -717,17 +845,22 @@ impl Db {
         // end under the wal lock — the state lock held across a write
         // (SE-05) keeps exactly one writer in the append window.
         let wal_path = config.dir.join(WAL_FILE);
-        if config.retain_log {
+        if restored.is_none() && config.retain_log {
             std::fs::create_dir_all(config.dir.join(RLOG_DIR))
                 .map_err(|e| FormatError::Io(format!("create rlog: {e}")))?;
         }
         let mut wal = OpenOptions::new()
-            .create(true)
+            .create(restored.is_none())
             .truncate(false) // the WAL holds acked batches — never truncate on open
             .read(true)
             .write(true)
             .open(&wal_path)
             .map_err(|e| FormatError::Io(format!("open WAL {}: {e}", wal_path.display())))?;
+        if let Some(expected) = restored {
+            if FileIdentity::of(&wal)? != expected.wal {
+                return Err(FormatError::Invalid("published restore WAL changed".into()));
+            }
+        }
         // Replay bypasses the durability boundary — the frames are already
         // fsynced — but preserves every sequence number.
         let mut active = Memtable::new();
@@ -813,7 +946,7 @@ impl Db {
             replay_max = replay_max.max(seq);
             Ok(())
         })?;
-        if current.format_version == FORMAT_VERSION {
+        if restored.is_none() && current.format_version == FORMAT_VERSION {
             // Raw scans hide object rows and versions shadowed by tombstones.
             'prefixes: for prefix in TEMPORAL_POSTING_PREFIXES {
                 if legacy_postings {
@@ -833,6 +966,11 @@ impl Db {
             }
         }
         if consumed != wal_end {
+            if restored.is_some() {
+                return Err(FormatError::Corrupt(
+                    "published restore WAL contains an invalid tail".into(),
+                ));
+            }
             // torn tail: drop the partial final frame (it was never acked)
             wal.set_len(consumed)
                 .map_err(|e| FormatError::Io(format!("WAL truncate: {e}")))?;
@@ -845,7 +983,16 @@ impl Db {
             .map(|s| s.seq_hi)
             .max()
             .unwrap_or(0);
-        let next_seq = replay_max.max(segment_max) + 1;
+        let last_seq = replay_max.max(segment_max);
+        if let Some(expected) = restored {
+            expected.check(&config.dir)?;
+            if last_seq != expected.last_seq {
+                return Err(FormatError::Invalid(
+                    "published restore sequence changed".into(),
+                ));
+            }
+        }
+        let next_seq = last_seq + 1;
         let next_segment_id = manifest
             .segments
             .iter()
@@ -4318,12 +4465,14 @@ fn open_current(dir: &Path, path: &Path) -> Result<Current, FormatError> {
     Ok(current)
 }
 
-fn lock_directory(dir: &Path) -> Result<File, FormatError> {
-    std::fs::create_dir_all(dir)
-        .map_err(|e| FormatError::Io(format!("create {}: {e}", dir.display())))?;
+fn lock_directory(dir: &Path, create: bool) -> Result<File, FormatError> {
+    if create {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| FormatError::Io(format!("create {}: {e}", dir.display())))?;
+    }
     let path = dir.join(LOCK_FILE);
     let file = OpenOptions::new()
-        .create(true)
+        .create(create)
         .truncate(false) // the lock file is just a lock handle — never truncate
         .read(true)
         .write(true)

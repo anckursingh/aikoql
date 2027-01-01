@@ -59,7 +59,7 @@ fn promoted_follower_mints_fresh_ids(tag: &str, follower_ms: u64) {
     let snap = dir(&format!("{tag}-snap"));
     std::fs::remove_dir_all(&snap).ok();
     engine.snapshot_to(&snap).unwrap();
-    let fdir = dir(&format!("{tag}-follow"));
+    let fdir = dir(&format!("{tag}-follow")).join("db");
     std::fs::remove_dir_all(&fdir).ok();
     drop(restore_from(&snap, fdir.clone()).unwrap());
 
