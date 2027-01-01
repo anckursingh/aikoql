@@ -4400,6 +4400,16 @@ impl Db {
     }
 }
 
+impl Db {
+    pub(crate) fn verify_segment_data_blocks(&self) -> Result<(), FormatError> {
+        let segments = Arc::clone(&self.state.read().unwrap().segments);
+        for segment in segments.iter() {
+            segment.verify_data_blocks()?;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod l1_router_tests {
     use super::{routed_l1_prefix, SegmentRecord};

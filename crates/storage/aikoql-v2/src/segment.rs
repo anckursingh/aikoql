@@ -2005,6 +2005,13 @@ impl SegmentReader {
         }
     }
 
+    pub(crate) fn verify_data_blocks(&self) -> Result<(), FormatError> {
+        for block in 0..self.data.len() {
+            self.block_raw(block)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn has_stored_key(
         &self,
         start: &[u8],

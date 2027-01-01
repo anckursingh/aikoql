@@ -88,7 +88,8 @@ to the live db immediately.
 
 A native restore copies the snapshot into a private sibling directory.
 It syncs each file, checks its size and checksum against the marker, and
-validates the manifest and WAL by opening the staged image. A WAL that
+validates the manifest and WAL by opening the staged image. It also checks
+each segment data block's checksum, one block at a time. A WAL that
 would be truncated by recovery makes the restore fail before publication.
 The staged CURRENT carries the snapshot's writer version throughout.
 

@@ -795,7 +795,8 @@ pub fn restore_from(src: &Path, target: PathBuf) -> Result<Db, FormatError> {
     }
     let mut config = Config::new(staged.to_path_buf());
     config.compact_background = false;
-    drop(Db::open(config)?);
+    config.cache_bytes = 0;
+    Db::open(config)?.verify_segment_data_blocks()?;
     if std::fs::metadata(staged.join(WAL_FILE)).map_err(io)?.len() != wal_size {
         return Err(FormatError::Corrupt(
             "snapshot WAL contains an invalid tail".into(),
