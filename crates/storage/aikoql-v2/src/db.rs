@@ -55,6 +55,7 @@ use crate::placement::{BlockId, SegmentId};
 use crate::segment::{
     SegmentAttach, SegmentEntry, SegmentReader, SegmentWriter, FLAG_DELETE, FLAG_PUT,
 };
+use crate::snapshot::{verify_open_snapshot_file, SnapshotFile};
 use crate::stats::{
     record_latency_us, ControlStats, DbStats, ObjectLookupStats, ReadPathStats, ReadTraceRecord,
     SegmentStats, Stats, WriteStats,
@@ -516,8 +517,244 @@ pub struct CheckpointInfo {
     pub generation: u64,
 }
 
+struct OpenedDb {
+    lock: File,
+    wal: File,
+    state: State,
+    cache: Option<Arc<BlockCache>>,
+    stats: Arc<Stats>,
+    wstats: Arc<WriteStats>,
+}
+
+pub(crate) struct PreparedRestore {
+    directory: FileIdentity,
+    lock: FileIdentity,
+    wal: FileIdentity,
+    current: Current,
+    state: State,
+    stats: Arc<Stats>,
+    wstats: Arc<WriteStats>,
+}
+
+impl PreparedRestore {
+    fn check(&self, dir: &Path) -> Result<(), FormatError> {
+        let metadata = std::fs::symlink_metadata(dir).map_err(|e| {
+            FormatError::Io(format!("inspect published restore {}: {e}", dir.display()))
+        })?;
+        if !metadata.is_dir()
+            || FileIdentity::read(dir)? != self.directory
+            || FileIdentity::read(&dir.join(LOCK_FILE))? != self.lock
+        {
+            return Err(FormatError::Invalid(
+                "published restore directory changed".into(),
+            ));
+        }
+        let wal_path = dir.join(WAL_FILE);
+        let wal_metadata = std::fs::symlink_metadata(&wal_path)
+            .map_err(|e| FormatError::Io(format!("inspect WAL {}: {e}", wal_path.display())))?;
+        if !wal_metadata.is_file() || FileIdentity::read(&wal_path)? != self.wal {
+            return Err(FormatError::Invalid(
+                "published restore WAL path changed".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+#[derive(PartialEq, Eq)]
+struct FileIdentity(same_file::Handle);
+
+#[cfg(windows)]
+#[derive(PartialEq, Eq)]
+struct FileIdentity(u64, [u8; 16]);
+
+impl FileIdentity {
+    fn read(path: &Path) -> Result<Self, FormatError> {
+        let io = |e| FormatError::Io(format!("read identity for {}: {e}", path.display()));
+        #[cfg(unix)]
+        {
+            same_file::Handle::from_path(path).map(Self).map_err(io)
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+            let file = OpenOptions::new()
+                .read(true)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(path)
+                .map_err(io)?;
+            Self::of(&file)
+        }
+    }
+
+    fn of(file: &File) -> Result<Self, FormatError> {
+        let io = |e| FormatError::Io(format!("read open file identity: {e}"));
+        #[cfg(unix)]
+        {
+            file.try_clone()
+                .and_then(same_file::Handle::from_file)
+                .map(Self)
+                .map_err(io)
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle as _;
+            use windows_sys::Win32::Storage::FileSystem::{
+                FileIdInfo, GetFileInformationByHandleEx, FILE_ID_INFO,
+            };
+            // Keep the ID rather than an open child handle, which can block the directory move.
+            let mut info = FILE_ID_INFO::default();
+            // The Windows API writes exactly FILE_ID_INFO into the live output buffer.
+            if unsafe {
+                GetFileInformationByHandleEx(
+                    file.as_raw_handle(),
+                    FileIdInfo,
+                    std::ptr::from_mut(&mut info).cast(),
+                    std::mem::size_of::<FILE_ID_INFO>() as u32,
+                )
+            } == 0
+            {
+                return Err(io(std::io::Error::last_os_error()));
+            }
+            Ok(Self(info.VolumeSerialNumber, info.FileId.Identifier))
+        }
+    }
+}
+
 impl Db {
     pub fn open(config: Config) -> Result<Db, FormatError> {
+        let opened = Self::recover(&config)?;
+        Ok(Self::start(config, opened))
+    }
+
+    pub(crate) fn prepare_restore(config: &Config) -> Result<PreparedRestore, FormatError> {
+        let OpenedDb {
+            mut state,
+            lock,
+            stats,
+            wstats,
+            ..
+        } = Self::recover(config)?;
+        for segment in state.segments.iter() {
+            segment.verify_data_blocks()?;
+        }
+        // Keep the validated state, but close its file-backed readers before publication.
+        state.segments = Arc::default();
+        lock.sync_all()
+            .map_err(|e| FormatError::Io(format!("sync staged LOCK: {e}")))?;
+        Ok(PreparedRestore {
+            directory: FileIdentity::read(&config.dir)?,
+            lock: FileIdentity::read(&config.dir.join(LOCK_FILE))?,
+            wal: FileIdentity::read(&config.dir.join(WAL_FILE))?,
+            current: Current::read(&config.dir.join("CURRENT"))?,
+            state,
+            stats,
+            wstats,
+        })
+    }
+
+    pub(crate) fn open_restored(
+        target: PathBuf,
+        mut prepared: PreparedRestore,
+        files: &[SnapshotFile],
+    ) -> Result<Db, FormatError> {
+        prepared.check(&target)?;
+        let lock = lock_directory(&target, false)?;
+        if FileIdentity::of(&lock)? != prepared.lock {
+            return Err(FormatError::Invalid(
+                "published restore lock changed".into(),
+            ));
+        }
+        let current = Current::read(&target.join("CURRENT"))?;
+        if current.manifest_generation != prepared.current.manifest_generation
+            || current.format_version != prepared.current.format_version
+        {
+            return Err(FormatError::Invalid(
+                "published restore CURRENT changed".into(),
+            ));
+        }
+
+        let config = Config::new(target);
+        let cache = (config.cache_bytes > 0).then(|| BlockCache::new(config.cache_bytes));
+        let by_name: HashMap<_, _> = files
+            .iter()
+            .map(|file| (file.name.as_str(), file))
+            .collect();
+        let verify = |path: &Path, file: &mut File| {
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default();
+            let entry = by_name.get(name).ok_or_else(|| {
+                FormatError::Corrupt(format!(
+                    "published restore has no inventory entry for {name}"
+                ))
+            })?;
+            verify_open_snapshot_file(path, file, entry)
+        };
+        let wal_path = config.dir.join(WAL_FILE);
+        let mut wal = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&wal_path)
+            .map_err(|e| FormatError::Io(format!("open WAL {}: {e}", wal_path.display())))?;
+        if FileIdentity::of(&wal)? != prepared.wal {
+            return Err(FormatError::Invalid("published restore WAL changed".into()));
+        }
+        verify(&wal_path, &mut wal)?;
+        crash_park(
+            "AIKOQL_V2_SNAP_PARK",
+            &config.dir,
+            "after_restore_wal_verify",
+        );
+
+        let mut segments = Vec::with_capacity(prepared.state.segment_records.len());
+        let mut segment_names = HashSet::with_capacity(prepared.state.segment_records.len());
+        for record in &prepared.state.segment_records {
+            let path = segment_path(&config.dir, record.segment_id);
+            let mut file = File::open(&path)
+                .map_err(|e| FormatError::Io(format!("open segment {}: {e}", path.display())))?;
+            verify(&path, &mut file)?;
+            let reader = SegmentReader::open_file(
+                &path,
+                file,
+                cache.clone(),
+                Some(Arc::clone(&prepared.stats)),
+            )?;
+            segments.push(Arc::new(reader));
+            segment_names.insert(path);
+        }
+        for entry in files {
+            if entry.name == "CURRENT" || entry.name == WAL_FILE {
+                continue;
+            }
+            let path = config.dir.join(&entry.name);
+            if !segment_names.contains(&path) {
+                let mut file = File::open(&path).map_err(|e| {
+                    FormatError::Io(format!("open published restore {}: {e}", path.display()))
+                })?;
+                verify_open_snapshot_file(&path, &mut file, entry)?;
+            }
+        }
+
+        prepared.check(&config.dir)?;
+        prepared.state.segments = Arc::new(segments);
+        Ok(Self::start(
+            config,
+            OpenedDb {
+                lock,
+                wal,
+                state: prepared.state,
+                cache,
+                stats: prepared.stats,
+                wstats: prepared.wstats,
+            },
+        ))
+    }
+
+    fn recover(config: &Config) -> Result<OpenedDb, FormatError> {
         let open_t = Instant::now();
         // F-01 (PBT-10) — the config trust boundary: a knob value the
         // format can never serve must fail here, not at the first flush
@@ -527,7 +764,7 @@ impl Db {
         if config.block_target == 0 {
             return Err(FormatError::Invalid("target block size must be > 0".into()));
         }
-        let lock = lock_directory(&config.dir)?;
+        let lock = lock_directory(&config.dir, true)?;
         let current_path = config.dir.join("CURRENT");
         let mut current = open_current(&config.dir, &current_path)?;
         let manifest = Manifest::read(&manifest_path(&config.dir, current.manifest_generation))?;
@@ -880,11 +1117,10 @@ impl Db {
         // logs are dead weight the next prune sweeps, not replay work).
         let bytes_since_checkpoint = directory_log_bytes(&config.dir, checkpoint_generation)?;
 
-        let wal = Arc::new(Mutex::new(wal));
         // P5-M40 — the authoritative backlog at open: one scan_l0 pass
         // over the manifest (O(segments) once per open, never per write).
         let (l0_count, l0_bytes, l1_bytes) = scan_l0(&manifest.segments);
-        let state = Arc::new(RwLock::new(State {
+        let state = State {
             current_version: current.format_version,
             active,
             immutables: vec![],
@@ -926,7 +1162,33 @@ impl Db {
             placement_chain: manifest.placement_chain,
             snapshot_pins: HashSet::new(),
             pin_skipped: Vec::new(),
-        }));
+        };
+        // P3-M2 — wall time and bytes replayed reflect recovery.
+        wstats
+            .recovery_ms
+            .store(open_t.elapsed().as_millis() as u64, Ordering::Relaxed);
+        wstats.wal_replay_bytes.store(consumed, Ordering::Relaxed);
+        Ok(OpenedDb {
+            lock,
+            wal,
+            state,
+            cache,
+            stats,
+            wstats,
+        })
+    }
+
+    fn start(config: Config, opened: OpenedDb) -> Db {
+        let OpenedDb {
+            lock,
+            wal,
+            state,
+            cache,
+            stats,
+            wstats,
+        } = opened;
+        let wal = Arc::new(Mutex::new(wal));
+        let state = Arc::new(RwLock::new(state));
         let fsyncs = Arc::new(AtomicU64::new(0));
         // P5-M38 — the flush pipe (see the Db field): one per store, shared
         // with the committer so its group flushes serialize with the rest.
@@ -972,15 +1234,9 @@ impl Db {
         } else {
             None
         };
-        // P3-M2 — recovery surface (design §21): this open's wall time and
-        // the WAL bytes replayed.
-        wstats
-            .recovery_ms
-            .store(open_t.elapsed().as_millis() as u64, Ordering::Relaxed);
-        wstats.wal_replay_bytes.store(consumed, Ordering::Relaxed);
         let wal_fail_next_armed = config.wal_fail_next;
         let wal_sync_fail_next_armed = config.wal_sync_fail_next;
-        Ok(Db {
+        Db {
             config,
             _lock: lock,
             wal,
@@ -1001,7 +1257,7 @@ impl Db {
             fenced,
             admit: RwLock::new(()),
             commit_gate: std::sync::OnceLock::new(),
-        })
+        }
     }
 
     pub(crate) fn require_temporal_writer(&self) -> Result<(), FormatError> {
@@ -4318,12 +4574,14 @@ fn open_current(dir: &Path, path: &Path) -> Result<Current, FormatError> {
     Ok(current)
 }
 
-fn lock_directory(dir: &Path) -> Result<File, FormatError> {
-    std::fs::create_dir_all(dir)
-        .map_err(|e| FormatError::Io(format!("create {}: {e}", dir.display())))?;
+fn lock_directory(dir: &Path, create: bool) -> Result<File, FormatError> {
+    if create {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| FormatError::Io(format!("create {}: {e}", dir.display())))?;
+    }
     let path = dir.join(LOCK_FILE);
     let file = OpenOptions::new()
-        .create(true)
+        .create(create)
         .truncate(false) // the lock file is just a lock handle — never truncate
         .read(true)
         .write(true)

@@ -855,7 +855,7 @@ pub(crate) enum Until {
     Ms(u64),
 }
 
-/// Restore the archive into `target` (must not exist or be empty):
+/// Restore the archive into a new `target` directory:
 /// the newest timeline whose snapshot precedes the target, replayed up
 /// to it. Returns (seq, term).
 pub(crate) fn restore(
@@ -866,12 +866,7 @@ pub(crate) fn restore(
 ) -> Result<(u64, u64), String> {
     // one restore per target: a lock beside it (inside, it would make the target non-empty), so a second restore cannot
     // start into the same directory and its cleanup can never remove the first's files
-    if std::fs::read_dir(target).is_ok_and(|mut d| d.next().is_some()) {
-        return Err(format!(
-            "{} is not empty: a restore goes into a new or empty directory",
-            target.display()
-        ));
-    }
+    require_new_restore_target(target)?;
     let lock = restore_lock_path(target)?;
     if let Some(parent) = lock.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
@@ -913,18 +908,24 @@ pub(crate) fn restore(
     r
 }
 
+fn require_new_restore_target(target: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(target) {
+        Ok(_) => Err(format!(
+            "{} already exists: a restore needs a new path",
+            target.display()
+        )),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("inspect restore target {}: {e}", target.display())),
+    }
+}
+
 fn restore_locked(
     store: &dyn ObjectStore,
     target: &Path,
     until: Until,
     scratch: &Path,
 ) -> Result<(u64, u64), String> {
-    if std::fs::read_dir(target).is_ok_and(|mut d| d.next().is_some()) {
-        return Err(format!(
-            "{} is not empty: a restore goes into a new or empty directory",
-            target.display()
-        ));
-    }
+    require_new_restore_target(target)?;
     // A concurrent server may have claimed this directory after the first
     // emptiness check. Never clean up files we cannot prove this restore owns.
     // An error with nonempty target retains the external lock and fails closed.

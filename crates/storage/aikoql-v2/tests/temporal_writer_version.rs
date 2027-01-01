@@ -77,8 +77,11 @@ fn posting_replication_and_snapshot_keep_the_writer_fence() {
     let info = follower.snapshot_to(&active_snapshot).unwrap();
     assert_eq!(version(&active_snapshot), 2);
     assert_eq!(info.last_seq, 4);
-    let active_restored =
-        restore_from(&active_snapshot, dir("temporal-writer-active-restored")).unwrap();
+    let active_restored = restore_from(
+        &active_snapshot,
+        dir("temporal-writer-active-restored").join("db"),
+    )
+    .unwrap();
     assert_eq!(active_restored.last_seq(), 4);
     assert_eq!(
         active_restored.get(b"mp/posting").unwrap().as_deref(),
@@ -107,7 +110,7 @@ fn posting_replication_and_snapshot_keep_the_writer_fence() {
             .format_version,
         2
     );
-    let restored_path = dir("temporal-writer-restored");
+    let restored_path = dir("temporal-writer-restored").join("db");
     let restored = restore_from(&snapshot, restored_path.clone()).unwrap();
     assert_eq!(version(&restored_path), 2);
     assert_eq!(restored.get(b"mp/posting").unwrap(), None);

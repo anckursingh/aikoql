@@ -197,6 +197,18 @@ fn validate_snapshot_manifest(marker: &SnapshotMarker, src: &Path) -> Result<(),
             )));
         }
     }
+    // Recovery can prune unreferenced segments. Refuse an inventory that
+    // would lose files during staging and then fail only after publication.
+    let segment_files = marker
+        .files
+        .iter()
+        .filter(|f| f.name.starts_with("SEGMENT-") && f.name.ends_with(".seg"))
+        .count();
+    if segment_files != manifest.segments.len() {
+        return Err(FormatError::Corrupt(
+            "snapshot marker includes an unreferenced segment".into(),
+        ));
+    }
     // The manifest publishes per-family floors: each non-zero floor's log
     // must ride along (the delta relationship the manifest claims).
     for (floor, prefix) in [
@@ -233,10 +245,15 @@ pub struct RestoreInfo {
 
 /// Copy one file while hashing it — the marker needs the fingerprint, and
 /// the read has to happen once per file anyway.
-fn copy_hashed(src: &Path, dst: &Path) -> Result<(u64, [u8; 8]), FormatError> {
-    let mut input = File::open(src)
+fn copy_hashed(
+    src: &Path,
+    dst: &Path,
+    expected_size: Option<u64>,
+) -> Result<(u64, [u8; 8]), FormatError> {
+    let input = File::open(src)
         .map_err(|e| FormatError::Io(format!("open {} for snapshot: {e}", src.display())))?;
-    let mut output = File::create(dst)
+    let mut input = input.take(expected_size.unwrap_or(u64::MAX));
+    let mut output = File::create_new(dst)
         .map_err(|e| FormatError::Io(format!("create {} in snapshot: {e}", dst.display())))?;
     let mut buf = vec![0u8; 64 * 1024];
     let mut hasher = Sha256::new();
@@ -253,6 +270,18 @@ fn copy_hashed(src: &Path, dst: &Path) -> Result<(u64, [u8; 8]), FormatError> {
             .write_all(&buf[..n])
             .map_err(|e| FormatError::Io(format!("write snapshot {}: {e}", dst.display())))?;
         size += n as u64;
+    }
+    if expected_size == Some(size)
+        && input
+            .into_inner()
+            .read(&mut buf[..1])
+            .map_err(|e| FormatError::Io(format!("read {} for snapshot: {e}", src.display())))?
+            != 0
+    {
+        return Err(FormatError::Corrupt(format!(
+            "snapshot file {} exceeds declared size",
+            src.display()
+        )));
     }
     output
         .sync_all()
@@ -276,8 +305,27 @@ fn write_current(dst: &Path, current: &Current) -> Result<(u64, [u8; 8]), Format
 /// the largest snapshot file in memory (PR6-R2-011). Same primitive as
 /// `copy_hashed`, without the destination.
 fn hash_streamed(path: &Path) -> Result<(u64, [u8; 8]), FormatError> {
-    let mut input = File::open(path)
+    let input = File::open(path)
         .map_err(|e| FormatError::Io(format!("open {} for restore: {e}", path.display())))?;
+    hash_reader(input, path)
+}
+
+pub(crate) fn verify_open_snapshot_file(
+    path: &Path,
+    input: &mut File,
+    expected: &SnapshotFile,
+) -> Result<(), FormatError> {
+    let checked = input.take(expected.size.saturating_add(1));
+    if hash_reader(checked, path)? != (expected.size, expected.checksum) {
+        return Err(FormatError::Corrupt(format!(
+            "published restore file {} failed integrity",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+fn hash_reader(mut input: impl Read, path: &Path) -> Result<(u64, [u8; 8]), FormatError> {
     let mut buf = vec![0u8; 64 * 1024];
     let mut hasher = Sha256::new();
     let mut size = 0u64;
@@ -532,7 +580,7 @@ impl Db {
             let (size, checksum) = if f.name == "CURRENT" {
                 current_file
             } else {
-                copy_hashed(&self.config.dir.join(&f.name), &dir.join(&f.name))?
+                copy_hashed(&self.config.dir.join(&f.name), &dir.join(&f.name), None)?
             };
             f.size = size;
             f.checksum = checksum;
@@ -638,11 +686,16 @@ impl Db {
 /// snapshot dir is read-only and restorable any number of times. Returns
 /// the target opened as a live db.
 pub fn restore_from(src: &Path, target: PathBuf) -> Result<Db, FormatError> {
-    if target.exists() && std::fs::read_dir(&target).is_ok_and(|mut d| d.next().is_some()) {
-        return Err(FormatError::Invalid(format!(
-            "restore target {} is not empty",
-            target.display()
-        )));
+    let io = |e| FormatError::Io(format!("restore target {}: {e}", target.display()));
+    match std::fs::symlink_metadata(&target) {
+        Ok(_) => {
+            return Err(FormatError::Invalid(format!(
+                "restore target {} already exists; choose a new path",
+                target.display()
+            )))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io(e)),
     }
     // Exactly one marker; a dir without one is an incomplete snapshot.
     let mut markers: Vec<(u64, PathBuf)> = Vec::new();
@@ -676,36 +729,70 @@ pub fn restore_from(src: &Path, target: PathBuf) -> Result<Db, FormatError> {
             marker.generation
         )));
     }
-    // PR6-R2-001 — the structural contract comes before any file IO on the
-    // target: a marker naming valid-but-incomplete files is rejected here,
-    // never half-materialized then failed by Db::open.
-    validate_snapshot_manifest(&marker, src)?;
-    // Trust boundary: a marker could name arbitrary paths. Only plain file
-    // names, and each must verify byte-exact before anything is copied.
     for f in &marker.files {
-        if f.name
-            != Path::new(&f.name)
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default()
-        {
+        if Path::new(&f.name).file_name() != Some(std::ffi::OsStr::new(&f.name)) {
             return Err(FormatError::Corrupt(format!(
                 "snapshot marker names non-plain path {:?}",
                 f.name
             )));
         }
-        // PR6-R2-011 — streamed verify: peak restore memory is a fixed
-        // 64 KiB buffer, never the largest snapshot file.
-        let (size, sum) = hash_streamed(&src.join(&f.name))
-            .map_err(|e| FormatError::Corrupt(format!("snapshot {} is missing: {e}", f.name)))?;
-        if size != f.size || sum != f.checksum {
+    }
+
+    let target_name = target.file_name().ok_or_else(|| {
+        FormatError::Invalid(format!(
+            "restore target {} has no directory name",
+            target.display()
+        ))
+    })?;
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    #[cfg(unix)]
+    let existing_ancestor = parent
+        .ancestors()
+        .find(|path| path.is_dir())
+        .unwrap_or(Path::new("."))
+        .canonicalize()
+        .map_err(io)?;
+    std::fs::create_dir_all(parent).map_err(io)?;
+    let parent = parent.canonicalize().map_err(io)?;
+    let destination = parent.join(target_name);
+    let mut staging = tempfile::Builder::new();
+    staging.prefix(".aikoql-restore-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        staging.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let staging = staging.tempdir_in(&parent).map_err(io)?;
+    let staged = staging.path();
+    let mut wal_size = 0;
+    for f in &marker.files {
+        if f.name == WAL_FILE {
+            crash_park("AIKOQL_V2_SNAP_PARK", staged, "before_restore_wal");
+            wal_size = f.size;
+        }
+        let source = src.join(&f.name);
+        let source_meta = std::fs::metadata(&source)
+            .map_err(|e| FormatError::Corrupt(format!("read snapshot {} metadata: {e}", f.name)))?;
+        if !source_meta.is_file() || source_meta.len() != f.size {
+            return Err(FormatError::Corrupt(format!(
+                "snapshot file {} failed integrity (type/size)",
+                f.name
+            )));
+        }
+        let copied = copy_hashed(&source, &staged.join(&f.name), Some(f.size))?;
+        if copied != (f.size, f.checksum) {
             return Err(FormatError::Corrupt(format!(
                 "snapshot file {} failed integrity (size/checksum)",
                 f.name
             )));
         }
     }
-    let current = Current::read(&src.join("CURRENT"))?;
+
+    validate_snapshot_manifest(&marker, staged)?;
+    let current = Current::read(&staged.join("CURRENT"))?;
     if current.format_version != marker.format_version
         || current.manifest_generation != marker.generation
     {
@@ -713,15 +800,66 @@ pub fn restore_from(src: &Path, target: PathBuf) -> Result<Db, FormatError> {
             "snapshot marker and CURRENT disagree".into(),
         ));
     }
-    std::fs::create_dir_all(&target)
-        .map_err(|e| FormatError::Io(format!("create restore target {}: {e}", target.display())))?;
-    Current::publish_with_writer_fence(&target.join("CURRENT"), &current)?;
-    for f in &marker.files {
-        if f.name == "CURRENT" {
-            continue;
-        }
-        std::fs::copy(src.join(&f.name), target.join(&f.name))
-            .map_err(|e| FormatError::Io(format!("restore {}: {e}", f.name)))?;
+    let mut config = Config::new(staged.to_path_buf());
+    config.cache_bytes = 0;
+    let prepared = Db::prepare_restore(&config)?;
+    if std::fs::metadata(staged.join(WAL_FILE)).map_err(io)?.len() != wal_size {
+        return Err(FormatError::Corrupt(
+            "snapshot WAL contains an invalid tail".into(),
+        ));
     }
-    Db::open(Config::new(target))
+    #[cfg(unix)]
+    File::open(staged).and_then(|d| d.sync_all()).map_err(io)?;
+
+    crash_park("AIKOQL_V2_SNAP_PARK", staged, "before_restore_publish");
+    publish_restored_directory(staged, &destination, &parent).map_err(io)?;
+    // The old staging pathname no longer belongs to this restore.
+    drop(staging.keep());
+    #[cfg(unix)]
+    for directory in parent.ancestors() {
+        File::open(directory)
+            .and_then(|d| d.sync_all())
+            .map_err(io)?;
+        if directory == existing_ancestor {
+            break;
+        }
+    }
+    crash_park("AIKOQL_V2_SNAP_PARK", &parent, "after_restore_publish");
+    Db::open_restored(destination, prepared, &marker.files)
+}
+
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple",
+    target_os = "redox"
+))]
+fn publish_restored_directory(staged: &Path, target: &Path, _: &Path) -> std::io::Result<()> {
+    use rustix::fs::{renameat_with, RenameFlags, CWD};
+    Ok(renameat_with(
+        CWD,
+        staged,
+        CWD,
+        target,
+        RenameFlags::NOREPLACE,
+    )?)
+}
+
+#[cfg(windows)]
+fn publish_restored_directory(staged: &Path, target: &Path, parent: &Path) -> std::io::Result<()> {
+    crate::format::move_durable(staged, target, parent, false)
+}
+
+#[cfg(not(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple",
+    target_os = "redox"
+)))]
+fn publish_restored_directory(_: &Path, _: &Path, _: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "exclusive snapshot publication is unavailable",
+    ))
 }
