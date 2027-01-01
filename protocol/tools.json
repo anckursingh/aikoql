@@ -3,7 +3,7 @@
  "api_major": 1,
  "minimum_server_version": "0.5.2",
  "server_version": "0.5.2",
- "digest": "sha256:2cd0a14456d2ac456138e2ebee0211c75185f7ba9c2d6d8bff0522b349c0d845",
+ "digest": "sha256:bda771443d8f2773b25a7c21b9c26ac8df8316cfea2bb79211843ad8fd9775e9",
  "tools": [
   {
    "name": "abi_version",
@@ -107,7 +107,7 @@
   },
   {
    "name": "aikoql",
-   "description": "Query knowledge with provenance or write objects. Query: MATCH Person RETURN *. Write: CREATE Vacancy title == \"Analyst\".",
+   "description": "Query with provenance or write. CREATE <Type> <property> == <value>, e.g. CREATE Vacancy title == \"Analyst\".",
    "inputSchema": {
     "properties": {
      "explain": {
