@@ -349,6 +349,18 @@ fn no_live_http_route_serves_a_value_a_rule_hides() {
         })
         .map(|(_, v)| v.trim().to_string())
         .expect("a session id");
+    let (st, _, out) = mcp(
+        Some(&sid),
+        901,
+        "tools/call",
+        json!({"name": "aikoql", "arguments": {
+            "query": "MATCH Person RETURN *", "output_format": "toon", "tenant": "foreign"
+        }}),
+    );
+    let denied: J = serde_json::from_str(&out).unwrap();
+    assert_eq!(st, 200);
+    assert_eq!(denied["error"]["data"]["code"], "ACCESS_DENIED", "{denied}");
+    assert!(denied.get("result").is_none());
     // free text the kernel keeps in extensions: a reason and an evidence location
     let (st, _, out) = mcp(
         Some(&sid),

@@ -4573,14 +4573,6 @@ fn explicit_toon_is_fenced_and_query_remains_read_only() {
         .as_str()
         .unwrap()
         .contains("available"));
-    let foreign = client.call_raw(
-        "aikoql",
-        &json!({"query": query, "output_format": "toon", "tenant": "foreign"}),
-    );
-    assert_eq!(
-        foreign["error"]["data"]["code"], "ACCESS_DENIED",
-        "{foreign}"
-    );
     let recall = client.call_raw(
         "recall",
         &json!({"query": "Ledger", "output_format": "toon"}),
