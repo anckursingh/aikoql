@@ -57,7 +57,16 @@ fn serve() -> common::Server {
     // the sweep resends a body without each argument a route refuses (AIKOQL-003): more calls than
     // the default 300 a minute
     let cfg = std::env::temp_dir().join(format!("{tag}.toml"));
-    std::fs::write(&cfg, "[rate_limit]\nmax_calls_per_minute = 100000\n").unwrap();
+    let key = std::env::temp_dir().join(format!("{tag}.key"));
+    common::register_temp_path(&key);
+    common::register_temp_path(&std::path::PathBuf::from(format!(
+        "{}.store-dek",
+        key.display()
+    )));
+    let key = serde_json::to_string(&key.to_string_lossy()).unwrap();
+    std::fs::write(&cfg, format!(
+        "[rate_limit]\nmax_calls_per_minute = 100000\n[encryption]\nenabled = true\nkey_path = {key}\npassphrase = \"fixture-passphrase\"\n[encryption.policies]\nPerson = [\"ssn\"]\n"
+    )).unwrap();
     common::register_temp_path(&cfg);
     let tok = format!("{MCP_TOKEN}::admin");
     let srv = common::spawn_server(
@@ -222,6 +231,8 @@ fn no_live_http_route_serves_a_value_a_rule_hides() {
             .to_string()
     };
     let ann = remember(json!({"name": "Ann", "ssn": CANARY}));
+    let _wide =
+        remember(json!({"name": "Wide", "ssn": CANARY, "amount_minor": 9_007_199_254_740_992_i64}));
     let bea = remember(json!({"name": "Bea", "ssn": CANARY}));
     let (st, b) = http(
         port,
@@ -349,6 +360,55 @@ fn no_live_http_route_serves_a_value_a_rule_hides() {
         })
         .map(|(_, v)| v.trim().to_string())
         .expect("a session id");
+    let (st, _, out) = mcp(
+        Some(&sid),
+        901,
+        "tools/call",
+        json!({"name": "aikoql", "arguments": {
+            "query": "MATCH Person RETURN *", "output_format": "toon", "tenant": "foreign"
+        }}),
+    );
+    let denied: J = serde_json::from_str(&out).unwrap();
+    assert_eq!(st, 200);
+    assert_eq!(denied["error"]["data"]["code"], "ACCESS_DENIED", "{denied}");
+    assert!(denied.get("result").is_none());
+    let read = |id, encoding| {
+        let (st, _, body) = mcp(
+            Some(&sid),
+            id,
+            "tools/call",
+            json!({
+                "name": "aikoql", "arguments": {
+                    "query": "MATCH Person WHERE name == \"Wide\" RETURN *", "output_format": encoding
+                }
+            }),
+        );
+        assert_eq!(st, 200);
+        assert!(!carries_canary(&body), "{body}");
+        let result = serde_json::from_str::<J>(&body).unwrap()["result"].clone();
+        assert_eq!(result["isError"], false, "{body}");
+        result
+    };
+    let ordinary = read(903, "json");
+    let fallback = read(904, "toon");
+    let metadata = &fallback["structuredContent"];
+    assert_eq!(metadata["output_format"], "json");
+    assert_eq!(metadata["fallback_reason"], "fidelity");
+    let fence = &metadata["fence"];
+    let text = fallback["content"][0]["text"].as_str().unwrap();
+    let payload = text
+        .strip_prefix(&format!("{} ", fence["open"].as_str().unwrap()))
+        .unwrap()
+        .strip_suffix(&format!(" {}", fence["close"].as_str().unwrap()))
+        .unwrap();
+    assert_eq!(payload, ordinary["content"][0]["text"].as_str().unwrap());
+    let ordinary: J = serde_json::from_str(payload).unwrap();
+    assert_eq!(ordinary["results"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        ordinary["results"][0]["properties"]["amount_minor"],
+        json!(9_007_199_254_740_992_i64)
+    );
+    assert_ne!(ordinary["results"][0]["properties"]["ssn"], CANARY);
     // free text the kernel keeps in extensions: a reason and an evidence location
     let (st, _, out) = mcp(
         Some(&sid),
@@ -372,6 +432,10 @@ fn no_live_http_route_serves_a_value_a_rule_hides() {
         ("prove", json!({"koid": bea})),
         ("audit_report", json!({})),
         ("aikoql", json!({"query": "MATCH Person RETURN *"})),
+        (
+            "aikoql",
+            json!({"query": "MATCH Person WHERE name == \"Ann\" RETURN *", "output_format": "toon"}),
+        ),
         ("recall", json!({"query": "Ann"})),
         ("find_similar", json!({"text": "Ann"})),
         ("traverse", json!({"koid": ann, "depth": 2})),
@@ -382,6 +446,7 @@ fn no_live_http_route_serves_a_value_a_rule_hides() {
     .into_iter()
     .enumerate()
     {
+        let toon = args["output_format"] == "toon";
         let params = json!({"name": tool, "arguments": args});
         let (st, _, out) = mcp(Some(&sid), i as u64 + 2, "tools/call", params);
         if carries_canary(&out) {
@@ -396,6 +461,25 @@ fn no_live_http_route_serves_a_value_a_rule_hides() {
             st == 200 && j["result"].is_object() && j["result"]["isError"] != json!(true),
             "MCP {tool} did not answer: {st} {out}"
         );
+        if toon {
+            assert_eq!(
+                j["result"]["structuredContent"]["output_format"], "toon",
+                "{out}"
+            );
+            let metadata = &j["result"]["structuredContent"]["fence"];
+            let text = j["result"]["content"][0]["text"].as_str().unwrap();
+            let text = text
+                .strip_prefix(metadata["open"].as_str().unwrap())
+                .unwrap()
+                .strip_suffix(metadata["close"].as_str().unwrap())
+                .unwrap()
+                .trim();
+            let decoded: J = toon_format::decode_strict(text).unwrap();
+            assert!(decoded["results"]
+                .as_array()
+                .is_some_and(|rows| !rows.is_empty()));
+            assert!(!carries_canary(&decoded.to_string()));
+        }
         if tool != "memory_search" {
             // memory_search reads agent memories, not these rows
             assert!(

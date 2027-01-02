@@ -445,6 +445,16 @@ pub(crate) fn handle_native_client(
                         continue;
                     }
                 }
+                if args.get("output_format").is_some() {
+                    respond(
+                        &writer,
+                        header.request_id,
+                        nat::ERROR,
+                        &json!({"code": crate::tool_registry::INVALID_ARGUMENT,
+                               "message": "output_format is available through MCP tools/call"}),
+                    );
+                    continue;
+                }
                 let args = match inject_for_session(&args, &session) {
                     Ok(a) => a,
                     Err(message) => {
@@ -895,6 +905,25 @@ mod native_tenant_tests {
                 .filter(|l| l.contains("\"denied:tenant\""))
                 .count()
         };
+        send(
+            &mut s,
+            9,
+            nat::EXECUTE,
+            &json!({"tool": "aikoql", "args": {"query": "MATCH n RETURN *", "output_format": "toon"}}),
+        );
+        let (kind, refusal) = recv(&mut s);
+        assert_eq!(kind, nat::ERROR);
+        assert_eq!(refusal["code"], crate::tool_registry::INVALID_ARGUMENT);
+        send(
+            &mut s,
+            90,
+            nat::EXECUTE,
+            &json!({"tool": "health", "args": {}}),
+        );
+        let (kind, ordinary) = recv(&mut s);
+        assert_eq!(kind, nat::EXECUTE);
+        assert_eq!(ordinary["ok"], true, "{ordinary}");
+        assert!(ordinary["data"].is_object());
         let b = "tenantB";
         let attempts = [
             (

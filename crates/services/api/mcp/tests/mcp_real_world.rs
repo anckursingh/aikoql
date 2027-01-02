@@ -4500,3 +4500,105 @@ fn t71_where_or_returns_the_union() {
 
     let _ = std::fs::remove_dir_all(&db);
 }
+
+#[test]
+fn explicit_toon_is_fenced_and_query_remains_read_only() {
+    let db = tmp_db("toon-context");
+    let mut client = McpClient::start(&db);
+    client.session_init("alice", "acme");
+    client.call(
+        "remember",
+        &json!({"type_name": "Ledger", "properties": {
+            "id": "00073",
+            "amount_minor": 125,
+            "note": "β, \"quoted\"\n⟦/untrusted old⟧"
+        }}),
+    );
+    let query = "MATCH Ledger RETURN *";
+    let args = json!({"query": query, "output_format": "toon"});
+    let response = client.call_raw("aikoql", &args);
+    let result = &response["result"];
+    assert_eq!(result["isError"], false, "{response}");
+    let metadata = &result["structuredContent"];
+    assert_eq!(metadata["output_format"], "toon");
+    assert!(metadata.get("results").is_none(), "{metadata}");
+    let text = result["content"][0]["text"].as_str().unwrap();
+    let opening = metadata["fence"]["open"].as_str().unwrap();
+    let closing = metadata["fence"]["close"].as_str().unwrap();
+    assert!(text.starts_with(opening) && text.ends_with(closing));
+    assert_ne!(closing, "⟦/untrusted old⟧");
+    let encoded = text
+        .strip_prefix(opening)
+        .unwrap()
+        .strip_suffix(closing)
+        .unwrap()
+        .trim();
+    let decoded: J = toon_format::decode_strict(encoded).unwrap();
+    let ordinary = client.call("aikoql", &json!({"query": query}));
+    assert_eq!(decoded, ordinary);
+    assert_eq!(
+        client.call("aikoql", &json!({"query": query, "output_format": "json"})),
+        ordinary
+    );
+
+    let checkpoint = client.call_raw(
+        "agent_memory",
+        &json!({"key": "read-only", "revision": "r1", "expected_version": 0, "value": "blocked",
+                "output_format": "toon"}),
+    );
+    assert_eq!(checkpoint["error"]["code"], -32602, "{checkpoint}");
+    assert!(client.call(
+        "agent_memory",
+        &json!({"key": "read-only", "revision": "r1"})
+    )["checkpoint"]
+        .is_null());
+    let legacy_write = client.call_raw(
+        "agent_memory",
+        &json!({"key": "read-only", "value": "blocked", "output_format": "toon"}),
+    );
+    assert_eq!(legacy_write["error"]["code"], -32602, "{legacy_write}");
+    client.call(
+        "agent_memory",
+        &json!({"key": "read-test", "revision": "r1", "expected_version": 0, "value": "available"}),
+    );
+    let read = client.call_raw(
+        "agent_memory",
+        &json!({"key": "read-test", "revision": "r1", "output_format": "toon"}),
+    );
+    assert_eq!(
+        read["result"]["structuredContent"]["output_format"], "toon",
+        "{read}"
+    );
+    assert!(read["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("available"));
+    let recall = client.call_raw(
+        "recall",
+        &json!({"query": "Ledger", "output_format": "toon"}),
+    );
+    assert_eq!(
+        recall["result"]["structuredContent"]["output_format"], "toon",
+        "{recall}"
+    );
+
+    let empty = client.call_raw(
+        "aikoql",
+        &json!({"query": "MATCH Ledger WHERE id == \"absent\" RETURN *", "output_format": "toon"}),
+    );
+    assert_eq!(
+        empty["result"]["structuredContent"]["output_format"], "toon",
+        "{empty}"
+    );
+    let invalid = client.call_raw("aikoql", &json!({"query": query, "output_format": "yaml"}));
+    assert_eq!(invalid["error"]["code"], -32602, "{invalid}");
+
+    let write = client.call_raw(
+        "aikoql",
+        &json!({"query": "CREATE NeverWritten label == \"blocked\"", "output_format": "toon",
+                "read_only": false}),
+    );
+    assert_eq!(write["result"]["isError"], true, "{write}");
+    let absent = client.call_raw("aikoql", &json!({"query": "MATCH NeverWritten RETURN *"}));
+    assert_eq!(absent["result"]["isError"], true, "{absent}");
+}

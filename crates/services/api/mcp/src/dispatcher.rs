@@ -445,11 +445,34 @@ pub(crate) fn handle_message(
             if let Some(run) = requested_run {
                 args["run_id"] = run;
             }
+            let toon = args["output_format"] == "toon";
+            if let Some(object) = args.as_object_mut() {
+                object.remove("output_format");
+            }
+            if toon && name == "aikoql" {
+                args["read_only"] = J::Bool(true);
+            }
+            if toon && name == "agent_memory" && args.get("value").is_some() {
+                if let Some(id) = id {
+                    write_frame(
+                        &mut *stdout.lock().unwrap(),
+                        crate::protocol::coded_err_frame(
+                            &id,
+                            -32602,
+                            INVALID_ARGUMENT,
+                            "TOON agent_memory calls only read checkpoints or memories",
+                        ),
+                    );
+                }
+                return;
+            }
             let span = info_span!("tool_call", tool = %name);
             let groups_before = session.tool_groups.len();
             let started = std::time::Instant::now();
-            let result = span
-                .in_scope(|| call_tool(k, &name, &args, db_path.as_ref(), session, admin, txns));
+            let result = span.in_scope(|| {
+                execute_tool(k, &name, &args, db_path.as_ref(), session, admin, txns)
+                    .map(|result| result.into_mcp(&name, toon && id.is_some()))
+            });
             // AG-50: one row per tool call on the scrape — calls, errors, latency.
             crate::observability::record_tool_call(&name, result.is_err(), started.elapsed());
             if result.is_err() {

@@ -100,7 +100,7 @@ pub(crate) fn output_schema(name: &str) -> Option<J> {
     if !CORE_TOOLS.contains(&name) {
         return None;
     }
-    Some(match name {
+    let json_schema = match name {
         "remember" => json!({"type": "object", "properties": {
             "koid": {"type": "string"}, "version": {"type": "integer"},
             "commit_ts": {"type": "integer"}, "state": {"type": "string"}
@@ -114,6 +114,30 @@ pub(crate) fn output_schema(name: &str) -> Option<J> {
         }, "required": ["items", "truncated"],
            "anyOf": [{"required": ["query"]}, {"required": ["format"]}]}),
         _ => json!({"type": "object"}),
+    };
+    // These output schemas require fields from legacy JSON. The TOON opt-in
+    // returns only transport metadata in structuredContent.
+    Some(if matches!(name, "get" | "recall") {
+        json!({"type": "object", "anyOf": [json_schema, {
+            "additionalProperties": false,
+            "properties": {
+                "output_format": {"enum": ["json", "toon"]},
+                "fence": {
+                    "type": "object",
+                    "properties": {
+                        "open": {"type": "string"}, "close": {"type": "string"}, "nonce": {"type": "string"}
+                    },
+                    "required": ["open", "close", "nonce"]
+                },
+                "fallback_reason": {"enum": ["size_limit", "fidelity"]}
+            },
+            "required": ["output_format", "fence"],
+            "if": {"properties": {"output_format": {"const": "json"}}},
+            "then": {"required": ["fallback_reason"]},
+            "else": {"not": {"required": ["fallback_reason"]}}
+        }]})
+    } else {
+        json_schema
     })
 }
 
@@ -198,12 +222,12 @@ pub(crate) fn tool_tools_more(args: &J, session: &mut McpSession) -> Result<J, S
 }
 
 pub(crate) fn tools_list() -> J {
-    let subj = json!({"type": "string", "description": "calling principal (default: mcp-agent)"});
-    let koid = json!({"type": "string", "description": "32-char hex KOID"});
+    let subj = json!({"type": "string"});
+    let koid = json!({"type": "string"});
     // AG-33: the declared source of content. Untrusted classes come back
     // fenced (delimited, marked as data); absence reads as undeclared.
-    let trust_prop = json!({"type": "string", "enum": ["user", "tool_output", "web", "document", "system"], "description": "The trust class of this content's source: user/system (trusted, returned unfenced) or tool_output/web/document (returned fenced as data). Omit when you cannot vouch for the source — undeclared is treated as untrusted."});
-    let trust_filter = json!({"type": "string", "description": "Only items whose trust class equals this (user, system, tool_output, web, document, undeclared)"});
+    let trust_prop = json!({"type": "string", "enum": ["user", "tool_output", "web", "document", "system"], "description": "Trust class: user/system are trusted. Tool output, web, document and undeclared content are fenced. Omit for an undeclared source."});
+    let trust_filter = json!({"type": "string", "description": "Filter by trust class: user, system, tool_output, web, document, undeclared."});
     // metric_query and metric_answerable: ontology ids only, never query text
     let metric_schema = json!({"type": "object", "properties": {
         "metric": {"type": "string", "description": "A metric id or alias"},
@@ -254,7 +278,7 @@ pub(crate) fn tools_list() -> J {
             {"name": "eval_recall", "description": "Measure recall@k against an expected KOID set.", "inputSchema": {"type": "object", "properties": {"subject": subj, "type_name": {"type": "string"}, "text": {"type": "string"}, "vector": {"type": "array"}, "k": {"type": "integer"}, "fusion": {"type": "string"}, "expected": {"type": "array", "items": {"type": "string"}}}, "required": ["expected"]}},
             {"name": "eval_staleness", "description": "Report index_lag_ms distribution for a recall query.", "inputSchema": {"type": "object", "properties": {"subject": subj, "type_name": {"type": "string"}, "text": {"type": "string"}, "vector": {"type": "array"}, "k": {"type": "integer"}, "fusion": {"type": "string"}}}},
             {"name": "eval_contradictions", "description": "Find same-type, high-similarity object pairs whose property values differ.", "inputSchema": {"type": "object", "properties": {"subject": subj, "type_name": {"type": "string"}, "property": {"type": "string"}, "threshold": {"type": "number"}, "max_results": {"type": "integer"}}, "required": ["type_name", "property"]}},
-            {"name": "aikoql", "description": "Query or write knowledge. Supports MATCH, WHERE, SIMILAR TO, TRAVERSE, AS_OF, BETWEEN, HISTORICAL, EPISTEMIC, RETURN, CREATE, UPDATE, DELETE. Rows include provenance. CREATE <Type> <property> == <value>, e.g. CREATE Vacancy title == \"Analyst\".", "inputSchema": {"type": "object", "properties": {"params": {"type": "object", "description": "Values for :name placeholders in the query; bound by the server as data (a string holding a double quote is refused)"}, "query": {"type": "string", "description": "aikoql query text"}, "read_only": {"type": "boolean", "description": "Require a read-only MATCH statement"}, "mode": {"type": "string", "enum": ["semantic", "raw"], "description": "semantic (default): a query over an ontology class answers in the class's property names, each row naming its class and source; raw: each source's own column names"}, "provenance": {"type": "string", "enum": ["row"], "description": "row: each mapped object row also carries source_mapping and source_row_id"}, "explain": {"type": "boolean", "description": "Return the plan instead of running it: the operators, the ontology version and the mapping each plan reads"}, "subject": {"type": "string", "description": "Calling principal for ACL (default: query-user)"}}, "required": ["query"]}},
+            {"name": "aikoql", "description": "Query with provenance or write. CREATE <Type> <property> == <value>, e.g. CREATE Vacancy title == \"Analyst\".", "inputSchema": {"type": "object", "properties": {"params": {"type": "object", "description": "Data for :name placeholders. Strings containing double quotes are refused."}, "query": {"type": "string", "description": "aikoql query text"}, "read_only": {"type": "boolean", "description": "Require a read-only MATCH statement"}, "mode": {"type": "string", "enum": ["semantic", "raw"], "description": "semantic (default): class fields with source and class labels. raw: source fields."}, "provenance": {"type": "string", "enum": ["row"], "description": "row: each mapped object row also carries source_mapping and source_row_id"}, "explain": {"type": "boolean", "description": "Show operators, ontology version and mappings without running the plan."}, "subject": {"type": "string", "description": "Calling principal for ACL (default: query-user)"}}, "required": ["query"]}},
             {"name": "intelligence_query", "description": "Generate and preflight a governed, read-only KOQL query. MCP supports preview only. Requires the configured [chat] model.", "inputSchema": {"type": "object", "additionalProperties": false, "properties": {"schema_version": {"type": "string", "enum": ["2.0.0"]}, "question": {"type": "string", "minLength": 1, "maxLength": 8000}, "mode": {"type": "string", "enum": ["preview"]}, "conversation_ref": {"type": "string", "maxLength": 256}, "clarification_token": {"type": "string", "maxLength": 512}, "clarification_answers": {"type": "object"}, "locale": {"type": "string", "maxLength": 35}, "time_zone": {"type": "string", "maxLength": 64}, "max_rows": {"type": "integer", "minimum": 1, "maximum": 1000}, "include_query": {"type": "boolean"}, "include_explain": {"type": "boolean"}, "response_format": {"type": "string", "enum": ["structured"]}, "client_request_id": {"type": "string", "maxLength": 128}}, "required": ["schema_version", "question", "mode"]}},
             {"name": "backup", "description": "Create a timestamped backup of the database.", "inputSchema": {"type": "object", "properties": {}}},
             {"name": "restore", "description": "Restore requires stopping the server and running the offline `aikoql restore` CLI. This tool returns that guidance without changing the database.", "inputSchema": {"type": "object", "properties": {"backup": {"type": "string", "description": "Backup path for the offline restore command"}}, "required": ["backup"]}},
@@ -399,6 +423,11 @@ pub(crate) fn tools_list() -> J {
                 "type": "object",
                 "additionalProperties": {"type": "array", "items": {"type": "string"}},
                 "description": "Exact system columns discovery may propose, by container"
+            });
+        }
+        if crate::toon_output::supported(&name) {
+            t["inputSchema"]["properties"]["output_format"] = json!({
+                "enum": ["json", "toon"]
             });
         }
         if let Some(schema) = output_schema(&name) {
@@ -669,6 +698,43 @@ pub(crate) fn call_tool(
     admin: Option<&dyn aikoql_storage_v2::engine::StorageAdminApi>,
     txns: &TxnRegistry,
 ) -> ToolResult {
+    execute_tool(k, name, args, db_path, session, admin, txns)
+        .map(|result| result.into_mcp(name, false))
+}
+
+pub(crate) enum ToolOutput {
+    Authorized(J),
+    Complete(J),
+}
+
+impl ToolOutput {
+    pub(crate) fn into_mcp(self, name: &str, toon: bool) -> J {
+        match self {
+            Self::Complete(response) => response,
+            Self::Authorized(value) if toon => crate::toon_output::render(&value),
+            Self::Authorized(value) => {
+                let mut result = json!({
+                    "content": [{"type": "text", "text": value.to_string()}],
+                    "isError": false
+                });
+                if CORE_TOOLS.contains(&name) {
+                    result["structuredContent"] = value;
+                }
+                result
+            }
+        }
+    }
+}
+
+pub(crate) fn execute_tool(
+    k: &Kernel,
+    name: &str,
+    args: &J,
+    db_path: &str,
+    session: &mut McpSession,
+    admin: Option<&dyn aikoql_storage_v2::engine::StorageAdminApi>,
+    txns: &TxnRegistry,
+) -> Result<ToolOutput, (i64, String)> {
     // PRR-2 defense in depth: a TCP session with no roles can never pass the
     // authz empty-roles passthrough. Startup rejects role-less token specs,
     // so this only trips if that invariant is broken — fail closed anyway.
@@ -877,7 +943,7 @@ pub(crate) fn call_tool(
         // P5-M11 (ND-11): the P5-M10-deferred transaction tools — the
         // handle registry is connection-scoped (sv011).
         "txn_begin" | "txn_stage" | "txn_commit" | "txn_rollback" => {
-            return txn_dispatch(k, name, args, db_path, session, txns);
+            return txn_dispatch(k, name, args, db_path, session, txns).map(ToolOutput::Complete);
         }
         // AG-41: coordination tools — CAS claims with wall-clock leases.
         "claim_task" => tool_claim_task(k, args),
@@ -900,32 +966,26 @@ pub(crate) fn call_tool(
         // is_known_tool lists every arm above; a gap is still the caller's unknown tool
         _ => return Err(unknown_tool()),
     };
-    let wrapped = error_codes::wrap_result(res);
     // how many objects the answer had something hidden from; never which
     let masked = aikoql_kernel::masked_on_this_thread() - masked_before;
-    if wrapped["ok"] == true {
-        let mut detail = tool_detail(name, args);
-        if masked > 0 {
-            detail.push_str(&format!(" masked={masked}"));
+    match res {
+        Ok(value) => {
+            let mut detail = tool_detail(name, args);
+            if masked > 0 {
+                detail.push_str(&format!(" masked={masked}"));
+            }
+            audit_log(db_path, &session.agent_id, name, "ok", &detail);
+            Ok(ToolOutput::Authorized(value))
         }
-        audit_log(db_path, &session.agent_id, name, "ok", &detail);
-        let mut res = json!({
-            "content": [{"type": "text", "text": wrapped["data"].to_string()}],
-            "isError": false
-        });
-        // AG-04: structuredContent beside the text for the core tools —
-        // older clients ignore the extra field, newer read the structure
-        if output_schema(name).is_some() {
-            res["structuredContent"] = wrapped["data"].clone();
+        Err(message) => {
+            let wrapped = error_codes::wrap_result(Err(message));
+            let err_detail = wrapped["error"].as_str().unwrap_or("unknown error");
+            audit_log(db_path, &session.agent_id, name, "error", err_detail);
+            Ok(ToolOutput::Complete(json!({
+                "content": [{"type": "text", "text": wrapped.to_string()}],
+                "isError": true
+            })))
         }
-        Ok(res)
-    } else {
-        let err_detail = wrapped["error"].as_str().unwrap_or("unknown error");
-        audit_log(db_path, &session.agent_id, name, "error", err_detail);
-        Ok(json!({
-            "content": [{"type": "text", "text": wrapped.to_string()}],
-            "isError": true
-        }))
     }
 }
 
@@ -1046,6 +1106,8 @@ mod aikoql_tool_help_tests {
             );
         }
         let e = super::validate_args("health", &json!({"zz": 1})).unwrap_err();
+        assert!(e.ends_with("(it takes: output_format)"), "{e}");
+        let e = super::validate_args("backup", &json!({"zz": 1})).unwrap_err();
         assert!(e.ends_with("(it takes: none)"), "{e}");
     }
 

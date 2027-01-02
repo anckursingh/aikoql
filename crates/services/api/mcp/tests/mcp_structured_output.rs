@@ -119,6 +119,40 @@ fn s001_core_defs_carry_output_schema() {
         .get("outputSchema")
         .unwrap_or_else(|| panic!("recall has no outputSchema: {recall}"));
     assert_eq!(schema["type"], "object", "{recall}");
+    for tool in ["get", "recall"] {
+        let schema = def(&mut c, tool)["outputSchema"].clone();
+        assert_eq!(
+            schema["anyOf"][1]["required"],
+            json!(["output_format", "fence"])
+        );
+        assert!(schema["anyOf"][0]["required"].is_array());
+        let validate = jsonschema::validator_for(&schema).unwrap();
+        let fence = json!({"open": "opening", "close": "closing", "nonce": "nonce"});
+        let legacy = if tool == "get" {
+            json!({"koid": "record"})
+        } else {
+            json!({"query": "q", "items": [], "truncated": false})
+        };
+        for valid in [
+            legacy,
+            json!({"output_format": "toon", "fence": fence}),
+            json!({"output_format": "json", "fence": fence, "fallback_reason": "fidelity"}),
+            json!({"output_format": "json", "fence": fence, "fallback_reason": "size_limit"}),
+        ] {
+            assert!(validate.is_valid(&valid), "{tool}: {valid}");
+        }
+        for invalid in [
+            json!({"output_format": 123, "fence": null}),
+            json!({"output_format": "csv", "fence": fence}),
+            json!({"output_format": "toon", "fence": {"open": "opening", "close": "closing"}}),
+            json!({"output_format": "toon", "fence": {"open": "opening", "close": 5, "nonce": "nonce"}}),
+            json!({"output_format": "toon", "fence": fence, "fallback_reason": "fidelity"}),
+            json!({"output_format": "json", "fence": fence}),
+            json!({"output_format": "json", "fence": fence, "fallback_reason": "other"}),
+        ] {
+            assert!(!validate.is_valid(&invalid), "{tool}: {invalid}");
+        }
+    }
     let backup = def(&mut c, "backup");
     assert!(
         backup.get("outputSchema").is_none(),
