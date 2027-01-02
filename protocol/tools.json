@@ -3,7 +3,7 @@
  "api_major": 1,
  "minimum_server_version": "0.5.2",
  "server_version": "0.5.2",
- "digest": "sha256:bda771443d8f2773b25a7c21b9c26ac8df8316cfea2bb79211843ad8fd9775e9",
+ "digest": "sha256:fcbad1abb89bc42187a5fab2a8ba838c4f3370f7d7b6e82171e0af2f85f85c17",
  "tools": [
   {
    "name": "abi_version",
@@ -3386,7 +3386,7 @@
   },
   {
    "name": "recall",
-   "description": "Scoped evidence recall. Untrusted text is fenced.",
+   "description": "Recall.",
    "inputSchema": {
     "properties": {
      "adaptive": {
@@ -3394,6 +3394,13 @@
      },
      "as_of_ms": {
       "type": "integer"
+     },
+     "excerpt_policy": {
+      "enum": [
+       "legacy",
+       "evidence"
+      ],
+      "type": "string"
      },
      "format": {
       "enum": [
@@ -3406,7 +3413,6 @@
       "type": "string"
      },
      "fusion": {
-      "description": "Default: vector if embedded else text; rrf adds keywords",
       "enum": [
        "vector",
        "text",
@@ -3446,7 +3452,6 @@
       ]
      },
      "query": {
-      "description": "Query",
       "type": "string"
      },
      "required_koids": {
@@ -3460,14 +3465,12 @@
       "type": "string"
      },
      "trust": {
-      "description": "Filter by trust class: user, system, tool_output, web, document, undeclared.",
       "type": "string"
      },
      "wait_for_freshness_ms": {
       "type": "integer"
      },
      "workstream": {
-      "description": "Exact workstream",
       "type": "string"
      }
     },

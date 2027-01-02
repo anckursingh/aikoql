@@ -310,6 +310,7 @@ pub(crate) fn ke_json(ke: &KnowledgeEvent) -> J {
 /// forges a closer (or guesses an old nonce) cannot escape its fence.
 pub(crate) struct Fence {
     nonce: String,
+    short_marker: bool,
 }
 
 impl Fence {
@@ -320,14 +321,33 @@ impl Fence {
         getrandom::getrandom(&mut bytes).expect("getrandom for the fence nonce");
         Fence {
             nonce: bytes.iter().map(|b| format!("{b:02x}")).collect(),
+            short_marker: false,
         }
     }
+
+    pub fn for_evidence() -> Self {
+        Self {
+            short_marker: true,
+            ..Self::new()
+        }
+    }
+
     pub fn open(&self) -> String {
-        format!("⟦untrusted {}⟧", self.nonce)
+        if self.short_marker {
+            format!("⟦u{}⟧", self.nonce)
+        } else {
+            format!("⟦untrusted {}⟧", self.nonce)
+        }
     }
+
     pub fn close(&self) -> String {
-        format!("⟦/untrusted {}⟧", self.nonce)
+        if self.short_marker {
+            format!("⟦/u{}⟧", self.nonce)
+        } else {
+            format!("⟦/untrusted {}⟧", self.nonce)
+        }
     }
+
     pub fn wrap(&self, text: &str) -> String {
         format!("{} {} {}", self.open(), text, self.close())
     }

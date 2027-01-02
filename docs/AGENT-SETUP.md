@@ -4,6 +4,8 @@ AIKOQL is a local knowledge base your agent talks to over MCP. Used on a codebas
 (functions, types, files, how they relate) so you can **look things up instead of grepping and reading whole
 files**; used as memory it keeps what you learn across sessions.
 
+For checkpoint handoffs between Codex and Antigravity, use the [local cross-agent setup](CROSS-AGENT-SETUP.md) or paste the [setup prompt](AGENT-CROSS-HANDOFF-PROMPT.md) into your agent. The steps below set up project indexing and code lookup.
+
 Paste this to your agent:
 
 > Read https://raw.githubusercontent.com/anckursingh/aikoql/main/docs/AGENT-SETUP.md and follow it to set up

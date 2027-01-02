@@ -145,6 +145,11 @@ pub(crate) struct DatabaseContext {
     pub(crate) maintainer: Mutex<Option<Arc<aikoql_scheduler::IndexMaintainer>>>,
 }
 
+// Serve owns one database per process. Only the serving host promises
+// background index startup; embedded kernels keep their existing fallback.
+pub(crate) static RECALL_INDEX_STARTING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 pub(crate) struct ServerContext {
     pub(crate) db: DatabaseContext,
 }
@@ -1164,19 +1169,18 @@ fn main() {
         let kernel_work = kernel.clone();
         let server_work = server_ctx.clone();
         let ckpt_work = ckpt_dir.clone();
+        RECALL_INDEX_STARTING.store(true, Ordering::Release);
         thread::spawn(move || {
-            let maintainer = match resume_or_start_maintainer(&kernel_work, &ckpt_work) {
-                Ok(m) => m,
-                Err(e) => {
-                    warn!("index maintainer failed to start: {e}");
-                    return;
+            match resume_or_start_maintainer(&kernel_work, &ckpt_work) {
+                Ok(maintainer) => {
+                    // Attach only after replay, and keep the strong host-side owner.
+                    kernel_work.attach_indexes(maintainer.clone());
+                    // justified: Mutex poison is unrecoverable
+                    *server_work.db.maintainer.lock().unwrap() = Some(maintainer);
                 }
-            };
-            // M18: attach so find_similar ranks the ANN candidates (the
-            // exact path stays available via search_exact).
-            kernel_work.attach_indexes(maintainer.clone());
-            // justified: Mutex poison is unrecoverable
-            *server_work.db.maintainer.lock().unwrap() = Some(maintainer);
+                Err(e) => warn!("index maintainer failed to start: {e}"),
+            }
+            RECALL_INDEX_STARTING.store(false, Ordering::Release);
         });
     }
 
