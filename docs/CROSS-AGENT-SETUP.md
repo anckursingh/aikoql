@@ -17,6 +17,7 @@ printf '%s:handoff-dev:admin,agent=handoff-dev\n' "$AIKOQL_HANDOFF_TOKEN" > "$st
 touch "$state_dir/server.toml"
 printf 'Handoff state directory: %s\n' "$state_dir"
 
+env -i PATH="$PATH" HOME="$state_dir" TMPDIR="$state_dir" \
 AIKOQL_TCP_TOKEN_FILE="$state_dir/server.tokens" \
 AIKOQL_MEMORY_DIR="$state_dir/memory" \
 AIKOQL_MODEL_DIR="$state_dir/models" \
@@ -25,7 +26,7 @@ aikoql serve --config "$state_dir/server.toml" --metrics-addr "127.0.0.1:$port" 
   --tool-profile code-memory "$state_dir/store"
 ```
 
-Keep this terminal open. Retain the state directory and token file so you can restart the server with the same store and credentials. Use the same credential in both clients for this single-developer test. Keep it private and out of Git and agent prompts.
+The server starts with a clean environment so listener and provider settings from another project cannot affect the pilot. Keep this terminal open. Retain the state directory and token file so you can restart the server with the same store and credentials. Use the same credential in both clients for this single-developer test. Keep it private and out of Git and agent prompts.
 
 ## Connect both clients
 
