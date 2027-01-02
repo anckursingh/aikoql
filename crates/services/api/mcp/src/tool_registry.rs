@@ -86,6 +86,22 @@ pub(crate) const CODE_MEMORY_TOOLS: &[&str] = &[
     "health",
 ];
 
+/// Lean cross-agent handoff profile: `code-memory` plus task claiming/handoff
+/// and conflict inspection without loading the full 126-tool surface.
+pub(crate) const HANDOFF_TOOLS: &[&str] = &[
+    "compile_context",
+    "recall",
+    "agent_memory",
+    "memory_store",
+    "memory_update",
+    "get",
+    "health",
+    "claim_task",
+    "release_task",
+    "handoff_task",
+    "find_conflicts",
+];
+
 /// What an agent sees about the lookup. The general description ("from a knowledge document ... (MRFC-0070-A6)") never says it
 /// finds code, and a connected agent never reached for it (0 of 24 runs); this says what it is for.
 const CODE_LOOKUP_DESCRIPTION: &str = "Find where something is implemented in this project's code. Describe the problem in the words the code would use; \
@@ -394,7 +410,7 @@ pub(crate) fn tools_list() -> J {
             {"name": "query_plan", "description": "Read-only compile of an AikoQL query against the active ontology: returns the explain plan (ontology version, class, source mappings, operators, joins, merge and warnings) without reading a row.", "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}, "tenant": {"type": "string"}}, "required": ["query"]}},
             {"name": "capability_manifest", "description": "Read-only agent manifest of the tool surface: the tool schemas and group catalogue, with no row data or secrets.", "inputSchema": {"type": "object", "properties": {}}},
             {"name": "health", "description": "Health check with readiness, journal seq, journal lag, object count, connection pool, uptime (MRFC-0040).", "inputSchema": {"type": "object", "properties": {}}},
-            {"name": "agent_memory", "description": "Store or retrieve agent memories with TTL. Write: key + value. Read: no key. agent_id defaults to the caller; network identity is assigned by the token. Pass revision to read one versioned workflow checkpoint. Write checkpoints with expected_version (0 to create). (MRFC-0040)", "inputSchema": {"type": "object", "properties": {"agent_id": {"type": "string"}, "key": {"type": "string"}, "value": {}, "ttl": {"type": "integer"}, "revision": {"type": "string", "description": "Pin the checkpoint to a source revision; with key, selects checkpoint mode"}, "expected_version": {"type": "integer", "minimum": 0, "description": "Required for checkpoint writes; 0 creates or replaces an expired checkpoint"}}}},
+            {"name": "agent_memory", "description": "Store or retrieve agent memories with TTL. Write: key + value. Read: no key (also lists live checkpoint metadata, optionally filtered by revision). agent_id defaults to the caller; network identity is assigned by the token. Pass revision + key to read one versioned workflow checkpoint. Write checkpoints with expected_version (0 to create). (MRFC-0040)", "inputSchema": {"type": "object", "properties": {"agent_id": {"type": "string"}, "key": {"type": "string"}, "value": {}, "ttl": {"type": "integer"}, "revision": {"type": "string", "description": "Pin the checkpoint to a source revision; with key, reads/writes that checkpoint; without key, lists live checkpoints for that revision"}, "expected_version": {"type": "integer", "minimum": 0, "description": "Required for checkpoint writes; 0 creates or replaces an expired checkpoint"}}}},
             {"name": "batch", "description": "Atomic batch of remember/relate/forget operations. Use $N.koid to reference previous results. (MRFC-0040)", "inputSchema": {"type": "object", "properties": {"operations": {"type": "array"}}, "required": ["operations"]}},
             {"name": "session_init", "description": "Establish agent session identity. Subsequent calls in this connection inherit agent_id, run_id, tenant, roles. (MRFC-0040)", "inputSchema": {"type": "object", "properties": {"agent_id": {"type": "string"}, "run_id": {"type": "string"}, "tenant": {"type": "string"}, "roles": {"type": "array", "items": {"type": "string"}}}, "required": ["agent_id"]}},
             {"name": "decide", "description": "Record an agent decision on a Knowledge Object with rationale and confidence. Creates a provenance-tagged version. (MRFC-0040)", "inputSchema": {"type": "object", "properties": {"koid": {"type": "string"}, "decision": {"type": "string"}, "rationale": {"type": "string"}, "confidence": {"type": "number"}}, "required": ["koid", "decision"]}},

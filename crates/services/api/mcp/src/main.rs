@@ -485,6 +485,7 @@ fn main() {
     let coding_tools = match cfg.tool_profile.as_str() {
         "code" => Some(crate::tool_registry::CODE_TOOLS),
         "code-memory" => Some(crate::tool_registry::CODE_MEMORY_TOOLS),
+        "handoff" => Some(crate::tool_registry::HANDOFF_TOOLS),
         _ => None,
     };
     if let Some(tools) = coding_tools {

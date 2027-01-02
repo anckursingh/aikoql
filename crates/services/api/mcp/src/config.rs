@@ -309,9 +309,9 @@ const LOG_LEVELS: &[&str] = &["trace", "debug", "info", "warn", "error"];
 /// AG-01: the listed tool surface, validated at every layer.
 fn tool_profile(v: &str) -> Result<String, String> {
     match v {
-        "core" | "code" | "code-memory" | "full" => Ok(v.into()),
+        "core" | "code" | "code-memory" | "handoff" | "full" => Ok(v.into()),
         _ => Err(format!(
-            "tool_profile must be core, code, code-memory or full, got {v:?}"
+            "tool_profile must be core, code, code-memory, handoff or full, got {v:?}"
         )),
     }
 }
@@ -898,7 +898,9 @@ pub(crate) fn load(
                     i += 2;
                 }
                 None => {
-                    return Err("--tool-profile requires core, code, code-memory or full".into())
+                    return Err(
+                        "--tool-profile requires core, code, code-memory, handoff or full".into(),
+                    )
                 }
             },
             "--ha-ttl-ms" => match args.get(i + 1) {
@@ -1868,6 +1870,13 @@ employee = ["salary", "ssn"]
                 .unwrap()
                 .tool_profile,
             "code-memory"
+        );
+        let handoff = tmp_toml("[server]\ntool_profile = \"handoff\"\n");
+        assert_eq!(
+            load_t(&argv(&["aikoql", "--config", &handoff]), None, None)
+                .unwrap()
+                .tool_profile,
+            "handoff"
         );
         let bad = tmp_toml("[server]\ntool_profile = \"tiny\"\n");
         assert!(load_t(&argv(&["aikoql", "--config", &bad]), None, None).is_err());

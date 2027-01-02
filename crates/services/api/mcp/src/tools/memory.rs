@@ -10,6 +10,31 @@ use crate::{
 };
 use aikoql_kernel::kernel::{mmr_rerank, MMR_LAMBDA};
 pub(crate) fn tool_agent_memory(kernel: &Kernel, args: &J) -> Result<J, String> {
+    if args.get("revision").is_some()
+        && args.get("key").is_none()
+        && args.get("value").is_none()
+        && args.get("expected_version").is_none()
+    {
+        let subject = subject_of(args);
+        let agent_id = args
+            .get("agent_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or(subject.name.as_str());
+        let rev = args
+            .get("revision")
+            .and_then(J::as_str)
+            .filter(|v| !v.trim().is_empty() && v.len() <= 160)
+            .ok_or_else(|| {
+                "checkpoint revision must be a non-empty string of at most 160 bytes".to_string()
+            })?;
+        let (checkpoints, expired_dropped) =
+            list_checkpoints(kernel, &subject, agent_id, Some(rev))?;
+        return Ok(json!({
+            "checkpoints": checkpoints,
+            "count": checkpoints.len(),
+            "expired_dropped": expired_dropped,
+        }));
+    }
     if args.get("revision").is_some() || args.get("expected_version").is_some() {
         return tool_checkpoint(kernel, args);
     }
@@ -147,14 +172,68 @@ pub(crate) fn tool_agent_memory(kernel: &Kernel, args: &J) -> Result<J, String> 
             "ttl": ko.properties.get("ttl").and_then(|v| match v { Value::Int(i) => Some(i), _ => None }),
         }))
         .collect();
+    let (checkpoints, ckpt_expired) = list_checkpoints(kernel, &subject, agent_id, None)?;
     Ok(json!({
         "memories": memories,
         "count": memories.len(),
-        "expired_dropped": expired_dropped
+        "expired_dropped": expired_dropped + ckpt_expired,
+        "checkpoints": checkpoints,
+        "checkpoint_count": checkpoints.len()
     }))
 }
 
 const CHECKPOINT_TYPE: &str = "aikoql:memory_checkpoint";
+
+fn list_checkpoints(
+    kernel: &Kernel,
+    subject: &aikoql_kernel::Subject,
+    agent_id: &str,
+    revision_filter: Option<&str>,
+) -> Result<(Vec<J>, usize), String> {
+    let now = kernel.clock_now();
+    let tenant = subject.tenant.as_deref();
+    let all = kernel
+        .scan_by_type(subject, CHECKPOINT_TYPE)
+        .map_err(|e| e.to_string())?;
+    let mut expired_dropped = 0usize;
+    let mut checkpoints: Vec<J> = all
+        .into_iter()
+        .filter(|ko| {
+            ko.security.owner == agent_id
+                && ko.metadata.tenant.as_deref() == tenant
+                && ko.lifecycle.state != aikoql_kernel::LifecycleState::Deleted
+                && revision_filter.is_none_or(|rev| text_prop(ko, "revision") == rev)
+        })
+        .filter(|ko| {
+            let alive = matches!(
+                ko.properties.get("expires_ms"),
+                Some(Value::Int(ms)) if u64::try_from(*ms).is_ok_and(|ms| ms > now)
+            );
+            if !alive {
+                expired_dropped += 1;
+            }
+            alive
+        })
+        .map(|ko| {
+            json!({
+                "koid": ko.koid.to_hex(),
+                "key": text_prop(&ko, "key"),
+                "revision": text_prop(&ko, "revision"),
+                "version": ko.version,
+                "owner": ko.security.owner,
+                "ttl": ko.properties.get("ttl").and_then(|v| match v { Value::Int(i) => Some(*i), _ => None }),
+                "expires_ms": ko.properties.get("expires_ms").and_then(|v| match v { Value::Int(i) => Some(*i), _ => None }),
+            })
+        })
+        .collect();
+    checkpoints.sort_by(|a, b| {
+        b["expires_ms"]
+            .as_i64()
+            .cmp(&a["expires_ms"].as_i64())
+            .then_with(|| a["key"].as_str().cmp(&b["key"].as_str()))
+    });
+    Ok((checkpoints, expired_dropped))
+}
 
 fn tool_checkpoint(kernel: &Kernel, args: &J) -> Result<J, String> {
     let identity = subject_of(args);
@@ -2444,6 +2523,56 @@ mod tests {
         assert!(tool_agent_memory(&k, &read).unwrap()["checkpoint"].is_null());
         assert_eq!(tool_agent_memory(&k, &write).unwrap()["version"], 2);
         assert_eq!(tool_agent_memory(&k, &write).unwrap()["version"], 2);
+    }
+
+    #[test]
+    fn agent_memory_lists_live_checkpoint_metadata_with_revision_and_isolation() {
+        let clock = Arc::new(ManualClock::new(10_000));
+        let k = Kernel::open(Arc::new(MemoryEngine::new()), clock.clone(), 0xBEEF).unwrap();
+        let w1 = json!({
+            "subject": "alice", "tenant": "acme", "key": "handoff-a", "revision": "rev-1",
+            "expected_version": 0, "value": "secret-payload-a", "ttl": 60
+        });
+        let w2 = json!({
+            "subject": "alice", "tenant": "acme", "key": "handoff-b", "revision": "rev-2",
+            "expected_version": 0, "value": "secret-payload-b", "ttl": 10
+        });
+        assert_eq!(tool_agent_memory(&k, &w1).unwrap()["version"], 1);
+        assert_eq!(tool_agent_memory(&k, &w2).unwrap()["version"], 1);
+
+        // Plain read lists both live checkpoints without exposing raw values
+        let all = tool_agent_memory(&k, &json!({"subject": "alice", "tenant": "acme"})).unwrap();
+        assert_eq!(all["checkpoint_count"], 2);
+        assert_eq!(all["count"], 0);
+        let list = all["checkpoints"].as_array().unwrap();
+        assert_eq!(list.len(), 2);
+        assert!(list.iter().all(|c| c.get("value").is_none()));
+        assert_eq!(list[0]["key"], "handoff-a");
+        assert_eq!(list[1]["key"], "handoff-b");
+
+        // Revision-filtered read returns only matching checkpoint
+        let rev1 = tool_agent_memory(
+            &k,
+            &json!({"subject": "alice", "tenant": "acme", "revision": "rev-1"}),
+        )
+        .unwrap();
+        assert_eq!(rev1["count"], 1);
+        assert_eq!(rev1["checkpoints"][0]["key"], "handoff-a");
+
+        // Other agent and other tenant see nothing
+        let other_agent =
+            tool_agent_memory(&k, &json!({"subject": "bob", "tenant": "acme"})).unwrap();
+        assert_eq!(other_agent["checkpoint_count"], 0);
+        let other_tenant =
+            tool_agent_memory(&k, &json!({"subject": "alice", "tenant": "other"})).unwrap();
+        assert_eq!(other_tenant["checkpoint_count"], 0);
+
+        // Expired checkpoint is dropped and counted
+        clock.tick(10_000);
+        let after = tool_agent_memory(&k, &json!({"subject": "alice", "tenant": "acme"})).unwrap();
+        assert_eq!(after["checkpoint_count"], 1);
+        assert_eq!(after["expired_dropped"], 1);
+        assert_eq!(after["checkpoints"][0]["key"], "handoff-a");
     }
 
     #[test]
