@@ -45,6 +45,7 @@ mod node;
 mod oauth;
 mod observability;
 mod oidc;
+mod onboarding;
 mod ontology_interchange;
 mod params;
 mod prompts;
@@ -397,14 +398,17 @@ fn main() {
         println!("aikoql {}", env!("CARGO_PKG_VERSION"));
         return;
     }
-    if args.iter().any(|a| a == "--help" || a == "-h") {
-        print_usage();
-        return;
-    }
-
     // Subcommand routing: find first positional arg, then use args after it.
     let subcmd_idx = args.iter().skip(1).position(|a| !a.starts_with('-'));
     let subcmd = subcmd_idx.map(|i| args[i + 1].as_str());
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        if matches!(subcmd, Some("init" | "connect" | "memory")) {
+            onboarding::print_usage();
+        } else {
+            print_usage();
+        }
+        return;
+    }
     if dispatch(&args, subcmd, subcmd_idx) {
         return;
     }

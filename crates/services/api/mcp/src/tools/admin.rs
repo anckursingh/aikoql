@@ -257,6 +257,14 @@ pub(crate) fn tool_health(k: &Kernel) -> Result<J, String> {
     let max_connections = if connections > 0 { connections } else { 1 };
     // PRR-3: surface semantic readiness (enrichment worker updates the static).
     let sem = crate::semantic_status_snapshot();
+    let embedding = k.embedding_identity();
+    let (provider, model) = embedding.as_deref().map_or((None, None), |identity| {
+        let (provider, model) = identity
+            .strip_prefix("http:")
+            .map_or(("candle", identity), |model| ("http", model));
+        let model = crate::helpers::diagnostic_model_label(model);
+        (Some(provider), model)
+    });
     Ok(json!({
         "status": if ready { "healthy" } else { "degraded" },
         "ready": ready,
@@ -269,6 +277,8 @@ pub(crate) fn tool_health(k: &Kernel) -> Result<J, String> {
         "semantic": {
             "state": sem.state,
             "detail": sem.detail,
+            "embedding_provider": provider,
+            "embedding_model": model,
         },
     }))
 }

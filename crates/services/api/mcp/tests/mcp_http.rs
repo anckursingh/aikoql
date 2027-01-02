@@ -203,10 +203,14 @@ fn rpc(id: u64, method: &str, params: J) -> String {
 }
 
 fn initialize(port: u16) -> String {
+    initialize_with(port, BEARER)
+}
+
+fn initialize_with(port: u16, bearer: (&str, &str)) -> String {
     let r = request(
         port,
         "POST",
-        &[BEARER],
+        &[bearer],
         &rpc(
             1,
             "initialize",
@@ -232,10 +236,14 @@ fn initialize(port: u16) -> String {
 }
 
 fn tool(port: u16, sid: &str, id: u64, name: &str, args: J) -> J {
+    tool_with(port, sid, BEARER, id, name, args)
+}
+
+fn tool_with(port: u16, sid: &str, bearer: (&str, &str), id: u64, name: &str, args: J) -> J {
     let r = request(
         port,
         "POST",
-        &[BEARER, ("Mcp-Session-Id", sid)],
+        &[bearer, ("Mcp-Session-Id", sid)],
         &rpc(id, "tools/call", json!({"name": name, "arguments": args})),
     );
     assert_eq!(r.status, 200, "{name}: {}", r.body);
@@ -1666,4 +1674,120 @@ fn cli_mcp_check_verifies_transport_authentication_and_memory_tools() {
     assert_eq!(report["advertised_on_first_page"]["recall"], true);
     assert_eq!(report["advertised_on_first_page"]["agent_memory"], true);
     assert_eq!(report["advertised_on_first_page"]["memory_store"], true);
+}
+
+#[test]
+#[cfg(feature = "embedding-openai")]
+fn cli_memory_doctor_checks_existing_workstream_evidence_without_writing() {
+    let repo = tempfile::tempdir().unwrap();
+    let memory = repo.path().join("mirrors");
+    let srv = serve(
+        "memory-doctor",
+        &[
+            "--tool-profile",
+            "code-memory",
+            "--tcp-token",
+            "onboarding-agent-token:pilot-tenant:agent",
+            "--memory-dir",
+            memory.to_str().unwrap(),
+            "--embedding-provider",
+            "http",
+            "--embedding-base-url",
+            "http://127.0.0.1:9",
+            "--embedding-model",
+            "diagnostic-model",
+        ],
+    );
+    let endpoint = format!("http://127.0.0.1:{}/mcp", srv.port);
+    let bind = Command::new(bin())
+        .current_dir(repo.path())
+        .args([
+            "memory",
+            "init",
+            "--endpoint",
+            &endpoint,
+            "--workstream",
+            "release",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        bind.status.success(),
+        "{}",
+        String::from_utf8_lossy(&bind.stderr)
+    );
+
+    let bearer = ("Authorization", "Bearer onboarding-agent-token");
+    let sid = initialize_with(srv.port, bearer);
+    let stored = tool_with(
+        srv.port,
+        &sid,
+        bearer,
+        2,
+        "memory_store",
+        json!({
+            "name":"regional-routing",
+            "description":"Zephyr routing",
+            "content":"Zephyr uses regional routing.",
+            "workstream":"release",
+            "scope":"private",
+            "trust":"user",
+        }),
+    );
+    let evidence = stored["koid"].as_str().expect("stored KOID");
+    let before = tool_with(srv.port, &sid, bearer, 3, "health", json!({}));
+
+    let caller = tempfile::tempdir().unwrap();
+    std::fs::write(
+        repo.path().join(".mcp.json"),
+        json!({"mcpServers":{"aikoql":{"type":"http","url":endpoint,"headers":{"Authorization":"Bearer ${AIKOQL_MCP_TOKEN}"}}}}).to_string(),
+    )
+    .unwrap();
+    let doctor = |koid: &str| {
+        Command::new(bin())
+            .current_dir(caller.path())
+            .env("CLAUDE_CONFIG_DIR", caller.path())
+            .env("AIKOQL_MCP_TOKEN", "onboarding-agent-token")
+            .args([
+                "memory",
+                "doctor",
+                "--repository",
+                repo.path().to_str().unwrap(),
+                "--client",
+                "claude-code",
+                "--token-env",
+                "AIKOQL_MCP_TOKEN",
+                "--endpoint",
+                &endpoint,
+                "--query",
+                "Zephyr routing",
+                "--expect-koid",
+                koid,
+            ])
+            .output()
+            .unwrap()
+    };
+    let output = doctor(evidence);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: J = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["discovery"]["workstream_support"], true);
+    assert_eq!(report["workspace_workstream"], "release");
+    assert_eq!(report["client_configuration"]["state"], "configured");
+    assert_eq!(report["discovery"]["evidence"]["found"], true);
+    assert_eq!(report["embedding_provider"], "http");
+    assert_eq!(report["embedding_model"], "diagnostic-model");
+    assert!(report["discovery"]["evidence"]["retrieval_latency_ms"].is_number());
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("onboarding-agent-token"));
+    let absent = doctor("00000000000000000000000000000000");
+    assert!(!absent.status.success());
+    assert!(String::from_utf8_lossy(&absent.stderr).contains("expected evidence"));
+    let after = tool_with(srv.port, &sid, bearer, 4, "health", json!({}));
+    assert_eq!(
+        after["journal_seq"], before["journal_seq"],
+        "read-only probe changed the journal"
+    );
 }

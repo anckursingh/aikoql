@@ -375,6 +375,18 @@ pub(crate) fn current_vector_model() -> Option<String> {
     VECTOR_MODEL.get().cloned()
 }
 
+pub(crate) fn diagnostic_model_label(model: &str) -> Option<&str> {
+    let name = model.strip_suffix("@cls").unwrap_or(model);
+    (!name.is_empty()
+        && name.len() <= 256
+        && !name.starts_with('/')
+        && !name.contains("://")
+        && name.bytes().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, b'/' | b'_' | b'-' | b'.' | b':' | b'+')
+        }))
+    .then_some(model)
+}
+
 /// A URL shown without anything secret in it: no `user:password@`, no `?query`, no `#fragment`.
 pub(crate) fn redact_url(u: &str) -> String {
     let (scheme, rest) = match u.split_once("://") {

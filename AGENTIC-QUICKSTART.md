@@ -47,6 +47,36 @@ A fresh path creates an **aikoql-v2** directory (the only engine: WAL +
 tiered compacted segments). Legacy `.redb` files and v1 WALs fail closed —
 they are no longer readable.
 
+## Set up Aikoql Cloud in a repository
+
+Use a Cloud project whose engine advertises workstream-scoped memory. In its Quick Connect panel, copy the project MCP URL and obtain a project agent token with memory permissions. Put the token in `AIKOQL_MCP_TOKEN` through your local secret manager or shell environment and use the exact project URL below.
+
+```bash
+aikoql init --endpoint https://your-project.cloud.aikoql.com/mcp
+aikoql connect codex --endpoint https://your-project.cloud.aikoql.com/mcp --token-env AIKOQL_MCP_TOKEN
+```
+
+You can use `claude-code` or `antigravity` in place of `codex`. Launch Codex or Claude Code with that environment variable present. For Antigravity, `--token-env` imports the value into the native per-user MCP configuration. Keep that file private. The shared marketplace connector at `mcp.aikoql.com` offers read-only query and schema tools. Use the project endpoint for agent memory.
+
+The binding is `.aikoql/memory.json`. It stores the project MCP endpoint and the repository's workstream label. Commit the binding file if teammates should use the same label, or agree on an explicit `aikoql memory init --repository . --workstream team-repository`. A workstream filters recall. Your authenticated Cloud project, role, and memory scope determine access. Use `--name aikoql-cloud` if another MCP server already uses the name `aikoql`.
+
+### Verify memory in a fresh session
+
+1. Open the client's MCP view and confirm it advertises `memory_store` and `recall`.
+2. Ask the client to store a small repository decision with `scope: "private"` and the binding's `workstream`. Keep the returned KOID.
+3. Start a fresh client session. Ask it to recall the decision using the same workstream and to return the supporting KOID. Check it matches the write.
+4. For a cross-client check, repeat step 3 from a second connected client with the same authorized project and principal.
+
+For a separate authenticated endpoint check, select the project credential with `--token-env` and opt in to its exact destination with `--endpoint`. Append `--query TEXT --expect-koid KOID` to verify existing evidence in the repository workstream and time the retrieval.
+
+```bash
+aikoql memory doctor --client codex --endpoint https://your-project.cloud.aikoql.com/mcp --token-env AIKOQL_MCP_TOKEN
+aikoql memory doctor --local
+aikoql memory evaluate
+```
+
+Cloud diagnostics check client configuration when requested, the endpoint handshake, first-page tool advertisement, and optional evidence recall. The embedding provider and model appear when the endpoint reports them. The client's chat model and project storage usage are available through the client and Cloud console. Local diagnostics and evaluation run a deterministic, lexical fixture against a disposable database. They verify an acknowledged write after restarting the server, workstream filtering, session isolation, expected evidence, retrieval time, and database bytes. Allow five minutes for the fresh-profile walkthrough and record actual elapsed time for each client.
+
 ## Wire it into your harness
 
 **Claude Code:**
