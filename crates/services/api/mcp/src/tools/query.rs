@@ -1502,7 +1502,7 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
                 .filter(|(_, a, b)| a == &koid || b == &koid)
                 .map(|(id, _, _)| id)
                 .collect();
-            let meta = compact_recall_metadata(ko, &koid, conflicts);
+            let meta = compact_recall_metadata(ko, &koid, conflicts, None);
             match recall_evidence::Row::new(ko, meta, &words) {
                 Some(row) => rows.push(row),
                 None => truncated = true,
@@ -2037,16 +2037,22 @@ fn compact_recall_item(
         best.push_str(" | ");
         best.extend(source.chars().take(80));
     }
-    let mut item = compact_recall_metadata(ko, koid, conflicts);
-    item["snippet"] = json!(protect(&best));
-    item
+    compact_recall_metadata(ko, koid, conflicts, Some(protect(&best)))
 }
 
-fn compact_recall_metadata(ko: &crate::KnowledgeObject, koid: &str, conflicts: Vec<&String>) -> J {
+fn compact_recall_metadata(
+    ko: &crate::KnowledgeObject,
+    koid: &str,
+    conflicts: Vec<&String>,
+    snippet: Option<String>,
+) -> J {
     let mut item = json!({
         "koid": koid, "version": ko.version, "status": ko.epistemic_status().as_str(),
         "trust": ko.trust_class(),
     });
+    if let Some(snippet) = snippet {
+        item["snippet"] = json!(snippet);
+    }
     if let Some(authority) = ko.authority() {
         item["authority"] = json!(authority.as_str());
     }
