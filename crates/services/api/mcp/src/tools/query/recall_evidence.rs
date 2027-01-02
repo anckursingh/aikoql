@@ -71,13 +71,20 @@ impl<'a> Row<'a> {
         }
     }
 
-    fn reserve(&self) -> Passage<'_> {
+    fn reserve(&self, cap: usize) -> Passage<'_> {
         let words = self
             .words
             .get_or_init(|| index_words(&self.body, self.query));
         let word = words
             .iter()
-            .min_by_key(|word| (word.cost, Reverse(word.terms.len()), word.range.start))
+            .filter(|word| !word.terms.is_empty() && word.cost <= cap)
+            .min_by_key(|word| (Reverse(word.terms.len()), word.cost, word.range.start))
+            .or_else(|| {
+                // A relevant word may fit once unused shares are pooled across rows.
+                words
+                    .iter()
+                    .min_by_key(|word| (word.terms.is_empty(), word.cost, word.range.start))
+            })
             .expect("a recall body has at least one word");
         if word.range.len() == self.body.len() {
             return self.whole();
@@ -153,6 +160,10 @@ impl<'a> Row<'a> {
                 text: Cow::Borrowed(legacy),
                 complete: false,
             });
+        }
+        if covered.is_empty() && words.iter().any(|word| !word.terms.is_empty()) {
+            let passage = self.reserve(cap);
+            return (count_tokens_approx(&passage.text) <= cap).then_some(passage);
         }
         if text.is_empty() {
             return (!legacy.is_empty() && count_tokens_approx(legacy) <= cap).then_some(Passage {
@@ -365,7 +376,7 @@ pub(super) fn pack(
         loop {
             let fit: Vec<_> = selected
                 .iter()
-                .map(|row| row.select(cap).unwrap_or_else(|| row.reserve()))
+                .map(|row| row.select(cap).unwrap_or_else(|| row.reserve(cap)))
                 .collect();
             let (mut response, mut cost) = packing.payload(selected, &fit, omitted);
             if cost <= budget {
@@ -459,10 +470,43 @@ mod tests {
     }
 
     #[test]
+    fn a_budget_that_only_fits_filler_reports_exhausted_evidence() {
+        let term = "clearanceauthorization";
+        let query = tokenize(term);
+        let body = format!("a {term} {}", "incidental ".repeat(20));
+        let rows = [scoped_row(1, &body, &query)];
+        let required = [rows[0].id].into_iter().collect();
+        let fence = Fence::for_evidence();
+        let outcome = RecallOutcome {
+            open: &[],
+            required: Some(&required),
+            candidate_limit_reached: false,
+        };
+        let base = json!({"fence":fence.json(),"items":[],"tokens_used":0,"truncated":false,"token_budget":512});
+        let packing = Packing {
+            base: &base,
+            fence: &fence,
+            outcome: &outcome,
+            format: "handoff",
+            budget: 512,
+        };
+        let filler = Passage {
+            text: Cow::Borrowed("a"),
+            complete: false,
+        };
+        let budget = packing.payload(&rows, &[filler], false).1;
+        let (response, ids) =
+            pack(&base, &fence, &rows, &outcome, budget, "handoff", false).unwrap();
+        assert!(ids.is_empty(), "{response}");
+        assert_eq!(response["evidence"]["status"], "budget_exhausted");
+        assert_eq!(response["truncated"], true);
+    }
+
+    #[test]
     fn redistributed_slack_keeps_an_indivisible_relevant_word() {
-        let query = tokenize("releasebuild");
+        let query = tokenize("releasebuildreleasebuildreleasebuild");
         let body = format!(
-            "releasebuildreleasebuildreleasebuild {}",
+            "a releasebuildreleasebuildreleasebuild {}",
             "oversized".repeat(26)
         );
         let rows = [scoped_row(1, &body, &query), scoped_row(2, "yes", &query)];
@@ -485,7 +529,7 @@ mod tests {
             budget: 512,
         };
         let corridor = packing
-            .payload(&rows, &[rows[0].reserve(), rows[1].whole()], false)
+            .payload(&rows, &[rows[0].reserve(0), rows[1].whole()], false)
             .1;
         let empty_cost = packing.payload(&rows, &[empty.clone(), empty], false).1;
         assert!(rows[0].select((corridor - empty_cost) / 2).is_none());

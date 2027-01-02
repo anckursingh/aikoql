@@ -1491,10 +1491,14 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
     if deliver_evidence {
         let words =
             aikoql_kernel::knowledge::scoring::tokenize(&aikoql_ingestion::content_words(query));
-        let mut eligible_hits = hits.iter().filter(|hit| hit.score > 0.0 && eligible(hit));
+        let eligible_hits = hits.iter().filter(|hit| hit.score > 0.0 && eligible(hit));
         let mut rows = Vec::new();
         let mut truncated = false;
-        for hit in eligible_hits.by_ref().take(k_req) {
+        for hit in eligible_hits {
+            if rows.len() == k_req {
+                truncated = true;
+                break;
+            }
             let ko = &hit.ko;
             let koid = ko.koid.to_hex();
             let conflicts = open
@@ -1508,7 +1512,6 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
                 None => truncated = true,
             }
         }
-        truncated |= eligible_hits.next().is_some();
         let (response, seen) = recall_evidence::pack(
             &envelope,
             &fence,
@@ -2307,6 +2310,42 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn evidence_skips_blank_bodies_and_counts_only_the_delivered_row() {
+        let clock = Arc::new(ManualClock::new(10_000));
+        let k = Kernel::open(Arc::new(MemoryEngine::new()), clock.clone(), 111).unwrap();
+        let remember = |body: &str, label: &str| {
+            let saved = crate::tools::knowledge::tool_observe(
+                &k,
+                &json!({
+                    "subject":"alice", "type_name":"Memory", "properties":{"content":body},
+                    "evidence":[{"source_artifact":label,"method":"human_provided"}]
+                }),
+            )
+            .unwrap();
+            crate::KOID::from_hex(saved["koid"].as_str().unwrap()).unwrap()
+        };
+        let blank = remember("   ", "blank-source");
+        clock.set(10_010);
+        let usable = remember("Orchid runway clearance approved", "signed-clearance");
+        let response = tool_recall(
+            &k,
+            &json!({
+                "subject":"alice", "query":"Orchid runway clearance",
+                "format":"handoff","excerpt_policy":"evidence","as_of_ms":10_010,
+                "required_koids":[blank.to_hex(),usable.to_hex()],"k":1,"max_tokens":768
+            }),
+        )
+        .unwrap();
+        assert_eq!(response["items"].as_array().unwrap().len(), 1, "{response}");
+        assert_eq!(response["items"][0]["koid"], usable.to_hex());
+        let citations = response["citations"].as_str().unwrap();
+        assert!(citations.contains(r#"["signed-clearance"]"#), "{citations}");
+        assert!(!citations.contains("blank-source"));
+        assert_eq!(response["truncated"], true);
+        assert_eq!(k.take_access_counts(), vec![(usable, 1)]);
+    }
 
     #[test]
     fn evidence_delivery_checks_current_acl_and_records_only_emitted_access() {
