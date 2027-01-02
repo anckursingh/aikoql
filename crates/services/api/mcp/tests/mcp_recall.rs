@@ -1117,6 +1117,31 @@ fn evidence_positional_citations_survive_line_breaks_and_missing_labels() {
             }
         }
     }
+    let custom_trust = m.tool(
+        "remember",
+        json!({
+            "subject":"admin","type_name":"note","properties":{
+                "workstream":"extension-trust","body":"Greenlight report approved."
+            },"extensions":{"trust":"unrecognized free-text classification"}
+        }),
+    );
+    let declared = read(&mut m, "compact", Some("evidence"), "extension-trust");
+    assert_eq!(items(&declared)[0]["koid"], custom_trust["koid"]);
+    assert_eq!(items(&declared)[0]["trust"], "undeclared");
+    assert!(!declared
+        .to_string()
+        .contains("unrecognized free-text classification"));
+    let already_redacted = m.tool(
+        "observe",
+        json!({
+            "subject":"admin","type_name":"note","properties":{
+                "workstream":"redacted-citations","body":"Greenlight report approved."
+            },"evidence":[{"source_artifact":"archive [REDACTED:EMAIL]","method":"human_provided"}]
+        }),
+    );
+    let redacted_result = read(&mut m, "compact", Some("evidence"), "redacted-citations");
+    assert_eq!(items(&redacted_result)[0]["koid"], already_redacted["koid"]);
+    assert_eq!(evidence_labels(&redacted_result), json!([null]));
     let outside = read(&mut m, "compact", Some("evidence"), "different");
     assert!(items(&outside).is_empty());
     assert_eq!(evidence_labels(&outside), json!([]));

@@ -31,17 +31,27 @@ struct Passage<'a> {
 impl<'a> Row<'a> {
     pub(super) fn new(
         ko: &KnowledgeObject,
-        metadata: J,
+        mut metadata: J,
         query: &'a BTreeSet<String>,
     ) -> Option<Self> {
         let body = redacted_recall_body(ko);
         if body.trim().is_empty() {
             return None;
         }
+        // The metadata is outside the fence. Historical extension values may
+        // predate the enumerated trust argument on the write path.
+        if !matches!(
+            metadata["trust"].as_str(),
+            Some("user" | "system" | "tool_output" | "web" | "document" | "undeclared")
+        ) {
+            metadata["trust"] = json!("undeclared");
+        }
         let label = ko.evidence().into_iter().next().and_then(|evidence| {
             let label = evidence.source_artifact;
-            (!label.trim().is_empty() && label == aikoql_ingestion::redact_text(&label))
-                .then_some(label)
+            (!label.trim().is_empty()
+                && !label.contains("[REDACTED:")
+                && label == aikoql_ingestion::redact_text(&label))
+            .then_some(label)
         });
         Some(Self {
             id: ko.koid,
@@ -58,6 +68,23 @@ impl<'a> Row<'a> {
         Passage {
             text: Cow::Borrowed(&self.body),
             complete: true,
+        }
+    }
+
+    fn reserve(&self) -> Passage<'_> {
+        let words = self
+            .words
+            .get_or_init(|| index_words(&self.body, self.query));
+        let word = words
+            .iter()
+            .min_by_key(|word| (word.cost, Reverse(word.terms.len()), word.range.start))
+            .expect("a recall body has at least one word");
+        if word.range.len() == self.body.len() {
+            return self.whole();
+        }
+        Passage {
+            text: Cow::Borrowed(&self.body[word.range.clone()]),
+            complete: false,
         }
     }
 
@@ -273,6 +300,7 @@ impl Packing<'_> {
                 }
                 response["format"] = json!(if handoff { "handoff" } else { "compact" });
                 response["excerpt_policy"] = json!("evidence");
+                response["token_budget"] = json!(self.budget);
                 response["citations"] = json!(self
                     .fence
                     .wrap(&serde_json::to_string(&labels).expect("JSON source labels serialize")));
@@ -334,45 +362,49 @@ pub(super) fn pack(
         };
         let overhead = packing.payload(selected, &vec![empty; count], omitted).1;
         let mut cap = packing.budget.saturating_sub(overhead) / count;
-        while cap > 0 {
-            let fit: Option<Vec<_>> = selected.iter().map(|row| row.select(cap)).collect();
-            if let Some(fit) = fit {
-                let (mut response, mut cost) = packing.payload(selected, &fit, omitted);
-                if cost <= budget {
-                    passages = fit;
-                    for (index, row) in selected.iter().enumerate() {
-                        if passages[index].complete {
-                            continue;
-                        }
-                        let previous = passages[index].clone();
-                        let room = budget - cost;
-                        let current = count_tokens_approx(&previous.text);
-                        let mut larger = [Some(row.whole()), row.select(current + room)]
-                            .into_iter()
-                            .flatten();
-                        if !larger.any(|candidate| {
-                            if candidate.text == previous.text
-                                || (!candidate.complete
-                                    && tokenize(&candidate.text).intersection(row.query).count()
-                                        < tokenize(&previous.text).intersection(row.query).count())
-                            {
-                                return false;
-                            }
-                            passages[index] = candidate;
-                            let (projected, size) = packing.payload(selected, &passages, omitted);
-                            if size <= budget {
-                                response = projected;
-                                cost = size;
-                                true
-                            } else {
-                                false
-                            }
-                        }) {
-                            passages[index] = previous;
-                        }
+        loop {
+            let fit: Vec<_> = selected
+                .iter()
+                .map(|row| row.select(cap).unwrap_or_else(|| row.reserve()))
+                .collect();
+            let (mut response, mut cost) = packing.payload(selected, &fit, omitted);
+            if cost <= budget {
+                passages = fit;
+                for (index, row) in selected.iter().enumerate() {
+                    if passages[index].complete {
+                        continue;
                     }
-                    return Ok((response, selected.iter().map(|row| row.id).collect()));
+                    let previous = passages[index].clone();
+                    let room = budget - cost;
+                    let current = count_tokens_approx(&previous.text);
+                    let mut larger = [Some(row.whole()), row.select(current + room)]
+                        .into_iter()
+                        .flatten();
+                    if !larger.any(|candidate| {
+                        if candidate.text == previous.text
+                            || (!candidate.complete
+                                && tokenize(&candidate.text).intersection(row.query).count()
+                                    < tokenize(&previous.text).intersection(row.query).count())
+                        {
+                            return false;
+                        }
+                        passages[index] = candidate;
+                        let (projected, size) = packing.payload(selected, &passages, omitted);
+                        if size <= budget {
+                            response = projected;
+                            cost = size;
+                            true
+                        } else {
+                            false
+                        }
+                    }) {
+                        passages[index] = previous;
+                    }
                 }
+                return Ok((response, selected.iter().map(|row| row.id).collect()));
+            }
+            if cap == 0 {
+                break;
             }
             cap /= 2;
         }
@@ -424,6 +456,102 @@ mod tests {
         }
         assert!(!partial.text.contains("xxxxxxxx"));
         assert_eq!(row.select(count_tokens_approx(&body)).unwrap().text, body);
+    }
+
+    #[test]
+    fn redistributed_slack_keeps_an_indivisible_relevant_word() {
+        let query = tokenize("releasebuild");
+        let body = format!(
+            "releasebuildreleasebuildreleasebuild {}",
+            "oversized".repeat(26)
+        );
+        let rows = [scoped_row(1, &body, &query), scoped_row(2, "yes", &query)];
+        let fence = Fence::for_evidence();
+        let outcome = RecallOutcome {
+            open: &[],
+            required: None,
+            candidate_limit_reached: false,
+        };
+        let empty = Passage {
+            text: Cow::Borrowed(""),
+            complete: false,
+        };
+        let base = json!({"fence":fence.json(),"items":[],"tokens_used":0,"truncated":false,"token_budget":512});
+        let packing = Packing {
+            base: &base,
+            fence: &fence,
+            outcome: &outcome,
+            format: "handoff",
+            budget: 512,
+        };
+        let corridor = packing
+            .payload(&rows, &[rows[0].reserve(), rows[1].whole()], false)
+            .1;
+        let empty_cost = packing.payload(&rows, &[empty.clone(), empty], false).1;
+        assert!(rows[0].select((corridor - empty_cost) / 2).is_none());
+        let (response, ids) =
+            pack(&base, &fence, &rows, &outcome, corridor, "handoff", false).unwrap();
+        assert_eq!(ids, vec![rows[0].id, rows[1].id], "{response}");
+        assert_eq!(response["items"][0]["excerpt_complete"], false);
+        assert!(response["handoff"]
+            .as_str()
+            .unwrap()
+            .contains("releasebuildreleasebuildreleasebuild"));
+    }
+
+    #[test]
+    fn omitted_conflict_endpoints_keep_the_existing_incomplete_warning() {
+        let query = tokenize("approved");
+        let body = "An approved decision is contested by another signed source.";
+        let rows = [scoped_row(1, body, &query), scoped_row(2, body, &query)];
+        let ids = [rows[0].id, rows[1].id];
+        let open = [("open-conflict".into(), ids[0].to_hex(), ids[1].to_hex())];
+        let required = ids.into_iter().collect();
+        let outcome = RecallOutcome {
+            open: &open,
+            required: Some(&required),
+            candidate_limit_reached: false,
+        };
+        let fence = Fence::for_evidence();
+        let envelope = json!({"fence":fence.json(),"items":[],"tokens_used":0,"truncated":false,
+            "conflict_evidence_incomplete":true});
+        for (input, omitted, returned) in [
+            (&rows[..], false, 2),
+            (&rows[..1], true, 1),
+            (&rows[..0], true, 0),
+        ] {
+            let (response, served) =
+                pack(&envelope, &fence, input, &outcome, 768, "handoff", omitted).unwrap();
+            assert_eq!(served.len(), returned);
+            assert_eq!(response["evidence"]["returned"], returned);
+            assert_eq!(response["evidence"]["status"], "conflicting");
+            assert_eq!(
+                response["conflict_evidence_incomplete"].as_bool(),
+                (returned != 2).then_some(true)
+            );
+        }
+        let packing = Packing {
+            base: &envelope,
+            fence: &fence,
+            outcome: &outcome,
+            format: "handoff",
+            budget: 768,
+        };
+        let empty_budget = packing.payload(&[], &[], true).1;
+        let (pressured, served) = pack(
+            &envelope,
+            &fence,
+            &rows,
+            &outcome,
+            empty_budget,
+            "handoff",
+            false,
+        )
+        .unwrap();
+        assert!(served.is_empty(), "{pressured}");
+        assert_eq!(pressured["conflict_evidence_incomplete"], true);
+        assert_eq!(pressured["evidence"]["status"], "conflicting");
+        assert_eq!(pressured["evidence"]["returned"], 0);
     }
 
     #[test]

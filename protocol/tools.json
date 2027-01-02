@@ -3465,7 +3465,6 @@
       "type": "string"
      },
      "trust": {
-      "description": "Filter by trust class: user, system, tool_output, web, document, undeclared.",
       "type": "string"
      },
      "wait_for_freshness_ms": {
