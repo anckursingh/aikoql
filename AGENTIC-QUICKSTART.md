@@ -47,6 +47,10 @@ A fresh path creates an **aikoql-v2** directory (the only engine: WAL +
 tiered compacted segments). Legacy `.redb` files and v1 WALs fail closed —
 they are no longer readable.
 
+## Try a local cross-agent handoff
+
+The [local setup guide](docs/CROSS-AGENT-SETUP.md) connects Codex and Antigravity to one local AIKOQL server. The [copy-paste setup prompt](docs/AGENT-CROSS-HANDOFF-PROMPT.md) asks your agent to configure it and verify a handoff.
+
 ## Set up Aikoql Cloud in a repository
 
 Use a Cloud project whose engine advertises workstream-scoped memory. In its Quick Connect panel, copy the project MCP URL and obtain a project agent token with memory permissions. Put the token in `AIKOQL_MCP_TOKEN` through your local secret manager or shell environment and use the exact project URL below.
