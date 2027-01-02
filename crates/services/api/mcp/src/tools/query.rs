@@ -208,6 +208,21 @@ pub(crate) fn wait_fresh(k: &Kernel, ms: u64) {
     }
 }
 
+fn wait_for_recall_index_startup(
+    starting: &std::sync::atomic::AtomicBool,
+    budget: Duration,
+) -> Result<Duration, String> {
+    let deadline = std::time::Instant::now() + budget;
+    while starting.load(Ordering::Acquire) {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            return Err("RETRYABLE: recall text index is still starting".into());
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(2)));
+    }
+    Ok(deadline.saturating_duration_since(std::time::Instant::now()))
+}
+
 pub(crate) fn tool_find_similar(k: &Kernel, args: &J) -> Result<J, String> {
     // Automatic routing is the default for bounded retrieval. Existing explicit
     // fusion modes and legacy requests outside the routing limit keep their
@@ -1194,7 +1209,19 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
         .and_then(J::as_u64)
         .unwrap_or(1000);
     if as_of.is_none() {
-        wait_fresh(k, if compact { wait.min(5000) } else { wait });
+        let budget = if compact { wait.min(5000) } else { wait };
+        if deliver_evidence && budget > 0 {
+            let remaining = wait_for_recall_index_startup(
+                &crate::RECALL_INDEX_STARTING,
+                Duration::from_millis(budget),
+            )?;
+            let remaining_ms = remaining.as_millis() as u64;
+            if remaining_ms > 0 {
+                wait_fresh(k, remaining_ms);
+            }
+        } else {
+            wait_fresh(k, budget);
+        }
     }
     let subject = subject_of(args);
     let (vector, mut semantic_note) = if as_of.is_some() || (compact && args["fusion"] == "text") {
@@ -2310,6 +2337,34 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn evidence_freshness_wait_rejects_pending_index_at_deadline() {
+        let pending = std::sync::atomic::AtomicBool::new(true);
+        let budget = Duration::from_millis(5);
+        let err = wait_for_recall_index_startup(&pending, budget).unwrap_err();
+        assert!(err.contains("index is still starting"), "{err}");
+        pending.store(false, std::sync::atomic::Ordering::Release);
+        assert!(wait_for_recall_index_startup(&pending, budget).is_ok());
+    }
+
+    #[test]
+    fn evidence_freshness_wait_shares_one_budget_with_catchup() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let pending = AtomicBool::new(true);
+        let budget = Duration::from_secs(2);
+        let remaining = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(20));
+                pending.store(false, Ordering::Release);
+            });
+            wait_for_recall_index_startup(&pending, budget).unwrap()
+        });
+        assert!(
+            remaining <= budget - Duration::from_millis(10),
+            "{remaining:?}"
+        );
+    }
 
     #[test]
     fn evidence_skips_blank_bodies_and_counts_only_the_delivered_row() {
